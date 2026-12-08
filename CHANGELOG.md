@@ -32,5 +32,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec chapter 4: the instruction list moves to chapter 5; doubleword loads and stores (`LD`/`SD`) are dropped from the base set; the `DIV` rounding question is resolved by ADR-0006.
 - Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).
 - Spec chapter 3, §3.3: the misalignment exceptions are named as in chapter 5.
-- ADR-0002 to ADR-0010 are accepted. ADR-0002 now reserves the doubleword for multiply-high results, in line with ADR-0010.
+- ADR-0002 to ADR-0010, ADR-0012 and ADR-0013 are accepted. ADR-0002 now reserves the doubleword for multiply-high results, in line with ADR-0010.
 - Spec chapter 5: opcode classes `6`/`U` and `7`/`S` are assigned to extension "B". The extension's shifts are one signed-amount `BSH` instead of the `BSHL`/`BSHR` pair listed earlier.

@@ -1,6 +1,6 @@
 # ADR-0013: Define a minimal TVM environment for programs without an OS
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 5 and 9, TVM, TAS, conformance tests
 

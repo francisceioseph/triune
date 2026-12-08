@@ -1,6 +1,6 @@
 # ADR-0012: Raise access faults for addresses with no memory behind them
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 3, 5, 6 and 9, TVM
 
