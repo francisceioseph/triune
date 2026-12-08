@@ -32,5 +32,5 @@ Common in older ISAs. It makes software that sets those fields "work" by acciden
 ## Consequences
 
 - A disassembler or a student can tell the group of an instruction from its first digit, and register/immediate pairs from the sign of that digit.
-- 32 of 729 opcodes are used. Classes `7`, `8` and `A`–`D`, most negative classes, and most operation digits within the used classes remain free for extensions (class `6`/`U` is held for extension "B").
+- 32 of 729 opcodes are used by the base set. Classes `8` and `A`–`D`, most negative classes, and most operation digits within the used classes remain free for extensions. Extension "B" uses classes `6`/`U` and `7`/`S` ([spec chapter 6](../../spec/06-binary-extension.md#64-opcode-map)).
 - TVM must check reserved fields on every decode. With a decoded-instruction cache ([ADR-0004](0004-emulator-value-representation.md)) the cost is paid once per instruction word.

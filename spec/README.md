@@ -14,7 +14,7 @@ This directory is the **normative** definition of TISA. An implementation (such 
 | 3 | [Memory model](03-memory-model.md) | Draft |
 | 4 | [Instruction encoding](04-instruction-encoding.md) | Draft |
 | 5 | [Base instruction set](05-base-instructions.md) | Draft |
-| 6 | Binary interoperability extension ("B") | Not started |
+| 6 | [Binary interoperability extension ("B")](06-binary-extension.md) | Draft |
 | 7 | Privileged architecture: modes, traps, interrupts | Not started |
 | 8 | Virtual memory | Not started |
 | 9 | Platform: TVM devices, boot protocol | Not started |

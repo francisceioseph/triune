@@ -2,7 +2,7 @@
 
 **Status:** Draft
 
-This chapter defines every instruction of the TISA **base instruction set**: its opcode, format, assembly syntax and exact semantics. Encoding formats and field positions are defined in [chapter 4](04-instruction-encoding.md). The binary interoperability extension is defined in chapter 6.
+This chapter defines every instruction of the TISA **base instruction set**: its opcode, format, assembly syntax and exact semantics. Encoding formats and field positions are defined in [chapter 4](04-instruction-encoding.md). The binary interoperability extension is defined in [chapter 6](06-binary-extension.md).
 
 ## 5.1 Conventions
 
@@ -53,7 +53,8 @@ The map is symmetric. **Negating the class digit turns a register form into its 
 | `3` | Loads | `X` (−3) | Stores |
 | `4` | Control transfer | `W` (−4) | *reserved* |
 | `5` | Upper immediates | `V` (−5) | *reserved* |
-| `6` | *reserved for extension "B"* | `U` (−6) | *reserved for extension "B"* |
+| `6` | Extension "B", register–register | `U` (−6) | Extension "B", register–immediate |
+| `7` | Extension "B", octet loads | `S` (−7) | Extension "B", octet stores |
 | `9` | System | `Q` (−9) | *reserved* |
 
 Within a class, the operation digit is chosen so that related instructions share it (`ADD`/`ADDI` both use operation `1`; `LW`/`SW` both use `3`, the access size in trytes).

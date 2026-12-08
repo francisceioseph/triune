@@ -8,7 +8,7 @@
 - [x] Teaching material: balanced ternary, ternary logic, history
 - [x] Draft: data types, programmer model, memory model, encoding formats
 - [x] Chapter 5 draft: semantics of every base instruction, with opcode assignments
-- [ ] Review of ADR-0002, ADR-0003 and ADR-0005 to ADR-0007, moving them to *Accepted*
+- [ ] Review of ADR-0002, ADR-0003 and ADR-0005 to ADR-0010, moving them to *Accepted*
 
 **Demo:** a reader can hand-assemble a small program from the specification alone.
 
@@ -22,7 +22,7 @@
 
 ## M2: Binary interoperability and C
 
-- [ ] Chapter 6: extension "B"
+- [x] Chapter 6 draft: extension "B"
 - [ ] C ABI document (types, calling convention, stack layout)
 - [ ] Object/executable format and linker
 - [ ] C compiler backend implementing the BiT model

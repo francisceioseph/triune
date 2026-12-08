@@ -23,7 +23,7 @@ There is no separate signed and unsigned interpretation at the architectural lev
 
 - The **tryte** is the smallest addressable unit of memory.
 - The **word** is the width of general-purpose registers, addresses and instructions.
-- The **doubleword** exists for multiply-high results and for holding 64-bit binary integers (see §1.5).
+- The **doubleword** exists for multiply-high results (the high and low words of a product).
 
 The rationale for these sizes is recorded in [ADR-0002](../docs/adr/0002-tryte-and-word-size.md).
 
@@ -80,16 +80,15 @@ Unprefixed numbers are decimal and MAY carry a leading `-` or `+`.
 
 ## 1.5 Binary data in ternary memory (informative)
 
-TISA itself knows only balanced-ternary integers. Software that must handle binary data (C's `unsigned` types, octet streams, network protocols) stores each binary value in a ternary container whose range is large enough:
+TISA itself knows only balanced-ternary integers. Software that must handle binary data (C's `unsigned` types, octet streams, network protocols) uses the **Binary-in-Ternary (BiT)** model of [ADR-0003](../docs/adr/0003-posix-and-binary-interop.md):
 
-| Binary type | Smallest container | Why it fits |
-|-------------|--------------------|-------------|
-| 8-bit octet (0 … 255) | tryte | 255 ≤ 9 841 |
-| 16-bit (0 … 65 535) | word | a tryte is too small; 65 535 ≤ 3.8 × 10¹² |
-| 32-bit (0 … 4 294 967 295) | word | 4.3 × 10⁹ ≤ 3.8 × 10¹² |
-| 64-bit (0 … 1.8 × 10¹⁹) | doubleword | needs 42 trits; a doubleword has 54 |
+| Where | How a binary value is held |
+|-------|----------------------------|
+| In a register | As its integer value: an unsigned 8-bit 200 is the integer 200, a signed 8-bit −56 is −56. A word holds up to 41 bits unsigned. |
+| In memory | As **octets**, one per tryte, each holding 0 … 255, least significant first. A 32-bit value occupies 4 trytes. |
+| Wider than 32 bits | As two 32-bit halves. |
 
-How compilers and the operating system use this is the **Binary-in-Ternary (BiT)** model described in [ADR-0003](../docs/adr/0003-posix-and-binary-interop.md) and to be specified normatively in chapter 6.
+Extension "B" ([chapter 6](06-binary-extension.md)) defines this model normatively and provides the instructions that convert between octets in memory and values in registers.
 
 ## 1.6 Open questions
 

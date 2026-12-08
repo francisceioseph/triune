@@ -15,7 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `AGENTS.md` and `CLAUDE.md`: instructions for AI coding agents.
 - Spec chapter 5 draft: base instruction set, opcode map, exceptions, pseudo-instructions and a worked example.
 - ADR-0005 (opcode map and strict decoding), ADR-0006 (division rounding modes), ADR-0007 (signed shift amount).
+- Spec chapter 6 draft: binary interoperability extension "B", with width-free binary logic and shifts, wrapping, binary multiplication, octet loads and stores, the *invalid-octet* exception and a worked example.
+- ADR-0008 (octet-per-tryte binary storage), ADR-0009 (width-free binary operations), ADR-0010 (64-bit values as 32-bit pairs).
 
 ### Changed
 
 - Spec chapter 4: the instruction list moves to chapter 5; doubleword loads and stores (`LD`/`SD`) are dropped from the base set; the `DIV` rounding question is resolved by ADR-0006.
+- Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).
+- Spec chapter 5: opcode classes `6`/`U` and `7`/`S` are assigned to extension "B". The extension's shifts are one signed-amount `BSH` instead of the `BSHL`/`BSHR` pair listed earlier.

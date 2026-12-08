@@ -8,6 +8,7 @@
 | **Heptavintimal** | Base 27. One heptavintimal digit = 3 trits. TRIUNE's compact notation, analogous to hexadecimal. See [spec/01](../spec/01-data-types.md#heptavintimal-notation). |
 | **LST / MST** | Least / most significant trit. |
 | **Normative** | Text that defines required behavior. Only `spec/` is normative. |
+| **Octet** | 8 bits. In TRIUNE memory, a tryte holding a value in 0 … 255; binary data is stored one octet per tryte. See [spec/06](../spec/06-binary-extension.md#in-memory). |
 | **T** | Symbol for the trit value −1. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
 | **Triune OS** | The Unix-like operating system planned for TRIUNE. |

@@ -17,3 +17,6 @@ Rules:
 | [0005](0005-opcode-map-and-strict-decoding.md) | Use a symmetric opcode map and strict decoding | Proposed |
 | [0006](0006-division-rounding-modes.md) | Provide three division rounding modes, selected by the fn field | Proposed |
 | [0007](0007-signed-shift-amount.md) | Use one shift instruction with a signed amount | Proposed |
+| [0008](0008-octet-per-tryte-binary-storage.md) | Store binary data in memory as one octet per tryte | Proposed |
+| [0009](0009-width-free-binary-operations.md) | Define binary logic and shifts on integers, without a bit width | Proposed |
+| [0010](0010-64-bit-values-as-32-bit-pairs.md) | Hold 64-bit binary values as pairs of 32-bit halves | Proposed |

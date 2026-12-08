@@ -91,7 +91,7 @@ No correction term is ever needed, because the low trits of a balanced number ar
 
 ## 4.7 Instruction set
 
-The base instructions, their opcode assignments and their semantics are defined in [chapter 5](05-base-instructions.md). The binary interoperability extension "B" (`WRAPU`, `WRAPS`, `BAND`, `BOR`, `BXOR`, `BSHL`, `BSHR`) will be defined in chapter 6.
+The base instructions, their opcode assignments and their semantics are defined in [chapter 5](05-base-instructions.md). The binary interoperability extension "B" is defined in [chapter 6](06-binary-extension.md).
 
 ## 4.8 Open questions
 

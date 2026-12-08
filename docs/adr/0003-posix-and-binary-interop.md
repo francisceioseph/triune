@@ -18,10 +18,10 @@ A purely ternary C implementation (for example, `char` = tryte with 19 683 value
 
 Adopt a **Binary-in-Ternary (BiT)** storage model for C and POSIX:
 
-- The C abstract machine on TRIUNE is **binary**. `CHAR_BIT` is 8, and `int` is 32 bits, `long` and `long long` 64 bits, pointers one word.
-- Each binary value is **stored in a ternary container** large enough to hold its range: an octet in a tryte, 32-bit values in a word, 64-bit values in a doubleword (see [spec/01 §1.5](../../spec/01-data-types.md#15-binary-data-in-ternary-memory-informative)).
+- The C abstract machine on TRIUNE is **binary**. `CHAR_BIT` is 8, and `int` is 32 bits, `long` and `long long` 64 bits. A pointer holds a one-word address; its size in memory is left to the C ABI.
+- In memory, binary data is a sequence of **octets, one per tryte**, so a 32-bit `int` occupies 4 trytes ([ADR-0008](0008-octet-per-tryte-binary-storage.md)). In registers, a binary value is held as its integer value. 64-bit values are pairs of 32-bit halves ([ADR-0010](0010-64-bit-values-as-32-bit-pairs.md)).
 - The compiler keeps values in range by **wrapping explicitly** after operations that can leave it (for example, `WRAPU rd, rs, 32` after an unsigned addition).
-- An optional ISA extension **"B"** provides the operations that are expensive to synthesize from ternary arithmetic: `WRAPU`/`WRAPS` (reduce modulo 2ⁿ), and binary `AND`/`OR`/`XOR`/shifts on the binary value held in a register.
+- An optional ISA extension **"B"** provides the operations that are expensive to synthesize from ternary arithmetic: `WRAPU`/`WRAPS` (reduce modulo 2ⁿ), binary `AND`/`OR`/`XOR`, shifts and multiplication on the binary value held in a register, and octet loads and stores ([spec chapter 6](../../spec/06-binary-extension.md)).
 - Native ternary types are available as compiler extensions (`__trit`, `__tryte`, `__tword`) for code that wants ternary arithmetic and Kleene logic directly. The kernel and system libraries MAY use them internally.
 - An octet stream (a file, a socket) is a sequence of trytes each holding 0 … 255. A tryte holding any other value cannot be written to a byte-oriented device; the OS reports `EINVAL`.
 
@@ -42,6 +42,6 @@ BiT without extension "B": every binary `AND` becomes a loop over 32 digit extra
 ## Consequences
 
 - Portable C and POSIX software can be compiled for Triune OS with a conforming compiler.
-- Binary code pays a cost: wrapping instructions after arithmetic, and wasted range in containers. Ternary-native code does not.
+- Binary code pays a cost: wrapping instructions after arithmetic, and 9 trits of memory for every 8 bits. Ternary-native code does not.
 - The project now has to specify extension "B" (spec chapter 6) and a C ABI.
 - Educationally, the boundary between "binary world" and "ternary world" becomes explicit and inspectable, which is a feature: it shows exactly which assumptions of modern software are binary.
