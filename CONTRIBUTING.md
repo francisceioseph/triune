@@ -20,6 +20,7 @@ Changes to normative text affect every future implementation, so they need a wri
 3. **Write an ADR.** Copy [`docs/adr/0000-template.md`](docs/adr/0000-template.md) to the next free number and record the decision, the alternatives and the consequences.
 4. **Change the spec** in the same pull request, referencing the ADR.
 5. **Update [`CHANGELOG.md`](CHANGELOG.md)** under *Unreleased*.
+6. **Run the checker:** `python3 scripts/check.py` must pass. It verifies that every ternary literal matches its stated decimal value and that every link and anchor resolves.
 
 An accepted ADR is never edited to reverse its decision. If a decision changes, write a new ADR that *supersedes* the old one, and mark the old one as such. The history of *why* is part of the educational value of this project.
 

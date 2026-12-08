@@ -52,6 +52,8 @@ triune/
 │   ├── architecture/      Non-normative system overview and roadmap
 │   ├── adr/               Architecture Decision Records: why things are the way they are
 │   └── glossary.md
+├── scripts/check.py       Checks numeric examples and links (run before committing)
+├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md
 ├── CHANGELOG.md
 └── LICENSE
@@ -81,7 +83,7 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 
 ## Contributing
 
-Ideas, corrections and design arguments are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section on proposing changes to the specification.
+Ideas, corrections and design arguments are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the section on proposing changes to the specification, and run `python3 scripts/check.py` before opening a pull request. AI agents should also follow [AGENTS.md](AGENTS.md).
 
 ## License
 
