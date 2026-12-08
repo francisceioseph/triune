@@ -1,0 +1,53 @@
+# Roadmap
+
+> **Informative.** Milestones are ordered by dependency, not dated. Each one ends with something that can be demonstrated.
+
+## M0: Foundations *(in progress)*
+
+- [x] Repository, contribution process, ADR process
+- [x] Teaching material: balanced ternary, ternary logic, history
+- [x] Draft: data types, programmer model, memory model, encoding formats
+- [ ] Chapter 5: semantics of every base instruction, with opcode assignments
+- [ ] Review of ADR-0002 and ADR-0003, moving them to *Accepted*
+
+**Demo:** a reader can hand-assemble a small program from the specification alone.
+
+## M1: TVM core and assembler
+
+- [ ] TVM: unprivileged CPU, flat memory, console output via a temporary `ECALL` convention
+- [ ] TAS: assembler and disassembler
+- [ ] Reference model and conformance tests for every base instruction
+
+**Demo:** "Hello, world" and a recursive Fibonacci in assembly running on TVM.
+
+## M2: Binary interoperability and C
+
+- [ ] Chapter 6: extension "B"
+- [ ] C ABI document (types, calling convention, stack layout)
+- [ ] Object/executable format and linker
+- [ ] C compiler backend implementing the BiT model
+
+**Demo:** a freestanding C program (no libc) compiled and run on TVM.
+
+## M3: Privileged architecture
+
+- [ ] Chapter 7: privilege modes, traps, interrupts, control registers
+- [ ] Chapter 8: virtual memory and page tables
+- [ ] Chapter 9: TVM platform devices and boot protocol
+
+**Demo:** a bare-metal monitor that takes timer interrupts and runs a user-mode program in its own address space.
+
+## M4: Triune OS
+
+- [ ] Kernel: processes, system calls, scheduler
+- [ ] File system and block driver
+- [ ] libc subset, shell, core utilities
+- [ ] POSIX conformance work
+
+**Demo:** booting Triune OS to a shell prompt in TVM.
+
+## Beyond
+
+- Ternary floating point extension
+- A native ternary text encoding
+- An FPGA implementation, emulating trits in binary logic

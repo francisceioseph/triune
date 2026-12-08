@@ -1,0 +1,16 @@
+# Architecture Decision Records
+
+Each ADR records **one** design decision: the context, the choice, the alternatives and the consequences. Together they form the "why" behind the specification.
+
+Rules:
+
+- ADRs are numbered sequentially and never renumbered.
+- An accepted ADR is not edited to change its decision. Write a new ADR that supersedes it.
+- Copy [0000-template.md](0000-template.md) to start a new one.
+
+| ADR | Title | Status |
+|-----|-------|--------|
+| [0001](0001-balanced-ternary.md) | Use balanced ternary as the number system | Accepted |
+| [0002](0002-tryte-and-word-size.md) | Use a 9-trit tryte and a 27-trit word | Proposed |
+| [0003](0003-posix-and-binary-interop.md) | Reach POSIX through a Binary-in-Ternary storage model | Proposed |
+| [0004](0004-emulator-value-representation.md) | Represent ternary values as binary integers inside TVM | Proposed |

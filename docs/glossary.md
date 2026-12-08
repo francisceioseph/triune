@@ -1,0 +1,18 @@
+# Glossary
+
+| Term | Definition |
+|------|------------|
+| **ADR** | Architecture Decision Record. A short document recording one design decision, its context, alternatives and consequences. See [`adr/`](adr/). |
+| **Balanced ternary** | Positional base-3 notation whose digits are −1, 0 and +1. |
+| **BiT** | *Binary-in-Ternary*, the storage model that lets binary C types live in ternary memory. See [ADR-0003](adr/0003-posix-and-binary-interop.md). |
+| **Heptavintimal** | Base 27. One heptavintimal digit = 3 trits. TRIUNE's compact notation, analogous to hexadecimal. See [spec/01](../spec/01-data-types.md#heptavintimal-notation). |
+| **LST / MST** | Least / most significant trit. |
+| **Normative** | Text that defines required behavior. Only `spec/` is normative. |
+| **T** | Symbol for the trit value −1. |
+| **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
+| **Triune OS** | The Unix-like operating system planned for TRIUNE. |
+| **Trit** | A *tr*inary dig*it*; one of {T, 0, 1}. |
+| **Tritwise** | Applied independently at each trit position (cf. *bitwise*). |
+| **Tryte** | 9 trits, the smallest addressable unit of TRIUNE memory. |
+| **TVM** | TRIUNE Virtual Machine, the software emulator. |
+| **Word** | 27 trits (3 trytes), the natural register and instruction width. |
