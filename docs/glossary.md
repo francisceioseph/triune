@@ -10,6 +10,7 @@
 | **Normative** | Text that defines required behavior. Only `spec/` is normative. |
 | **Octet** | 8 bits. In TRIUNE memory, a tryte holding a value in 0 … 255; binary data is stored one octet per tryte. See [spec/06](../spec/06-binary-extension.md#in-memory). |
 | **T** | Symbol for the trit value −1. |
+| **TAS** | TRIUNE Assembler: translates the assembly language of [spec/10](../spec/10-assembly-language.md) into program images. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
 | **Triune OS** | The Unix-like operating system planned for TRIUNE. |
 | **Trit** | A *tr*inary dig*it*; one of {T, 0, 1}. |

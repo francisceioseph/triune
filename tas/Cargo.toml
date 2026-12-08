@@ -1,0 +1,18 @@
+[package]
+name = "tas"
+description = "TAS, the TRIUNE assembler and disassembler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tisa.workspace = true
+
+[dev-dependencies]
+tvm = { path = "../tvm" }
+
+[lints]
+workspace = true

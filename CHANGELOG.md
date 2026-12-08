@@ -23,11 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Code licenses: source code is MIT OR Apache-2.0; documents stay CC BY 4.0. `LICENSE` explains the split.
 - Cargo workspace with two crates. `tisa`: balanced-ternary values, notation, registers, the opcode map, instruction encoding and strict decoding, and the semantics of the base set and extension "B". `tvm`: memory, exceptions, the hart, the minimal environment's `ECALL` services, the image loader and the `tvm` command. Tests check the specification's tables and run its worked examples (§5.12, §6.13, §9.5) end to end.
 - CI workflow: `scripts/check.py`, `cargo fmt`, `cargo clippy` and `cargo test`.
+- Spec chapter 10 draft: the assembly language (lines, labels, operands, `%hi`/`%lo`, the `LI` and `LA` pseudo-instructions, directives, assembly rules). ADR-0014 (GNU-style assembly language with instruction-relative branch offsets).
+- `tas` crate: the TAS assembler and disassembler, with `hello.s` (which assembles to exactly the image of §9.5) and a recursive Fibonacci example.
 
 ### Changed
 
 - README: the zero register is `r0`, as in chapter 2, not `x0`.
 - `AGENTS.md`: a *Build and test* section replaces *When code arrives*.
+- The `TRIUNE-IMAGE 1` parser moves from `tvm` to `tisa::image`, which can also write images; `tvm::image` keeps the loader.
 
 - Spec chapter 4: the instruction list moves to chapter 5; doubleword loads and stores (`LD`/`SD`) are dropped from the base set; the `DIV` rounding question is resolved by ADR-0006.
 - Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).

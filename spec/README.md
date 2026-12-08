@@ -18,6 +18,7 @@ This directory is the **normative** definition of TISA. An implementation (such 
 | 7 | Privileged architecture: modes, traps, interrupts | Not started |
 | 8 | Virtual memory | Not started |
 | 9 | [Platform: TVM devices, boot protocol](09-platform.md) | Draft (minimal environment only) |
+| 10 | [Assembly language](10-assembly-language.md) | Draft |
 
 ## Conventions
 

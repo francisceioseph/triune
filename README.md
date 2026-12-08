@@ -54,6 +54,7 @@ triune/
 │   └── glossary.md
 ├── tisa/                  Rust: the architecture as a library (encoding, semantics)
 ├── tvm/                   Rust: the TVM emulator and its command
+├── tas/                   Rust: the TAS assembler and disassembler
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md
@@ -73,7 +74,7 @@ New to ternary computing? Read in this order:
 3. [A short history of ternary computers](docs/foundations/03-history.md): Fowler, Setun, TERNAC.
 4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
 5. The [specification](spec/README.md) itself.
-6. [TVM](tvm/README.md): run the specification's programs with `cargo run -p tvm -- tvm/examples/hello.tim`.
+6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
 
 ## Roadmap
 

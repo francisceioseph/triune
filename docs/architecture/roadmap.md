@@ -17,10 +17,11 @@
 - [x] Decisions: Rust, monorepo, code license ([ADR-0011](../adr/0011-rust-monorepo-and-code-license.md))
 - [x] Chapter 9 draft: minimal environment (memory map, reset, `ECALL` services, image format)
 - [x] TVM: unprivileged CPU (base set and extension "B"), flat memory, the minimal environment of chapter 9 ([tvm/README.md](../../tvm/README.md))
-- [ ] TAS: assembler and disassembler
+- [x] Chapter 10 draft: assembly language ([ADR-0014](../adr/0014-assembly-language.md))
+- [x] TAS: assembler and disassembler ([tas/README.md](../../tas/README.md))
 - [ ] Reference model and conformance tests for every base instruction
 
-**Demo:** "Hello, world" and a recursive Fibonacci in assembly running on TVM.
+**Demo:** "Hello, world" and a recursive Fibonacci in assembly running on TVM. *(Both run: [hello.s](../../tas/examples/hello.s), [fib.s](../../tas/examples/fib.s).)*
 
 ## M2: Binary interoperability and C
 

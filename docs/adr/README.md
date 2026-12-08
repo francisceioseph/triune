@@ -23,3 +23,4 @@ Rules:
 | [0011](0011-rust-monorepo-and-code-license.md) | Implement TVM and TAS in Rust, in this repository, under MIT OR Apache-2.0 | Accepted |
 | [0012](0012-access-fault-exceptions.md) | Raise access faults for addresses with no memory behind them | Accepted |
 | [0013](0013-minimal-tvm-environment.md) | Define a minimal TVM environment for programs without an OS | Accepted |
+| [0014](0014-assembly-language.md) | Define a GNU-style assembly language with instruction-relative branch offsets | Accepted |

@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "tas"
+version = "0.1.0"
+dependencies = [
+ "tisa",
+ "tvm",
+]
+
+[[package]]
 name = "tisa"
 version = "0.1.0"
 

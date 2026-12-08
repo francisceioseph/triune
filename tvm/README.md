@@ -28,13 +28,14 @@ TVM exits with the program's `exit` status. Its own failures use the statuses of
 
 ## Design
 
-The workspace has two crates. **`tisa`** is the architecture as a library: values, notation, registers, opcode map, encoding, strict decoding and the semantics of every computation, as pure functions with no state and no I/O. **`tvm`** adds state and I/O on top of it. The assembler (TAS) will reuse `tisa`, so the emulator and the assembler cannot disagree about an encoding.
+The workspace has three crates. **`tisa`** is the architecture as a library: values, notation, registers, opcode map, encoding, strict decoding and the semantics of every computation, as pure functions with no state and no I/O. **`tvm`** adds state and I/O on top of it. **`tas`**, the [assembler](../tas/README.md), also builds on `tisa`, so the emulator and the assembler cannot disagree about an encoding.
 
 ```
-tisa   ternary ─ notation ─ reg ─ opcode ─ instruction ─ codec ─ semantics
-                                                │                    │
+tisa   ternary ─ notation ─ reg ─ opcode ─ instruction ─ codec ─ semantics ─ image
+                                                │                    │          │
 tvm    bus ─ access ─ trap ─────────────────── hart ─── env ─── machine ─── main (CLI)
-                                                         image ──┘
+                                                                    │
+tas    syntax ─ assembler ─ disasm ─ main (CLI) ────────────────────┘ (via tisa)
 ```
 
 | Module | Role | Spec |
@@ -44,11 +45,12 @@ tvm    bus ─ access ─ trap ────────────────�
 | `tisa::opcode` | the opcode map, declared once in one table | §5.2, §6.4 |
 | `tisa::instruction`, `tisa::codec` | typed instructions; `decode` and `encode` are inverse | ch. 4 |
 | `tisa::semantics` | what every computation produces | ch. 5, 6 |
+| `tisa::image` | the image format: parsing and writing | §9.5 |
 | `tvm::bus` | the `Bus` trait (tryte reads and writes) and `Ram` | ch. 3 |
 | `tvm::access` | word and octet accesses with alignment and fault order | §3.3, §5.7, §6.9 |
 | `tvm::hart` | registers, `pc`, fetch–decode–execute | ch. 2, 5 |
 | `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
-| `tvm::image` | the image format: parsing and loading | §9.5 |
+| `tvm::image` | loading an image into RAM: entry point, bounds, overlaps | §9.5 |
 | `tvm::machine` | a hart, RAM and an environment, reset from an image | §9.2, §9.3 |
 
 Principles the code follows:

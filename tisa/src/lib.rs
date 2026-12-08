@@ -14,6 +14,7 @@
 //! | [`opcode`] | §5.2 and §6.4: the opcode map |
 //! | [`instruction`], [`codec`] | chapter 4: formats, encoding, strict decoding |
 //! | [`semantics`] | chapters 5 and 6: what each computation produces |
+//! | [`image`] | §9.5: the `TRIUNE-IMAGE 1` text format |
 //!
 //! ```
 //! use tisa::{Instruction, Word};
@@ -26,6 +27,7 @@
 //! ```
 
 pub mod codec;
+pub mod image;
 pub mod instruction;
 pub mod notation;
 pub mod opcode;

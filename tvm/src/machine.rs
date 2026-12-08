@@ -99,7 +99,7 @@ impl<E: Environment> Machine<E> {
             return Err(BootError::RamSize(size));
         }
         let mut ram = Ram::new(RAM_BASE, size);
-        image.load(&mut ram)?;
+        crate::image::load(image, &mut ram)?;
         let mut hart = Hart::new(image.entry);
         // sp is the first address above RAM; the stack grows down from it.
         hart.regs

@@ -14,7 +14,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `docs/adr/` | Architecture Decision Records | Record *why*; frozen once accepted |
 | `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
-| `tisa/`, `tvm/`; `tas/` (planned) | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler | Implement `spec/`; where they disagree, the code is wrong |
+| `tisa/`, `tvm/`, `tas/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler | Implement `spec/`; where they disagree, the code is wrong |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 
