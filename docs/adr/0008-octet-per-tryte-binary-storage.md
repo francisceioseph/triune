@@ -1,6 +1,6 @@
 # ADR-0008: Store binary data in memory as one octet per tryte
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 1 and 6, C ABI, C compiler, Triune OS
 

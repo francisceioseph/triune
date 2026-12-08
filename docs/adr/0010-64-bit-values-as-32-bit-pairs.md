@@ -1,6 +1,6 @@
 # ADR-0010: Hold 64-bit binary values as pairs of 32-bit halves
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 1 and 6, C ABI, C compiler
 

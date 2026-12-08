@@ -1,6 +1,6 @@
 # ADR-0004: Represent ternary values as binary integers inside TVM
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** TVM (does not affect the specification)
 

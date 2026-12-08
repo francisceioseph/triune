@@ -1,6 +1,6 @@
 # ADR-0002: Use a 9-trit tryte and a 27-trit word
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 1–4, TVM, toolchain, ABI
 
@@ -17,7 +17,7 @@ We must choose the smallest addressable unit (the **tryte**) and the natural reg
 
 - **Tryte = 9 trits** (3²). Range ±9 841.
 - **Word = 27 trits** (3³) = 3 trytes. Range ±3.8 × 10¹².
-- **Doubleword = 54 trits** = 6 trytes, for 64-bit binary values and multiply-high.
+- **Doubleword = 54 trits** = 6 trytes, for multiply-high results. (64-bit binary values are pairs of 32-bit halves; see [ADR-0010](0010-64-bit-values-as-32-bit-pairs.md).)
 
 ## Alternatives considered
 

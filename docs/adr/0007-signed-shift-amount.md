@@ -1,6 +1,6 @@
 # ADR-0007: Use one shift instruction with a signed amount
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapter 5, C compiler, TVM
 

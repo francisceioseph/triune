@@ -1,6 +1,6 @@
 # ADR-0009: Define binary logic and shifts on integers, without a bit width
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapter 6, C compiler, TVM
 

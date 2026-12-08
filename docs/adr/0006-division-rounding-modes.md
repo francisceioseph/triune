@@ -1,6 +1,6 @@
 # ADR-0006: Provide three division rounding modes, selected by the fn field
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapter 5, C compiler, TVM
 

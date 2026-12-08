@@ -2,13 +2,13 @@
 
 > **Informative.** Milestones are ordered by dependency, not dated. Each one ends with something that can be demonstrated.
 
-## M0: Foundations *(in progress)*
+## M0: Foundations *(done)*
 
 - [x] Repository, contribution process, ADR process
 - [x] Teaching material: balanced ternary, ternary logic, history
 - [x] Draft: data types, programmer model, memory model, encoding formats
 - [x] Chapter 5 draft: semantics of every base instruction, with opcode assignments
-- [ ] Review of ADR-0002, ADR-0003 and ADR-0005 to ADR-0010, moving them to *Accepted*
+- [x] Review of ADR-0002 to ADR-0010, moving them to *Accepted*
 
 **Demo:** a reader can hand-assemble a small program from the specification alone.
 

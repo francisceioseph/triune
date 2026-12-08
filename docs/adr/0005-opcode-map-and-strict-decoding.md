@@ -1,6 +1,6 @@
 # ADR-0005: Use a symmetric opcode map and strict decoding
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapters 4 and 5, TVM decoder, assembler
 

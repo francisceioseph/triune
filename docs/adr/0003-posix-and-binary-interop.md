@@ -1,6 +1,6 @@
 # ADR-0003: Reach POSIX through a Binary-in-Ternary storage model
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Affects:** spec chapter 6 (extension "B"), toolchain, ABI, Triune OS
 
