@@ -20,3 +20,6 @@ Rules:
 | [0008](0008-octet-per-tryte-binary-storage.md) | Store binary data in memory as one octet per tryte | Accepted |
 | [0009](0009-width-free-binary-operations.md) | Define binary logic and shifts on integers, without a bit width | Accepted |
 | [0010](0010-64-bit-values-as-32-bit-pairs.md) | Hold 64-bit binary values as pairs of 32-bit halves | Accepted |
+| [0011](0011-rust-monorepo-and-code-license.md) | Implement TVM and TAS in Rust, in this repository, under MIT OR Apache-2.0 | Accepted |
+| [0012](0012-access-fault-exceptions.md) | Raise access faults for addresses with no memory behind them | Proposed |
+| [0013](0013-minimal-tvm-environment.md) | Define a minimal TVM environment for programs without an OS | Proposed |

@@ -14,6 +14,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `docs/adr/` | Architecture Decision Records | Record *why*; frozen once accepted |
 | `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
+| `tvm/`, `tas/` (planned) | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)) | Implement `spec/`; where they disagree, the code is wrong |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 
@@ -54,4 +55,4 @@ If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the confli
 
 ## When code arrives
 
-TVM, the assembler and the compiler will add their own build and test commands. Add them to this file under a *Build and test* section when they exist.
+TVM and the assembler are written in Rust, in a Cargo workspace in this repository ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)). Code is licensed MIT OR Apache-2.0; documents stay CC BY 4.0. Add the build and test commands to this file under a *Build and test* section when the workspace exists.

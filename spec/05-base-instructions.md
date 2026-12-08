@@ -207,6 +207,7 @@ SW   rs2, imm15(rs1)    M3(ea) ← x[rs2]                        ea mod 3 MUST b
 - `LT` places the tryte's value in `rd`; the upper trits are 0. No sign extension is needed or possible.
 - `ST` stores trits t0–t8 of the source, i.e. the value wrap₉(x[rs2]) ([§1.3](01-data-types.md#13-overflow-and-wrapping)); the upper trits are ignored.
 - A misaligned `LW` raises *load-address-misaligned*; a misaligned `SW` raises *store-address-misaligned*. Alignment uses the Euclidean modulus ([§3.3](03-memory-model.md#33-alignment)).
+- A load from an address with no memory behind it raises *load-access-fault*; a store raises *store-access-fault* ([§3.1](03-memory-model.md#31-address-space)). Alignment is checked first. If any tryte of a word access is unbacked, the whole access faults and no tryte is written.
 
 There are no doubleword loads or stores in the base set; a doubleword is accessed as two words.
 
@@ -255,7 +256,7 @@ Both use the R format with every field other than `op` equal to zero. `ECALL` re
 
 ## 5.10 Exceptions
 
-The base instruction set can raise the following exceptions. How an exception is delivered (trap vector, saved state, privilege change) is defined in chapter 7. Until then, an implementation MUST stop execution and report the exception, the `pc` and the instruction word.
+The base instruction set can raise the following exceptions. How an exception is delivered (trap vector, saved state, privilege change) is defined in chapter 7. Until then, an implementation MUST stop execution and report the exception, the `pc` and the instruction word, except that the minimal environment of [chapter 9](09-platform.md#94-environment-calls) services *environment-call* itself.
 
 | Exception | Raised by |
 |-----------|-----------|
@@ -263,11 +264,14 @@ The base instruction set can raise the following exceptions. How an exception is
 | *instruction-address-misaligned* | `JALR` with a target that is not a multiple of 3 |
 | *load-address-misaligned* | `LW` with an effective address that is not a multiple of 3 |
 | *store-address-misaligned* | `SW` with an effective address that is not a multiple of 3 |
+| *instruction-access-fault* | fetching an instruction from an address with no memory behind it |
+| *load-access-fault* | a load from an address with no memory behind it |
+| *store-access-fault* | a store to an address with no memory behind it |
 | *integer-divide-by-zero* | `DIV`, `REM` (any mode) with x[rs2] = 0 |
 | *environment-call* | `ECALL` |
 | *breakpoint* | `EBREAK` |
 
-When an instruction raises an exception it has no architectural effect: no register or memory is written and `pc` is unchanged.
+When an instruction raises an exception it has no architectural effect: no register or memory is written and `pc` is unchanged. For *instruction-access-fault*, `pc` is the address that could not be fetched.
 
 ## 5.11 Pseudo-instructions (informative)
 

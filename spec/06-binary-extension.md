@@ -223,6 +223,8 @@ Extension "B" adds one exception to those of [§5.10](05-base-instructions.md#51
 
 *illegal-instruction* is also raised for a reserved width code (§6.3) and for a non-zero `fn` in `BAND`, `BOR`, `BXOR` or `BSH`.
 
+Octet loads and stores raise *load-access-fault* and *store-access-fault* as base loads and stores do ([§5.7](05-base-instructions.md#57-loads-and-stores)). An octet load checks for access faults before it checks octet values.
+
 ## 6.11 Values wider than 32 bits (informative)
 
 A 64-bit binary value *v* is held as two 32-bit halves, as on a 32-bit binary machine ([ADR-0010](../docs/adr/0010-64-bit-values-as-32-bit-pairs.md)):

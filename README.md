@@ -56,7 +56,8 @@ triune/
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md
 ├── CHANGELOG.md
-└── LICENSE
+├── LICENSE              Which license covers which files
+└── LICENSE-*            CC BY 4.0 (documents); MIT and Apache-2.0 (code)
 ```
 
 **Normative vs. informative:** text under `spec/` defines TISA; an implementation that contradicts it is wrong. Everything under `docs/` explains, motivates and teaches, but does not define. See [spec/README.md](spec/README.md) for the conventions.
@@ -87,4 +88,4 @@ Ideas, corrections and design arguments are welcome. Read [CONTRIBUTING.md](CONT
 
 ## License
 
-The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE). Software in future TRIUNE repositories (TVM, toolchain, OS) will carry its own license.
+The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY-4.0). Source code (TVM, TAS and the scripts) is licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. See [LICENSE](LICENSE) for which files fall under which license ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)).

@@ -7,6 +7,7 @@
 - Memory is a sequence of **trytes**. Each tryte has an address.
 - An address is a **word**: a 27-trit balanced-ternary integer. The address space therefore spans −3 812 798 742 493 … +3 812 798 742 493, about 7.6 × 10¹² trytes.
 - Address arithmetic wraps (`wrap27`, see [§1.3](01-data-types.md#13-overflow-and-wrapping)).
+- The platform defines which addresses are backed by memory or devices ([chapter 9](09-platform.md)). An access to any other address MUST raise an *access-fault* exception ([§5.10](05-base-instructions.md#510-exceptions)).
 
 > **Note.** Addresses are signed by nature. This has a convenient consequence that chapter 8 is expected to adopt: **negative addresses for the supervisor, positive addresses for user programs**, with address 0 at the boundary and never mapped (so null-pointer dereferences trap). Binary systems achieve the same split with a "higher half" kernel, at the cost of the address-space hole being in the middle of an unsigned range.
 
@@ -33,7 +34,7 @@ An address *a* is **aligned** for an access of *k* trytes when *a* mod *k* = 0, 
 | doubleword | multiple of 3 |
 | instruction fetch | multiple of 3 |
 
-A load or store with a misaligned address MUST raise an *address-misaligned* exception. Implementations MUST NOT perform misaligned accesses silently.
+A load or store with a misaligned address MUST raise *load-address-misaligned* or *store-address-misaligned* ([§5.10](05-base-instructions.md#510-exceptions)). Implementations MUST NOT perform misaligned accesses silently. Alignment is checked before the access itself, so a misaligned access to an unbacked address reports misalignment.
 
 > **Rationale.** Requiring doubleword alignment only to 3 (rather than 6) keeps alignment a power of 3, matching page and cache-line sizes. Trapping instead of emulating misaligned accesses keeps TVM simple and makes misalignment bugs visible.
 
