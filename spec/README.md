@@ -13,7 +13,7 @@ This directory is the **normative** definition of TISA. An implementation (such 
 | 2 | [Programmer model](02-programmer-model.md) | Draft |
 | 3 | [Memory model](03-memory-model.md) | Draft |
 | 4 | [Instruction encoding](04-instruction-encoding.md) | Draft |
-| 5 | Base instruction set: semantics of every instruction | Not started |
+| 5 | [Base instruction set](05-base-instructions.md) | Draft |
 | 6 | Binary interoperability extension ("B") | Not started |
 | 7 | Privileged architecture: modes, traps, interrupts | Not started |
 | 8 | Virtual memory | Not started |

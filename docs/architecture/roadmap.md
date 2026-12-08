@@ -7,8 +7,8 @@
 - [x] Repository, contribution process, ADR process
 - [x] Teaching material: balanced ternary, ternary logic, history
 - [x] Draft: data types, programmer model, memory model, encoding formats
-- [ ] Chapter 5: semantics of every base instruction, with opcode assignments
-- [ ] Review of ADR-0002 and ADR-0003, moving them to *Accepted*
+- [x] Chapter 5 draft: semantics of every base instruction, with opcode assignments
+- [ ] Review of ADR-0002, ADR-0003 and ADR-0005 to ADR-0007, moving them to *Accepted*
 
 **Demo:** a reader can hand-assemble a small program from the specification alone.
 

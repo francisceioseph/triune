@@ -14,3 +14,6 @@ Rules:
 | [0002](0002-tryte-and-word-size.md) | Use a 9-trit tryte and a 27-trit word | Proposed |
 | [0003](0003-posix-and-binary-interop.md) | Reach POSIX through a Binary-in-Ternary storage model | Proposed |
 | [0004](0004-emulator-value-representation.md) | Represent ternary values as binary integers inside TVM | Proposed |
+| [0005](0005-opcode-map-and-strict-decoding.md) | Use a symmetric opcode map and strict decoding | Proposed |
+| [0006](0006-division-rounding-modes.md) | Provide three division rounding modes, selected by the fn field | Proposed |
+| [0007](0007-signed-shift-amount.md) | Use one shift instruction with a signed amount | Proposed |

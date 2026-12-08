@@ -89,26 +89,12 @@ No correction term is ever needed, because the low trits of a balanced number ar
 - The all-zero word (`0h000000000`) MUST be an illegal instruction, so that executing zeroed memory traps.
 - Opcode values whose field is all `1`s or all `T`s are reserved for future extensions requiring longer instruction formats.
 
-## 4.7 Initial instruction list (non-final)
+## 4.7 Instruction set
 
-The base instruction set (chapter 5) is expected to contain at least the following. Opcode values will be assigned when the list is stable.
-
-| Group | Instructions |
-|-------|--------------|
-| Arithmetic | `ADD`, `SUB`, `ADDI`, `MUL`, `MULH`, `DIV`, `REM` |
-| Comparison | `CMP rd, rs1, rs2` (rd ← sign(rs1 − rs2)), `CMPI` |
-| Tritwise logic | `TMIN`, `TMAX`, `TMUL`, `TSUM`, `TCONS`, and immediate forms (see [ternary logic](../docs/foundations/02-ternary-logic.md)) |
-| Shifts | `SHL`, `SHR` (round-to-nearest), immediate forms |
-| Memory | `LT` / `ST` (tryte), `LW` / `SW` (word), `LD` / `SD` (doubleword) |
-| Control | `B3`, `JAL`, `JALR`, `LUI`, `AUIPC` |
-| System | `ECALL`, `EBREAK` |
-| Extension "B" | `WRAPU`, `WRAPS` (reduce to an *n*-bit binary range), `BAND`, `BOR`, `BXOR`, `BSHL`, `BSHR` |
-
-> **Note.** Negation needs no instruction: `SUB rd, r0, rs` or, tritwise, `TMUL` with an all-`T` mask.
+The base instructions, their opcode assignments and their semantics are defined in [chapter 5](05-base-instructions.md). The binary interoperability extension "B" (`WRAPU`, `WRAPS`, `BAND`, `BOR`, `BXOR`, `BSHL`, `BSHR`) will be defined in chapter 6.
 
 ## 4.8 Open questions
 
-- Should `DIV` round toward zero (matching C) or to nearest (matching the ternary shift)? Probably both, distinguished by `fn`.
 - A compressed (one-tryte or two-tryte) instruction format for code density.
 - A general "truth-table" instruction applying any of the 19 683 binary ternary operators, encoded as a tryte (see [ternary logic §2.5](../docs/foundations/02-ternary-logic.md#25-how-many-operators-are-there)).
 - Whether 6 opcode trits are too many; 5 trits (243 opcodes) would widen immediates by one trit.
