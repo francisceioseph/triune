@@ -16,7 +16,7 @@
 
 - [x] Decisions: Rust, monorepo, code license ([ADR-0011](../adr/0011-rust-monorepo-and-code-license.md))
 - [x] Chapter 9 draft: minimal environment (memory map, reset, `ECALL` services, image format)
-- [ ] TVM: unprivileged CPU, flat memory, console output via a temporary `ECALL` convention
+- [x] TVM: unprivileged CPU (base set and extension "B"), flat memory, the minimal environment of chapter 9 ([tvm/README.md](../../tvm/README.md))
 - [ ] TAS: assembler and disassembler
 - [ ] Reference model and conformance tests for every base instruction
 

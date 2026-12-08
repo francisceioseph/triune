@@ -4,7 +4,7 @@ Instructions for AI coding agents (and a quick orientation for humans) working i
 
 ## What this repository is
 
-The specification and teaching material for **TRIUNE**, a balanced-ternary computer: the **TISA** instruction set architecture, the **TVM** emulator, a toolchain and **Triune OS**. Right now it contains documentation only, no code. It is meant to be published and used as educational material, so correctness and clarity matter more than speed.
+The specification and teaching material for **TRIUNE**, a balanced-ternary computer: the **TISA** instruction set architecture, the **TVM** emulator, a toolchain and **Triune OS**. It contains the specification and documentation, and the Rust workspace that implements them. It is meant to be published and used as educational material, so correctness and clarity matter more than speed.
 
 ## Layout and authority
 
@@ -14,7 +14,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `docs/adr/` | Architecture Decision Records | Record *why*; frozen once accepted |
 | `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
-| `tvm/`, `tas/` (planned) | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)) | Implement `spec/`; where they disagree, the code is wrong |
+| `tisa/`, `tvm/`; `tas/` (planned) | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler | Implement `spec/`; where they disagree, the code is wrong |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 
@@ -53,6 +53,19 @@ If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the confli
 - Imperative mood with a scope prefix: `spec(encoding): …`, `docs(foundations): …`, `adr: …`, `chore: …`.
 - Commit only when the user asks. Never push without being asked.
 
-## When code arrives
+## Build and test
 
-TVM and the assembler are written in Rust, in a Cargo workspace in this repository ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)). Code is licensed MIT OR Apache-2.0; documents stay CC BY 4.0. Add the build and test commands to this file under a *Build and test* section when the workspace exists.
+TVM and the assembler are written in Rust, in a Cargo workspace in this repository ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)). Code is licensed MIT OR Apache-2.0; documents stay CC BY 4.0. The design of the crates is described in [tvm/README.md](tvm/README.md#design).
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python3 scripts/check.py
+```
+
+All four must pass before every commit; CI runs the same commands.
+
+- Architecture belongs in `tisa/` (values, encoding, pure semantics); state and I/O belong in `tvm/`.
+- Cite the spec section a module or function implements. When a spec table or worked example changes, update the test that checks it.
+- No new dependencies without asking the user: the crates use only the standard library on purpose.

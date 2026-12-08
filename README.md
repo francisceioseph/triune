@@ -36,7 +36,7 @@ The project has four parts, layered on top of one another:
 | Tryte | 9 trits, range ±9 841 | [ADR-0002](docs/adr/0002-tryte-and-word-size.md) |
 | Word | 27 trits = 3 trytes, range ±3 812 798 742 493 | [ADR-0002](docs/adr/0002-tryte-and-word-size.md) |
 | Addressing | Tryte-addressable, 27-trit addresses | [spec/03](spec/03-memory-model.md) |
-| Registers | 27 general-purpose (3-trit register field), `x0` hard-wired to zero | [spec/02](spec/02-programmer-model.md) |
+| Registers | 27 general-purpose (3-trit register field), `r0` hard-wired to zero | [spec/02](spec/02-programmer-model.md) |
 | Instructions | Fixed length, one word (27 trits) | [spec/04](spec/04-instruction-encoding.md) |
 | C / POSIX strategy | Binary-in-Ternary storage model | [ADR-0003](docs/adr/0003-posix-and-binary-interop.md) |
 
@@ -52,6 +52,8 @@ triune/
 │   ├── architecture/      Non-normative system overview and roadmap
 │   ├── adr/               Architecture Decision Records: why things are the way they are
 │   └── glossary.md
+├── tisa/                  Rust: the architecture as a library (encoding, semantics)
+├── tvm/                   Rust: the TVM emulator and its command
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md
@@ -71,6 +73,7 @@ New to ternary computing? Read in this order:
 3. [A short history of ternary computers](docs/foundations/03-history.md): Fowler, Setun, TERNAC.
 4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
 5. The [specification](spec/README.md) itself.
+6. [TVM](tvm/README.md): run the specification's programs with `cargo run -p tvm -- tvm/examples/hello.tim`.
 
 ## Roadmap
 

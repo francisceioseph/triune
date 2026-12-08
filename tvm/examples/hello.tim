@@ -1,0 +1,15 @@
+# Prints "Hello, world!" and exits with status 0 (spec/09-platform.md §9.5).
+# Run it with:  cargo run -p tvm -- tvm/examples/hello.tim
+TRIUNE-IMAGE 1
+entry   0h1000
+segment 0h1000
+w 0h20AZ1      # ADDI  a5, zero, 2     service: write
+w 0h105Z1      # ADDI  a0, zero, 1     descriptor: standard output
+w 0h652        # AUIPC a1, 0           a1 <- address of this instruction
+w 0h1U66Z1     # ADDI  a1, a1, 21      a1 <- address of the message
+w 0h1L07Z1     # ADDI  a2, zero, 14    count: 14 octets
+w 0h91         # ECALL
+w 0h10AZ1      # ADDI  a5, zero, 1     service: exit
+w 0h5Z1        # ADDI  a0, zero, 0     status 0
+w 0h91         # ECALL
+t 72 101 108 108 111 44 32 119 111 114 108 100 33 10   # "Hello, world!\n"

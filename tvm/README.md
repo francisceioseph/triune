@@ -1,0 +1,67 @@
+# TVM: the TRIUNE Virtual Machine
+
+**Status:** Draft. Runs unprivileged TISA programs, base set and extension "B", in the minimal environment of [spec chapter 9](../spec/09-platform.md).
+
+## Running a program
+
+```bash
+cargo run -p tvm -- examples/hello.tim
+```
+
+prints `Hello, world!`. The program is a `TRIUNE-IMAGE 1` text file ([§9.5](../spec/09-platform.md#95-program-images)); [examples/hello.tim](examples/hello.tim) is the example of the specification. The `.tim` extension is only a convention of this repository.
+
+| Option | Meaning |
+|--------|---------|
+| `--ram <TRYTES>` | RAM size, a multiple of 19 683; default 14 348 907 |
+| `--max-steps <N>` | stop after *N* instructions |
+| `--trace` | print the address, word and disassembly of each instruction to standard error |
+
+TVM exits with the program's `exit` status. Its own failures use the statuses of BSD's `sysexits.h`:
+
+| Status | Meaning |
+|-------:|---------|
+| 64 | usage error |
+| 65 | the image is invalid or does not fit the machine |
+| 70 | the program raised an exception; TVM reports it, `pc`, the instruction word and the registers |
+| 74 | host I/O error |
+| 75 | `--max-steps` was reached |
+
+## Design
+
+The workspace has two crates. **`tisa`** is the architecture as a library: values, notation, registers, opcode map, encoding, strict decoding and the semantics of every computation, as pure functions with no state and no I/O. **`tvm`** adds state and I/O on top of it. The assembler (TAS) will reuse `tisa`, so the emulator and the assembler cannot disagree about an encoding.
+
+```
+tisa   ternary ─ notation ─ reg ─ opcode ─ instruction ─ codec ─ semantics
+                                                │                    │
+tvm    bus ─ access ─ trap ─────────────────── hart ─── env ─── machine ─── main (CLI)
+                                                         image ──┘
+```
+
+| Module | Role | Spec |
+|--------|------|------|
+| `tisa::ternary` | `Trit`, `Tryte`, `Word`; values stored as integers ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)) | ch. 1 |
+| `tisa::notation` | `0t`, `0h` and decimal literals | §1.4 |
+| `tisa::opcode` | the opcode map, declared once in one table | §5.2, §6.4 |
+| `tisa::instruction`, `tisa::codec` | typed instructions; `decode` and `encode` are inverse | ch. 4 |
+| `tisa::semantics` | what every computation produces | ch. 5, 6 |
+| `tvm::bus` | the `Bus` trait (tryte reads and writes) and `Ram` | ch. 3 |
+| `tvm::access` | word and octet accesses with alignment and fault order | §3.3, §5.7, §6.9 |
+| `tvm::hart` | registers, `pc`, fetch–decode–execute | ch. 2, 5 |
+| `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
+| `tvm::image` | the image format: parsing and loading | §9.5 |
+| `tvm::machine` | a hart, RAM and an environment, reset from an image | §9.2, §9.3 |
+
+Principles the code follows:
+
+- **The specification is the authority.** Every module cites the section it implements, and the tests check the tables and worked examples of the specification: the division table, the opcode values, the hello-world image, the sum of §5.12 and the FNV-1a hash of §6.13, which TVM runs end to end.
+- **Make invalid states unrepresentable.** A `Word` is always in range, a `Reg` is always one of 27, an `Imm15` always fits 15 trits, and an `Instruction` is always encodable. Strict decoding ([ADR-0005](../docs/adr/0005-opcode-map-and-strict-decoding.md)) makes `decode` and `encode` a bijection, which a test checks on 200 000 random words.
+- **A pure core, an imperative shell.** Semantics are pure functions in `tisa`; the hart only moves values. A trapping instruction is detected before any write, so it has no effect, as §5.10 requires.
+- **Small traits at the seams.** `Bus` lets devices join RAM later; `Environment` lets Triune OS replace the minimal environment; `MinimalEnv` is generic over its streams so tests run programs against in-memory buffers.
+- **No dependencies.** Both crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
+
+## Not yet implemented
+
+- A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
+- A trit-by-trit reference model to cross-check the integer arithmetic ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)).
+- Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
+- Privileged architecture, devices and interrupts (chapters 7 and 8).

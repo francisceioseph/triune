@@ -1,0 +1,148 @@
+//! The `tvm` command: runs a TRIUNE image in the minimal environment.
+
+use std::process::ExitCode;
+use std::{env, fs};
+
+use tisa::notation::{Hept, parse_int};
+use tvm::env::MinimalEnv;
+use tvm::image::Image;
+use tvm::machine::{Config, Machine, Stop};
+
+/// Exit statuses of TVM itself, from BSD's `sysexits.h`. A program's own
+/// `exit` status is passed through unchanged.
+mod status {
+    pub const USAGE: u8 = 64;
+    pub const BAD_IMAGE: u8 = 65;
+    pub const TRAP: u8 = 70;
+    pub const IO: u8 = 74;
+    pub const STEP_LIMIT: u8 = 75;
+}
+
+const USAGE: &str = "\
+Usage: tvm [OPTIONS] <IMAGE>
+
+Runs a TRIUNE-IMAGE 1 program in the minimal environment (spec chapter 9).
+
+Options:
+  --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]
+  --max-steps <N>    stop after N instructions
+  --trace            print each instruction to standard error before it runs
+  -h, --help         print this help
+  -V, --version      print the version
+
+Numbers may be decimal, 0t (balanced ternary) or 0h (heptavintimal).
+
+Exit status: the program's exit status; 64 usage error; 65 invalid image;
+70 exception; 74 I/O error; 75 step limit reached.";
+
+struct Options {
+    image: String,
+    config: Config,
+    max_steps: Option<u64>,
+    trace: bool,
+}
+
+enum Command {
+    Run(Options),
+    Help,
+    Version,
+}
+
+fn number<T: TryFrom<i128>>(flag: &str, value: Option<String>) -> Result<T, String> {
+    let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
+    parse_int(&value)
+        .ok()
+        .and_then(|v| T::try_from(v).ok())
+        .ok_or_else(|| format!("{flag}: invalid value {value:?}"))
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut image = None;
+    let mut config = Config::default();
+    let mut max_steps = None;
+    let mut trace = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            "--ram" => config.ram_size = number("--ram", args.next())?,
+            "--max-steps" => max_steps = Some(number("--max-steps", args.next())?),
+            "--trace" => trace = true,
+            flag if flag.starts_with('-') && flag != "-" => {
+                return Err(format!("unknown option {flag}"));
+            }
+            _ if image.is_some() => return Err("more than one image given".into()),
+            _ => image = Some(arg),
+        }
+    }
+    let image = image.ok_or("no image given")?;
+    Ok(Command::Run(Options {
+        image,
+        config,
+        max_steps,
+        trace,
+    }))
+}
+
+fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
+    let text = fs::read_to_string(&options.image)
+        .map_err(|e| (status::IO, format!("{}: {e}", options.image)))?;
+    let image =
+        Image::parse(&text).map_err(|e| (status::BAD_IMAGE, format!("{}: {e}", options.image)))?;
+    let mut machine = Machine::boot(options.config, &image, MinimalEnv::stdio())
+        .map_err(|e| (status::BAD_IMAGE, format!("{}: {e}", options.image)))?;
+
+    let io_error = |e: std::io::Error| (status::IO, format!("I/O error: {e}"));
+    let stop = if options.trace {
+        loop {
+            if options
+                .max_steps
+                .is_some_and(|limit| machine.steps() >= limit)
+            {
+                break Stop::StepLimit;
+            }
+            let pc = machine.hart().pc();
+            if let Ok((word, inst)) = machine.hart().fetch(machine.ram()) {
+                eprintln!("{pc:>14}  {:<12} {inst}", Hept(word.into()).to_string());
+            }
+            if let Some(stop) = machine.step().map_err(io_error)? {
+                break stop;
+            }
+        }
+    } else {
+        machine.run(options.max_steps).map_err(io_error)?
+    };
+
+    match stop {
+        Stop::Exit(code) => Ok(ExitCode::from(code)),
+        Stop::Trap(trap) => Err((status::TRAP, format!("{trap}\n{:?}", machine.hart().regs))),
+        Stop::StepLimit => Err((
+            status::STEP_LIMIT,
+            format!("stopped after {} instructions", machine.steps()),
+        )),
+    }
+}
+
+fn main() -> ExitCode {
+    let command = match parse_args(env::args().skip(1)) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("tvm: {message}\n\n{USAGE}");
+            return ExitCode::from(status::USAGE);
+        }
+    };
+    match command {
+        Command::Help => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Command::Version => {
+            println!("tvm {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Command::Run(options) => run(&options).unwrap_or_else(|(code, message)| {
+            eprintln!("tvm: {message}");
+            ExitCode::from(code)
+        }),
+    }
+}
