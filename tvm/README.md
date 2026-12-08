@@ -28,7 +28,7 @@ TVM exits with the program's `exit` status. Its own failures use the statuses of
 
 ## Design
 
-The workspace has three crates. **`tisa`** is the architecture as a library: values, notation, registers, opcode map, encoding, strict decoding and the semantics of every computation, as pure functions with no state and no I/O. **`tvm`** adds state and I/O on top of it. **`tas`**, the [assembler](../tas/README.md), also builds on `tisa`, so the emulator and the assembler cannot disagree about an encoding.
+The workspace has four crates. **`tisa`** is the architecture as a library: values, notation, registers, opcode map, encoding, strict decoding and the semantics of every computation, as pure functions with no state and no I/O. **`tvm`** adds state and I/O on top of it. **`tas`**, the [assembler](../tas/README.md), also builds on `tisa`, so the emulator and the assembler cannot disagree about an encoding. **`tref`**, the [reference model](../tref/README.md), recomputes every base instruction trit by trit, without `tisa::semantics`, and is the oracle that TVM is tested against.
 
 ```
 tisa   ternary ─ notation ─ reg ─ opcode ─ instruction ─ codec ─ semantics ─ image
@@ -59,11 +59,10 @@ Principles the code follows:
 - **Make invalid states unrepresentable.** A `Word` is always in range, a `Reg` is always one of 27, an `Imm15` always fits 15 trits, and an `Instruction` is always encodable. Strict decoding ([ADR-0005](../docs/adr/0005-opcode-map-and-strict-decoding.md)) makes `decode` and `encode` a bijection, which a test checks on 200 000 random words.
 - **A pure core, an imperative shell.** Semantics are pure functions in `tisa`; the hart only moves values. A trapping instruction is detected before any write, so it has no effect, as §5.10 requires.
 - **Small traits at the seams.** `Bus` lets devices join RAM later; `Environment` lets Triune OS replace the minimal environment; `MinimalEnv` is generic over its streams so tests run programs against in-memory buffers.
-- **No dependencies.** Both crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
+- **No dependencies.** The crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
 
 ## Not yet implemented
 
 - A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
-- A trit-by-trit reference model to cross-check the integer arithmetic ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)).
 - Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
 - Privileged architecture, devices and interrupts (chapters 7 and 8).

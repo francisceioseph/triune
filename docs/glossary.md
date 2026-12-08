@@ -5,10 +5,12 @@
 | **ADR** | Architecture Decision Record. A short document recording one design decision, its context, alternatives and consequences. See [`adr/`](adr/). |
 | **Balanced ternary** | Positional base-3 notation whose digits are −1, 0 and +1. |
 | **BiT** | *Binary-in-Ternary*, the storage model that lets binary C types live in ternary memory. See [ADR-0003](adr/0003-posix-and-binary-interop.md). |
+| **Conformance suite** | Self-checking assembly programs, derived from the specification, that any TISA implementation can run. See [`conformance/`](../conformance/README.md). |
 | **Heptavintimal** | Base 27. One heptavintimal digit = 3 trits. TRIUNE's compact notation, analogous to hexadecimal. See [spec/01](../spec/01-data-types.md#heptavintimal-notation). |
 | **LST / MST** | Least / most significant trit. |
 | **Normative** | Text that defines required behavior. Only `spec/` is normative. |
 | **Octet** | 8 bits. In TRIUNE memory, a tryte holding a value in 0 … 255; binary data is stored one octet per tryte. See [spec/06](../spec/06-binary-extension.md#in-memory). |
+| **Reference model** | A slow implementation of TISA that computes trit by trit, used as a test oracle for TVM. See [`tref/`](../tref/README.md). |
 | **T** | Symbol for the trit value −1. |
 | **TAS** | TRIUNE Assembler: translates the assembly language of [spec/10](../spec/10-assembly-language.md) into program images. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |

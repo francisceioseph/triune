@@ -1,0 +1,19 @@
+[package]
+name = "tref"
+description = "The TRIUNE reference model: a slow, trit-by-trit implementation of the TISA base set, used as a test oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tisa.workspace = true
+
+[dev-dependencies]
+tas = { path = "../tas" }
+tvm = { path = "../tvm" }
+
+[lints]
+workspace = true

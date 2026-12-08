@@ -14,7 +14,8 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `docs/adr/` | Architecture Decision Records | Record *why*; frozen once accepted |
 | `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
-| `tisa/`, `tvm/`, `tas/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler | Implement `spec/`; where they disagree, the code is wrong |
+| `tisa/`, `tvm/`, `tas/`, `tref/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler, the reference model | Implement `spec/`; where they disagree, the code is wrong |
+| `conformance/` | Self-checking assembly programs, one per group of instructions | Derived from `spec/`; every expected value is computed with code |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 
@@ -67,5 +68,6 @@ python3 scripts/check.py
 All four must pass before every commit; CI runs the same commands.
 
 - Architecture belongs in `tisa/` (values, encoding, pure semantics); state and I/O belong in `tvm/`.
+- `tref/` must stay independent of `tisa::semantics` and of host integer arithmetic: it is the oracle that checks them. A change to the semantics of an instruction changes `tisa`, `tref` and the conformance suite together.
 - Cite the spec section a module or function implements. When a spec table or worked example changes, update the test that checks it.
 - No new dependencies without asking the user: the crates use only the standard library on purpose.

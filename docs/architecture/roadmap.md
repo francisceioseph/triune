@@ -19,7 +19,7 @@
 - [x] TVM: unprivileged CPU (base set and extension "B"), flat memory, the minimal environment of chapter 9 ([tvm/README.md](../../tvm/README.md))
 - [x] Chapter 10 draft: assembly language ([ADR-0014](../adr/0014-assembly-language.md))
 - [x] TAS: assembler and disassembler ([tas/README.md](../../tas/README.md))
-- [ ] Reference model and conformance tests for every base instruction
+- [x] Reference model and conformance tests for every base instruction ([tref/README.md](../../tref/README.md), [conformance/README.md](../../conformance/README.md))
 
 **Demo:** "Hello, world" and a recursive Fibonacci in assembly running on TVM. *(Both run: [hello.s](../../tas/examples/hello.s), [fib.s](../../tas/examples/fib.s).)*
 

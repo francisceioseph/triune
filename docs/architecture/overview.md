@@ -37,8 +37,8 @@ A software implementation of TISA plus a minimal **platform**: memory-mapped con
 
 - Values held as host integers for speed ([ADR-0004](../adr/0004-emulator-value-representation.md)).
 - A built-in debugger: single-step, breakpoints, register and memory dumps in `0t` / `0h` notation.
-- A slow, trit-by-trit **reference model** used as a test oracle.
-- A conformance test suite derived from the specification.
+- A slow, trit-by-trit **reference model** used as a test oracle ([tref](../../tref/README.md)).
+- A [conformance test suite](../../conformance/README.md) derived from the specification.
 
 ### Toolchain
 

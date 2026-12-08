@@ -25,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - CI workflow: `scripts/check.py`, `cargo fmt`, `cargo clippy` and `cargo test`.
 - Spec chapter 10 draft: the assembly language (lines, labels, operands, `%hi`/`%lo`, the `LI` and `LA` pseudo-instructions, directives, assembly rules). ADR-0014 (GNU-style assembly language with instruction-relative branch offsets).
 - `tas` crate: the TAS assembler and disassembler, with `hello.s` (which assembles to exactly the image of §9.5) and a recursive Fibonacci example.
+- `tref` crate: a reference model of the base instruction set that computes trit by trit, and a differential test that compares it with TVM on random instructions.
+- `conformance/`: self-checking assembly programs for every base instruction and every exception of §5.10, run on TVM and the reference model in lockstep.
 
 ### Changed
 
