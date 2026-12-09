@@ -1,5 +1,6 @@
 //! Runs the programs of `conformance/platform` on TVM's full platform
-//! (spec §9.6 to §9.10), and the example kernel of `firmware/examples`.
+//! (spec §9.6 to §9.10), and the example kernels of `firmware/examples`,
+//! the M3 demo among them.
 //!
 //! A program states its expected exit status with `; expect: exit N` and
 //! its console output with `; output: TEXT`, where `\n` stands for a new
@@ -43,9 +44,17 @@ fn header<'a>(source: &'a str, key: &str) -> Option<&'a str> {
 /// Runs firmware and an optional kernel with `input` on the console, and
 /// returns how the machine stopped and what it wrote.
 fn run(firmware: &Image, kernel: Option<&Image>, input: &[u8]) -> (Stop, String) {
-    let config = Config {
-        ram_size: MIN_RAM_SIZE,
-    };
+    run_with(MIN_RAM_SIZE, firmware, kernel, input)
+}
+
+/// As [`run`], with `ram_size` trytes of RAM.
+fn run_with(
+    ram_size: usize,
+    firmware: &Image,
+    kernel: Option<&Image>,
+    input: &[u8],
+) -> (Stop, String) {
+    let config = Config { ram_size };
     let mut system = System::boot(config, firmware, kernel, input, Vec::new()).expect("boots");
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8(system.into_output()).expect("ASCII output");
@@ -125,6 +134,32 @@ fn the_example_kernel_ticks_three_times() {
     assert_eq!(
         output,
         "Hello from mode S.\ntick\ntick\ntick\nThree ticks: bye.\n"
+    );
+}
+
+/// The M3 demo: preemption between A and B, which share one program at
+/// the same virtual address, and C stopped by a page fault.
+#[test]
+fn the_monitor_runs_three_isolated_processes() {
+    let kernel = assemble(
+        &root().join("firmware/examples/monitor.s"),
+        KERNEL_BASE.into(),
+    );
+    // The monitor uses physical pages up to 35, which end at 78 732.
+    let (stop, output) = run_with(3 * 19_683, &firmware(), Some(&kernel), b"");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(
+        output,
+        "[monitor] starting A, B and C, each in its own address space\n\
+         A1\nB1\n\
+         C: asking the monitor to write out its own memory\n\
+         A2\nB2\n\
+         C: refused with EFAULT; reading it directly instead\n\
+         [monitor] C stopped: scause 15, stval 39366\n\
+         B3\nA3\n\
+         [monitor] B exited with status 0\n\
+         [monitor] A exited with status 0\n\
+         [monitor] every process has finished\n"
     );
 }
 

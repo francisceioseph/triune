@@ -8,6 +8,7 @@ The firmware of the full platform: the program that runs in mode M, sets up the 
 |------|----------|
 | [firmware.s](firmware.s) | the firmware |
 | [examples/ticks.s](examples/ticks.s) | a small kernel: it prints through the firmware and takes three timer interrupts |
+| [examples/monitor.s](examples/monitor.s) | the M3 demo: a monitor that runs three processes in mode U, each in its own address space, and switches between them on timer interrupts |
 
 ## What it does
 
@@ -45,4 +46,34 @@ tick
 Three ticks: bye.
 ```
 
-`cargo test -p tref --test platform` runs the same kernel, and the platform's conformance programs ([conformance/platform](../conformance/README.md)), on this firmware.
+## The M3 demo
+
+[examples/monitor.s](examples/monitor.s) is a monitor in mode S. It builds page tables for three processes ([chapter 8](../spec/08-virtual-memory.md)), runs them in mode U, saves and restores all their registers on each trap, and switches to the next process on every timer interrupt. A process asks it to write to the console with `ECALL`; the monitor copies the buffer with `SUM` set, after checking that the buffer lies in the process's own pages.
+
+- A and B run the same program, from the same physical page, at the same virtual address, each with its own stack.
+- C first asks the monitor to write out the monitor's own memory, which is refused, and then reads it directly. The monitor's pages have `U` = 0, so the load raises a page fault, and the monitor stops C.
+
+```bash
+cargo run -p tas -- --text 0h2000 firmware/examples/monitor.s -o monitor.tim
+cargo run -p tvm -- --firmware firmware.tim monitor.tim
+```
+
+```
+[monitor] starting A, B and C, each in its own address space
+A1
+B1
+C: asking the monitor to write out its own memory
+A2
+B2
+C: refused with EFAULT; reading it directly instead
+[monitor] C stopped: scause 15, stval 39366
+B3
+A3
+[monitor] B exited with status 0
+[monitor] A exited with status 0
+[monitor] every process has finished
+```
+
+The interleaving comes from the timer: TVM counts time in instructions, so it is the same on every run.
+
+`cargo test -p tref --test platform` runs these kernels, and the platform's conformance programs ([conformance/platform](../conformance/README.md)), on this firmware.
