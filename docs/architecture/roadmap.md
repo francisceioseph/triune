@@ -30,7 +30,8 @@
 - [x] Chapter 11 draft: C ABI (types, calling convention, stack layout) ([spec/11-c-abi.md](../../spec/11-c-abi.md))
 - [x] Chapter 10: sections, relocations, character literals, constants and expressions, macros and inclusion ([ADR-0020](../adr/0020-assembly-sections-and-expressions.md))
 - [x] Chapter 12 draft: object format and linking ([ADR-0021](../adr/0021-text-objects-and-fixed-layout.md)); `tas -c` and the TLD linker ([tld/README.md](../../tld/README.md))
-- [ ] `tricc`: the Tri-C compiler, implementing the BiT model
+- [ ] `tricc`: the Tri-C compiler, implementing the BiT model ([ADR-0022](../adr/0022-tricc-design.md))
+- [ ] `tricc` runtime (`crt0.s`, `rt.s`) and freestanding headers
 
 **Demo:** a freestanding C program (no libc) compiled and run on TVM.
 

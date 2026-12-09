@@ -1,6 +1,6 @@
 # ADR-0021: Write objects as text and link them with a fixed layout
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapters 9 and 12, assembler, linker, C compiler
 

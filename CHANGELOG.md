@@ -27,11 +27,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tas` crate: the TAS assembler and disassembler, with `hello.s` (which assembles to exactly the image of §9.5) and a recursive Fibonacci example.
 - `tref` crate: a reference model of the base instruction set that computes trit by trit, and a differential test that compares it with TVM on random instructions.
 - `conformance/`: self-checking assembly programs for every base instruction and every exception of §5.10, run on TVM and the reference model in lockstep.
-- Spec chapter 12 draft: the `TRIUNE-OBJECT 1` text format, relocation kinds and the fixed link layout. ADR-0020 (assembly sections, expressions, constants, macros and inclusion) and ADR-0021 (text objects and fixed layout), proposed.
+- Spec chapter 12 draft: the `TRIUNE-OBJECT 1` text format, relocation kinds and the fixed link layout. ADR-0020 (assembly sections, expressions, constants, macros and inclusion) and ADR-0021 (text objects and fixed layout).
 - `tisa::object`: reads and writes objects and applies relocations. `tld` crate: the TLD linker. `tas/examples/linked`: a two-file program.
 - Spec chapter 11 draft: the C ABI of Tri-C (LP64 data model, pointers as 8 octets, structure layout, registers, calling convention, stack).
 - ADR-0015 (C data model), ADR-0016 (C calling convention), ADR-0017 (object format), ADR-0018 (the `tricc` compiler).
 - Spec §11.7: Tri-C extensions (ternary literals and operators, conversions, built-in functions, predefined macros). ADR-0019 (operators and literals for the ternary types, explicit casts between binary and ternary, `__builtin_t*` functions).
+- ADR-0022 (design of `tricc`: SSA IR built from the AST, linear-scan allocation, a `cc`-like driver, a hand-written runtime and freestanding headers; variadic functions in the first version). Spec §11.7: the `__builtin_va_*` built-ins.
 
 ### Changed
 

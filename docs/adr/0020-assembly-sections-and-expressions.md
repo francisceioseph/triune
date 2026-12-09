@@ -1,6 +1,6 @@
 # ADR-0020: Add sections, expressions, constants, macros and inclusion to the assembly language
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapter 10, assembler, C compiler
 

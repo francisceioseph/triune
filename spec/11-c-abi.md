@@ -181,6 +181,18 @@ A conversion between a ternary type and a binary type MUST keep the value when t
 
 Each takes two operands of the same ternary type and returns that type. `TMUL` and `TCONS` have no operator.
 
+Variadic functions use these built-ins ([ADR-0022](../docs/adr/0022-tricc-design.md)). `<stdarg.h>` defines `va_list`, `va_start`, `va_arg`, `va_end` and `va_copy` as these names.
+
+| Built-in | Meaning |
+|----------|---------|
+| `__builtin_va_list` | the type of a `va_list`: a pointer to the next argument word |
+| `__builtin_va_start(ap, last)` | sets `ap` to the first variadic argument; `last` is the last named parameter |
+| `__builtin_va_arg(ap, type)` | reads the next argument as `type`, and moves `ap` past the words it takes |
+| `__builtin_va_end(ap)` | ends the use of `ap` |
+| `__builtin_va_copy(dest, src)` | sets `dest` to the position of `src` |
+
+Each argument read by `__builtin_va_arg` takes as many words as the registers it would take (§11.5), so `ap` moves by 3 trytes per register.
+
 ### Predefined macros
 
 | Macro | Value |
