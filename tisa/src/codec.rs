@@ -1,4 +1,4 @@
-//! Instruction encoding and strict decoding (spec chapter 4, §5.1).
+//! Instruction encoding and strict decoding (spec chapter 4, §5.1, §7.8).
 //!
 //! Decoding is strict: an unassigned opcode, a non-zero unused field or a
 //! reserved width code is rejected. As a result [`Instruction::decode`] and
@@ -8,11 +8,12 @@
 use core::fmt;
 
 use crate::instruction::{
-    DivMode, DivOp, Imm15, Imm18, ImmOp, Instruction, LoadOp, Offset, RegOp, StoreOp, UpperOp,
-    Width,
+    CsrOp, DivMode, DivOp, Imm15, Imm18, ImmOp, Instruction, LoadOp, Offset, RegOp, StoreOp,
+    UpperOp, Width,
 };
 use crate::notation::Hept;
 use crate::opcode::{OP_TRITS, Opcode};
+use crate::privileged::Csr;
 use crate::reg::Reg;
 use crate::ternary::{Word, pow3, split};
 
@@ -49,6 +50,8 @@ pub enum DecodeError {
     NonZeroField(Field),
     /// The `fn` field holds a reserved width code or rounding mode.
     ReservedFunction(i64),
+    /// A CSR instruction names a register that is not assigned (spec §7.8).
+    UnassignedCsr(i64),
 }
 
 impl fmt::Display for DecodeError {
@@ -59,6 +62,7 @@ impl fmt::Display for DecodeError {
             }
             Self::NonZeroField(field) => write!(f, "unused field {field} is not zero"),
             Self::ReservedFunction(code) => write!(f, "reserved fn value {code}"),
+            Self::UnassignedCsr(n) => write!(f, "unassigned CSR {} (= {n})", Hept(n.into())),
         }
     }
 }
@@ -181,6 +185,10 @@ impl Instruction {
                 rs2,
             });
         }
+        if let Some(op) = CsrOp::from_opcode(op) {
+            let csr = Csr::from_number(f.imm15).ok_or(DecodeError::UnassignedCsr(f.imm15))?;
+            return Ok(Self::Csr { op, rd, csr, rs1 });
+        }
         if let Some(op) = UpperOp::from_opcode(op) {
             return Ok(Self::Upper {
                 op,
@@ -237,9 +245,14 @@ impl Instruction {
                 f.require_zero(&[Field::A, Field::B, Field::C, Field::Fn])?;
                 Self::Ecall
             }
-            Opcode::Ebreak => {
+            Opcode::Ebreak | Opcode::Sret | Opcode::Mret | Opcode::Wfi => {
                 f.require_zero(&[Field::A, Field::B, Field::C, Field::Fn])?;
-                Self::Ebreak
+                match op {
+                    Opcode::Ebreak => Self::Ebreak,
+                    Opcode::Sret => Self::Sret,
+                    Opcode::Mret => Self::Mret,
+                    _ => Self::Wfi,
+                }
             }
             // Every other opcode was handled by an operation enum above.
             _ => unreachable!("opcode {op:?} has no decoder"),
@@ -286,7 +299,13 @@ impl Instruction {
                     + pow3(17) * i128::from(off_z.value())
                     + pow3(22) * i128::from(off_p.value())
             }
-            Self::Ecall | Self::Ebreak => base(op, Reg::ZERO),
+            Self::Csr { rd, csr, rs1, .. } => i(
+                op,
+                rd,
+                rs1,
+                Imm15::new(csr.number().into()).expect("a CSR number fits imm15"),
+            ),
+            Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => base(op, Reg::ZERO),
         };
         Word::new(v).expect("every instruction fits a word")
     }
@@ -362,6 +381,31 @@ mod tests {
     }
 
     #[test]
+    fn csr_instructions_round_trip() {
+        // CSRRW sp, mscratch, sp (spec §7.10).
+        let inst = Instruction::Csr {
+            op: CsrOp::Csrrw,
+            rd: Reg::SP,
+            csr: Csr::Mscratch,
+            rs1: Reg::SP,
+        };
+        assert_eq!(Instruction::decode(inst.encode()), Ok(inst));
+        assert_eq!(inst.to_string(), "CSRRW sp, mscratch, sp");
+        // A read-only CSR with a negative number.
+        let inst = Instruction::Csr {
+            op: CsrOp::Csrrs,
+            rd: Reg::A0,
+            csr: Csr::Cycle,
+            rs1: Reg::ZERO,
+        };
+        assert_eq!(Instruction::decode(inst.encode()), Ok(inst));
+        assert_eq!(inst.to_string(), "CSRRS a0, cycle, zero");
+        for inst in [Instruction::Sret, Instruction::Mret, Instruction::Wfi] {
+            assert_eq!(Instruction::decode(inst.encode()), Ok(inst));
+        }
+    }
+
+    #[test]
     fn width_codes_and_modes() {
         // WRAPS a0, a0, 8: width code −8.
         let inst = Instruction::Wrap {
@@ -406,6 +450,9 @@ mod tests {
         );
         // BMULH with a signed width.
         assert_eq!(decode(169 - 8 * pow3(15)), Err(ReservedFunction(-8)));
+        // CSRRW with CSR number 0, which is not assigned, and MRET with slot A = 1.
+        assert_eq!(decode(246), Err(UnassignedCsr(0)));
+        assert_eq!(decode(250 + pow3(6)), Err(NonZeroField(Field::A)));
     }
 
     /// A small deterministic generator (xorshift64*), so the test needs no crates.

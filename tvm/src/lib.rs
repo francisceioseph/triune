@@ -11,7 +11,8 @@
 //! | [`bus`] | tryte-addressed memory: the [`Bus`](bus::Bus) trait and [`Ram`](bus::Ram) |
 //! | [`access`] | multi-tryte loads and stores with alignment and fault order |
 //! | [`trap`] | exceptions and what TVM reports about them |
-//! | [`hart`] | registers, `pc`, and the fetch–decode–execute step |
+//! | [`csr`] | control and status registers and their views (spec chapter 7) |
+//! | [`hart`] | registers, `pc`, mode, the fetch–decode–execute step, traps and interrupts |
 //! | [`env`](mod@env) | `ECALL` services: the [`Environment`](env::Environment) trait |
 //! | [`image`] | the `TRIUNE-IMAGE 1` program format |
 //! | [`machine`] | a hart, RAM and an environment, reset from an image |
@@ -32,6 +33,7 @@
 
 pub mod access;
 pub mod bus;
+pub mod csr;
 pub mod env;
 pub mod hart;
 pub mod image;

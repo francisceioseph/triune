@@ -4,6 +4,7 @@
 use core::fmt;
 use std::io;
 
+use tisa::privileged::Mode;
 use tisa::{Reg, Word};
 
 use crate::bus::Ram;
@@ -71,7 +72,9 @@ impl From<LoadError> for BootError {
 pub enum Stop {
     /// The program called `exit` with this status.
     Exit(u8),
-    /// An exception other than a serviced *environment-call*.
+    /// A trap that could not be taken because its trap vector is 0: any
+    /// exception other than a serviced *environment-call*, while the
+    /// program has not set up a handler (spec §9.4).
     Trap(Trap),
     /// The step limit given to [`Machine::run`] was reached.
     StepLimit,
@@ -137,12 +140,22 @@ impl<E: Environment> Machine<E> {
         self.steps
     }
 
-    /// Executes one instruction, servicing an `ECALL` through the environment.
+    /// Executes one instruction, servicing an `ECALL` from M through the
+    /// environment and taking every other trap as spec §9.4 describes. A
+    /// ready interrupt is taken first, in place of the instruction.
     ///
     /// # Errors
     ///
     /// Returns a host I/O error raised by the environment.
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
+        if let Some(interrupt) = self.hart.pending_interrupt() {
+            let trap = Trap {
+                cause: Cause::Interrupt(interrupt),
+                pc: self.hart.pc(),
+                word: None,
+            };
+            return Ok(self.deliver(trap));
+        }
         let result = self.hart.step(&mut self.ram);
         self.steps += 1;
         match result {
@@ -150,14 +163,27 @@ impl<E: Environment> Machine<E> {
             Err(Trap {
                 cause: Cause::EnvironmentCall,
                 ..
-            }) => match self.env.ecall(&mut self.hart.regs, &mut self.ram)? {
-                Control::Continue => {
-                    self.hart.skip();
-                    Ok(None)
+            }) if self.hart.mode() == Mode::Machine => {
+                match self.env.ecall(&mut self.hart.regs, &mut self.ram)? {
+                    Control::Continue => {
+                        self.hart.skip();
+                        Ok(None)
+                    }
+                    Control::Exit(status) => Ok(Some(Stop::Exit(status))),
                 }
-                Control::Exit(status) => Ok(Some(Stop::Exit(status))),
-            },
-            Err(trap) => Ok(Some(Stop::Trap(trap))),
+            }
+            Err(trap) => Ok(self.deliver(trap)),
+        }
+    }
+
+    /// Takes a trap, or stops if the trap vector it would use is 0 (spec §9.4).
+    fn deliver(&mut self, trap: Trap) -> Option<Stop> {
+        let target = self.hart.trap_target(&trap);
+        if self.hart.trap_vector(target) == Word::ZERO {
+            Some(Stop::Trap(trap))
+        } else {
+            self.hart.take_trap(&trap);
+            None
         }
     }
 

@@ -1,0 +1,222 @@
+//! The control and status registers of one hart (spec §7.2–§7.6).
+//!
+//! Which values a register can hold comes from [`tisa::privileged`]; this
+//! module keeps the values and implements the views: `sstatus`, `sie` and
+//! `sip` show part of `mstatus`, `mie` and `mip`.
+
+use tisa::privileged::{self, Csr, Interrupt, status};
+use tisa::{Trit, Word};
+
+/// The trits of `mip` that software in M may write: the S interrupts (spec §7.6).
+const MIP_WRITABLE: [u32; 3] = [1, 3, 5];
+/// The trit of `sip` that software in S may write: S software (spec §7.6).
+const SIP_WRITABLE: [u32; 1] = [Interrupt::SupervisorSoftware.number()];
+/// The interrupt trits of `mie` and `mip`.
+const INTERRUPTS: [u32; 6] = [1, 2, 3, 4, 5, 6];
+
+/// Copies the trits `which` of `from` into `into`.
+fn merge(into: Word, from: Word, which: impl IntoIterator<Item = u32>) -> Word {
+    let mut trits = into.to_trits();
+    let from = from.to_trits();
+    for i in which {
+        trits[i as usize] = from[i as usize];
+    }
+    Word::from_trits(&trits)
+}
+
+/// Keeps only the trits `which` of `value`; the others become 0.
+fn only(value: Word, which: impl IntoIterator<Item = u32>) -> Word {
+    merge(Word::ZERO, value, which)
+}
+
+/// The registers. Every one is 0 after reset (spec §9.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Csrs {
+    mstatus: Word,
+    medeleg: Word,
+    mideleg: Word,
+    mie: Word,
+    mip: Word,
+    mtvec: Word,
+    mscratch: Word,
+    mepc: Word,
+    mcause: Word,
+    mtval: Word,
+    stvec: Word,
+    sscratch: Word,
+    sepc: Word,
+    scause: Word,
+    stval: Word,
+    cycle: Word,
+    instret: Word,
+}
+
+impl Csrs {
+    /// All registers 0.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The trits of `mideleg` that are 1: the interrupts delegated to S.
+    fn delegated(&self) -> impl Iterator<Item = u32> + '_ {
+        INTERRUPTS
+            .into_iter()
+            .filter(|&n| self.mideleg.trit(n) == Trit::Pos)
+    }
+
+    /// Reads a register, as `CSRRx` does. Access checks are the caller's.
+    #[must_use]
+    pub fn read(&self, csr: Csr) -> Word {
+        match csr {
+            Csr::Mstatus => self.mstatus,
+            Csr::Sstatus => only(self.mstatus, status::SSTATUS),
+            Csr::Medeleg => self.medeleg,
+            Csr::Mideleg => self.mideleg,
+            Csr::Mie => self.mie,
+            Csr::Sie => only(self.mie, self.delegated()),
+            Csr::Mip => self.mip,
+            Csr::Sip => only(self.mip, self.delegated()),
+            Csr::Mtvec => self.mtvec,
+            Csr::Stvec => self.stvec,
+            Csr::Mscratch => self.mscratch,
+            Csr::Sscratch => self.sscratch,
+            Csr::Mepc => self.mepc,
+            Csr::Sepc => self.sepc,
+            Csr::Mcause => self.mcause,
+            Csr::Scause => self.scause,
+            Csr::Mtval => self.mtval,
+            Csr::Stval => self.stval,
+            Csr::Mhartid => Word::ZERO,
+            Csr::Cycle => self.cycle,
+            Csr::Instret => self.instret,
+        }
+    }
+
+    /// Writes a register, as `CSRRx` does: the value passes through the
+    /// field rules, and a view changes only the trits it shows. Writes to a
+    /// read-only register are ignored; refusing them is the caller's job.
+    pub fn write(&mut self, csr: Csr, value: Word) {
+        let value = privileged::legalize(csr, value);
+        match csr {
+            Csr::Mstatus => self.mstatus = value,
+            Csr::Sstatus => self.mstatus = merge(self.mstatus, value, status::SSTATUS),
+            Csr::Medeleg => self.medeleg = value,
+            Csr::Mideleg => self.mideleg = value,
+            Csr::Mie => self.mie = value,
+            Csr::Sie => {
+                let delegated: Vec<u32> = self.delegated().collect();
+                self.mie = merge(self.mie, value, delegated);
+            }
+            Csr::Mip => self.mip = merge(self.mip, value, MIP_WRITABLE),
+            Csr::Sip => {
+                let writable: Vec<u32> = self
+                    .delegated()
+                    .filter(|n| SIP_WRITABLE.contains(n))
+                    .collect();
+                self.mip = merge(self.mip, value, writable);
+            }
+            Csr::Mtvec => self.mtvec = value,
+            Csr::Stvec => self.stvec = value,
+            Csr::Mscratch => self.mscratch = value,
+            Csr::Sscratch => self.sscratch = value,
+            Csr::Mepc => self.mepc = value,
+            Csr::Sepc => self.sepc = value,
+            Csr::Mcause => self.mcause = value,
+            Csr::Scause => self.scause = value,
+            Csr::Mtval => self.mtval = value,
+            Csr::Stval => self.stval = value,
+            Csr::Mhartid | Csr::Cycle | Csr::Instret => {}
+        }
+    }
+
+    /// Sets or clears an interrupt's pending trit in `mip`, as the platform
+    /// does for the M interrupts (spec §7.6).
+    pub fn set_pending(&mut self, interrupt: Interrupt, pending: bool) {
+        let t = if pending { Trit::Pos } else { Trit::Zero };
+        let mut trits = self.mip.to_trits();
+        trits[interrupt.number() as usize] = t;
+        self.mip = Word::from_trits(&trits);
+    }
+
+    /// Counts one cycle (spec §7.9).
+    pub fn tick(&mut self) {
+        self.cycle = self.cycle.wrapping_add(1);
+    }
+
+    /// Counts one instruction retired (spec §7.9).
+    pub fn retire(&mut self) {
+        self.instret = self.instret.wrapping_add(1);
+    }
+
+    /// Changes one trit of `mstatus`, as a trap or an `xRET` does.
+    pub(crate) fn set_status(&mut self, trit: u32, value: Trit) {
+        let mut trits = self.mstatus.to_trits();
+        trits[trit as usize] = value;
+        self.mstatus = Word::from_trits(&trits);
+    }
+
+    /// Writes the registers a trap sets, bypassing the field rules (the
+    /// hardware only writes values the fields can hold).
+    pub(crate) fn set_trap(&mut self, supervisor: bool, epc: Word, cause: i64, tval: Word) {
+        let cause = Word::new(cause.into()).expect("a cause code fits a word");
+        if supervisor {
+            (self.sepc, self.scause, self.stval) = (epc, cause, tval);
+        } else {
+            (self.mepc, self.mcause, self.mtval) = (epc, cause, tval);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(v: i128) -> Word {
+        Word::new(v).unwrap()
+    }
+
+    #[test]
+    fn sstatus_is_a_view_of_mstatus() {
+        let mut c = Csrs::new();
+        // MIE (t1) and SIE (t0) set through mstatus: 0t11 (= 4).
+        c.write(Csr::Mstatus, w(4));
+        assert_eq!(c.read(Csr::Sstatus), w(1), "sstatus shows only SIE");
+        // Clearing sstatus leaves MIE alone.
+        c.write(Csr::Sstatus, Word::ZERO);
+        assert_eq!(c.read(Csr::Mstatus), w(3));
+    }
+
+    #[test]
+    fn sie_and_sip_show_only_delegated_interrupts() {
+        let mut c = Csrs::new();
+        // Enable every interrupt: trits 1 … 6, 0t1111110 (= 1092).
+        c.write(Csr::Mie, w(1092));
+        assert_eq!(c.read(Csr::Sie), Word::ZERO);
+        // Delegate the S timer (trit 3, = 27).
+        c.write(Csr::Mideleg, w(27));
+        assert_eq!(c.read(Csr::Sie), w(27));
+        // S software (trit 1) is not delegated, so S cannot raise it.
+        c.write(Csr::Sip, w(3));
+        assert_eq!(c.read(Csr::Mip), Word::ZERO);
+    }
+
+    #[test]
+    fn mip_m_trits_belong_to_the_platform() {
+        let mut c = Csrs::new();
+        // Software writes every trit; only 1, 3 and 5 change: 0t101010 (= 273).
+        c.write(Csr::Mip, w(1092));
+        assert_eq!(c.read(Csr::Mip), w(273));
+        c.set_pending(Interrupt::MachineTimer, true);
+        assert_eq!(c.read(Csr::Mip).trit(4), Trit::Pos);
+    }
+
+    #[test]
+    fn read_only_registers_ignore_writes() {
+        let mut c = Csrs::new();
+        c.tick();
+        c.write(Csr::Cycle, w(100));
+        assert_eq!(c.read(Csr::Cycle), w(1));
+        assert_eq!(c.read(Csr::Mhartid), Word::ZERO);
+    }
+}

@@ -1,6 +1,6 @@
 # Conformance suite
 
-**Status:** Draft. Covers every instruction of the base set ([spec chapter 5](../spec/05-base-instructions.md)) and every exception it can raise. Extension "B" is not covered yet.
+**Status:** Draft. Covers every instruction of the base set ([spec chapter 5](../spec/05-base-instructions.md)) and every exception it can raise, and the privileged architecture of [chapter 7](../spec/07-privileged.md). Extension "B" is not covered yet.
 
 Each program is written in the assembly language of [chapter 10](../spec/10-assembly-language.md) and checks its own results. It runs in the minimal environment of [chapter 9](../spec/09-platform.md). Any implementation of TISA can use the suite, not only TVM.
 
@@ -29,6 +29,9 @@ The expected values come from the specification: its tables and examples where i
 | [memory.s](memory.s) | `LT`, `LW`, `ST`, `SW`: tryte order in a word, wrap₉ of `ST` |
 | [control.s](control.s) | `JAL`, `JALR`, `B3`, `LUI`, `AUIPC` |
 | `trap-*.s` | one program per exception of §5.10 except *environment-call*, which every program uses to exit |
+| [privileged/csr.s](privileged/csr.s) | `CSRRW`, `CSRRS`, `CSRRC`, field rules, the `sstatus` and `sie` views, `cycle` and `instret` |
+| [privileged/trap.s](privileged/trap.s) | taking traps, `mcause`, `mepc`, `mtval`, `MRET`, `SRET`, modes U and S, what each mode may not do, delegation |
+| [privileged/interrupt.s](privileged/interrupt.s) | software interrupts, enables, priority, vectored `mtvec`, delegation, `WFI` |
 
 ## Running the suite
 
@@ -36,7 +39,7 @@ The expected values come from the specification: its tables and examples where i
 cargo test -p tref --test conformance
 ```
 
-runs every program on TVM and on the reference model ([tref](../tref/README.md)) in lockstep: both must reach the expected outcome and agree on `pc` and every register after each instruction. The same test checks that the suite contains every opcode of the base set and every rounding mode of `DIV` and `REM`.
+runs every program on TVM and on the reference model ([tref](../tref/README.md)) in lockstep: both must reach the expected outcome and agree on `pc` and every register after each instruction. The same test checks that the suite contains every opcode of the base set and every rounding mode of `DIV` and `REM`. The programs in `privileged/` run on TVM alone, because the reference model does not cover chapter 7; the test checks that they contain every privileged instruction.
 
 To run one program by hand:
 

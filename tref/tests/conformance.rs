@@ -135,9 +135,33 @@ fn run(source: &str) -> Result<Outcome, String> {
     Err(format!("no outcome after {LIMIT} instructions"))
 }
 
+/// Runs `source` on TVM alone: for the programs of chapter 7, which the
+/// reference model does not cover.
+fn run_tvm(source: &str) -> Result<Outcome, String> {
+    let image = assemble(source)?;
+    let env = MinimalEnv::new(&b""[..], Vec::new(), Vec::new());
+    let mut tvm =
+        Machine::boot(Config { ram_size: RAM }, &image, env).map_err(|e| format!("boot: {e}"))?;
+    match tvm.run(Some(LIMIT)).map_err(|e| e.to_string())? {
+        Stop::Exit(status) => Ok(Outcome::Exit(status)),
+        Stop::Trap(trap) => Ok(Outcome::Trap(trap.cause.name().to_string())),
+        Stop::StepLimit => Err(format!("no outcome after {LIMIT} instructions")),
+    }
+}
+
+/// The programs of chapter 7, in `conformance/privileged`.
+fn privileged() -> PathBuf {
+    suite().join("privileged")
+}
+
 /// The programs of the suite, sorted by name.
 fn programs() -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(suite())
+    programs_in(&suite())
+}
+
+/// The programs in `dir`, sorted by name.
+fn programs_in(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
         .expect("the conformance directory")
         .map(|e| e.expect("a directory entry").path())
         .filter(|p| p.extension().is_some_and(|x| x == "s"))
@@ -148,7 +172,16 @@ fn programs() -> Vec<PathBuf> {
 
 #[test]
 fn every_program_meets_its_expectation() {
-    let paths = programs();
+    check_all(&programs(), run);
+}
+
+#[test]
+fn every_privileged_program_meets_its_expectation_on_tvm() {
+    check_all(&programs_in(&privileged()), run_tvm);
+}
+
+/// Runs every program of `paths` with `run` and checks its expectation.
+fn check_all(paths: &[PathBuf], run: fn(&str) -> Result<Outcome, String>) {
     let failures: Vec<String> = paths
         .iter()
         .filter_map(|path| {
@@ -176,6 +209,11 @@ fn a_failing_check_reports_its_number() {
     let broken = source.replacen("LI      a1, -2", "LI      a1, -3", 1);
     assert_ne!(broken, source);
     assert_eq!(run(&broken), Ok(Outcome::Exit(2)));
+    // The same holds for the programs of chapter 7.
+    let source = fs::read_to_string(privileged().join("trap.s")).expect("readable");
+    let broken = source.replacen("LI      a1, 4", "LI      a1, 5", 1);
+    assert_ne!(broken, source);
+    assert_eq!(run_tvm(&broken), Ok(Outcome::Exit(1)));
 }
 
 #[test]
@@ -206,7 +244,8 @@ fn the_suite_covers_every_base_instruction() {
     }
     let modes = [DivMode::Truncate, DivMode::Nearest, DivMode::Floor];
     let mut missing = Vec::new();
-    for &op in Opcode::ALL.iter().filter(|op| !op.is_extension_b()) {
+    let base = |op: &&Opcode| !op.is_extension_b() && !op.is_privileged();
+    for &op in Opcode::ALL.iter().filter(base) {
         let wanted: Vec<Option<DivMode>> = if matches!(op, Opcode::Div | Opcode::Rem) {
             modes.iter().copied().map(Some).collect()
         } else {
@@ -218,5 +257,27 @@ fn the_suite_covers_every_base_instruction() {
             }
         }
     }
+    assert!(missing.is_empty(), "not covered: {missing:?}");
+}
+
+/// Every privileged instruction appears in a program of `conformance/privileged`.
+#[test]
+fn the_privileged_suite_covers_every_privileged_instruction() {
+    let mut seen = HashSet::new();
+    for path in programs_in(&privileged()) {
+        let source = fs::read_to_string(&path).expect("readable");
+        let assembly = tas::assemble(&source).expect("the suite assembles");
+        seen.extend(
+            assembly
+                .items
+                .iter()
+                .filter_map(|i| i.instruction)
+                .map(|i| i.opcode()),
+        );
+    }
+    let missing: Vec<_> = Opcode::ALL
+        .iter()
+        .filter(|op| op.is_privileged() && !seen.contains(op))
+        .collect();
     assert!(missing.is_empty(), "not covered: {missing:?}");
 }

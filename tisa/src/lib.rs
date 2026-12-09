@@ -14,6 +14,7 @@
 //! | [`opcode`] | §5.2 and §6.4: the opcode map |
 //! | [`instruction`], [`codec`] | chapter 4: formats, encoding, strict decoding |
 //! | [`semantics`] | chapters 5 and 6: what each computation produces |
+//! | [`privileged`] | chapter 7: modes, control and status registers, trap codes |
 //! | [`image`] | §9.5: the `TRIUNE-IMAGE 1` text format |
 //! | [`object`] | chapter 12: the `TRIUNE-OBJECT 1` text format and relocations |
 //!
@@ -33,6 +34,7 @@ pub mod instruction;
 pub mod notation;
 pub mod object;
 pub mod opcode;
+pub mod privileged;
 pub mod reg;
 pub mod semantics;
 pub mod ternary;

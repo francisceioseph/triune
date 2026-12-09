@@ -26,13 +26,14 @@ use std::path::Path;
 
 use tisa::image::Image;
 use tisa::instruction::{
-    DivMode, DivOp, Imm, Imm15, ImmOp, LoadOp, Offset, RegOp, StoreOp, UpperOp, Width,
+    CsrOp, DivMode, DivOp, Imm, Imm15, ImmOp, LoadOp, Offset, RegOp, StoreOp, UpperOp, Width,
 };
 use tisa::notation::Hept;
 use tisa::object::{
     Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionName, Symbol, SymbolValue,
     Target,
 };
+use tisa::privileged::Csr;
 use tisa::ternary::{split, wrap};
 use tisa::{Instruction, Reg, Tryte, Word};
 
@@ -314,6 +315,20 @@ impl Ops<'_> {
         }
     }
 
+    /// A CSR: its name in lower case, or its number (spec §10.5).
+    fn csr(&self, i: usize) -> Result<Csr, String> {
+        if let Operand::Value(Expr::Symbol(name)) = &self.operands[i] {
+            if let Some(csr) = Csr::from_name(name) {
+                return Ok(csr);
+            }
+        }
+        let n = self.number(i)?;
+        i64::try_from(n)
+            .ok()
+            .and_then(Csr::from_number)
+            .ok_or_else(|| format!("{n} is not the number of a CSR"))
+    }
+
     fn width(&self, i: usize, signed: bool) -> Result<Width, String> {
         let n = self.number(i)?;
         u8::try_from(n)
@@ -333,11 +348,11 @@ fn find<T: Copy>(all: &[T], name: &str, mnemonic: impl Fn(T) -> &'static str) ->
     all.iter().copied().find(|&op| mnemonic(op) == name)
 }
 
-/// The pseudo-instructions of §5.11, §6.12 and §10.6.
-const PSEUDO: [&str; 26] = [
+/// The pseudo-instructions of §5.11, §6.12, §7.8 and §10.6.
+const PSEUDO: [&str; 30] = [
     "NOP", "MV", "NEG", "SIGN", "SHL", "SHR", "BSHL", "BSHR", "BNOT", "ZEXT8", "SEXT8", "ZEXT16",
     "SEXT16", "ZEXT32", "SEXT32", "J", "CALL", "RET", "BEQ", "BNE", "BLT", "BLE", "BGT", "BGE",
-    "LI", "LA",
+    "LI", "LA", "CSRR", "CSRW", "CSRS", "CSRC",
 ];
 
 /// Whether `name` (upper case) is a mnemonic or a pseudo-instruction, which
@@ -442,6 +457,15 @@ fn expand(stmt: &Statement, pc: i128, konst: Konst<'_>) -> Result<Vec<Proto>, St
             offset,
         }]);
     }
+    if let Some(op) = find(CsrOp::ALL, name, |op| op.opcode().mnemonic()) {
+        o.arity("rd, csr, rs1")?;
+        return Ok(vec![Proto::Ready(Instruction::Csr {
+            op,
+            rd: o.reg(0)?,
+            csr: o.csr(1)?,
+            rs1: o.reg(2)?,
+        })]);
+    }
     if let Some(op) = find(UpperOp::ALL, name, |op| op.opcode().mnemonic()) {
         o.arity("rd, value")?;
         return Ok(vec![Proto::Upper {
@@ -519,12 +543,38 @@ fn expand(stmt: &Statement, pc: i128, konst: Konst<'_>) -> Result<Vec<Proto>, St
                 targets: [o.value(2)?, o.value(3)?, o.value(4)?],
             }]
         }
-        "ECALL" | "EBREAK" => {
+        "ECALL" | "EBREAK" | "SRET" | "MRET" | "WFI" => {
             o.arity("")?;
-            vec![Proto::Ready(if name == "ECALL" {
-                Instruction::Ecall
-            } else {
-                Instruction::Ebreak
+            vec![Proto::Ready(match name {
+                "ECALL" => Instruction::Ecall,
+                "EBREAK" => Instruction::Ebreak,
+                "SRET" => Instruction::Sret,
+                "MRET" => Instruction::Mret,
+                _ => Instruction::Wfi,
+            })]
+        }
+        // Pseudo-instructions of §7.8.
+        "CSRR" => {
+            o.arity("rd, csr")?;
+            vec![Proto::Ready(Instruction::Csr {
+                op: CsrOp::Csrrs,
+                rd: o.reg(0)?,
+                csr: o.csr(1)?,
+                rs1: Reg::ZERO,
+            })]
+        }
+        "CSRW" | "CSRS" | "CSRC" => {
+            o.arity("csr, rs")?;
+            let op = match name {
+                "CSRW" => CsrOp::Csrrw,
+                "CSRS" => CsrOp::Csrrs,
+                _ => CsrOp::Csrrc,
+            };
+            vec![Proto::Ready(Instruction::Csr {
+                op,
+                rd: Reg::ZERO,
+                csr: o.csr(0)?,
+                rs1: o.reg(1)?,
             })]
         }
         // Pseudo-instructions of §5.11, §6.12 and §10.6.

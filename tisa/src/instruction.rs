@@ -8,6 +8,7 @@
 use core::fmt;
 
 use crate::opcode::Opcode;
+use crate::privileged::Csr;
 use crate::reg::Reg;
 use crate::ternary::{Word, max_value};
 
@@ -234,6 +235,11 @@ op_enum! {
     UpperOp { Lui, Auipc }
 }
 
+op_enum! {
+    /// Control and status register accesses (spec §7.8).
+    CsrOp { Csrrw, Csrrs, Csrrc }
+}
+
 impl ImmOp {
     /// The register–register operation with the same semantics.
     #[must_use]
@@ -330,7 +336,7 @@ impl StoreOp {
     }
 }
 
-/// One decoded TISA instruction (spec chapters 5 and 6).
+/// One decoded TISA instruction (spec chapters 5, 6 and 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Instruction {
     /// `op rd, rs1, rs2`: arithmetic, comparison, shifts, tritwise and binary logic.
@@ -459,10 +465,27 @@ pub enum Instruction {
         /// Upper immediate, scaled by 3⁹.
         imm: Imm18,
     },
+    /// `CSRRW` / `CSRRS` / `CSRRC rd, csr, rs1`.
+    Csr {
+        /// The access.
+        op: CsrOp,
+        /// Receives the old value.
+        rd: Reg,
+        /// The register to read and write.
+        csr: Csr,
+        /// The value or the mask.
+        rs1: Reg,
+    },
     /// `ECALL`.
     Ecall,
     /// `EBREAK`.
     Ebreak,
+    /// `SRET`.
+    Sret,
+    /// `MRET`.
+    Mret,
+    /// `WFI`.
+    Wfi,
 }
 
 impl Instruction {
@@ -482,8 +505,12 @@ impl Instruction {
             Self::Jalr { .. } => Opcode::Jalr,
             Self::B3 { .. } => Opcode::B3,
             Self::Upper { op, .. } => op.opcode(),
+            Self::Csr { op, .. } => op.opcode(),
             Self::Ecall => Opcode::Ecall,
             Self::Ebreak => Opcode::Ebreak,
+            Self::Sret => Opcode::Sret,
+            Self::Mret => Opcode::Mret,
+            Self::Wfi => Opcode::Wfi,
         }
     }
 }
@@ -540,7 +567,8 @@ impl fmt::Display for Instruction {
                 off_p.value()
             ),
             Self::Upper { rd, imm, .. } => write!(f, "{mn} {rd}, {imm}"),
-            Self::Ecall | Self::Ebreak => f.write_str(mn),
+            Self::Csr { rd, csr, rs1, .. } => write!(f, "{mn} {rd}, {csr}, {rs1}"),
+            Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => f.write_str(mn),
         }
     }
 }

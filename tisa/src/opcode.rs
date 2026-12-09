@@ -1,4 +1,4 @@
-//! The opcode map (spec §5.2 and §6.4).
+//! The opcode map (spec §5.2, §6.4 and §7.8).
 //!
 //! The whole map is declared once, in the `opcodes!` table below. Every
 //! other piece of code (decoder, encoder, disassembler) derives from it, so an
@@ -127,6 +127,13 @@ opcodes! {
     // Class 9: system.
     Ecall = 244 "0h91", "ECALL", R;
     Ebreak = 245 "0h92", "EBREAK", R;
+    // Class 9: privileged (spec §7.8).
+    Csrrw = 246 "0h93", "CSRRW", I;
+    Csrrs = 247 "0h94", "CSRRS", I;
+    Csrrc = 248 "0h95", "CSRRC", I;
+    Sret = 249 "0h96", "SRET", R;
+    Mret = 250 "0h97", "MRET", R;
+    Wfi = 251 "0h98", "WFI", R;
 }
 
 /// Number of trits in the `op` field.
@@ -167,6 +174,15 @@ impl Opcode {
     #[must_use]
     pub const fn class(self) -> i8 {
         split(self as i16 as i128, 3).0 as i8
+    }
+
+    /// Whether the opcode is one of the privileged instructions of spec §7.8.
+    #[must_use]
+    pub const fn is_privileged(self) -> bool {
+        matches!(
+            self,
+            Self::Csrrw | Self::Csrrs | Self::Csrrc | Self::Sret | Self::Mret | Self::Wfi
+        )
     }
 
     /// Whether the opcode belongs to extension "B" (classes ±6 and ±7).

@@ -84,7 +84,7 @@ Within a class, the operation digit is chosen so that related instructions share
 | `ECALL` | `0h91` (= 244) | R | | | | |
 | `EBREAK` | `0h92` (= 245) | R | | | | |
 
-Every opcode not listed is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
+The privileged instructions of class `9` (`CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET`, `WFI`) are defined in [§7.8](07-privileged.md#78-instructions). Every opcode not listed here or there is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
 
 ## 5.3 Integer arithmetic
 
@@ -252,11 +252,11 @@ ECALL                       raise(environment-call)
 EBREAK                      raise(breakpoint)
 ```
 
-Both use the R format with every field other than `op` equal to zero. `ECALL` requests a service from the execution environment (the operating system, or TVM itself before chapter 7 exists). `EBREAK` transfers control to a debugger.
+Both use the R format with every field other than `op` equal to zero. `ECALL` requests a service from the execution environment: the software in a more privileged mode, or TVM itself in the minimal environment ([§9.4](09-platform.md#94-environment-calls)). `EBREAK` transfers control to a debugger.
 
 ## 5.10 Exceptions
 
-The base instruction set can raise the following exceptions. How an exception is delivered (trap vector, saved state, privilege change) is defined in chapter 7. Until then, an implementation MUST stop execution and report the exception, the `pc` and the instruction word, except that the minimal environment of [chapter 9](09-platform.md#94-environment-calls) services *environment-call* itself.
+The base instruction set can raise the following exceptions. How an exception is delivered (trap vector, saved state, privilege change) and its cause code are defined in [chapter 7](07-privileged.md#74-traps-and-causes). The minimal environment of [chapter 9](09-platform.md#94-environment-calls) services some exceptions itself and stops at others.
 
 | Exception | Raised by |
 |-----------|-----------|
@@ -271,7 +271,7 @@ The base instruction set can raise the following exceptions. How an exception is
 | *environment-call* | `ECALL` |
 | *breakpoint* | `EBREAK` |
 
-When an instruction raises an exception it has no architectural effect: no register or memory is written and `pc` is unchanged. For *instruction-access-fault*, `pc` is the address that could not be fetched.
+When an instruction raises an exception it has no architectural effect: no register or memory is written and `pc` is unchanged. Only the `cycle` counter of [§7.9](07-privileged.md#79-counters) advances. For *instruction-access-fault*, `pc` is the address that could not be fetched.
 
 ## 5.11 Pseudo-instructions (informative)
 

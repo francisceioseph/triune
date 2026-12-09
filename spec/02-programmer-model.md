@@ -2,7 +2,7 @@
 
 **Status:** Draft
 
-This chapter describes the architectural state visible to unprivileged software. Privileged state (modes, trap registers, page tables) is described in chapter 7.
+This chapter describes the architectural state visible to unprivileged software. Privileged state (modes, control and status registers, traps) is described in [chapter 7](07-privileged.md), and page tables in chapter 8.
 
 ## 2.1 General-purpose registers
 

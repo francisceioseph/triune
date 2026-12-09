@@ -42,7 +42,8 @@ pub enum Exception {
     /// *breakpoint*.
     Breakpoint,
     /// Not an exception of the architecture: an instruction of extension
-    /// "B", which the model does not cover. The machine is unchanged.
+    /// "B" or of chapter 7, which the model does not cover. The machine is
+    /// unchanged.
     NotModelled(Instruction),
 }
 
@@ -237,14 +238,18 @@ impl Machine {
     ///
     /// Returns the exception the instruction raised. The machine is then
     /// unchanged, as spec §5.10 requires.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat dispatch over the instructions"
+    )]
     pub fn step(&mut self) -> Result<(), Exception> {
         let inst = self.fetch()?;
-        if inst.opcode().is_extension_b() {
+        if inst.opcode().is_extension_b() || inst.opcode().is_privileged() {
             return Err(Exception::NotModelled(inst));
         }
         let x = |r: Reg| self.regs[r.index()].clone();
         let next = add27(&self.pc, &imm(3));
-        let base_only = "extension \"B\" is rejected above";
+        let base_only = "extension \"B\" and chapter 7 are rejected above";
         match inst {
             Instruction::Reg { op, rd, rs1, rs2 } => {
                 let v = alu::reg_op(op, &x(rs1), &x(rs2)).expect(base_only);
@@ -329,7 +334,13 @@ impl Machine {
             }
             Instruction::Ecall => return Err(Exception::EnvironmentCall),
             Instruction::Ebreak => return Err(Exception::Breakpoint),
-            Instruction::Wrap { .. } | Instruction::Bmul { .. } | Instruction::Bmulh { .. } => {
+            Instruction::Wrap { .. }
+            | Instruction::Bmul { .. }
+            | Instruction::Bmulh { .. }
+            | Instruction::Csr { .. }
+            | Instruction::Sret
+            | Instruction::Mret
+            | Instruction::Wfi => {
                 unreachable!("{base_only}")
             }
         }

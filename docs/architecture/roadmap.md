@@ -37,15 +37,16 @@
 
 ## M3: Privileged architecture
 
-- [ ] Chapter 7: privilege modes, traps, interrupts, control registers
-- [ ] Chapter 8: virtual memory and page tables
-- [ ] Chapter 9: TVM platform devices and boot protocol
+- [ ] Chapter 7: privilege modes, traps, interrupts, control registers ([ADR-0023](../adr/0023-privileged-architecture.md))
+- [ ] Chapter 8: virtual memory and page tables, `LR`/`SC`
+- [ ] Chapter 9: the full TVM platform (console, timer, firmware in TAS, boot protocol), next to the minimal environment
 
 **Demo:** a bare-metal monitor that takes timer interrupts and runs a user-mode program in its own address space.
 
 ## M4: Triune OS
 
 - [ ] Kernel: processes, system calls, scheduler
+- [ ] Interrupt controller and block device (chapter 9)
 - [ ] File system and block driver
 - [ ] libc subset, shell, core utilities
 - [ ] POSIX conformance work

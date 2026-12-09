@@ -7,14 +7,16 @@
 
 use core::fmt;
 
-use tisa::instruction::{DivOp, UpperOp};
+use tisa::instruction::{CsrOp, DivOp, UpperOp};
+use tisa::privileged::{self, Csr, Interrupt, Mode, status};
 use tisa::semantics;
 use tisa::ternary::pow3;
-use tisa::{Instruction, Reg, Word};
+use tisa::{Instruction, Reg, Trit, Word};
 
 use crate::access;
 use crate::bus::{Bus, Unbacked};
-use crate::trap::{Cause, Trap};
+use crate::csr::Csrs;
+use crate::trap::{Cause, Forbidden, Trap};
 
 /// The 27 general-purpose registers (spec §2.1). Writes to `r0` are discarded.
 #[derive(Clone, PartialEq, Eq)]
@@ -60,12 +62,16 @@ impl fmt::Debug for Registers {
     }
 }
 
-/// One hardware thread: registers and program counter (spec chapter 2).
+/// One hardware thread: registers, program counter, privilege mode and
+/// control registers (spec chapters 2 and 7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hart {
     /// The general-purpose registers.
     pub regs: Registers,
     pc: Word,
+    mode: Mode,
+    /// The control and status registers.
+    pub csrs: Csrs,
 }
 
 impl Hart {
@@ -80,7 +86,15 @@ impl Hart {
         Self {
             regs: Registers::new(),
             pc,
+            mode: Mode::Machine,
+            csrs: Csrs::new(),
         }
+    }
+
+    /// The current privilege mode. A new hart is in M (spec §7.1).
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// The program counter.
@@ -123,12 +137,175 @@ impl Hart {
     /// Returns the exception the instruction raised. The hart and the bus are
     /// then unchanged; in particular `pc` still addresses the instruction.
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<(), Trap> {
+        self.csrs.tick();
         let (word, inst) = self.fetch(bus)?;
         self.execute(bus, inst).map_err(|cause| Trap {
             cause,
             pc: self.pc,
             word: Some(word),
+        })?;
+        self.csrs.retire();
+        Ok(())
+    }
+
+    /// The mode a trap goes to (spec §7.5).
+    #[must_use]
+    pub fn trap_target(&self, trap: &Trap) -> Mode {
+        let delegated = match trap.cause {
+            Cause::Interrupt(i) => self.csrs.read(Csr::Mideleg).trit(i.number()) == Trit::Pos,
+            ref cause => {
+                let code = cause.code(self.mode);
+                self.mode <= Mode::Supervisor
+                    && u32::try_from(code)
+                        .is_ok_and(|k| self.csrs.read(Csr::Medeleg).trit(k) == Trit::Pos)
+            }
+        };
+        if delegated {
+            Mode::Supervisor
+        } else {
+            Mode::Machine
+        }
+    }
+
+    /// The trap vector `xtvec` of mode `target`: S or M.
+    #[must_use]
+    pub fn trap_vector(&self, target: Mode) -> Word {
+        self.csrs.read(if target == Mode::Machine {
+            Csr::Mtvec
+        } else {
+            Csr::Stvec
         })
+    }
+
+    /// The interrupt to take before the next instruction, if any (spec §7.6).
+    #[must_use]
+    pub fn pending_interrupt(&self) -> Option<Interrupt> {
+        let (mip, mie) = (self.csrs.read(Csr::Mip), self.csrs.read(Csr::Mie));
+        let mideleg = self.csrs.read(Csr::Mideleg);
+        let mstatus = self.csrs.read(Csr::Mstatus);
+        Interrupt::PRIORITY.into_iter().find(|&i| {
+            let n = i.number();
+            let ready = mip.trit(n) == Trit::Pos && mie.trit(n) == Trit::Pos;
+            let (target, enable) = if mideleg.trit(n) == Trit::Pos {
+                (Mode::Supervisor, status::SIE)
+            } else {
+                (Mode::Machine, status::MIE)
+            };
+            ready
+                && (self.mode < target
+                    || (self.mode == target && mstatus.trit(enable) == Trit::Pos))
+        })
+    }
+
+    /// Whether some interrupt is ready, taken or not: what ends a `WFI`
+    /// (spec §7.8).
+    #[must_use]
+    pub fn interrupt_ready(&self) -> bool {
+        let (mip, mie) = (self.csrs.read(Csr::Mip), self.csrs.read(Csr::Mie));
+        Interrupt::PRIORITY
+            .iter()
+            .any(|i| mip.trit(i.number()) == Trit::Pos && mie.trit(i.number()) == Trit::Pos)
+    }
+
+    /// Takes a trap: an exception that [`Hart::step`] returned, or an
+    /// interrupt (with `pc` the next instruction to execute), as spec §7.7
+    /// describes.
+    pub fn take_trap(&mut self, trap: &Trap) {
+        let target = self.trap_target(trap);
+        let code = trap.cause.code(self.mode);
+        let supervisor = target == Mode::Supervisor;
+        let (ie, pie, pp) = if supervisor {
+            (status::SIE, status::SPIE, status::SPP)
+        } else {
+            (status::MIE, status::MPIE, status::MPP)
+        };
+        self.csrs.set_trap(supervisor, trap.pc, code, trap.tval());
+        let mstatus = self.csrs.read(Csr::Mstatus);
+        self.csrs.set_status(pie, mstatus.trit(ie));
+        self.csrs.set_status(ie, Trit::Zero);
+        self.csrs.set_status(pp, self.mode.trit());
+        self.mode = target;
+        let vector = self.trap_vector(target);
+        let base = vector.wrapping_add(-i64::from(vector.trit(0).value()));
+        self.pc = match trap.cause {
+            Cause::Interrupt(i) if vector.trit(0) == Trit::Pos => {
+                base.wrapping_add(3 * i64::from(i.number()))
+            }
+            _ => base,
+        };
+    }
+
+    /// `MRET` or `SRET` (spec §7.8), already checked against the mode.
+    fn trap_return(&mut self, to: Mode) {
+        let (ie, pie, pp, epc) = if to == Mode::Machine {
+            (status::MIE, status::MPIE, status::MPP, Csr::Mepc)
+        } else {
+            (status::SIE, status::SPIE, status::SPP, Csr::Sepc)
+        };
+        let mstatus = self.csrs.read(Csr::Mstatus);
+        self.mode = Mode::from_trit(mstatus.trit(pp));
+        self.csrs.set_status(ie, mstatus.trit(pie));
+        self.csrs.set_status(pie, Trit::Pos);
+        self.csrs.set_status(pp, Mode::User.trit());
+        self.pc = self.csrs.read(epc);
+    }
+
+    /// `MRET`, `SRET` and `WFI` (spec §7.8). `WFI` returns at once: no
+    /// device of the minimal environment raises an interrupt.
+    fn system(&mut self, inst: Instruction) -> Result<(), Cause> {
+        match inst {
+            Instruction::Mret => {
+                self.require(Mode::Machine, &inst)?;
+                self.trap_return(Mode::Machine);
+            }
+            Instruction::Sret => {
+                self.require(Mode::Supervisor, &inst)?;
+                self.trap_return(Mode::Supervisor);
+            }
+            _ => {
+                self.require(Mode::Supervisor, &inst)?;
+                self.pc = self.pc.wrapping_add(3);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the current mode is at least `needed` for `inst`.
+    fn require(&self, needed: Mode, inst: &Instruction) -> Result<(), Cause> {
+        if self.mode < needed {
+            Err(Cause::Forbidden(Forbidden::Instruction(
+                inst.opcode(),
+                self.mode,
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `CSRRW`, `CSRRS`, `CSRRC` (spec §7.8). Returns the old value.
+    fn csr_access(
+        &mut self,
+        op: CsrOp,
+        csr: Csr,
+        operand: Word,
+        writes: bool,
+    ) -> Result<Word, Cause> {
+        if self.mode < csr.min_mode() {
+            return Err(Cause::Forbidden(Forbidden::Csr(csr, self.mode)));
+        }
+        if writes && csr.is_read_only() {
+            return Err(Cause::Forbidden(Forbidden::ReadOnly(csr)));
+        }
+        let old = self.csrs.read(csr);
+        if writes {
+            let new = match op {
+                CsrOp::Csrrw => operand,
+                CsrOp::Csrrs => privileged::set(old, operand),
+                CsrOp::Csrrc => privileged::clear(old, operand),
+            };
+            self.csrs.write(csr, new);
+        }
+        Ok(old)
     }
 
     /// Executes a decoded instruction at the current `pc`.
@@ -215,8 +392,13 @@ impl Hart {
                 self.pc = self.pc.wrapping_add(3 * i64::from(off));
                 return Ok(());
             }
+            Instruction::Csr { op, rd, csr, rs1 } => {
+                let writes = op == CsrOp::Csrrw || rs1 != Reg::ZERO;
+                (rd, self.csr_access(op, csr, x(rs1), writes)?)
+            }
             Instruction::Ecall => return Err(Cause::EnvironmentCall),
             Instruction::Ebreak => return Err(Cause::Breakpoint),
+            Instruction::Mret | Instruction::Sret | Instruction::Wfi => return self.system(inst),
         };
         self.regs.set(rd, value);
         self.pc = next;
@@ -275,7 +457,12 @@ mod tests {
         let trap = hart.step(&mut ram).unwrap_err();
         assert_eq!(trap.cause, Cause::IntegerDivideByZero);
         assert_eq!(trap.pc, w(BASE));
-        assert_eq!(hart, before);
+        // Only the cycle counter moves (spec §7.9).
+        assert_eq!(hart.csrs.read(Csr::Cycle), w(1));
+        assert_eq!(hart.csrs.read(Csr::Instret), Word::ZERO);
+        let mut after = hart.clone();
+        after.csrs = before.csrs.clone();
+        assert_eq!(after, before);
     }
 
     #[test]

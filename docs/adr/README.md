@@ -32,3 +32,4 @@ Rules:
 | [0020](0020-assembly-sections-and-expressions.md) | Add sections, expressions, constants, macros and inclusion to the assembly language | Accepted |
 | [0021](0021-text-objects-and-fixed-layout.md) | Write objects as text and link them with a fixed layout | Accepted |
 | [0022](0022-tricc-design.md) | Build tricc as an SSA compiler driver with a hand-written runtime, variadic functions included | Accepted |
+| [0023](0023-privileged-architecture.md) | Define three privilege modes, control registers and traps on the RISC-V model, with ternary fields | Accepted |

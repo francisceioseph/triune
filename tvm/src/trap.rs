@@ -1,15 +1,42 @@
-//! Exceptions (spec §5.10 and §6.10).
+//! Exceptions (spec §5.10 and §6.10) and their codes (spec §7.4).
 
 use core::fmt;
 
 use tisa::notation::Hept;
-use tisa::{DecodeError, Tryte, Word};
+use tisa::privileged::{Csr, Interrupt, Mode, cause};
+use tisa::{DecodeError, Opcode, Tryte, Word};
+
+/// Why a valid instruction is not allowed in the current mode (spec §7.2,
+/// §7.8). It raises *illegal-instruction*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forbidden {
+    /// The CSR needs a more privileged mode.
+    Csr(Csr, Mode),
+    /// A write to a read-only CSR.
+    ReadOnly(Csr),
+    /// The instruction needs a more privileged mode.
+    Instruction(Opcode, Mode),
+}
+
+impl fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Csr(csr, mode) => write!(f, "CSR {csr} is not accessible in mode {mode}"),
+            Self::ReadOnly(csr) => write!(f, "CSR {csr} is read-only"),
+            Self::Instruction(op, mode) => {
+                write!(f, "{} is not allowed in mode {mode}", op.mnemonic())
+            }
+        }
+    }
+}
 
 /// Why an instruction raised an exception, with the detail TVM reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     /// An unassigned opcode, a non-zero unused field or a reserved `fn` value.
     IllegalInstruction(DecodeError),
+    /// A valid instruction that the current mode may not execute.
+    Forbidden(Forbidden),
     /// `JALR` to a target that is not a multiple of 3.
     InstructionAddressMisaligned {
         /// The misaligned target.
@@ -53,6 +80,9 @@ pub enum Cause {
         /// Its value.
         value: Tryte,
     },
+    /// Not an exception: an interrupt that the minimal environment could not
+    /// deliver because the trap vector is 0 (spec §9.4).
+    Interrupt(Interrupt),
 }
 
 impl Cause {
@@ -60,7 +90,7 @@ impl Cause {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::IllegalInstruction(_) => "illegal-instruction",
+            Self::IllegalInstruction(_) | Self::Forbidden(_) => "illegal-instruction",
             Self::InstructionAddressMisaligned { .. } => "instruction-address-misaligned",
             Self::LoadAddressMisaligned { .. } => "load-address-misaligned",
             Self::StoreAddressMisaligned { .. } => "store-address-misaligned",
@@ -71,6 +101,27 @@ impl Cause {
             Self::EnvironmentCall => "environment-call",
             Self::Breakpoint => "breakpoint",
             Self::InvalidOctet { .. } => "invalid-octet",
+            Self::Interrupt(_) => "interrupt",
+        }
+    }
+
+    /// The code written to `xcause` (spec §7.4). An `ECALL`'s code depends
+    /// on the mode it was executed in.
+    #[must_use]
+    pub const fn code(&self, mode: Mode) -> i64 {
+        match self {
+            Self::IllegalInstruction(_) | Self::Forbidden(_) => cause::ILLEGAL_INSTRUCTION,
+            Self::InstructionAddressMisaligned { .. } => cause::INSTRUCTION_ADDRESS_MISALIGNED,
+            Self::LoadAddressMisaligned { .. } => cause::LOAD_ADDRESS_MISALIGNED,
+            Self::StoreAddressMisaligned { .. } => cause::STORE_ADDRESS_MISALIGNED,
+            Self::InstructionAccessFault { .. } => cause::INSTRUCTION_ACCESS_FAULT,
+            Self::LoadAccessFault { .. } => cause::LOAD_ACCESS_FAULT,
+            Self::StoreAccessFault { .. } => cause::STORE_ACCESS_FAULT,
+            Self::IntegerDivideByZero => cause::INTEGER_DIVIDE_BY_ZERO,
+            Self::EnvironmentCall => cause::ENVIRONMENT_CALL_FROM_U + 1 + mode as i64,
+            Self::Breakpoint => cause::BREAKPOINT,
+            Self::InvalidOctet { .. } => cause::INVALID_OCTET,
+            Self::Interrupt(i) => i.cause(),
         }
     }
 }
@@ -89,6 +140,8 @@ impl fmt::Display for Cause {
         f.write_str(self.name())?;
         match *self {
             Self::IllegalInstruction(e) => write!(f, ": {e}"),
+            Self::Forbidden(e) => write!(f, ": {e}"),
+            Self::Interrupt(i) => write!(f, " {} (cause {})", i.number(), i.cause()),
             Self::InstructionAddressMisaligned { target } => write!(f, ": target {}", Addr(target)),
             Self::LoadAddressMisaligned { addr }
             | Self::StoreAddressMisaligned { addr }
@@ -113,6 +166,27 @@ pub struct Trap {
     pub pc: Word,
     /// The instruction word, unless the fetch itself failed.
     pub word: Option<Word>,
+}
+
+impl Trap {
+    /// The value written to `xtval` (spec §7.4).
+    #[must_use]
+    pub fn tval(&self) -> Word {
+        match self.cause {
+            Cause::IllegalInstruction(_) | Cause::Forbidden(_) => self.word.unwrap_or(Word::ZERO),
+            Cause::InstructionAddressMisaligned { target } => target,
+            Cause::LoadAddressMisaligned { addr }
+            | Cause::StoreAddressMisaligned { addr }
+            | Cause::InstructionAccessFault { addr }
+            | Cause::LoadAccessFault { addr }
+            | Cause::StoreAccessFault { addr }
+            | Cause::InvalidOctet { addr, .. } => addr,
+            Cause::IntegerDivideByZero
+            | Cause::EnvironmentCall
+            | Cause::Breakpoint
+            | Cause::Interrupt(_) => Word::ZERO,
+        }
+    }
 }
 
 impl fmt::Display for Trap {

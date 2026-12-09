@@ -93,7 +93,7 @@ If the offset does not fit the field (±121 for `B3`, ±193 710 244 for `JAL`), 
 
 ## 10.5 Instructions
 
-Every instruction of chapters 5 and 6 is written as its mnemonic followed by its operands:
+Every instruction of chapters 5, 6 and 7 is written as its mnemonic followed by its operands:
 
 | Kind | Syntax | Examples |
 |------|--------|----------|
@@ -108,13 +108,16 @@ Every instruction of chapters 5 and 6 is written as its mnemonic followed by its
 | `JAL` | `JAL rd, target` | `JAL ra, fib` |
 | `B3` | `B3 rs1, rs2, target, target, target` | `B3 a0, zero, done, done, +1` |
 | Upper immediates | `LUI` or `AUIPC rd, value` | `LUI t0, %hi(table)` |
-| System | `ECALL`, `EBREAK` | |
+| System | `ECALL`, `EBREAK`, `SRET`, `MRET`, `WFI` | |
+| CSR access | `CSRRW`, `CSRRS` or `CSRRC rd, csr, rs1` | `CSRRW sp, mscratch, sp` |
 
 *n* is a width of 1 … 32 bits ([§6.3](06-binary-extension.md#63-conventions)).
 
+A *csr* operand is the name of a CSR from [§7.2](07-privileged.md#72-control-and-status-registers), in lower case (`mstatus`), or an absolute value: the CSR number. A CSR name is not a label and cannot be used in other expressions.
+
 ## 10.6 Pseudo-instructions
 
-An assembler MUST accept the pseudo-instructions of [§5.11](05-base-instructions.md#511-pseudo-instructions-informative) and [§6.12](06-binary-extension.md#612-pseudo-instructions-informative), with their expansions, and the following two:
+An assembler MUST accept the pseudo-instructions of [§5.11](05-base-instructions.md#511-pseudo-instructions-informative), [§6.12](06-binary-extension.md#612-pseudo-instructions-informative) and [§7.8](07-privileged.md#pseudo-instructions-informative), with their expansions, and the following two:
 
 | Pseudo-instruction | Expansion | Words |
 |--------------------|-----------|------:|

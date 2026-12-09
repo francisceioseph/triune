@@ -13,8 +13,9 @@
 //! | [`alu`] | the computations of §5.3–§5.6: arithmetic, division, comparison, tritwise logic, shifts |
 //! | [`machine`] | registers, `pc` and memory as trits; one instruction per step |
 //!
-//! Extension "B" (spec chapter 6) is not modelled: its instructions stop the
-//! model with [`Exception::NotModelled`](machine::Exception::NotModelled).
+//! Extension "B" (spec chapter 6) and the privileged architecture (spec
+//! chapter 7) are not modelled: their instructions stop the model with
+//! [`Exception::NotModelled`](machine::Exception::NotModelled).
 //!
 //! ```
 //! use tisa::{Instruction, Reg, Word};

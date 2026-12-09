@@ -1,12 +1,14 @@
 # 9. Platform
 
-**Status:** Draft. Only the minimal environment of milestone M1 is defined so far; devices, interrupts and the boot protocol will follow with chapters 7 and 8.
+**Status:** Draft. Only the minimal environment is defined so far; the full platform (devices, firmware and the boot protocol) will follow in milestone M3.
 
 A **platform** is everything around the processor that software can observe: which addresses hold memory, the state of the machine when it starts, how a program is loaded, and how it talks to the outside world. This chapter defines the platform that TVM provides.
 
 ## 9.1 The minimal environment
 
-The **minimal environment** runs one program with no operating system and no privilege levels. It exists so that TVM, the assembler and the conformance tests can be built before chapters 7 and 8 exist. Programs reach the outside world only through environment calls (§9.4), which TVM services itself.
+The **minimal environment** runs one program with no operating system, no firmware and no devices. It exists so that TVM, the assembler, the compiler and the conformance tests can run programs without the full platform. Programs reach the outside world only through environment calls (§9.4), which TVM services itself.
+
+The program runs in mode M and may use the privileged architecture of [chapter 7](07-privileged.md), for example to test traps (§9.4).
 
 > **Note.** This plays the role that a "proxy kernel" or semihosting interface plays for other ISAs. Once Triune OS exists, programs will make the same `ECALL`s to the kernel instead ([ADR-0013](../docs/adr/0013-minimal-tvm-environment.md)).
 
@@ -31,10 +33,11 @@ When the minimal environment starts a program:
 - `pc` holds the image's entry address. It MUST be a multiple of 3 inside RAM, or the image is rejected.
 - `sp` holds the first address above RAM, 19 683 + *S*. This is a multiple of 3, and the stack grows down from it.
 - Every other register holds 0.
+- The hart is in mode M, and every CSR ([§7.2](07-privileged.md#72-control-and-status-registers)) holds 0.
 
 ## 9.4 Environment calls
 
-In the minimal environment, an `ECALL` does not stop the machine. TVM performs the service whose number is in `a5`, with arguments in `a0` … `a4`, writes the result to `a0`, and continues at `pc + 3`. No other register or memory changes, except as the service describes.
+In the minimal environment, an `ECALL` executed in mode M does not trap and does not stop the machine. TVM performs the service whose number is in `a5`, with arguments in `a0` … `a4`, writes the result to `a0`, and continues at `pc + 3`. No other register or memory changes, except as the service describes.
 
 | `a5` | Service | Arguments | Result in `a0` |
 |-----:|---------|-----------|----------------|
@@ -60,7 +63,9 @@ Errors are returned as negative numbers:
 
 ### Other exceptions
 
-Any exception other than *environment-call* stops TVM, which reports the exception, `pc` and the instruction word ([§5.10](05-base-instructions.md#510-exceptions)) and exits with a non-zero status. `EBREAK` enters TVM's debugger if one is attached and otherwise behaves the same way.
+Every other trap, including an `ECALL` from mode U or S, is taken as [§7.7](07-privileged.md#77-taking-a-trap) describes. If the `xtvec` it would use holds 0, TVM instead stops, reports the exception, `pc` and the instruction word ([§5.10](05-base-instructions.md#510-exceptions)) and exits with a non-zero status. `EBREAK` enters TVM's debugger if one is attached and otherwise behaves the same way.
+
+> **Note.** `mtvec` is 0 at reset, so a program that never writes a CSR stops at its first exception, as it did before chapter 7 existed. No device raises an interrupt in the minimal environment; software in M can still raise the S interrupts by writing `mip`.
 
 ## 9.5 Program images
 
@@ -111,6 +116,6 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 These questions are deferred to milestone M3.
 
-- Devices, memory-mapped I/O and interrupts (with chapter 7).
+- Devices, memory-mapped I/O and the interrupts they raise.
 - The boot protocol of a full system: where firmware starts and how it loads Triune OS.
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.
