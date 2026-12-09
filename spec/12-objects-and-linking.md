@@ -2,7 +2,7 @@
 
 **Status:** Draft
 
-This chapter defines the **TRIUNE object**, the output of assembling one source file without fixing its addresses, and how a **linker** such as `tld` combines objects into a program image ([§9.5](09-platform.md#95-program-images)). It does not change the architecture. The decisions are recorded in [ADR-0017](../docs/adr/0017-object-format.md) and [ADR-0021](../docs/adr/0021-text-objects-and-fixed-layout.md).
+This chapter defines the **TRIUNE object**, the output of assembling one source file without fixing its addresses, and how a **linker** such as `tld` combines objects into a program image ([§9.5](09-platform.md#95-program-images)). It does not change the architecture. It also defines the **executable** that a linker writes for Triune OS (§12.6). The decisions are recorded in [ADR-0017](../docs/adr/0017-object-format.md), [ADR-0021](../docs/adr/0021-text-objects-and-fixed-layout.md) and [ADR-0027](../docs/adr/0027-executable-format.md).
 
 ## 12.1 Contents of an object
 
@@ -121,7 +121,71 @@ The `AUIPC`/`ADDI` pair at offset 15 is `LA t0, calls`. The assembler cannot fil
 
 The relocation's field is at *P* = 19 722 + 15 = 19 737 and its target is *S* = 19 824, so *d* = 87. `%hi`(87) = 0 and `%lo`(87) = 87, and the linker writes `AUIPC t0, 0` and `ADDI t0, t0, 87`.
 
-## 12.6 Open questions
+## 12.6 Executables
+
+A **TRIUNE executable** is a program for Triune OS. A linker writes one instead of an image when asked; the kernel loads it from a file.
+
+### Format
+
+The file is a sequence of octets, read as trytes. Each tryte is a **tryte pair**: 2 octets, a little-endian two's-complement integer in −9 841 … 9 841, as in disk images ([§9.8](09-platform.md#disk-images)). The file holds a header of 8 words (24 trytes, 48 octets), then the trytes of the text segment, then those of the data segment. Each word is 3 trytes, least significant first ([§3.2](03-memory-model.md#32-multi-tryte-values)).
+
+| Word | Field | Value |
+|-----:|-------|-------|
+| 0 | `magic` | the trytes 84, 88, 69, which are `T`, `X` and `E` in ASCII: the word `0h3M037033` (= 26733745929) |
+| 1 | `version` | 1 |
+| 2 | `entry` | the initial `pc` |
+| 3 | `text_base` | the address of the text segment |
+| 4 | `text_size` | its size in trytes |
+| 5 | `data_base` | the address of the data segment |
+| 6 | `data_size` | the size in trytes of its initialized part |
+| 7 | `bss_size` | the number of zero trytes that follow it |
+
+- The **text segment** holds `.text` and `.rodata`. A loader MUST map it readable and executable, and not writable ([§8.7](08-virtual-memory.md#87-permissions)).
+- The **data segment** holds `.data`, then `bss_size` zero trytes for `.bss`. A loader MUST map it readable and writable, and not executable.
+
+A reader MUST reject a file if:
+
+- it is shorter than the header, or `magic` or `version` differs;
+- its length is not exactly 48 + 2 × (`text_size` + `data_size`) octets;
+- an octet pair is not in −9 841 … 9 841;
+- a size is negative, or `text_size` is 0;
+- `text_base` or `data_base` is not a multiple of 2187, the size of a page ([§8.2](08-virtual-memory.md#82-pages));
+- `text_base` is less than 2187;
+- `data_base` is less than `text_base` + `text_size`;
+- `data_base` + `data_size` + `bss_size` − 1 is not a valid virtual address ([§8.3](08-virtual-memory.md#83-virtual-addresses));
+- `entry` is not a multiple of 3, or not in `text_base` … `text_base` + `text_size` − 1.
+
+> **Rationale.** Page 0 is never part of a program, so a null pointer faults. Text and data never share a page, so each page has one set of permissions.
+
+### Linking an executable
+
+The layout of §12.4 applies, with two changes:
+
+- The origin MUST be a multiple of 2187. The default, `0h1000` (= 19683), is page 9.
+- After `.rodata`, the linker moves to the first multiple of 2187 at or after its end, the **data base**. `.data` and `.bss` are then placed as §12.4 says, from there.
+
+The segments are:
+
+| Segment | From | To |
+|---------|------|----|
+| text | the origin | the end of `.rodata`, or of `.text` if there is no `.rodata` |
+| data, initialized part | the data base | the end of `.data`, or the data base if there is none |
+| data, zeros (`bss_size`) | the end of the initialized part | the end of `.bss`, or of the initialized part if there is none |
+
+Gaps that alignment leaves inside a segment are written as zeros.
+
+**Example.** A program of 30 trytes of `.text`, 10 of `.rodata`, 6 of `.data` and 100 of `.bss`, with every alignment 3, is linked at the default origin.
+
+| Section | Start | End |
+|---------|------:|----:|
+| `.text` | 19 683 | 19 713 |
+| `.rodata` | 19 728, the first multiple of 24 at or after 19 713 | 19 738 |
+| `.data` | 21 888, the first multiple of 24 at or after the data base 21 870 (page 10) | 21 894 |
+| `.bss` | 21 912 | 22 012 |
+
+The header holds `text_base` 19 683, `text_size` 55, `data_base` 21 870, `data_size` 24 and `bss_size` 118.
+
+## 12.7 Open questions
 
 - A linker script, or an equivalent, to place a kernel at chosen addresses (milestone M3).
 - Symbols defined by the linker, such as the end of `.bss` for a heap.

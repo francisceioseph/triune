@@ -47,6 +47,7 @@
 
 - [ ] Kernel: processes, system calls, scheduler
 - [x] Interrupt controller and block device (chapter 9) ([ADR-0026](../adr/0026-interrupt-controller-and-disk.md))
+- [x] Executable format for programs loaded by the OS ([ADR-0027](../adr/0027-executable-format.md))
 - [ ] File system and block driver
 - [ ] libc subset, shell, core utilities
 - [ ] POSIX conformance work

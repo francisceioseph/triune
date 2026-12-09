@@ -1,20 +1,25 @@
-//! The `tld` command: links TRIUNE objects into a program image.
+//! The `tld` command: links TRIUNE objects into a program image, or into
+//! an executable for Triune OS.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::{env, fs};
 
 use tisa::object::Object;
-use tld::{Input, link_at};
+use tld::{Input, link_at, link_exec};
 
 const USAGE: &str = "\
-Usage: tld [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+Usage: tld [--exec] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
 
-Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file.
+Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file,
+or with --exec into a TRIUNE executable for Triune OS (spec §12.6).
 Sections are placed in the order the objects are given.
 
 Options:
-  -o, --output <FILE>   write the image to FILE instead of standard output
+  -x, --exec            write an executable: binary, with .data on a page
+                        of its own after .rodata
+  -o, --output <FILE>   write the result to FILE instead of standard output
   --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
                         example 0h2000 for a kernel of the full platform
   -h, --help            print this help
@@ -30,11 +35,13 @@ struct Options {
     inputs: Vec<String>,
     output: Option<String>,
     text: i128,
+    exec: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let (mut inputs, mut output) = (Vec::new(), None);
     let mut text = tld::ORIGIN;
+    let mut exec = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -45,6 +52,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
                 println!("tld {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
+            "-x" | "--exec" => exec = true,
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "--text" => {
                 let value = args.next().ok_or("--text needs an address")?;
@@ -62,6 +70,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         inputs,
         output,
         text,
+        exec,
     }))
 }
 
@@ -75,10 +84,26 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             object,
         });
     }
-    let linked = link_at(&inputs, options.text).map_err(|errors| {
+    let report = |errors: Vec<tld::LinkError>| {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
         (EXIT_INPUT, lines.join("\n"))
-    })?;
+    };
+    if options.exec {
+        let octets = link_exec(&inputs, options.text)
+            .map_err(report)?
+            .to_octets();
+        return match &options.output {
+            Some(path) => fs::write(path, octets),
+            None => std::io::stdout().lock().write_all(&octets),
+        }
+        .map_err(|e| {
+            (
+                EXIT_IO,
+                format!("{}: {e}", options.output.as_deref().unwrap_or("-")),
+            )
+        });
+    }
+    let linked = link_at(&inputs, options.text).map_err(report)?;
     let names: Vec<String> = options
         .inputs
         .iter()

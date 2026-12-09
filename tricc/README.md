@@ -33,7 +33,7 @@ The first version accepts the subset of ADR-0022:
 - constant initializers for objects with static storage, brace lists for locals, and string literals;
 - the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (no `#` or `##`), `#undef`, the conditional directives with `defined`, and `#error`.
 
-Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas`, `__VA_ARGS__`, `#line` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced.
+Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas`, `__VA_ARGS__`, `#line` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced. `volatile` is accepted and needs no tracking: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
 
 ### Headers and runtime
 

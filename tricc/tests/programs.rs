@@ -616,3 +616,32 @@ fn unsigned_long_comparisons_and_variable_shifts() {
     );
     assert_eq!(out, "1 1 1 1\n252645120 15 268435456 -8\n");
 }
+
+/// Every access through a pointer reaches memory, in order: what `volatile`
+/// asks for, so that a kernel can poll a device register (ADR-0027).
+#[test]
+fn accesses_through_pointers_are_kept() {
+    let asm = |src: &str| {
+        tricc::compile("t.c", src, &Options::default(), tricc::Stage::Asm)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .text
+    };
+    let count = |text: &str, op: &str| {
+        text.lines()
+            .filter(|l| l.split_whitespace().next() == Some(op))
+            .count()
+    };
+    // An unused read, then two writes of which the first is overwritten.
+    let text = asm("void f(volatile __tword *r) { (void)*r; *r = 1; *r = 2; }");
+    assert_eq!(count(&text, "LW"), 1, "{text}");
+    assert_eq!(count(&text, "SW"), 2, "{text}");
+    // A polling loop reads the register on every turn.
+    assert_eq!(
+        status(
+            "volatile __tword cell = 3;\n\
+             __tword wait(volatile __tword *r) { __tword n = 0; while (*r != 0) { n++; *r = *r - 1; } return n; }\n\
+             int main(void) { return (int)wait(&cell); }"
+        ),
+        3
+    );
+}

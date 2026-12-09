@@ -10,6 +10,9 @@
 //! | fill in relocated fields | [`tisa::object::apply`] | §12.3 |
 //! | choose the entry point and write the segments | [`link`] | §12.4, *Entry point*, *Output* |
 //!
+//! [`link_exec`] writes a TRIUNE executable for Triune OS instead (spec
+//! §12.6), with `.data` on a page of its own.
+//!
 //! ```
 //! use tisa::object::Object;
 //! use tld::{Input, link};
@@ -23,6 +26,7 @@
 use core::fmt;
 use std::collections::HashMap;
 
+use tisa::exec::{Executable, PAGE};
 use tisa::image::{Image, Segment};
 use tisa::notation::Hept;
 use tisa::object::{Binding, Entry, MAX_ALIGN, Object, SectionName, SymbolValue, Target, apply};
@@ -91,9 +95,55 @@ pub fn layout(inputs: &[Input]) -> (Bases, i128) {
 /// alignment at or after `origin`.
 #[must_use]
 pub fn layout_at(inputs: &[Input], origin: i128) -> (Bases, i128) {
+    let (bases, _, cursor) = place(inputs, origin, false);
+    (bases, cursor)
+}
+
+/// Where the segments of an executable begin and end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends {
+    /// The end of the last section placed before `.data`: the end of the
+    /// text segment.
+    pub text: i128,
+    /// The start of the data segment, a multiple of a page.
+    pub data_base: i128,
+    /// The end of the last section placed from there up to `.data`
+    /// included, or `data_base`: the end of the initialized part.
+    pub data: i128,
+    /// The end of the last section placed, or `data_base`: the end of the
+    /// data segment. Past it, a layout may round up; this does not.
+    pub end: i128,
+}
+
+/// As [`layout_at`], for an executable (spec §12.6): `.data` starts on
+/// the first page at or after the end of `.rodata`.
+#[must_use]
+pub fn layout_exec(inputs: &[Input], origin: i128) -> (Bases, Ends) {
+    let (bases, ends, _) = place(inputs, origin, true);
+    (bases, ends)
+}
+
+/// Places every section, with `.data` on a new page if `exec`. Returns the
+/// bases, the segments' ends and the cursor after the last section.
+fn place(inputs: &[Input], origin: i128, exec: bool) -> (Bases, Ends, i128) {
     let mut bases: Bases = vec![HashMap::new(); inputs.len()];
     let mut cursor = origin;
+    let mut last = origin;
+    let mut ends = Ends {
+        text: origin,
+        data_base: origin,
+        data: origin,
+        end: origin,
+    };
     for name in SectionName::ALL {
+        if name == SectionName::Data {
+            ends.text = last;
+            if exec {
+                cursor = round_up(cursor, PAGE.into());
+            }
+            ends.data_base = cursor;
+            last = cursor;
+        }
         if name != SectionName::Text {
             cursor = round_up(cursor, MAX_ALIGN.into());
         }
@@ -102,10 +152,15 @@ pub fn layout_at(inputs: &[Input], origin: i128) -> (Bases, i128) {
                 let at = round_up(cursor, s.align.into());
                 base.insert(name, at);
                 cursor = at + s.size as i128;
+                last = cursor;
             }
         }
+        if name == SectionName::Data {
+            ends.data = last;
+        }
     }
-    (bases, cursor)
+    ends.end = last;
+    (bases, ends, cursor)
 }
 
 /// The address of a symbol defined by `input`, placed at `base`.
@@ -185,8 +240,60 @@ pub fn link(inputs: &[Input]) -> Result<Linked, Vec<LinkError>> {
 ///
 /// As [`link`].
 pub fn link_at(inputs: &[Input], origin: i128) -> Result<Linked, Vec<LinkError>> {
-    let mut errors = Vec::new();
     let (bases, end) = layout_at(inputs, origin);
+    finish(inputs, bases, end)
+}
+
+/// Links objects into a TRIUNE executable for Triune OS (spec §12.6), with
+/// `.text` at `origin`, which must be a multiple of a page.
+///
+/// # Errors
+///
+/// As [`link`], and if `origin` is not a multiple of a page or the result
+/// breaks a rule of §12.6.
+pub fn link_exec(inputs: &[Input], origin: i128) -> Result<Executable, Vec<LinkError>> {
+    let error = |message: String| {
+        vec![LinkError {
+            file: None,
+            message,
+        }]
+    };
+    if origin % i128::from(PAGE) != 0 {
+        return Err(error(format!(
+            "the origin {} of an executable must be a multiple of {PAGE}",
+            Hept(origin)
+        )));
+    }
+    let (bases, ends) = layout_exec(inputs, origin);
+    let linked = finish(inputs, bases, ends.end)?;
+    let mut text = vec![Tryte::ZERO; (ends.text - origin) as usize];
+    let mut data = vec![Tryte::ZERO; (ends.data - ends.data_base) as usize];
+    for segment in &linked.image.segments {
+        let start = i128::from(segment.start);
+        let (memory, base) = if start < ends.data_base {
+            (&mut text, origin)
+        } else {
+            (&mut data, ends.data_base)
+        };
+        let at = (start - base) as usize;
+        memory[at..at + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    let word = |v: i128| Word::new(v).expect("checked against the address space");
+    let exec = Executable {
+        entry: linked.image.entry,
+        text_base: word(origin),
+        text,
+        data_base: word(ends.data_base),
+        data,
+        bss_size: (ends.end - ends.data) as u64,
+    };
+    exec.check().map_err(|e| error(e.to_string()))?;
+    Ok(exec)
+}
+
+/// Resolves symbols, applies relocations and writes the image of a layout.
+fn finish(inputs: &[Input], bases: Bases, end: i128) -> Result<Linked, Vec<LinkError>> {
+    let mut errors = Vec::new();
     if end - 1 > i128::from(Word::MAX) {
         errors.push(LinkError {
             file: None,
@@ -327,6 +434,70 @@ mod tests {
             object: Object::parse(&format!("TRIUNE-OBJECT 1\n{text}"))
                 .unwrap_or_else(|e| panic!("{name}: {e}")),
         }
+    }
+
+    /// The example of spec §12.6.
+    #[test]
+    fn an_executable_puts_data_on_its_own_page() {
+        let a = input(
+            "a",
+            "section .text 30 3\nw 0h91\nsymbol _start local .text 0\nentry .text 0\n\
+             section .rodata 10 3\nt 7\nsection .data 6 3\nt 5\nsection .bss 100 3",
+        );
+        let e = link_exec(&[a], ORIGIN).unwrap();
+        assert_eq!(e.text_base.value(), 19_683);
+        assert_eq!(e.text.len(), 55, ".text ends at 19 713, .rodata at 19 738");
+        assert_eq!(e.text[45].value(), 7, ".rodata starts at 19 728");
+        assert_eq!(e.data_base.value(), 21_870);
+        assert_eq!(
+            e.data.len(),
+            24,
+            ".data starts at 21 888 and ends at 21 894"
+        );
+        assert_eq!(e.data[18].value(), 5);
+        assert_eq!(e.bss_size, 118, ".bss starts at 21 912 and ends at 22 012");
+        assert_eq!(Executable::from_octets(&e.to_octets()), Ok(e));
+    }
+
+    #[test]
+    fn an_executable_without_data_has_an_empty_data_segment() {
+        let a = input(
+            "a",
+            "section .text 3 3\nw 0h91\nsymbol _start local .text 0\nentry .text 0",
+        );
+        let e = link_exec(&[a], ORIGIN).unwrap();
+        assert_eq!(e.text.len(), 3);
+        assert_eq!(e.data_base.value(), 21_870);
+        assert_eq!(e.data, []);
+        assert_eq!(e.bss_size, 0);
+    }
+
+    #[test]
+    fn an_executable_needs_a_page_aligned_origin() {
+        let a = input(
+            "a",
+            "section .text 3 3\nw 0h91\nsymbol _start local .text 0\nentry .text 0",
+        );
+        let errors = link_exec(core::slice::from_ref(&a), ORIGIN + 3).unwrap_err();
+        assert!(errors[0].message.contains("multiple of 2187"), "{errors:?}");
+        let errors = link_exec(&[a], 0).unwrap_err();
+        assert!(errors[0].message.contains("page 0"), "{errors:?}");
+    }
+
+    /// Relocations see the executable's layout: a word in .data holds the
+    /// address of a symbol in .data, on the new page.
+    #[test]
+    fn relocations_use_the_executable_layout() {
+        let a = input(
+            "a",
+            "section .text 3 3\nw 0h91\nsymbol _start local .text 0\nentry .text 0\n\
+             section .data 6 3\nsymbol v local .data 3\nreloc .data 0 word v 0",
+        );
+        let e = link_exec(&[a], ORIGIN).unwrap();
+        // .data starts at 21 888, so v is at 21 891, written least significant
+        // tryte first: 21 891 = 19 683 + 2208.
+        let v: Vec<i16> = e.data[18..21].iter().map(|t| t.value()).collect();
+        assert_eq!(v, [2208, 1, 0]);
     }
 
     #[test]

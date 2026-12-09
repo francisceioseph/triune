@@ -36,3 +36,4 @@ Rules:
 | [0024](0024-virtual-memory-and-atomics.md) | Translate addresses through three levels of page tables of 2187-tryte pages, and add LR/SC | Accepted |
 | [0025](0025-full-platform-and-firmware.md) | Define a full TVM platform with a console, a timer, a power device and firmware in TAS | Accepted |
 | [0026](0026-interrupt-controller-and-disk.md) | Add an interrupt controller, console interrupts and a disk with DMA to the full platform | Accepted |
+| [0027](0027-executable-format.md) | Store programs for Triune OS as binary executables of tryte pairs, with text and data on separate pages | Accepted |

@@ -250,10 +250,14 @@ impl Inst {
     }
 
     /// Whether removing the instruction, when its results are unused, changes
-    /// nothing a C program can rely on.
+    /// nothing a C program can rely on. A load is never removed: it may read
+    /// a device register through a `volatile` pointer, and it may fault.
     #[must_use]
     pub const fn is_pure(&self) -> bool {
-        !matches!(self, Self::Store { .. } | Self::Call { .. })
+        !matches!(
+            self,
+            Self::Store { .. } | Self::Call { .. } | Self::Load { .. }
+        )
     }
 }
 

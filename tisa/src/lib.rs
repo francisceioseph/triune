@@ -18,6 +18,7 @@
 //! | [`paging`] | chapter 8: pages, page tables and address translation |
 //! | [`image`] | §9.5: the `TRIUNE-IMAGE 1` text format |
 //! | [`object`] | chapter 12: the `TRIUNE-OBJECT 1` text format and relocations |
+//! | [`exec`] | §12.6: TRIUNE executables, the programs Triune OS loads |
 //!
 //! ```
 //! use tisa::{Instruction, Word};
@@ -30,6 +31,7 @@
 //! ```
 
 pub mod codec;
+pub mod exec;
 pub mod image;
 pub mod instruction;
 pub mod notation;
