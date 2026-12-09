@@ -26,9 +26,10 @@
 ## M2: Binary interoperability and C
 
 - [x] Chapter 6 draft: extension "B"
-- [ ] C ABI document (types, calling convention, stack layout)
+- [x] Decisions: C data model, calling convention, object format, compiler ([ADR-0015](../adr/0015-c-data-model.md) to [ADR-0018](../adr/0018-tricc-compiler.md), proposed)
+- [x] Chapter 11 draft: C ABI (types, calling convention, stack layout) ([spec/11-c-abi.md](../../spec/11-c-abi.md))
 - [ ] Object/executable format and linker
-- [ ] C compiler backend implementing the BiT model
+- [ ] `tricc`: the Tri-C compiler, implementing the BiT model
 
 **Demo:** a freestanding C program (no libc) compiled and run on TVM.
 

@@ -27,6 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tas` crate: the TAS assembler and disassembler, with `hello.s` (which assembles to exactly the image of §9.5) and a recursive Fibonacci example.
 - `tref` crate: a reference model of the base instruction set that computes trit by trit, and a differential test that compares it with TVM on random instructions.
 - `conformance/`: self-checking assembly programs for every base instruction and every exception of §5.10, run on TVM and the reference model in lockstep.
+- Spec chapter 11 draft: the C ABI of Tri-C (LP64 data model, pointers as 8 octets, structure layout, registers, calling convention, stack).
+- ADR-0015 (C data model), ADR-0016 (C calling convention), ADR-0017 (object format), ADR-0018 (the `tricc` compiler), all proposed.
 
 ### Changed
 
@@ -37,5 +39,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec chapter 4: the instruction list moves to chapter 5; doubleword loads and stores (`LD`/`SD`) are dropped from the base set; the `DIV` rounding question is resolved by ADR-0006.
 - Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).
 - Spec chapter 3, §3.3: the misalignment exceptions are named as in chapter 5.
+- Spec §2.3 points to chapter 11 for the calling convention, and §6.14 no longer lists the size of C pointers, settled by ADR-0015.
 - ADR-0002 to ADR-0010, ADR-0012 and ADR-0013 are accepted. ADR-0002 now reserves the doubleword for multiply-high results, in line with ADR-0010.
 - Spec chapter 5: opcode classes `6`/`U` and `7`/`S` are assigned to extension "B". The extension's shifts are one signed-amount `BSH` instead of the `BSHL`/`BSHR` pair listed earlier.

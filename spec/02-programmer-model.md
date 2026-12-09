@@ -28,7 +28,7 @@ The **program counter** `pc` is one word wide and holds the address of the curre
 
 ## 2.3 ABI conventions (informative)
 
-The draft calling convention below is listed here for orientation. It will move to a separate ABI document.
+The register roles below are listed here for orientation. The C ABI defines them normatively, with the rest of the calling convention, in [chapter 11](11-c-abi.md#114-registers).
 
 | Register | ABI name | Role | Saved by |
 |----------|----------|------|----------|

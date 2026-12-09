@@ -1,0 +1,139 @@
+# 11. C Application Binary Interface
+
+**Status:** Draft
+
+This chapter defines how C programs are represented on TRIUNE: the size, alignment and representation of each type, and how functions call each other. Code that follows it can be compiled separately, by different compilers or by hand, and linked together.
+
+TRIUNE's C dialect is **Tri-C**: standard C under the Binary-in-Ternary model of [ADR-0003](../docs/adr/0003-posix-and-binary-interop.md), plus the native ternary types `__trit`, `__tryte` and `__tword`. Code that follows this ABI requires extension "B" ([chapter 6](06-binary-extension.md)).
+
+The data model is decided in [ADR-0015](../docs/adr/0015-c-data-model.md), the calling convention in [ADR-0016](../docs/adr/0016-c-calling-convention.md).
+
+## 11.1 Data types
+
+A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as octets, least significant first ([§6.2](06-binary-extension.md#62-binary-values)).
+
+| Type | `sizeof` | `_Alignof` | Range | In a register |
+|------|---------:|-----------:|-------|---------------|
+| `_Bool` | 1 | 1 | 0, 1 | the value |
+| `char`, `unsigned char` | 1 | 1 | 0 … 255 | the value |
+| `signed char` | 1 | 1 | −128 … 127 | the value |
+| `short` | 2 | 2 | −2¹⁵ … 2¹⁵ − 1 | the value |
+| `unsigned short` | 2 | 2 | 0 … 2¹⁶ − 1 | the value |
+| `int`, `enum` types, `wchar_t` | 4 | 4 | −2³¹ … 2³¹ − 1 | the value |
+| `unsigned int` | 4 | 4 | 0 … 2³² − 1 | the value |
+| `long`, `long long` | 8 | 8 | −2⁶³ … 2⁶³ − 1 | a pair of 32-bit halves (§11.4) |
+| `unsigned long`, `unsigned long long` | 8 | 8 | 0 … 2⁶⁴ − 1 | a pair of 32-bit halves |
+| pointers | 8 | 8 | addresses, ±3 812 798 742 493 | the address (§11.2) |
+| `__trit` | 1 | 1 | −1 … 1 | the value |
+| `__tryte` | 1 | 1 | −9 841 … 9 841 | the value |
+| `__tword` | 3 | 3 | ±3 812 798 742 493 | the value |
+
+- Plain `char` MUST be unsigned.
+- `size_t` and `uintptr_t` MUST be `unsigned long`. `ptrdiff_t` and `intptr_t` MUST be `long`.
+- A value held in a register MUST be within the range of its type. Code that computes a value outside it wraps it first, with `WRAPU` or `WRAPS` ([§6.7](06-binary-extension.md#67-wrapping)).
+- A `__trit` or `__tryte` is stored as one tryte holding its value, and a `__tword` as a word ([§3.2](03-memory-model.md#32-multi-tryte-values)).
+- Floating-point types are not supported.
+
+> **Note.** The sizes and alignments of the binary types are those of LP64 platforms, such as Linux on x86-64 or RISC-V, so structures have the same layout there and here. Natural alignment brings no speed on TRIUNE, because octet accesses have no alignment requirement. Only `__tword` must be aligned, because `LW` and `SW` require it.
+
+> **Note.** Reading a `__trit`, `__tryte` or `__tword` object as `unsigned char`s raises *invalid-octet* when a tryte holds a value outside 0 … 255. Library routines that copy arbitrary objects, such as `memcpy` and `memmove`, MUST copy whole trytes with `LT` and `ST`.
+
+## 11.2 Pointers
+
+A pointer is held in a register as its address, one word. In memory it is 8 octets: the address as a signed 64-bit value in two's complement. Since an address lies within ±3 812 798 742 493 and 2⁴² = 4 398 046 511 104, the high half of that value is always within −888 … 887.
+
+- Converting a pointer to `intptr_t` or `uintptr_t` MUST give its address, wrapped to 64 bits for `uintptr_t`.
+- Converting an integer to a pointer MUST give the address congruent to the integer modulo 3²⁷, as `wrap27` does ([§5.1](05-base-instructions.md#51-conventions)).
+- The null pointer is address 0.
+
+**Example.** The address 19 683 = 76 × 256 + 227 is stored as the octets 227, 76, 0, 0, 0, 0, 0, 0. The address −19 683 is stored as 29, 179, 255, 255, 255, 255, 255, 255: its low half is 2³² − 19 683 = 4 294 947 613 and its high half is −1.
+
+To store the pointer in `a0` at the address in `a1`, and to load it back:
+
+```
+SO32   a0, 0(a1)        ; low half: wrapU(a0, 32)
+BSHI   t0, a0, −32      ; high half: ⌊a0 / 2³²⌋
+SO32   t0, 4(a1)
+
+LO32U  t0, 0(a1)        ; low half
+LO32S  t1, 4(a1)        ; high half, signed
+BSHI   t1, t1, 32       ; high half × 2³²
+ADD    a0, t1, t0
+```
+
+## 11.3 Structures and unions
+
+A structure is laid out as in C: members in order, each at the lowest offset that is a multiple of its alignment and follows the previous member. Then:
+
+- The alignment of a structure or union is the **least common multiple** of its members' alignments.
+- Its size is rounded up to a multiple of its alignment.
+- A union's size is that of its largest member, rounded the same way.
+
+**Example.** `struct { char c; int i; __tword w; }` places `c` at 0, `i` at 4 and `w` at 9, the first multiple of 3 after 8. Its alignment is lcm(1, 4, 3) = 12, and its size is 12.
+
+> **Rationale.** With power-of-two alignments alone, the least common multiple is the largest member's alignment, as on other platforms. `__tword` adds a factor of 3: a structure holding a `long` and a `__tword` is aligned to 24, so that both members stay aligned wherever the structure is placed.
+
+## 11.4 Registers
+
+| Registers | Names | Role | Preserved across a call |
+|-----------|-------|------|:-----------------------:|
+| `r0` | `zero` | constant 0 | n/a |
+| `p1` | `ra` | return address | no |
+| `p2` | `sp` | stack pointer | yes |
+| `p3`, `p4` | `gp`, `tp` | global and thread pointer, reserved | yes |
+| `p5`–`p10` | `a0`–`a5` | arguments and return values | no |
+| `p11`–`p13` | `t0`–`t2` | temporaries | no |
+| `n1`–`n10` | `s0`–`s9` | saved registers | yes |
+| `n11`–`n13` | `t3`–`t5` | temporaries | no |
+
+- A function MUST return with `sp` and `s0`–`s9` as it found them. It MUST NOT change `gp` or `tp`.
+- When a function uses a frame pointer, it MUST be `s0`, holding the value `sp` had on entry.
+- A 64-bit value in registers is a **pair**: the low half, in 0 … 2³² − 1, in one register and the high half in the next ([§6.11](06-binary-extension.md#611-values-wider-than-32-bits-informative)). The high half is unsigned or signed according to the type.
+
+## 11.5 Calling a function
+
+### Arguments
+
+Arguments are assigned in order, from left to right, to `a0` … `a5`:
+
+- A scalar or pointer takes the next register.
+- A 64-bit value takes the next two registers, low half first, with no alignment to an even register. If only `a5` is left, the low half goes in `a5` and the high half is the first stack argument.
+- A structure or union of at most 8 octets whose members all have binary types is passed as the unsigned integer formed by its octets, with padding octets taken as 0. It takes one register if it has at most 4 octets, otherwise a pair.
+- Any other structure or union is copied by the caller, and the copy's address is passed as a pointer.
+
+Arguments that do not fit in the registers are **stack arguments**. Each takes one word per register it would have taken, holding the value that register would have held, stored as by `SW`. The first stack argument is at the `sp` of the call, the next at `sp + 3`, and so on.
+
+**Example.** For `f(int a, long b, char *p, long c, int d)`: `a` is in `a0`, `b` in `a1` (low) and `a2` (high), `p` in `a3`, `c` in `a4` and `a5`, and `d` is the word at `sp`.
+
+### Return values
+
+| Returned type | Where |
+|---------------|-------|
+| a scalar or pointer | `a0` |
+| a 64-bit value | `a0` (low), `a1` (high) |
+| a structure or union passed in registers (§11.5) | as an argument would be: `a0`, or `a0` and `a1` |
+| any other structure or union | in memory provided by the caller |
+
+In the last case the caller passes the address of the memory as a hidden first argument, in `a0`, and the remaining arguments move one register on. The callee returns the same address in `a0`.
+
+### Variadic functions
+
+Variadic arguments are passed like any others. A variadic function can store `a0` … `a5` in the six words just below its stack arguments. Its arguments are then contiguous words in memory, and a `va_list` can be a pointer that moves through them.
+
+## 11.6 The stack
+
+- The stack grows toward lower addresses.
+- `sp` MUST be a multiple of 24 at every call.
+- Memory below `sp` MAY be overwritten at any time, for example by an exception handler.
+
+> **Note.** 24 is the least common multiple of 8, the largest alignment of a binary type, and 3, the alignment of `__tword`. The minimal environment starts with `sp` = 19 683 + *S* ([§9.3](09-platform.md#93-reset-state)), which is odd. Start-up code rounds it down to a multiple of 24 before it calls C.
+
+Memory returned by `malloc` MUST also be aligned to 24.
+
+## 11.7 Open questions
+
+- C11 §6.2.8 requires every alignment to be a power of two, and `_Alignof(__tword)` is 3. Whether to keep this deviation, or store `__tword` differently.
+- The operators and literals Tri-C provides for the ternary types, such as Kleene logic.
+- Predefined macros that identify Tri-C and TRIUNE.
+- Thread-local storage and the use of `gp` and `tp`.
+- Floating point, with a future extension.

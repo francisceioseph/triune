@@ -14,6 +14,8 @@
 | **T** | Symbol for the trit value −1. |
 | **TAS** | TRIUNE Assembler: translates the assembly language of [spec/10](../spec/10-assembly-language.md) into program images. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
+| **Tri-C** | TRIUNE's C dialect: standard C under the BiT model, plus the native ternary types `__trit`, `__tryte` and `__tword`. See [spec/11](../spec/11-c-abi.md). |
+| **tricc** | The Tri-C compiler. See [ADR-0018](adr/0018-tricc-compiler.md). |
 | **Triune OS** | The Unix-like operating system planned for TRIUNE. |
 | **Trit** | A *tr*inary dig*it*; one of {T, 0, 1}. |
 | **Tritwise** | Applied independently at each trit position (cf. *bitwise*). |

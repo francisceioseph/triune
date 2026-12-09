@@ -25,7 +25,7 @@ The project has four parts, layered on top of one another:
 |-------|------|------------|
 | Architecture | **TISA**, the TRIUNE Instruction Set Architecture | The normative specification: data types, registers, instructions, memory and privilege model. *This repository.* |
 | Emulator | **TVM**, the TRIUNE Virtual Machine | A software implementation of TISA plus a set of virtual devices. |
-| Toolchain | **TAS / TCC** | Assembler, linker, and a C compiler targeting TISA. |
+| Toolchain | **TAS / tricc** | Assembler, linker, and the Tri-C compiler targeting TISA. |
 | System | **Triune OS** | A Unix-like, POSIX-oriented operating system for TVM. |
 
 ## TISA at a glance

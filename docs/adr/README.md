@@ -24,3 +24,7 @@ Rules:
 | [0012](0012-access-fault-exceptions.md) | Raise access faults for addresses with no memory behind them | Accepted |
 | [0013](0013-minimal-tvm-environment.md) | Define a minimal TVM environment for programs without an OS | Accepted |
 | [0014](0014-assembly-language.md) | Define a GNU-style assembly language with instruction-relative branch offsets | Accepted |
+| [0015](0015-c-data-model.md) | Use an LP64 data model with unsigned `char` and natural alignment for C | Proposed |
+| [0016](0016-c-calling-convention.md) | Adopt the draft register roles as the C calling convention | Proposed |
+| [0017](0017-object-format.md) | Define a TRIUNE object format and link into program images | Proposed |
+| [0018](0018-tricc-compiler.md) | Write the Tri-C compiler, tricc, in Rust, starting from a subset of C | Proposed |

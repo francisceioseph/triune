@@ -292,7 +292,6 @@ The loop body (#5 to #7) is the whole algorithm: load an octet, `XOR` it in, mul
 
 ## 6.14 Open questions
 
-- The size and object representation of C pointers. An address needs 43 bits as a signed binary value; the C ABI must choose 6 or 8 octets and a conversion sequence.
 - Whether a fused add-and-wrap instruction is worth its opcode, given deferred wrapping (§6.7).
 - Bit-manipulation instructions common in binary ISAs: count leading or trailing zeros, population count, byte swap.
 - Whether widths above 32 should be defined, for example for 41-bit unsigned arithmetic within one word.

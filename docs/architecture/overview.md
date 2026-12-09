@@ -45,8 +45,8 @@ A software implementation of TISA plus a minimal **platform**: memory-mapped con
 | Tool | Role |
 |------|------|
 | **TAS** | Assembler and disassembler |
-| **TLD** | Linker; defines the TRIUNE object and executable format |
-| **C compiler** | A backend for an existing small compiler (candidates: chibicc, LCC, QBE) implementing the BiT model |
+| **TLD** | Linker (working name): combines TRIUNE objects into program images ([ADR-0017](../adr/0017-object-format.md)) |
+| **tricc** | The Tri-C compiler, written in Rust, implementing the BiT model and the C ABI of [spec/11](../../spec/11-c-abi.md) ([ADR-0018](../adr/0018-tricc-compiler.md)) |
 
 ### Triune OS
 
