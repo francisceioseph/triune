@@ -32,6 +32,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tricc"
+version = "0.1.0"
+dependencies = [
+ "tas",
+ "tisa",
+ "tld",
+ "tvm",
+]
+
+[[package]]
 name = "tvm"
 version = "0.1.0"
 dependencies = [

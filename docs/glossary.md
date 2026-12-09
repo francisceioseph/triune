@@ -13,12 +13,13 @@
 | **Octet** | 8 bits. In TRIUNE memory, a tryte holding a value in 0 … 255; binary data is stored one octet per tryte. See [spec/06](../spec/06-binary-extension.md#in-memory). |
 | **Relocation** | A record in an object naming a field whose value depends on an address known only after linking. See [spec/12](../spec/12-objects-and-linking.md#123-relocations). |
 | **Reference model** | A slow implementation of TISA that computes trit by trit, used as a test oracle for TVM. See [`tref/`](../tref/README.md). |
+| **SSA** | *Static single assignment*: a form of a compiler's intermediate representation in which every value is defined once, and φ functions merge values where control flow joins. `tricc` optimizes in SSA form. See [ADR-0022](adr/0022-tricc-design.md). |
 | **T** | Symbol for the trit value −1. |
 | **TAS** | TRIUNE Assembler: translates the assembly language of [spec/10](../spec/10-assembly-language.md) into objects and program images. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
 | **TLD** | TRIUNE Linker: combines objects into a program image. See [`tld/`](../tld/README.md). |
 | **Tri-C** | TRIUNE's C dialect: standard C under the BiT model, plus the native ternary types `__trit`, `__tryte` and `__tword`. See [spec/11](../spec/11-c-abi.md). |
-| **tricc** | The Tri-C compiler. See [ADR-0018](adr/0018-tricc-compiler.md). |
+| **tricc** | The Tri-C compiler. See [ADR-0018](adr/0018-tricc-compiler.md) and [`tricc/`](../tricc/README.md). |
 | **Triune OS** | The Unix-like operating system planned for TRIUNE. |
 | **Trit** | A *tr*inary dig*it*; one of {T, 0, 1}. |
 | **Tritwise** | Applied independently at each trit position (cf. *bitwise*). |

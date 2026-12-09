@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0015 (C data model), ADR-0016 (C calling convention), ADR-0017 (object format), ADR-0018 (the `tricc` compiler).
 - Spec §11.7: Tri-C extensions (ternary literals and operators, conversions, built-in functions, predefined macros). ADR-0019 (operators and literals for the ternary types, explicit casts between binary and ternary, `__builtin_t*` functions).
 - ADR-0022 (design of `tricc`: SSA IR built from the AST, linear-scan allocation, a `cc`-like driver, a hand-written runtime and freestanding headers; variadic functions in the first version). Spec §11.7: the `__builtin_va_*` built-ins.
+- `tricc` crate: the Tri-C compiler of ADR-0022 (preprocessor, parser and semantic analysis, SSA IR with constant folding, copy propagation and dead-code elimination, linear-scan register allocation, a `cc`-like driver), its runtime in TAS (`crt0.s`, `rt.s`) and freestanding headers. `tricc/examples/demo.c`, the M2 demo, compiles and runs on TVM.
 
 ### Changed
 

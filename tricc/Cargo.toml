@@ -1,0 +1,20 @@
+[package]
+name = "tricc"
+description = "tricc, the Tri-C compiler for TRIUNE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tisa.workspace = true
+tas.workspace = true
+tld.workspace = true
+
+[dev-dependencies]
+tvm = { path = "../tvm" }
+
+[lints]
+workspace = true

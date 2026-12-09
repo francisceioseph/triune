@@ -56,6 +56,7 @@ triune/
 ├── tvm/                   Rust: the TVM emulator and its command
 ├── tas/                   Rust: the TAS assembler and disassembler
 ├── tld/                   Rust: the TLD linker
+├── tricc/                 Rust: the tricc compiler for Tri-C, with its runtime and headers
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
 ├── conformance/           Self-checking assembly programs for every base instruction
 ├── scripts/check.py       Checks numeric examples and links (run before committing)

@@ -1,0 +1,611 @@
+//! Semantic analysis: the types of expressions, implicit conversions and
+//! constant folding (C11 §6.3 and §6.5, with the Tri-C rules of spec §11.7).
+//!
+//! The parser calls these functions as it builds each expression, because C
+//! needs types while it parses (`sizeof`, array sizes, `case` labels).
+
+use crate::ast::{BinOp, Const, Expr, ExprKind, Storage, UnOp};
+use crate::diag::{Diagnostic, Pos, Result};
+use crate::parse::Parser;
+use crate::types::{Ty, Type, basic, same};
+
+/// `v` reduced to the range of the integer or pointer type `ty`, as a
+/// conversion to it does (C11 §6.3.1.3, spec §11.7).
+#[must_use]
+pub fn wrap(v: i128, ty: &Type) -> i128 {
+    if ty.is_ternary() {
+        tisa::ternary::wrap(v, ty.trits())
+    } else if matches!(ty, Type::Bool) {
+        i128::from(v != 0)
+    } else if ty.is_binary() {
+        let n = u32::from(ty.bits());
+        let m = v.rem_euclid(1 << n);
+        if ty.is_signed() && m >= 1 << (n - 1) {
+            m - (1 << n)
+        } else {
+            m
+        }
+    } else {
+        tisa::ternary::wrap(v, 27)
+    }
+}
+
+/// Whether `e` is a null pointer constant: an integer constant 0, or one
+/// cast to `void *`.
+fn is_null(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(0) => e.ty.is_integer() || matches!(&*e.ty, Type::Ptr(t) if t.is_void()),
+        _ => false,
+    }
+}
+
+impl Parser {
+    /// The array-to-pointer and function-to-pointer conversions.
+    pub(crate) fn decay(e: Expr) -> Expr {
+        match &*e.ty {
+            Type::Array(t, _) => {
+                let ty = basic::ptr(t.clone());
+                let pos = e.pos.clone();
+                Expr::new(ExprKind::Decay(Box::new(e)), ty, pos)
+            }
+            Type::Func(_) => {
+                let ty = basic::ptr(e.ty.clone());
+                let pos = e.pos.clone();
+                Expr::new(ExprKind::Decay(Box::new(e)), ty, pos)
+            }
+            _ => e,
+        }
+    }
+
+    /// Converts `e` to `ty`, folding constants. The conversion is assumed to
+    /// be allowed.
+    pub(crate) fn convert(e: Expr, ty: &Ty) -> Expr {
+        if same(&e.ty, ty) && !ty.is_struct() {
+            return Expr::new(e.kind, ty.clone(), e.pos);
+        }
+        if ty.is_void() {
+            let pos = e.pos.clone();
+            return Expr::new(ExprKind::Cast(Box::new(e)), ty.clone(), pos);
+        }
+        if let (Some(v), true) = (e.int(), ty.is_scalar()) {
+            return Expr::new(ExprKind::Int(wrap(v, ty)), ty.clone(), e.pos);
+        }
+        let pos = e.pos.clone();
+        Expr::new(ExprKind::Cast(Box::new(e)), ty.clone(), pos)
+    }
+
+    /// The integer promotions (C11 §6.3.1.1): binary types narrower than
+    /// `int` become `int`. Ternary types are not promoted.
+    pub(crate) fn promote(e: Expr) -> Expr {
+        if e.ty.is_binary() && e.ty.rank() < Type::Int.rank() {
+            Self::convert(e, &basic::int())
+        } else {
+            e
+        }
+    }
+
+    /// The common type of two arithmetic operands (C11 §6.3.1.8), and the
+    /// operands converted to it. Binary and ternary operands do not mix,
+    /// except an integer constant that the ternary type can represent
+    /// (spec §11.7).
+    pub(crate) fn usual(a: Expr, b: Expr, pos: &Pos) -> Result<(Expr, Expr, Ty)> {
+        if !a.ty.is_integer() || !b.ty.is_integer() {
+            return Err(Diagnostic::error(pos, "operands must have arithmetic type"));
+        }
+        if a.ty.is_ternary() || b.ty.is_ternary() {
+            let ty = match (a.ty.is_ternary(), b.ty.is_ternary()) {
+                (true, true) => {
+                    if a.ty.rank() >= b.ty.rank() {
+                        a.ty.clone()
+                    } else {
+                        b.ty.clone()
+                    }
+                }
+                (true, false) => a.ty.clone(),
+                _ => b.ty.clone(),
+            };
+            let a = Self::to_ternary(a, &ty)?;
+            let b = Self::to_ternary(b, &ty)?;
+            return Ok((a, b, ty));
+        }
+        let a = Self::promote(a);
+        let b = Self::promote(b);
+        let ty = common_binary(&a.ty, &b.ty);
+        Ok((Self::convert(a, &ty), Self::convert(b, &ty), ty))
+    }
+
+    /// Converts an operand to the ternary type `ty`: a ternary operand
+    /// directly, a binary one only if it is a constant that fits.
+    fn to_ternary(e: Expr, ty: &Ty) -> Result<Expr> {
+        if e.ty.is_ternary() {
+            return Ok(Self::convert(e, ty));
+        }
+        match e.int() {
+            Some(v) if v >= ty.range().0 && v <= ty.range().1 => Ok(Self::convert(e, ty)),
+            Some(v) => Err(Diagnostic::error(
+                &e.pos,
+                format!("the constant {v} does not fit {ty}"),
+            )),
+            None => Err(Diagnostic::error(
+                &e.pos,
+                format!(
+                    "{} mixes with {ty}: binary and ternary values need an explicit cast",
+                    e.ty
+                ),
+            )),
+        }
+    }
+
+    /// Converts `e` as by assignment to an object of type `ty` (C11 §6.5.16.1),
+    /// or reports why it cannot be. `what` names the context in errors.
+    pub(crate) fn assign_convert(&mut self, e: Expr, ty: &Ty, what: &str) -> Result<Expr> {
+        let e = Self::decay(e);
+        let pos = e.pos.clone();
+        if ty.is_integer() && e.ty.is_integer() {
+            if ty.is_ternary() != e.ty.is_ternary() {
+                if ty.is_ternary() {
+                    return Self::to_ternary(e, ty);
+                }
+                if e.int().is_none() {
+                    return Err(Diagnostic::error(
+                        &pos,
+                        format!("{what}: {} to {ty} needs an explicit cast", e.ty),
+                    ));
+                }
+            }
+            return Ok(Self::convert(e, ty));
+        }
+        if matches!(&**ty, Type::Bool) && e.ty.is_ptr() {
+            return Ok(Self::convert(e, ty));
+        }
+        if let Type::Ptr(target) = &**ty {
+            if is_null(&e) {
+                return Ok(Self::convert(e, ty));
+            }
+            if let Type::Ptr(source) = &*e.ty {
+                if !(target.is_void() || source.is_void() || same(target, source)) {
+                    self.warnings.push(Diagnostic::warning(
+                        &pos,
+                        format!("{what}: converting {} to {ty}", e.ty),
+                    ));
+                }
+                return Ok(Self::convert(e, ty));
+            }
+            return Err(Diagnostic::error(
+                &pos,
+                format!("{what}: cannot convert {} to {ty}", e.ty),
+            ));
+        }
+        if ty.is_struct() && same(ty, &e.ty) {
+            return Ok(e);
+        }
+        Err(Diagnostic::error(
+            &pos,
+            format!("{what}: cannot convert {} to {ty}", e.ty),
+        ))
+    }
+
+    /// An explicit cast (C11 §6.5.4).
+    pub(crate) fn cast(e: Expr, ty: &Ty, pos: &Pos) -> Result<Expr> {
+        let e = Self::decay(e);
+        if ty.is_void() {
+            return Ok(Expr::new(
+                ExprKind::Cast(Box::new(e)),
+                ty.clone(),
+                pos.clone(),
+            ));
+        }
+        if !ty.is_scalar() || !e.ty.is_scalar() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("cannot cast {} to {ty}", e.ty),
+            ));
+        }
+        if ty.is_ptr() && e.ty.is_ternary() || ty.is_ternary() && e.ty.is_ptr() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("cannot cast {} to {ty}: cast through an integer type", e.ty),
+            ));
+        }
+        let mut e = Self::convert(e, ty);
+        e.pos = pos.clone();
+        Ok(e)
+    }
+
+    /// A unary operator applied to `e`.
+    pub(crate) fn unary(op: UnOp, e: Expr, pos: &Pos) -> Result<Expr> {
+        let e = Self::decay(e);
+        if op == UnOp::LogNot {
+            if !e.ty.is_scalar() {
+                return Err(Diagnostic::error(pos, "! needs a scalar operand"));
+            }
+            if let Some(v) = e.int() {
+                return Ok(Expr::new(
+                    ExprKind::Int(i128::from(v == 0)),
+                    basic::int(),
+                    pos.clone(),
+                ));
+            }
+            return Ok(Expr::new(
+                ExprKind::Unary(op, Box::new(e)),
+                basic::int(),
+                pos.clone(),
+            ));
+        }
+        if !e.ty.is_integer() {
+            return Err(Diagnostic::error(pos, "operand must have integer type"));
+        }
+        let e = Self::promote(e);
+        let ty = e.ty.clone();
+        if let Some(v) = e.int() {
+            let r = match op {
+                UnOp::Neg => -v,
+                _ if ty.is_ternary() => -v,
+                _ => !v,
+            };
+            return Ok(Expr::new(ExprKind::Int(wrap(r, &ty)), ty, pos.clone()));
+        }
+        Ok(Expr::new(ExprKind::Unary(op, Box::new(e)), ty, pos.clone()))
+    }
+
+    /// A binary operator applied to `a` and `b`, including pointer
+    /// arithmetic and comparisons.
+    pub(crate) fn binary(&mut self, op: BinOp, a: Expr, b: Expr, pos: &Pos) -> Result<Expr> {
+        let a = Self::decay(a);
+        let b = Self::decay(b);
+        match op {
+            BinOp::Add | BinOp::Sub if a.ty.is_ptr() || b.ty.is_ptr() => {
+                return Self::pointer_arith(op, a, b, pos);
+            }
+            BinOp::Shl | BinOp::Shr => {
+                if !a.ty.is_integer() || !b.ty.is_integer() {
+                    return Err(Diagnostic::error(pos, "shift operands must be integers"));
+                }
+                let a = Self::promote(a);
+                let b = Self::promote(b);
+                let ty = a.ty.clone();
+                return Ok(fold(Expr::new(
+                    ExprKind::Binary(op, Box::new(a), Box::new(b)),
+                    ty,
+                    pos.clone(),
+                )));
+            }
+            _ if op.is_comparison() && (a.ty.is_ptr() || b.ty.is_ptr()) => {
+                let (a, b) = if a.ty.is_ptr() && b.ty.is_ptr() {
+                    let (Type::Ptr(x), Type::Ptr(y)) = (&*a.ty, &*b.ty) else {
+                        unreachable!()
+                    };
+                    if !(x.is_void() || y.is_void() || same(x, y)) {
+                        self.warnings.push(Diagnostic::warning(
+                            pos,
+                            format!("comparing {} with {}", a.ty, b.ty),
+                        ));
+                    }
+                    let ty = a.ty.clone();
+                    (a, Self::convert(b, &ty))
+                } else if a.ty.is_ptr() && is_null(&b) {
+                    let ty = a.ty.clone();
+                    (a, Self::convert(b, &ty))
+                } else if b.ty.is_ptr() && is_null(&a) {
+                    let ty = b.ty.clone();
+                    (Self::convert(a, &ty), b)
+                } else {
+                    return Err(Diagnostic::error(
+                        pos,
+                        format!("cannot compare {} with {}", a.ty, b.ty),
+                    ));
+                };
+                return Ok(Expr::new(
+                    ExprKind::Binary(op, Box::new(a), Box::new(b)),
+                    basic::int(),
+                    pos.clone(),
+                ));
+            }
+            _ => {}
+        }
+        let (a, b, ty) = Self::usual(a, b, pos)?;
+        if matches!(op, BinOp::Tmul | BinOp::Tcons) && !ty.is_ternary() {
+            return Err(Diagnostic::error(
+                pos,
+                "this built-in needs ternary operands",
+            ));
+        }
+        let result = if op.is_comparison() { basic::int() } else { ty };
+        if matches!(op, BinOp::Div | BinOp::Rem) && b.int() == Some(0) {
+            self.warnings
+                .push(Diagnostic::warning(pos, "division by zero"));
+            return Ok(Expr::new(
+                ExprKind::Binary(op, Box::new(a), Box::new(b)),
+                result,
+                pos.clone(),
+            ));
+        }
+        Ok(fold(Expr::new(
+            ExprKind::Binary(op, Box::new(a), Box::new(b)),
+            result,
+            pos.clone(),
+        )))
+    }
+
+    fn pointer_arith(op: BinOp, a: Expr, b: Expr, pos: &Pos) -> Result<Expr> {
+        let elem = |t: &Ty| -> Result<i64> {
+            let base = t.base().expect("a pointer");
+            if !base.is_complete() && !base.is_void() {
+                return Err(Diagnostic::error(
+                    pos,
+                    format!("arithmetic on a pointer to incomplete {base}"),
+                ));
+            }
+            // GNU C lets void * count in trytes; so does tricc.
+            Ok(base.size().max(1))
+        };
+        if a.ty.is_ptr() && b.ty.is_ptr() {
+            if op != BinOp::Sub {
+                return Err(Diagnostic::error(pos, "cannot add two pointers"));
+            }
+            let size = elem(&a.ty)?;
+            return Ok(Expr::new(
+                ExprKind::PtrDiff(Box::new(a), Box::new(b), size),
+                basic::long(),
+                pos.clone(),
+            ));
+        }
+        let (p, i) = if a.ty.is_ptr() { (a, b) } else { (b, a) };
+        if !i.ty.is_integer() {
+            return Err(Diagnostic::error(
+                pos,
+                "a pointer can only be offset by an integer",
+            ));
+        }
+        if op == BinOp::Sub && !p.ty.is_ptr() {
+            return Err(Diagnostic::error(
+                pos,
+                "cannot subtract a pointer from an integer",
+            ));
+        }
+        let size = elem(&p.ty)?;
+        let scale = if op == BinOp::Sub { -size } else { size };
+        let ty = p.ty.clone();
+        Ok(Expr::new(
+            ExprKind::PtrAdd(Box::new(p), Box::new(i), scale),
+            ty,
+            pos.clone(),
+        ))
+    }
+
+    /// The type of `c ? a : b` and its operands converted to it.
+    pub(crate) fn cond_expr(c: Expr, a: Expr, b: Expr, pos: &Pos) -> Result<Expr> {
+        let c = Self::decay(c);
+        if !c.ty.is_scalar() {
+            return Err(Diagnostic::error(&c.pos, "the condition must be a scalar"));
+        }
+        let a = Self::decay(a);
+        let b = Self::decay(b);
+        let (a, b, ty) = if a.ty.is_integer() && b.ty.is_integer() {
+            Self::usual(a, b, pos)?
+        } else if a.ty.is_void() && b.ty.is_void() {
+            let ty = a.ty.clone();
+            (a, b, ty)
+        } else if a.ty.is_ptr() && (b.ty.is_ptr() || is_null(&b)) {
+            let ty = if matches!(&*b.ty, Type::Ptr(t) if t.is_void()) && !is_null(&b) {
+                b.ty.clone()
+            } else {
+                a.ty.clone()
+            };
+            (Self::convert(a, &ty), Self::convert(b, &ty), ty)
+        } else if b.ty.is_ptr() && is_null(&a) {
+            let ty = b.ty.clone();
+            (Self::convert(a, &ty), b, ty)
+        } else if a.ty.is_struct() && same(&a.ty, &b.ty) {
+            let ty = a.ty.clone();
+            (a, b, ty)
+        } else {
+            return Err(Diagnostic::error(
+                pos,
+                format!("the branches have types {} and {}", a.ty, b.ty),
+            ));
+        };
+        if let Some(v) = c.int() {
+            if a.int().is_some() && b.int().is_some() {
+                return Ok(if v != 0 { a } else { b });
+            }
+        }
+        Ok(Expr::new(
+            ExprKind::Cond(Box::new(c), Box::new(a), Box::new(b)),
+            ty,
+            pos.clone(),
+        ))
+    }
+
+    /// Evaluates an integer constant expression.
+    pub(crate) fn const_int(e: &Expr) -> Result<i128> {
+        match const_value(e) {
+            Some(Const::Int(v)) if e.ty.is_integer() => Ok(v),
+            _ => Err(Diagnostic::error(
+                &e.pos,
+                "expected an integer constant expression",
+            )),
+        }
+    }
+}
+
+/// The common type of two promoted binary integer types (C11 §6.3.1.8).
+fn common_binary(a: &Ty, b: &Ty) -> Ty {
+    if same(a, b) {
+        return a.clone();
+    }
+    let (sa, sb) = (a.is_signed(), b.is_signed());
+    if sa == sb {
+        return if a.rank() >= b.rank() {
+            a.clone()
+        } else {
+            b.clone()
+        };
+    }
+    let (s, u) = if sa { (a, b) } else { (b, a) };
+    if u.rank() >= s.rank() {
+        u.clone()
+    } else if s.size() > u.size() {
+        s.clone()
+    } else {
+        s.to_unsigned()
+    }
+}
+
+/// Folds a binary operation whose operands are both constants.
+fn fold(e: Expr) -> Expr {
+    let ExprKind::Binary(op, a, b) = &e.kind else {
+        return e;
+    };
+    let (Some(x), Some(y)) = (a.int(), b.int()) else {
+        return e;
+    };
+    let ty = &a.ty;
+    let v = if ty.is_ternary() {
+        fold_ternary(*op, x, y)
+    } else {
+        fold_binary(*op, x, y, ty)
+    };
+    match v {
+        Some(v) => {
+            let v = if op.is_comparison() {
+                v
+            } else {
+                wrap(v, &e.ty)
+            };
+            Expr::new(ExprKind::Int(v), e.ty, e.pos)
+        }
+        None => e,
+    }
+}
+
+fn compare(op: BinOp, x: i128, y: i128) -> Option<i128> {
+    Some(i128::from(match op {
+        BinOp::Lt => x < y,
+        BinOp::Le => x <= y,
+        BinOp::Gt => x > y,
+        BinOp::Ge => x >= y,
+        BinOp::Eq => x == y,
+        BinOp::Ne => x != y,
+        _ => return None,
+    }))
+}
+
+fn fold_binary(op: BinOp, x: i128, y: i128, ty: &Type) -> Option<i128> {
+    let bits = i128::from(ty.bits());
+    Some(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div if y != 0 => x / y,
+        BinOp::Rem if y != 0 => x % y,
+        BinOp::Shl if (0..bits).contains(&y) => x << y,
+        BinOp::Shr if (0..bits).contains(&y) => x >> y,
+        BinOp::And => x & y,
+        BinOp::Or => x | y,
+        BinOp::Xor => x ^ y,
+        _ => return compare(op, x, y),
+    })
+}
+
+fn fold_ternary(op: BinOp, x: i128, y: i128) -> Option<i128> {
+    use tisa::instruction::RegOp;
+    use tisa::semantics::{alu, shift};
+    let w = |v: i128| tisa::Word::new(v).expect("a ternary value fits a word");
+    let tritwise = |r: RegOp| i128::from(alu(r, w(x), w(y)));
+    Some(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div if y != 0 => x / y,
+        BinOp::Rem if y != 0 => x % y,
+        BinOp::Shl | BinOp::Shr => {
+            let k = i64::try_from(y).ok()?;
+            let k = if op == BinOp::Shl {
+                k
+            } else {
+                k.checked_neg()?
+            };
+            i128::from(shift(w(x), k))
+        }
+        BinOp::And => tritwise(RegOp::Tmin),
+        BinOp::Or => tritwise(RegOp::Tmax),
+        BinOp::Xor => tritwise(RegOp::Tsum),
+        BinOp::Tmul => tritwise(RegOp::Tmul),
+        BinOp::Tcons => tritwise(RegOp::Tcons),
+        _ => return compare(op, x, y),
+    })
+}
+
+/// The value of a constant expression: an integer, or an address constant
+/// (C11 §6.6), as a static initializer needs.
+#[must_use]
+pub fn const_value(e: &Expr) -> Option<Const> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(Const::Int(*v)),
+        ExprKind::Decay(inner) | ExprKind::Addr(inner) => address(inner),
+        ExprKind::Cast(inner) => {
+            let v = const_value(inner)?;
+            match v {
+                Const::Int(v) if e.ty.is_scalar() => Some(Const::Int(wrap(v, &e.ty))),
+                Const::Addr(..) if e.ty.is_ptr() || e.ty.size() == 8 => Some(v),
+                _ => None,
+            }
+        }
+        ExprKind::PtrAdd(p, i, scale) => match (const_value(p)?, const_value(i)?) {
+            (Const::Addr(l, o), Const::Int(n)) => {
+                Some(Const::Addr(l, o + i64::try_from(n).ok()? * scale))
+            }
+            (Const::Int(a), Const::Int(n)) => {
+                Some(Const::Int(wrap(a + n * i128::from(*scale), &e.ty)))
+            }
+            _ => None,
+        },
+        ExprKind::Cond(c, a, b) => match const_value(c)? {
+            Const::Int(0) => const_value(b),
+            _ => const_value(a),
+        },
+        _ => None,
+    }
+}
+
+/// The address of an lvalue, if it is a constant.
+fn address(e: &Expr) -> Option<Const> {
+    match &e.kind {
+        ExprKind::Var(v) => match &v.storage {
+            Storage::Global(l) => Some(Const::Addr(l.clone(), 0)),
+            Storage::Local(_) => None,
+        },
+        ExprKind::Str(i) => Some(Const::Addr(crate::parse::string_label(*i), 0)),
+        ExprKind::Member(s, off) => match address(s)? {
+            Const::Addr(l, o) => Some(Const::Addr(l, o + off)),
+            Const::Int(a) => Some(Const::Int(a + i128::from(*off))),
+        },
+        ExprKind::Deref(p) => const_value(p),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_follows_the_type() {
+        assert_eq!(wrap(300, &Type::UChar), 44);
+        assert_eq!(wrap(200, &Type::SChar), -56);
+        assert_eq!(wrap(-1, &Type::UInt), 4_294_967_295);
+        assert_eq!(wrap(9842, &Type::Tryte), -9841);
+        assert_eq!(wrap(2, &Type::Trit), -1);
+        assert_eq!(wrap(5, &Type::Bool), 1);
+    }
+
+    #[test]
+    fn common_types() {
+        let t = |a: Ty, b: Ty| common_binary(&a, &b).to_string();
+        assert_eq!(t(basic::int(), basic::uint()), "unsigned int");
+        assert_eq!(t(basic::uint(), basic::long()), "long");
+        assert_eq!(t(basic::long(), basic::ullong()), "unsigned long long");
+        assert_eq!(t(basic::ulong(), basic::llong()), "unsigned long long");
+    }
+}
