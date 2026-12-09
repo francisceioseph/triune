@@ -1,6 +1,6 @@
 # tref: the TRIUNE reference model
 
-**Status:** Draft. Models the base instruction set ([spec chapter 5](../spec/05-base-instructions.md)); extension "B" and the privileged architecture of chapter 7 are not modelled.
+**Status:** Draft. Models the base instruction set ([spec chapter 5](../spec/05-base-instructions.md)) and the atomic accesses `LR.W` and `SC.W` ([§8.11](../spec/08-virtual-memory.md#811-atomic-access)); extension "B", the privileged architecture of chapter 7 and address translation are not modelled.
 
 A second implementation of TISA, written to be checked against TVM rather than to be fast. TVM keeps values as host integers and wraps them with remainders ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)). This model keeps every value as a vector of trits and computes the way the [foundations](../docs/foundations/01-balanced-ternary.md) chapter does it by hand:
 

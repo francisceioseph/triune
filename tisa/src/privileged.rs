@@ -103,6 +103,7 @@ csrs! {
     Scause = 30 "0h013", "scause";
     Stval = 31 "0h014", "stval";
     Sip = 32 "0h015", "sip";
+    Satp = 55 "0h021", "satp";
     Mstatus = 6562 "0h901", "mstatus";
     Medeleg = 6563 "0h902", "medeleg";
     Mideleg = 6564 "0h903", "mideleg";
@@ -182,8 +183,12 @@ pub mod status {
     pub const SPP: u32 = 6;
     /// `MPP`: the mode before the last trap to M.
     pub const MPP: u32 = 7;
+    /// `SUM`: S may access user pages (spec §8.7).
+    pub const SUM: u32 = 8;
+    /// `MXR`: loads may read execute-only pages (spec §8.7).
+    pub const MXR: u32 = 9;
     /// The trits that `sstatus` shows.
-    pub const SSTATUS: [u32; 3] = [SIE, SPIE, SPP];
+    pub const SSTATUS: [u32; 5] = [SIE, SPIE, SPP, SUM, MXR];
 }
 
 /// Exception codes for `xcause` (spec §7.4).
@@ -212,8 +217,14 @@ pub mod cause {
     pub const INTEGER_DIVIDE_BY_ZERO: i64 = 12;
     /// *invalid-octet*.
     pub const INVALID_OCTET: i64 = 13;
+    /// *instruction-page-fault* (spec §8.9).
+    pub const INSTRUCTION_PAGE_FAULT: i64 = 14;
+    /// *load-page-fault*.
+    pub const LOAD_PAGE_FAULT: i64 = 15;
+    /// *store-page-fault*.
+    pub const STORE_PAGE_FAULT: i64 = 16;
     /// The largest exception code assigned so far.
-    pub const LAST: i64 = 13;
+    pub const LAST: i64 = 16;
 }
 
 /// An interrupt (spec §7.4). Its number is its trit in `mie`, `mip` and
@@ -298,11 +309,15 @@ fn fields(csr: Csr) -> Option<Vec<(u32, Legal)>> {
             (status::MPIE, Flag),
             (status::SPP, UserOrSupervisor),
             (status::MPP, Any),
+            (status::SUM, Flag),
+            (status::MXR, Flag),
         ],
         Csr::Sstatus => vec![
             (status::SIE, Flag),
             (status::SPIE, Flag),
             (status::SPP, UserOrSupervisor),
+            (status::SUM, Flag),
+            (status::MXR, Flag),
         ],
         Csr::Medeleg => (1..=cause::LAST as u32)
             .filter(|&k| i64::from(k) != cause::ENVIRONMENT_CALL_FROM_M)
@@ -314,6 +329,8 @@ fn fields(csr: Csr) -> Option<Vec<(u32, Legal)>> {
         Csr::Mtvec | Csr::Stvec => vec![(0, Flag)],
         // xepc: trit t0 always reads 0.
         Csr::Mepc | Csr::Sepc => vec![],
+        // satp: the PPN t0–t17 is copied by `legalize`; t26 is MODE (spec §8.4).
+        Csr::Satp => vec![(crate::paging::SATP_MODE, Flag)],
         _ => return None,
     })
 }
@@ -333,6 +350,11 @@ pub fn legalize(csr: Csr, value: Word) -> Word {
     // xtvec and xepc keep their address trits t1–t26 as they are.
     if matches!(csr, Csr::Mtvec | Csr::Stvec | Csr::Mepc | Csr::Sepc) {
         out[1..].copy_from_slice(&trits[1..]);
+    }
+    // satp keeps its root page number.
+    if csr == Csr::Satp {
+        let ppn = crate::paging::PPN_TRITS as usize;
+        out[..ppn].copy_from_slice(&trits[..ppn]);
     }
     for (i, legal) in fields {
         let t = trits[i as usize];
@@ -427,6 +449,15 @@ mod tests {
         assert_eq!(legalize(Csr::Mepc, w(19684)), w(19683));
         // medeleg cannot delegate environment-call from M (trit 11).
         assert_eq!(legalize(Csr::Medeleg, w(3_i128.pow(11))), Word::ZERO);
+        // satp keeps PPN and MODE 1; t18–t25 read 0; MODE T stores 0.
+        // 3²⁶ + 3¹⁸ + 10 (= 2542253248828) → 3²⁶ + 10 (= 2541865828339).
+        assert_eq!(
+            legalize(Csr::Satp, w(2_542_253_248_828)),
+            w(2_541_865_828_339)
+        );
+        assert_eq!(legalize(Csr::Satp, w(-2_541_865_828_319)), w(10));
+        // medeleg delegates the page faults (trits 14 … 16).
+        assert_eq!(legalize(Csr::Medeleg, w(3_i128.pow(16))), w(3_i128.pow(16)));
         // mscratch holds any word.
         assert_eq!(legalize(Csr::Mscratch, w(-12345)), w(-12345));
     }

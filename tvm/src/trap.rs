@@ -1,4 +1,4 @@
-//! Exceptions (spec §5.10 and §6.10) and their codes (spec §7.4).
+//! Exceptions (spec §5.10, §6.10 and §8.9) and their codes (spec §7.4).
 
 use core::fmt;
 
@@ -80,6 +80,21 @@ pub enum Cause {
         /// Its value.
         value: Tryte,
     },
+    /// A fetch whose translation failed (spec §8.9).
+    InstructionPageFault {
+        /// The virtual address.
+        addr: Word,
+    },
+    /// A load or `LR.W` whose translation failed.
+    LoadPageFault {
+        /// The virtual address.
+        addr: Word,
+    },
+    /// A store or `SC.W` whose translation failed.
+    StorePageFault {
+        /// The virtual address.
+        addr: Word,
+    },
     /// Not an exception: an interrupt that the minimal environment could not
     /// deliver because the trap vector is 0 (spec §9.4).
     Interrupt(Interrupt),
@@ -101,6 +116,9 @@ impl Cause {
             Self::EnvironmentCall => "environment-call",
             Self::Breakpoint => "breakpoint",
             Self::InvalidOctet { .. } => "invalid-octet",
+            Self::InstructionPageFault { .. } => "instruction-page-fault",
+            Self::LoadPageFault { .. } => "load-page-fault",
+            Self::StorePageFault { .. } => "store-page-fault",
             Self::Interrupt(_) => "interrupt",
         }
     }
@@ -121,6 +139,9 @@ impl Cause {
             Self::EnvironmentCall => cause::ENVIRONMENT_CALL_FROM_U + 1 + mode as i64,
             Self::Breakpoint => cause::BREAKPOINT,
             Self::InvalidOctet { .. } => cause::INVALID_OCTET,
+            Self::InstructionPageFault { .. } => cause::INSTRUCTION_PAGE_FAULT,
+            Self::LoadPageFault { .. } => cause::LOAD_PAGE_FAULT,
+            Self::StorePageFault { .. } => cause::STORE_PAGE_FAULT,
             Self::Interrupt(i) => i.cause(),
         }
     }
@@ -147,7 +168,10 @@ impl fmt::Display for Cause {
             | Self::StoreAddressMisaligned { addr }
             | Self::InstructionAccessFault { addr }
             | Self::LoadAccessFault { addr }
-            | Self::StoreAccessFault { addr } => write!(f, ": address {}", Addr(addr)),
+            | Self::StoreAccessFault { addr }
+            | Self::InstructionPageFault { addr }
+            | Self::LoadPageFault { addr }
+            | Self::StorePageFault { addr } => write!(f, ": address {}", Addr(addr)),
             Self::InvalidOctet { addr, value } => {
                 write!(f, ": tryte {value} at address {}", Addr(addr))
             }
@@ -180,6 +204,9 @@ impl Trap {
             | Cause::InstructionAccessFault { addr }
             | Cause::LoadAccessFault { addr }
             | Cause::StoreAccessFault { addr }
+            | Cause::InstructionPageFault { addr }
+            | Cause::LoadPageFault { addr }
+            | Cause::StorePageFault { addr }
             | Cause::InvalidOctet { addr, .. } => addr,
             Cause::IntegerDivideByZero
             | Cause::EnvironmentCall

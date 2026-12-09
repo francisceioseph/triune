@@ -9,7 +9,7 @@
 - Address arithmetic wraps (`wrap27`, see [§1.3](01-data-types.md#13-overflow-and-wrapping)).
 - The platform defines which addresses are backed by memory or devices ([chapter 9](09-platform.md)). An access to any other address MUST raise an *access-fault* exception ([§5.10](05-base-instructions.md#510-exceptions)).
 
-> **Note.** Addresses are signed by nature. This has a convenient consequence that chapter 8 is expected to adopt: **negative addresses for the supervisor, positive addresses for user programs**, with address 0 at the boundary and never mapped (so null-pointer dereferences trap). Binary systems achieve the same split with a "higher half" kernel, at the cost of the address-space hole being in the middle of an unsigned range.
+> **Note.** Addresses are signed by nature. This suggests a convenient convention: **negative addresses for the supervisor, positive addresses for user programs**, with address 0 at the boundary and never mapped (so null-pointer dereferences trap). Translation ([chapter 8](08-virtual-memory.md)) does not enforce it; a kernel adopts it by how it fills its page tables. Binary systems achieve the same split with a "higher half" kernel, at the cost of the address-space hole being in the middle of an unsigned range.
 
 ## 3.2 Multi-tryte values
 
@@ -48,8 +48,6 @@ Between harts, TISA 0.1 specifies **sequential consistency**: all harts observe 
 
 ## 3.5 Open questions
 
-These questions are deferred to milestone M3.
+These questions are deferred to milestone M3. The page size (3⁷ = 2 187 trytes) and the atomic instructions (`LR.W` and `SC.W`) are settled in [chapter 8](08-virtual-memory.md).
 
-- Page size: 3⁶ = 729 or 3⁷ = 2 187 trytes (chapter 8).
-- Atomic instructions (load-reserved / store-conditional versus compare-and-swap).
 - Memory-mapped I/O regions and their ordering guarantees (chapter 9).

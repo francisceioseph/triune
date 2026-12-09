@@ -1,4 +1,4 @@
-//! The control and status registers of one hart (spec §7.2–§7.6).
+//! The control and status registers of one hart (spec §7.2–§7.6 and §8.4).
 //!
 //! Which values a register can hold comes from [`tisa::privileged`]; this
 //! module keeps the values and implements the views: `sstatus`, `sie` and
@@ -47,6 +47,7 @@ pub struct Csrs {
     sepc: Word,
     scause: Word,
     stval: Word,
+    satp: Word,
     cycle: Word,
     instret: Word,
 }
@@ -87,6 +88,7 @@ impl Csrs {
             Csr::Scause => self.scause,
             Csr::Mtval => self.mtval,
             Csr::Stval => self.stval,
+            Csr::Satp => self.satp,
             Csr::Mhartid => Word::ZERO,
             Csr::Cycle => self.cycle,
             Csr::Instret => self.instret,
@@ -126,6 +128,7 @@ impl Csrs {
             Csr::Scause => self.scause = value,
             Csr::Mtval => self.mtval = value,
             Csr::Stval => self.stval = value,
+            Csr::Satp => self.satp = value,
             Csr::Mhartid | Csr::Cycle | Csr::Instret => {}
         }
     }

@@ -1,6 +1,6 @@
 # TVM: the TRIUNE Virtual Machine
 
-**Status:** Draft. Runs TISA programs (base set, extension "B" and the privileged architecture of [chapter 7](../spec/07-privileged.md)) in the minimal environment of [spec chapter 9](../spec/09-platform.md).
+**Status:** Draft. Runs TISA programs (base set, extension "B", the privileged architecture of [chapter 7](../spec/07-privileged.md), and the virtual memory and atomic accesses of [chapter 8](../spec/08-virtual-memory.md)) in the minimal environment of [spec chapter 9](../spec/09-platform.md).
 
 ## Running a program
 
@@ -46,11 +46,12 @@ tas    syntax ─ assembler ─ disasm ─ main (CLI) ────────�
 | `tisa::instruction`, `tisa::codec` | typed instructions; `decode` and `encode` are inverse | ch. 4 |
 | `tisa::semantics` | what every computation produces | ch. 5, 6 |
 | `tisa::privileged` | modes, CSR numbers and field rules, trap codes, `CSRRS`/`CSRRC` set and clear | ch. 7 |
+| `tisa::paging` | pages, `satp`, page-table entries, permissions and the walk, over a memory the caller supplies | ch. 8 |
 | `tisa::image` | the image format: parsing and writing | §9.5 |
 | `tvm::bus` | the `Bus` trait (tryte reads and writes) and `Ram` | ch. 3 |
-| `tvm::access` | word and octet accesses with alignment and fault order | §3.3, §5.7, §6.9 |
+| `tvm::access` | fetches, word and octet accesses through translation, with alignment and fault order | §3.3, §5.7, §6.9, §8.9 |
 | `tvm::csr` | the CSRs of a hart, with the `sstatus`, `sie` and `sip` views | §7.2–§7.6 |
-| `tvm::hart` | registers, `pc`, mode, fetch–decode–execute, taking traps and interrupts | ch. 2, 5, 7 |
+| `tvm::hart` | registers, `pc`, mode, the reservation of `LR.W`, fetch–decode–execute, taking traps and interrupts | ch. 2, 5, 7, 8 |
 | `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
 | `tvm::image` | loading an image into RAM: entry point, bounds, overlaps | §9.5 |
 | `tvm::machine` | a hart, RAM and an environment, reset from an image; services `ECALL` from M and delivers other traps | §9.2–§9.4 |
@@ -67,5 +68,5 @@ Principles the code follows:
 
 - A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
 - Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
-- Virtual memory (chapter 8), and the devices and firmware of the full platform (chapter 9). No device raises an interrupt yet.
-- `WFI` is a no-op, as §7.8 allows.
+- The devices and firmware of the full platform (chapter 9). No device raises an interrupt yet.
+- `WFI` is a no-op, as §7.8 allows. `SFENCE.VMA` is a no-op too: TVM keeps no copies of translations (§8.10), so every access walks the tables.

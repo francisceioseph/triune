@@ -33,3 +33,4 @@ Rules:
 | [0021](0021-text-objects-and-fixed-layout.md) | Write objects as text and link them with a fixed layout | Accepted |
 | [0022](0022-tricc-design.md) | Build tricc as an SSA compiler driver with a hand-written runtime, variadic functions included | Accepted |
 | [0023](0023-privileged-architecture.md) | Define three privilege modes, control registers and traps on the RISC-V model, with ternary fields | Accepted |
+| [0024](0024-virtual-memory-and-atomics.md) | Translate addresses through three levels of page tables of 2187-tryte pages, and add LR/SC | Accepted |

@@ -8,13 +8,14 @@
 use core::fmt;
 
 use tisa::instruction::{CsrOp, DivOp, UpperOp};
+use tisa::paging::{AccessKind, Context};
 use tisa::privileged::{self, Csr, Interrupt, Mode, status};
 use tisa::semantics;
 use tisa::ternary::pow3;
 use tisa::{Instruction, Reg, Trit, Word};
 
 use crate::access;
-use crate::bus::{Bus, Unbacked};
+use crate::bus::Bus;
 use crate::csr::Csrs;
 use crate::trap::{Cause, Forbidden, Trap};
 
@@ -62,8 +63,8 @@ impl fmt::Debug for Registers {
     }
 }
 
-/// One hardware thread: registers, program counter, privilege mode and
-/// control registers (spec chapters 2 and 7).
+/// One hardware thread: registers, program counter, privilege mode,
+/// control registers and the reservation of `LR.W` (spec chapters 2, 7 and 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hart {
     /// The general-purpose registers.
@@ -72,6 +73,7 @@ pub struct Hart {
     mode: Mode,
     /// The control and status registers.
     pub csrs: Csrs,
+    reservation: Option<Word>,
 }
 
 impl Hart {
@@ -88,6 +90,7 @@ impl Hart {
             pc,
             mode: Mode::Machine,
             csrs: Csrs::new(),
+            reservation: None,
         }
     }
 
@@ -103,22 +106,43 @@ impl Hart {
         self.pc
     }
 
+    /// The physical address of the word `LR.W` reserved, if the reservation
+    /// still holds (spec §8.11).
+    #[must_use]
+    pub const fn reservation(&self) -> Option<Word> {
+        self.reservation
+    }
+
     /// Moves `pc` to the next instruction, as after an `ECALL` that the
-    /// environment has serviced (spec §9.4).
+    /// environment has serviced (spec §9.4). That ends the reservation
+    /// (spec §8.11).
     pub fn skip(&mut self) {
         self.pc = self.pc.wrapping_add(3);
+        self.reservation = None;
+    }
+
+    /// What address translation depends on in the current state (spec §8.1).
+    #[must_use]
+    pub fn translation(&self) -> Context {
+        let mstatus = self.csrs.read(Csr::Mstatus);
+        Context::new(
+            self.mode,
+            self.csrs.read(Csr::Satp),
+            mstatus.trit(status::SUM) == Trit::Pos,
+            mstatus.trit(status::MXR) == Trit::Pos,
+        )
     }
 
     /// Fetches and decodes the instruction at `pc` without executing it.
     ///
     /// # Errors
     ///
-    /// Returns the *instruction-access-fault* or *illegal-instruction* trap
-    /// that executing it would raise.
+    /// Returns the *instruction-page-fault*, *instruction-access-fault* or
+    /// *illegal-instruction* trap that executing it would raise.
     pub fn fetch(&self, bus: &impl Bus) -> Result<(Word, Instruction), Trap> {
         let pc = self.pc;
-        let word = access::fetch(bus, pc).map_err(|Unbacked(addr)| Trap {
-            cause: Cause::InstructionAccessFault { addr },
+        let word = access::fetch(bus, &self.translation(), pc).map_err(|cause| Trap {
+            cause,
             pc,
             word: None,
         })?;
@@ -211,6 +235,7 @@ impl Hart {
     /// interrupt (with `pc` the next instruction to execute), as spec §7.7
     /// describes.
     pub fn take_trap(&mut self, trap: &Trap) {
+        self.reservation = None;
         let target = self.trap_target(trap);
         let code = trap.cause.code(self.mode);
         let supervisor = target == Mode::Supervisor;
@@ -250,8 +275,9 @@ impl Hart {
         self.pc = self.csrs.read(epc);
     }
 
-    /// `MRET`, `SRET` and `WFI` (spec §7.8). `WFI` returns at once: no
-    /// device of the minimal environment raises an interrupt.
+    /// `MRET`, `SRET`, `WFI` (spec §7.8) and `SFENCE.VMA` (spec §8.10).
+    /// `WFI` returns at once: no device of the minimal environment raises an
+    /// interrupt. `SFENCE.VMA` has nothing to do: TVM keeps no translations.
     fn system(&mut self, inst: Instruction) -> Result<(), Cause> {
         match inst {
             Instruction::Mret => {
@@ -308,6 +334,43 @@ impl Hart {
         Ok(old)
     }
 
+    /// Ends the reservation if a store wrote a tryte of the reserved word
+    /// (spec §8.11).
+    fn stored(&mut self, written: &[Word]) {
+        if let Some(r) = self.reservation {
+            let hit = |p: &Word| (0..3).any(|i| r.wrapping_add(i) == *p);
+            if written.iter().any(hit) {
+                self.reservation = None;
+            }
+        }
+    }
+
+    /// `LR.W` and `SC.W` (spec §8.11). Returns the value for `rd`.
+    fn atomic(&mut self, bus: &mut impl Bus, inst: Instruction) -> Result<Word, Cause> {
+        let ctx = self.translation();
+        match inst {
+            Instruction::LrW { rs1, .. } => {
+                let pa = access::check_word(bus, &ctx, self.regs.get(rs1), AccessKind::Load)?;
+                self.reservation = Some(pa);
+                Ok(access::read_checked(bus, pa))
+            }
+            Instruction::ScW { rs1, rs2, .. } => {
+                let pa = access::check_word(bus, &ctx, self.regs.get(rs1), AccessKind::Store)?;
+                let held = self.reservation.take() == Some(pa);
+                if held {
+                    let value = self.regs.get(rs2);
+                    access::write_all(bus, pa, &value.to_trytes()).expect("checked above");
+                }
+                Ok(if held {
+                    Word::ZERO
+                } else {
+                    Word::new(1).expect("1")
+                })
+            }
+            _ => unreachable!("only LR.W and SC.W are atomic"),
+        }
+    }
+
     /// Executes a decoded instruction at the current `pc`.
     ///
     /// # Errors
@@ -347,12 +410,16 @@ impl Hart {
             } => (rd, semantics::binary_mul_high(x(rs1), x(rs2), width)),
             Instruction::Load { op, rd, rs1, imm } => {
                 let ea = x(rs1).wrapping_add(imm.into());
-                (rd, access::load(bus, op.access(), ea)?)
+                (rd, access::load(bus, &self.translation(), op.access(), ea)?)
             }
             Instruction::Store { op, rs2, rs1, imm } => {
                 let ea = x(rs1).wrapping_add(imm.into());
-                access::store(bus, op.access(), ea, x(rs2))?;
+                let written = access::store(bus, &self.translation(), op.access(), ea, x(rs2))?;
+                self.stored(&written);
                 (Reg::ZERO, Word::ZERO)
+            }
+            Instruction::LrW { rd, .. } | Instruction::ScW { rd, .. } => {
+                (rd, self.atomic(bus, inst)?)
             }
             Instruction::Upper { op, rd, imm } => {
                 let offset = i128::from(imm.value()) * pow3(9);
@@ -398,7 +465,10 @@ impl Hart {
             }
             Instruction::Ecall => return Err(Cause::EnvironmentCall),
             Instruction::Ebreak => return Err(Cause::Breakpoint),
-            Instruction::Mret | Instruction::Sret | Instruction::Wfi => return self.system(inst),
+            Instruction::Mret
+            | Instruction::Sret
+            | Instruction::Wfi
+            | Instruction::SfenceVma { .. } => return self.system(inst),
         };
         self.regs.set(rd, value);
         self.pc = next;
@@ -440,6 +510,31 @@ mod tests {
         hart.step(&mut ram).unwrap();
         assert_eq!(hart.regs.get(Reg::ZERO), Word::ZERO);
         assert_eq!(hart.pc(), w(BASE + 3));
+    }
+
+    /// A trap, and an `ECALL` the environment services, end the
+    /// reservation of `LR.W` (spec §8.11).
+    #[test]
+    fn traps_end_the_reservation() {
+        let lr = Instruction::LrW {
+            rd: Reg::T0,
+            rs1: Reg::A0,
+        };
+        let (mut hart, mut ram) = setup(&[lr, lr]);
+        hart.regs.set(Reg::A0, w(BASE + 30));
+        hart.step(&mut ram).unwrap();
+        assert_eq!(hart.reservation(), Some(w(BASE + 30)));
+        hart.take_trap(&Trap {
+            cause: Cause::Breakpoint,
+            pc: hart.pc(),
+            word: None,
+        });
+        assert_eq!(hart.reservation(), None);
+        let (mut hart, mut ram) = setup(&[lr, lr]);
+        hart.regs.set(Reg::A0, w(BASE + 30));
+        hart.step(&mut ram).unwrap();
+        hart.skip();
+        assert_eq!(hart.reservation(), None);
     }
 
     #[test]

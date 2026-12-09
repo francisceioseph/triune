@@ -38,7 +38,7 @@
 ## M3: Privileged architecture
 
 - [ ] Chapter 7: privilege modes, traps, interrupts, control registers ([ADR-0023](../adr/0023-privileged-architecture.md))
-- [ ] Chapter 8: virtual memory and page tables, `LR`/`SC`
+- [ ] Chapter 8: virtual memory and page tables, `LR`/`SC` ([ADR-0024](../adr/0024-virtual-memory-and-atomics.md))
 - [ ] Chapter 9: the full TVM platform (console, timer, firmware in TAS, boot protocol), next to the minimal environment
 
 **Demo:** a bare-metal monitor that takes timer interrupts and runs a user-mode program in its own address space.

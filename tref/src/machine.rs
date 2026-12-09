@@ -1,5 +1,6 @@
 //! A reference hart: registers, `pc` and memory held as trits, and one
-//! instruction executed per [`Machine::step`] (spec chapters 2, 3 and 5).
+//! instruction executed per [`Machine::step`] (spec chapters 2, 3 and 5, and
+//! the atomic accesses of §8.11).
 //!
 //! It shares only the decoder with TVM: [`Instruction::decode`] is checked
 //! separately, word by word, against the encoding tables of chapter 4.
@@ -42,8 +43,8 @@ pub enum Exception {
     /// *breakpoint*.
     Breakpoint,
     /// Not an exception of the architecture: an instruction of extension
-    /// "B" or of chapter 7, which the model does not cover. The machine is
-    /// unchanged.
+    /// "B", or a privileged instruction of chapters 7 and 8, which the model
+    /// does not cover. The machine is unchanged.
     NotModelled(Instruction),
 }
 
@@ -83,6 +84,9 @@ pub struct Machine {
     pc: Trits,
     base: Trits,
     memory: Vec<Trits>,
+    /// The memory index of the word `LR.W` reserved (spec §8.11). The model
+    /// has no translation, so an index stands for a physical address.
+    reservation: Option<usize>,
 }
 
 /// The value of an immediate field, as trits.
@@ -110,6 +114,7 @@ impl Machine {
             pc: Trits::from_word(pc),
             base: Trits::from_word(base),
             memory: vec![Trits::ZERO; size],
+            reservation: None,
         }
     }
 
@@ -225,11 +230,46 @@ impl Machine {
             _ => unreachable!("extension \"B\" is rejected before execution"),
         };
         let at = self.indices(ea, count).ok_or(Exception::StoreAccessFault)?;
+        self.write_trytes(&at, v);
+        Ok(())
+    }
+
+    /// Writes the trytes of `v` at `indices`, least significant first, and
+    /// ends the reservation if one of them belongs to the reserved word.
+    fn write_trytes(&mut self, indices: &[usize], v: &Trits) {
+        if let Some(r) = self.reservation
+            && indices.iter().any(|i| (r..r + 3).contains(i))
+        {
+            self.reservation = None;
+        }
         // Tryte k holds trits 9k … 9k + 8; for ST that is wrap₉ of the value.
-        for (k, i) in at.into_iter().enumerate() {
+        for (k, &i) in indices.iter().enumerate() {
             self.memory[i] = v.high(TRYTE * k).low(TRYTE);
         }
-        Ok(())
+    }
+
+    /// `LR.W` (spec §8.11): a word load that reserves the word.
+    fn load_reserved(&mut self, a: &Trits) -> Result<Trits, Exception> {
+        if !is_aligned(a) {
+            return Err(Exception::LoadAddressMisaligned);
+        }
+        let at = self.indices(a, 3).ok_or(Exception::LoadAccessFault)?;
+        self.reservation = Some(at[0]);
+        Ok(self.word_at(&at))
+    }
+
+    /// `SC.W` (spec §8.11): checked as a word store, written only if the word
+    /// is reserved. Returns 0 if it stored and 1 if not.
+    fn store_conditional(&mut self, a: &Trits, v: &Trits) -> Result<Trits, Exception> {
+        if !is_aligned(a) {
+            return Err(Exception::StoreAddressMisaligned);
+        }
+        let at = self.indices(a, 3).ok_or(Exception::StoreAccessFault)?;
+        let held = self.reservation.take() == Some(at[0]);
+        if held {
+            self.write_trytes(&at, v);
+        }
+        Ok(if held { Trits::ZERO } else { Trits::one() })
     }
 
     /// Executes one instruction.
@@ -249,7 +289,7 @@ impl Machine {
         }
         let x = |r: Reg| self.regs[r.index()].clone();
         let next = add27(&self.pc, &imm(3));
-        let base_only = "extension \"B\" and chapter 7 are rejected above";
+        let base_only = "extension \"B\" and privileged instructions are rejected above";
         match inst {
             Instruction::Reg { op, rd, rs1, rs2 } => {
                 let v = alu::reg_op(op, &x(rs1), &x(rs2)).expect(base_only);
@@ -332,6 +372,14 @@ impl Machine {
                 };
                 self.write_reg(rd, v);
             }
+            Instruction::LrW { rd, rs1 } => {
+                let v = self.load_reserved(&x(rs1))?;
+                self.write_reg(rd, v);
+            }
+            Instruction::ScW { rd, rs1, rs2 } => {
+                let v = self.store_conditional(&x(rs1), &x(rs2))?;
+                self.write_reg(rd, v);
+            }
             Instruction::Ecall => return Err(Exception::EnvironmentCall),
             Instruction::Ebreak => return Err(Exception::Breakpoint),
             Instruction::Wrap { .. }
@@ -340,7 +388,8 @@ impl Machine {
             | Instruction::Csr { .. }
             | Instruction::Sret
             | Instruction::Mret
-            | Instruction::Wfi => {
+            | Instruction::Wfi
+            | Instruction::SfenceVma { .. } => {
                 unreachable!("{base_only}")
             }
         }
@@ -348,8 +397,10 @@ impl Machine {
         Ok(())
     }
 
-    /// Moves `pc` past an `ECALL` the environment has serviced (spec §9.4).
+    /// Moves `pc` past an `ECALL` the environment has serviced (spec §9.4),
+    /// which ends the reservation (spec §8.11).
     pub fn skip(&mut self) {
         self.pc = add27(&self.pc, &imm(3));
+        self.reservation = None;
     }
 }

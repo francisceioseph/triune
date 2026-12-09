@@ -1,6 +1,6 @@
 # 7. Privileged Architecture
 
-**Status:** Draft. Decided in [ADR-0023](../docs/adr/0023-privileged-architecture.md). Virtual memory follows in chapter 8.
+**Status:** Draft. Decided in [ADR-0023](../docs/adr/0023-privileged-architecture.md). Virtual memory, `satp` and the page faults are in [chapter 8](08-virtual-memory.md).
 
 This chapter defines the state and the instructions that only privileged software uses: privilege modes, control and status registers, traps and interrupts. Unprivileged state is defined in [chapter 2](02-programmer-model.md).
 
@@ -50,6 +50,7 @@ An instruction that accesses a CSR raises *illegal-instruction* if the number is
 | `0h013` (= 30) | `scause` | `0h913` (= 6591) | `mcause` | trap cause (§7.4) |
 | `0h014` (= 31) | `stval` | `0h914` (= 6592) | `mtval` | trap value (§7.4) |
 | `0h015` (= 32) | `sip` | `0h915` (= 6593) | `mip` | interrupts pending (§7.6) |
+| `0h021` (= 55) | `satp` | | | address translation ([§8.4](08-virtual-memory.md#84-the-satp-register)) |
 | | | `0hC01` (= 8749) | `mhartid` | the hart's number; 0 on a single-hart system |
 | `0hU01` (= −4373) | `cycle` | | | cycle counter |
 | `0hU02` (= −4372) | `instret` | | | instructions retired |
@@ -75,8 +76,10 @@ A CSR is a word made of **fields**. A field is either the whole word or one trit
 | t4 | `MPIE` | 0, 1 | `MIE` before the last trap to M |
 | t6 | `SPP` | T, 0 | the mode before the last trap to S |
 | t7 | `MPP` | T, 0, 1 | the mode before the last trap to M |
+| t8 | `SUM` | 0, 1 | S may access user pages ([§8.7](08-virtual-memory.md#87-permissions)) |
+| t9 | `MXR` | 0, 1 | loads may read execute-only pages ([§8.7](08-virtual-memory.md#87-permissions)) |
 
-`sstatus` is a view of `mstatus` that holds only `SIE`, `SPIE` and `SPP`. Reading `sstatus` returns those fields of `mstatus`, and writing it writes only them.
+`sstatus` is a view of `mstatus` that holds only `SIE`, `SPIE`, `SPP`, `SUM` and `MXR`. Reading `sstatus` returns those fields of `mstatus`, and writing it writes only them.
 
 ### mtvec and stvec
 
@@ -120,8 +123,11 @@ A **trap** is an exception or an interrupt that transfers control to a handler.
 | 11 | *environment-call* from M | 0 |
 | 12 | *integer-divide-by-zero* | 0 |
 | 13 | *invalid-octet* ([§6.10](06-binary-extension.md#610-exceptions)) | the address of the tryte |
+| 14 | *instruction-page-fault* ([§8.9](08-virtual-memory.md#89-page-faults-and-the-order-of-checks)) | the virtual address |
+| 15 | *load-page-fault* | the virtual address |
+| 16 | *store-page-fault* | the virtual address |
 
-Codes 14 to 16 are reserved for the page faults of chapter 8. Other codes are reserved.
+Other codes are reserved. While addresses are translated, every address in `xtval` is virtual ([§8.9](08-virtual-memory.md#89-page-faults-and-the-order-of-checks)).
 
 > **Note.** The code of an `ECALL` is 10 + the mode trit.
 
@@ -145,7 +151,7 @@ A trap goes to M unless it is delegated to S:
 - An **exception** raised in mode U or S is delegated if trit *k* of `medeleg` is 1, where *k* is its code. An exception raised in M always goes to M.
 - An **interrupt** *n* is delegated if trit *n* of `mideleg` is 1.
 
-`medeleg` trits 1 … 13 are fields with values 0 and 1, except trit 11 (*environment-call* from M), which always reads 0. `mideleg` trits 1, 3 and 5 are fields with values 0 and 1. The other trits of both registers always read 0.
+`medeleg` trits 1 … 16 are fields with values 0 and 1, except trit 11 (*environment-call* from M), which always reads 0. `mideleg` trits 1, 3 and 5 are fields with values 0 and 1. The other trits of both registers always read 0.
 
 > **Note.** As in RISC-V, an interrupt for M cannot be delegated, and a trap never goes to a less privileged mode than the one it was raised in.
 
@@ -189,7 +195,7 @@ The instruction that raised an exception has no other effect ([§5.10](05-base-i
 
 ## 7.8 Instructions
 
-Class `9` (system) holds the privileged instructions, after `ECALL` and `EBREAK`:
+Class `9` (system) holds the privileged instructions, after `ECALL` and `EBREAK`. `SFENCE.VMA`, `0h99` (= 252), is defined with virtual memory in [§8.10](08-virtual-memory.md#810-sfencevma).
 
 | Instruction | Opcode | Format |
 |-------------|--------|:------:|

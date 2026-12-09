@@ -315,6 +315,22 @@ impl Ops<'_> {
         }
     }
 
+    /// The address operand `(rs1)` of `LR.W` and `SC.W`, which take no
+    /// offset; `0(rs1)` is accepted too (spec §10.5).
+    fn address(&self, i: usize) -> Result<Reg, String> {
+        match &self.operands[i] {
+            Operand::Memory(None, base) => Ok(*base),
+            Operand::Memory(Some(offset), base) => {
+                if (self.konst)(offset)? == 0 {
+                    Ok(*base)
+                } else {
+                    Err(format!("{} takes no offset: write ({base})", self.name))
+                }
+            }
+            _ => Err(self.wrong(i, "an address (rs1)")),
+        }
+    }
+
     /// A CSR: its name in lower case, or its number (spec §10.5).
     fn csr(&self, i: usize) -> Result<Csr, String> {
         if let Operand::Value(Expr::Symbol(name)) = &self.operands[i] {
@@ -542,6 +558,25 @@ fn expand(stmt: &Statement, pc: i128, konst: Konst<'_>) -> Result<Vec<Proto>, St
                 rs2: o.reg(1)?,
                 targets: [o.value(2)?, o.value(3)?, o.value(4)?],
             }]
+        }
+        "LR.W" => {
+            o.arity("rd, (rs1)")?;
+            vec![Proto::Ready(Instruction::LrW {
+                rd: o.reg(0)?,
+                rs1: o.address(1)?,
+            })]
+        }
+        "SC.W" => {
+            o.arity("rd, rs2, (rs1)")?;
+            vec![Proto::Ready(Instruction::ScW {
+                rd: o.reg(0)?,
+                rs2: o.reg(1)?,
+                rs1: o.address(2)?,
+            })]
+        }
+        "SFENCE.VMA" => {
+            o.arity("rs1")?;
+            vec![Proto::Ready(Instruction::SfenceVma { rs1: o.reg(0)? })]
         }
         "ECALL" | "EBREAK" | "SRET" | "MRET" | "WFI" => {
             o.arity("")?;

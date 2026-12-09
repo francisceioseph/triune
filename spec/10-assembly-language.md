@@ -93,7 +93,7 @@ If the offset does not fit the field (±121 for `B3`, ±193 710 244 for `JAL`), 
 
 ## 10.5 Instructions
 
-Every instruction of chapters 5, 6 and 7 is written as its mnemonic followed by its operands:
+Every instruction of chapters 5 to 8 is written as its mnemonic followed by its operands:
 
 | Kind | Syntax | Examples |
 |------|--------|----------|
@@ -110,6 +110,8 @@ Every instruction of chapters 5, 6 and 7 is written as its mnemonic followed by 
 | Upper immediates | `LUI` or `AUIPC rd, value` | `LUI t0, %hi(table)` |
 | System | `ECALL`, `EBREAK`, `SRET`, `MRET`, `WFI` | |
 | CSR access | `CSRRW`, `CSRRS` or `CSRRC rd, csr, rs1` | `CSRRW sp, mscratch, sp` |
+| Atomic access | `LR.W rd, (rs1)`; `SC.W rd, rs2, (rs1)` | `SC.W t1, t0, (a0)` |
+| Fence | `SFENCE.VMA rs1` | `SFENCE.VMA zero` |
 
 *n* is a width of 1 … 32 bits ([§6.3](06-binary-extension.md#63-conventions)).
 

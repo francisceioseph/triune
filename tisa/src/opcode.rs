@@ -1,4 +1,4 @@
-//! The opcode map (spec §5.2, §6.4 and §7.8).
+//! The opcode map (spec §5.2, §6.4, §7.8, §8.10 and §8.11).
 //!
 //! The whole map is declared once, in the `opcodes!` table below. Every
 //! other piece of code (decoder, encoder, disassembler) derives from it, so an
@@ -124,6 +124,9 @@ opcodes! {
     So8 = -188 "0hS1", "SO8", S;
     So16 = -187 "0hS2", "SO16", S;
     So32 = -185 "0hS4", "SO32", S;
+    // Class 8 / R: atomic access (spec §8.11).
+    LrW = 219 "0h83", "LR.W", R;
+    ScW = -213 "0hR3", "SC.W", R;
     // Class 9: system.
     Ecall = 244 "0h91", "ECALL", R;
     Ebreak = 245 "0h92", "EBREAK", R;
@@ -134,6 +137,8 @@ opcodes! {
     Sret = 249 "0h96", "SRET", R;
     Mret = 250 "0h97", "MRET", R;
     Wfi = 251 "0h98", "WFI", R;
+    // Class 9: privileged (spec §8.10).
+    SfenceVma = 252 "0h99", "SFENCE.VMA", R;
 }
 
 /// Number of trits in the `op` field.
@@ -176,12 +181,19 @@ impl Opcode {
         split(self as i16 as i128, 3).0 as i8
     }
 
-    /// Whether the opcode is one of the privileged instructions of spec §7.8.
+    /// Whether the opcode is one of the privileged instructions of spec §7.8
+    /// and §8.10.
     #[must_use]
     pub const fn is_privileged(self) -> bool {
         matches!(
             self,
-            Self::Csrrw | Self::Csrrs | Self::Csrrc | Self::Sret | Self::Mret | Self::Wfi
+            Self::Csrrw
+                | Self::Csrrs
+                | Self::Csrrc
+                | Self::Sret
+                | Self::Mret
+                | Self::Wfi
+                | Self::SfenceVma
         )
     }
 
@@ -223,6 +235,7 @@ mod tests {
         assert_eq!(Opcode::Addi.class(), -Opcode::Add.class());
         assert_eq!(Opcode::Sw.class(), -Opcode::Lw.class());
         assert_eq!(Opcode::So8.class(), -Opcode::Lo8u.class());
+        assert_eq!(Opcode::ScW.class(), -Opcode::LrW.class());
         assert!(Opcode::Lo32s.is_extension_b());
         assert!(!Opcode::Lw.is_extension_b());
     }

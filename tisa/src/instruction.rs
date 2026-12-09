@@ -476,6 +476,27 @@ pub enum Instruction {
         /// The value or the mask.
         rs1: Reg,
     },
+    /// `LR.W rd, (rs1)` (spec §8.11).
+    LrW {
+        /// Destination.
+        rd: Reg,
+        /// Address.
+        rs1: Reg,
+    },
+    /// `SC.W rd, rs2, (rs1)` (spec §8.11).
+    ScW {
+        /// Receives 0 on success, 1 on failure.
+        rd: Reg,
+        /// Address (slot B).
+        rs1: Reg,
+        /// Value to store (slot C).
+        rs2: Reg,
+    },
+    /// `SFENCE.VMA rs1` (spec §8.10).
+    SfenceVma {
+        /// The address whose page is covered, or `r0` for every address.
+        rs1: Reg,
+    },
     /// `ECALL`.
     Ecall,
     /// `EBREAK`.
@@ -506,6 +527,9 @@ impl Instruction {
             Self::B3 { .. } => Opcode::B3,
             Self::Upper { op, .. } => op.opcode(),
             Self::Csr { op, .. } => op.opcode(),
+            Self::LrW { .. } => Opcode::LrW,
+            Self::ScW { .. } => Opcode::ScW,
+            Self::SfenceVma { .. } => Opcode::SfenceVma,
             Self::Ecall => Opcode::Ecall,
             Self::Ebreak => Opcode::Ebreak,
             Self::Sret => Opcode::Sret,
@@ -568,6 +592,9 @@ impl fmt::Display for Instruction {
             ),
             Self::Upper { rd, imm, .. } => write!(f, "{mn} {rd}, {imm}"),
             Self::Csr { rd, csr, rs1, .. } => write!(f, "{mn} {rd}, {csr}, {rs1}"),
+            Self::LrW { rd, rs1 } => write!(f, "{mn} {rd}, ({rs1})"),
+            Self::ScW { rd, rs1, rs2 } => write!(f, "{mn} {rd}, {rs2}, ({rs1})"),
+            Self::SfenceVma { rs1 } => write!(f, "{mn} {rs1}"),
             Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => f.write_str(mn),
         }
     }

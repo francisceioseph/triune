@@ -35,9 +35,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0022 (design of `tricc`: SSA IR built from the AST, linear-scan allocation, a `cc`-like driver, a hand-written runtime and freestanding headers; variadic functions in the first version). Spec §11.7: the `__builtin_va_*` built-ins.
 - `tricc` crate: the Tri-C compiler of ADR-0022 (preprocessor, parser and semantic analysis, SSA IR with constant folding, copy propagation and dead-code elimination, linear-scan register allocation, a `cc`-like driver), its runtime in TAS (`crt0.s`, `rt.s`) and freestanding headers. `tricc/examples/demo.c`, the M2 demo, compiles and runs on TVM.
 - Spec chapter 7 draft: privilege modes U, S and M, CSRs with numbers that code their mode and access, trap causes (negative for interrupts), delegation, interrupts, `CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET` and `WFI`. ADR-0023. TVM implements it; `tas` assembles the new instructions and the `CSRR`, `CSRW`, `CSRS` and `CSRC` pseudo-instructions; `conformance/privileged/` tests it on TVM.
+- Spec chapter 8 draft: pages of 3⁷ trytes, `satp`, three levels of page tables, permissions with `SUM` and `MXR`, accessed and dirty flags kept by software, page faults (codes 14 to 16), `SFENCE.VMA`, and the atomic accesses `LR.W` and `SC.W`. ADR-0024. TVM translates addresses and implements the new instructions; `tas` assembles them; the reference model covers `LR.W` and `SC.W`; `conformance/atomic.s` and `conformance/privileged/paging.s` test them.
 
 ### Changed
 
+- Spec chapters 3, 5, 7 and 10 for chapter 8: chapter 3 closes the questions of page size and atomics and makes the sign split of addresses a kernel convention; chapter 5 assigns class 8 to atomic accesses; chapter 7 adds `satp`, `SUM`, `MXR`, the page-fault codes and delegable `medeleg` trits 14 to 16.
 - Spec chapter 9: the minimal environment runs its program in mode M, services only `ECALL` from M, and delivers every other trap through `xtvec`, stopping as before while `xtvec` is 0. Chapters 2, 5 and 10 point to chapter 7. Roadmap: the interrupt controller and the block device move to M4.
 - README: the zero register is `r0`, as in chapter 2, not `x0`.
 - `AGENTS.md`: a *Build and test* section replaces *When code arrives*.

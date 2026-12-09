@@ -241,6 +241,18 @@ impl Instruction {
                     off_p: p,
                 }
             }
+            Opcode::LrW => {
+                f.require_zero(&[Field::C, Field::Fn])?;
+                Self::LrW { rd, rs1 }
+            }
+            Opcode::ScW => {
+                f.require_zero(&[Field::Fn])?;
+                Self::ScW { rd, rs1, rs2 }
+            }
+            Opcode::SfenceVma => {
+                f.require_zero(&[Field::A, Field::C, Field::Fn])?;
+                Self::SfenceVma { rs1 }
+            }
             Opcode::Ecall => {
                 f.require_zero(&[Field::A, Field::B, Field::C, Field::Fn])?;
                 Self::Ecall
@@ -264,7 +276,7 @@ impl Instruction {
     pub fn encode(&self) -> Word {
         let op = self.opcode();
         let v = match *self {
-            Self::Reg { rd, rs1, rs2, .. } => r(op, rd, rs1, rs2, 0),
+            Self::Reg { rd, rs1, rs2, .. } | Self::ScW { rd, rs1, rs2 } => r(op, rd, rs1, rs2, 0),
             Self::Imm { rd, rs1, imm, .. }
             | Self::Load { rd, rs1, imm, .. }
             | Self::Jalr { rd, rs1, imm } => i(op, rd, rs1, imm),
@@ -305,6 +317,8 @@ impl Instruction {
                 rs1,
                 Imm15::new(csr.number().into()).expect("a CSR number fits imm15"),
             ),
+            Self::LrW { rd, rs1 } => r(op, rd, rs1, Reg::ZERO, 0),
+            Self::SfenceVma { rs1 } => r(op, Reg::ZERO, rs1, Reg::ZERO, 0),
             Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => base(op, Reg::ZERO),
         };
         Word::new(v).expect("every instruction fits a word")
@@ -406,6 +420,34 @@ mod tests {
     }
 
     #[test]
+    fn chapter_8_instructions_round_trip() {
+        // The atomic increment of spec §8.11.
+        let lr = Instruction::LrW {
+            rd: Reg::T0,
+            rs1: Reg::A0,
+        };
+        let sc = Instruction::ScW {
+            rd: Reg::T1,
+            rs1: Reg::A0,
+            rs2: Reg::T0,
+        };
+        let fence = Instruction::SfenceVma { rs1: Reg::ZERO };
+        for inst in [lr, sc, fence] {
+            assert_eq!(Instruction::decode(inst.encode()), Ok(inst));
+        }
+        assert_eq!(lr.to_string(), "LR.W t0, (a0)");
+        assert_eq!(sc.to_string(), "SC.W t1, t0, (a0)");
+        assert_eq!(fence.to_string(), "SFENCE.VMA zero");
+        // SC.W keeps the value in slot C: 3¹² × field(t0).
+        assert_eq!(
+            sc.encode().value(),
+            -213 + 729 * i64::from(Reg::T1.field())
+                + 19683 * i64::from(Reg::A0.field())
+                + 531_441 * i64::from(Reg::T0.field())
+        );
+    }
+
+    #[test]
     fn width_codes_and_modes() {
         // WRAPS a0, a0, 8: width code −8.
         let inst = Instruction::Wrap {
@@ -453,6 +495,9 @@ mod tests {
         // CSRRW with CSR number 0, which is not assigned, and MRET with slot A = 1.
         assert_eq!(decode(246), Err(UnassignedCsr(0)));
         assert_eq!(decode(250 + pow3(6)), Err(NonZeroField(Field::A)));
+        // LR.W with slot C = 1, SFENCE.VMA with slot A = 1.
+        assert_eq!(decode(219 + pow3(12)), Err(NonZeroField(Field::C)));
+        assert_eq!(decode(252 + pow3(6)), Err(NonZeroField(Field::A)));
     }
 
     /// A small deterministic generator (xorshift64*), so the test needs no crates.

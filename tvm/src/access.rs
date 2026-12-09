@@ -1,14 +1,17 @@
 //! Multi-tryte memory accesses with the checks and fault order of the
-//! specification:
+//! specification (spec §8.9):
 //!
 //! 1. alignment, for word accesses (spec §3.3);
-//! 2. access faults, for every tryte, before anything is written (spec §5.7);
-//! 3. octet values, for octet loads (spec §6.10).
+//! 2. translation of every tryte, when addresses are translated (spec §8.6);
+//! 3. access faults, for every tryte, before anything is written (spec §5.7);
+//! 4. octet values, for octet loads (spec §6.10).
 //!
 //! Because every check happens before the first write, a faulting access has
-//! no architectural effect, as spec §5.10 requires.
+//! no architectural effect, as spec §5.10 requires. Every address in a fault
+//! is the virtual one.
 
 use tisa::instruction::Access;
+use tisa::paging::{self, AccessKind, Context, Fault};
 use tisa::semantics::wrap_binary;
 use tisa::{Tryte, Word};
 
@@ -18,15 +21,90 @@ use crate::trap::Cause;
 /// The largest value an octet may hold.
 const OCTET_MAX: i16 = 255;
 
+/// The exception for a translation `fault` of an access of `kind` at `va`.
+const fn translation_fault(fault: Fault, kind: AccessKind, addr: Word) -> Cause {
+    match (fault, kind) {
+        (Fault::Page, AccessKind::Fetch) => Cause::InstructionPageFault { addr },
+        (Fault::Page, AccessKind::Load) => Cause::LoadPageFault { addr },
+        (Fault::Page, AccessKind::Store) => Cause::StorePageFault { addr },
+        (Fault::Access, kind) => access_fault(kind, addr),
+    }
+}
+
+/// The access fault of an access of `kind` at virtual address `addr`.
+const fn access_fault(kind: AccessKind, addr: Word) -> Cause {
+    match kind {
+        AccessKind::Fetch => Cause::InstructionAccessFault { addr },
+        AccessKind::Load => Cause::LoadAccessFault { addr },
+        AccessKind::Store => Cause::StoreAccessFault { addr },
+    }
+}
+
+/// Translates virtual address `va` for an access of `kind` (spec §8.6),
+/// reading page-table entries from `bus`.
+///
+/// # Errors
+///
+/// Returns the page fault or access fault of the access.
+pub fn translate(bus: &impl Bus, ctx: &Context, va: Word, kind: AccessKind) -> Result<Word, Cause> {
+    paging::translate(ctx, va, kind, |pa| read_word(bus, pa).ok())
+        .map_err(|fault| translation_fault(fault, kind, va))
+}
+
+/// The virtual and physical addresses of the `count` trytes from `va`, in
+/// address order. Consecutive trytes of one page are consecutive in memory,
+/// so each page is translated once.
+fn translate_all(
+    bus: &impl Bus,
+    ctx: &Context,
+    va: Word,
+    count: usize,
+    kind: AccessKind,
+) -> Result<Vec<(Word, Word)>, Cause> {
+    let mut out: Vec<(Word, Word)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let v = va.wrapping_add(i as i64);
+        let p = match out.last() {
+            Some(&(prev_v, prev_p))
+                if ctx.root.is_none() || paging::page(prev_v) == paging::page(v) =>
+            {
+                prev_p.wrapping_add(1)
+            }
+            _ => translate(bus, ctx, v, kind)?,
+        };
+        out.push((v, p));
+    }
+    Ok(out)
+}
+
+/// Reads the trytes at the physical addresses of `addrs`.
+fn read_all(
+    bus: &impl Bus,
+    addrs: &[(Word, Word)],
+    kind: AccessKind,
+) -> Result<Vec<(Word, Tryte)>, Cause> {
+    addrs
+        .iter()
+        .map(|&(v, p)| {
+            bus.read(p)
+                .map(|t| (v, t))
+                .map_err(|_| access_fault(kind, v))
+        })
+        .collect()
+}
+
 /// Fetches the instruction word at `pc`.
 ///
 /// # Errors
 ///
-/// Returns the first unbacked address.
-pub fn fetch(bus: &impl Bus, pc: Word) -> Result<Word, Unbacked> {
-    read_word(bus, pc)
+/// Returns the *instruction-page-fault* or *instruction-access-fault*.
+pub fn fetch(bus: &impl Bus, ctx: &Context, pc: Word) -> Result<Word, Cause> {
+    let addrs = translate_all(bus, ctx, pc, 3, AccessKind::Fetch)?;
+    let t = read_all(bus, &addrs, AccessKind::Fetch)?;
+    Ok(Word::from_trytes([t[0].1, t[1].1, t[2].1]))
 }
 
+/// Reads the word at physical address `addr`.
 fn read_word(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
     let t0 = bus.read(addr)?;
     let t1 = bus.read(addr.wrapping_add(1))?;
@@ -34,29 +112,62 @@ fn read_word(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
     Ok(Word::from_trytes([t0, t1, t2]))
 }
 
+/// Checks a word access at virtual address `ea` as `LW` (for a load) or
+/// `SW` (for a store) would, and returns its physical address: what `LR.W`
+/// and `SC.W` need (spec §8.11).
+///
+/// # Errors
+///
+/// Returns the exception the access raises.
+pub fn check_word(
+    bus: &impl Bus,
+    ctx: &Context,
+    ea: Word,
+    kind: AccessKind,
+) -> Result<Word, Cause> {
+    if !ea.is_aligned() {
+        return Err(if kind == AccessKind::Store {
+            Cause::StoreAddressMisaligned { addr: ea }
+        } else {
+            Cause::LoadAddressMisaligned { addr: ea }
+        });
+    }
+    let addrs = translate_all(bus, ctx, ea, 3, kind)?;
+    if let Some(&(v, _)) = addrs.iter().find(|&&(_, p)| !bus.is_backed(p)) {
+        return Err(access_fault(kind, v));
+    }
+    Ok(addrs[0].1)
+}
+
+/// Reads the word at physical address `pa`, which [`check_word`] has checked.
+///
+/// # Panics
+///
+/// Panics if the word is not backed.
+#[must_use]
+pub fn read_checked(bus: &impl Bus, pa: Word) -> Word {
+    read_word(bus, pa).expect("checked by check_word")
+}
+
 /// Performs a load of kind `access` at effective address `ea`.
 ///
 /// # Errors
 ///
 /// Returns the exception the load raises.
-pub fn load(bus: &impl Bus, access: Access, ea: Word) -> Result<Word, Cause> {
-    let fault = |Unbacked(addr)| Cause::LoadAccessFault { addr };
+pub fn load(bus: &impl Bus, ctx: &Context, access: Access, ea: Word) -> Result<Word, Cause> {
+    let kind = AccessKind::Load;
     match access {
-        Access::Tryte => bus.read(ea).map(Word::from).map_err(fault),
+        Access::Tryte => {
+            let addrs = translate_all(bus, ctx, ea, 1, kind)?;
+            Ok(read_all(bus, &addrs, kind)?[0].1.into())
+        }
         Access::Word => {
-            if !ea.is_aligned() {
-                return Err(Cause::LoadAddressMisaligned { addr: ea });
-            }
-            read_word(bus, ea).map_err(fault)
+            let pa = check_word(bus, ctx, ea, kind)?;
+            Ok(read_checked(bus, pa))
         }
         Access::Octets { count, signed } => {
-            let trytes = (0..count)
-                .map(|i| {
-                    let addr = ea.wrapping_add(i.into());
-                    bus.read(addr).map(|t| (addr, t))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(fault)?;
+            let addrs = translate_all(bus, ctx, ea, count.into(), kind)?;
+            let trytes = read_all(bus, &addrs, kind)?;
             let mut value: i128 = 0;
             for &(addr, t) in trytes.iter().rev() {
                 if !(0..=OCTET_MAX).contains(&t.value()) {
@@ -73,12 +184,19 @@ pub fn load(bus: &impl Bus, access: Access, ea: Word) -> Result<Word, Cause> {
     }
 }
 
-/// Performs a store of kind `access` of `value` at effective address `ea`.
+/// Performs a store of kind `access` of `value` at effective address `ea`,
+/// and returns the physical addresses it wrote.
 ///
 /// # Errors
 ///
 /// Returns the exception the store raises; then nothing has been written.
-pub fn store(bus: &mut impl Bus, access: Access, ea: Word, value: Word) -> Result<(), Cause> {
+pub fn store(
+    bus: &mut impl Bus,
+    ctx: &Context,
+    access: Access,
+    ea: Word,
+    value: Word,
+) -> Result<Vec<Word>, Cause> {
     let trytes: Vec<Tryte> = match access {
         // ST keeps trits t0–t8: wrap₉ of the value.
         Access::Tryte => vec![Tryte::wrapping(value.into())],
@@ -100,11 +218,18 @@ pub fn store(bus: &mut impl Bus, access: Access, ea: Word, value: Word) -> Resul
                 .collect()
         }
     };
-    write_all(bus, ea, &trytes).map_err(|Unbacked(addr)| Cause::StoreAccessFault { addr })
+    let addrs = translate_all(bus, ctx, ea, trytes.len(), AccessKind::Store)?;
+    if let Some(&(v, _)) = addrs.iter().find(|&&(_, p)| !bus.is_backed(p)) {
+        return Err(Cause::StoreAccessFault { addr: v });
+    }
+    for (&(_, p), &t) in addrs.iter().zip(&trytes) {
+        bus.write(p, t).expect("checked above");
+    }
+    Ok(addrs.into_iter().map(|(_, p)| p).collect())
 }
 
-/// Writes `trytes` at consecutive addresses from `start`, or nothing if any
-/// address is unbacked.
+/// Writes `trytes` at consecutive physical addresses from `start`, or
+/// nothing if any address is unbacked.
 ///
 /// # Errors
 ///
@@ -142,25 +267,25 @@ mod tests {
     #[test]
     fn word_round_trip_is_little_endian() {
         let mut ram = ram();
-        store(&mut ram, Access::Word, w(BASE), w(25)).unwrap();
+        store(&mut ram, &Context::BARE, Access::Word, w(BASE), w(25)).unwrap();
         // 25 = 0h1Y fits the first tryte.
         assert_eq!(ram.as_slice()[0], Tryte::new(25).unwrap());
-        assert_eq!(load(&ram, Access::Word, w(BASE)), Ok(w(25)));
+        assert_eq!(load(&ram, &Context::BARE, Access::Word, w(BASE)), Ok(w(25)));
     }
 
     #[test]
     fn alignment_is_checked_before_access() {
         let mut ram = ram();
         assert_eq!(
-            load(&ram, Access::Word, w(1)),
+            load(&ram, &Context::BARE, Access::Word, w(1)),
             Err(Cause::LoadAddressMisaligned { addr: w(1) })
         );
         assert_eq!(
-            store(&mut ram, Access::Word, w(BASE + 1), w(0)),
+            store(&mut ram, &Context::BARE, Access::Word, w(BASE + 1), w(0)),
             Err(Cause::StoreAddressMisaligned { addr: w(BASE + 1) })
         );
         assert_eq!(
-            load(&ram, Access::Word, w(0)),
+            load(&ram, &Context::BARE, Access::Word, w(0)),
             Err(Cause::LoadAccessFault { addr: w(0) })
         );
     }
@@ -171,7 +296,13 @@ mod tests {
         // An SO32 at the last 2 trytes of RAM faults on the third tryte and writes nothing.
         let ea = w(BASE + 7);
         assert_eq!(
-            store(&mut ram, octets(4, false), ea, w(0x0101_0101)),
+            store(
+                &mut ram,
+                &Context::BARE,
+                octets(4, false),
+                ea,
+                w(0x0101_0101)
+            ),
             Err(Cause::StoreAccessFault { addr: w(BASE + 9) })
         );
         assert!(ram.as_slice().iter().all(|&t| t == Tryte::ZERO));
@@ -183,10 +314,23 @@ mod tests {
         let mut ram = ram();
         let trytes = [44, 41, 12, 228].map(|v| Tryte::new(v).unwrap());
         write_all(&mut ram, w(BASE), &trytes).unwrap();
-        assert_eq!(load(&ram, octets(4, false), w(BASE)), Ok(w(3_826_002_220)));
-        assert_eq!(load(&ram, octets(4, true), w(BASE)), Ok(w(-468_965_076)));
+        assert_eq!(
+            load(&ram, &Context::BARE, octets(4, false), w(BASE)),
+            Ok(w(3_826_002_220))
+        );
+        assert_eq!(
+            load(&ram, &Context::BARE, octets(4, true), w(BASE)),
+            Ok(w(-468_965_076))
+        );
         // Storing the signed value gives the same octets.
-        store(&mut ram, octets(4, false), w(BASE + 4), w(-468_965_076)).unwrap();
+        store(
+            &mut ram,
+            &Context::BARE,
+            octets(4, false),
+            w(BASE + 4),
+            w(-468_965_076),
+        )
+        .unwrap();
         assert_eq!(&ram.as_slice()[4..8], &trytes);
     }
 
@@ -196,11 +340,11 @@ mod tests {
         ram.write(w(BASE + 8), Tryte::new(-1).unwrap()).unwrap();
         // The tryte at BASE + 8 is not an octet, but BASE + 9 is unbacked: access first.
         assert_eq!(
-            load(&ram, octets(2, false), w(BASE + 8)),
+            load(&ram, &Context::BARE, octets(2, false), w(BASE + 8)),
             Err(Cause::LoadAccessFault { addr: w(BASE + 9) })
         );
         assert_eq!(
-            load(&ram, octets(1, false), w(BASE + 8)),
+            load(&ram, &Context::BARE, octets(1, false), w(BASE + 8)),
             Err(Cause::InvalidOctet {
                 addr: w(BASE + 8),
                 value: Tryte::new(-1).unwrap()
@@ -212,7 +356,10 @@ mod tests {
     fn tryte_store_keeps_low_trits() {
         let mut ram = ram();
         // 9842 = 3⁹ − 9841 wraps to −9841.
-        store(&mut ram, Access::Tryte, w(BASE), w(9842)).unwrap();
-        assert_eq!(load(&ram, Access::Tryte, w(BASE)), Ok(w(-9841)));
+        store(&mut ram, &Context::BARE, Access::Tryte, w(BASE), w(9842)).unwrap();
+        assert_eq!(
+            load(&ram, &Context::BARE, Access::Tryte, w(BASE)),
+            Ok(w(-9841))
+        );
     }
 }

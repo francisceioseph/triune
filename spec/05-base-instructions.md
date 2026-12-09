@@ -55,6 +55,7 @@ The map is symmetric. **Negating the class digit turns a register form into its 
 | `5` | Upper immediates | `V` (−5) | *reserved* |
 | `6` | Extension "B", register–register | `U` (−6) | Extension "B", register–immediate |
 | `7` | Extension "B", octet loads | `S` (−7) | Extension "B", octet stores |
+| `8` | Atomic loads | `R` (−8) | Atomic stores |
 | `9` | System | `Q` (−9) | *reserved* |
 
 Within a class, the operation digit is chosen so that related instructions share it (`ADD`/`ADDI` both use operation `1`; `LW`/`SW` both use `3`, the access size in trytes).
@@ -84,7 +85,7 @@ Within a class, the operation digit is chosen so that related instructions share
 | `ECALL` | `0h91` (= 244) | R | | | | |
 | `EBREAK` | `0h92` (= 245) | R | | | | |
 
-The privileged instructions of class `9` (`CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET`, `WFI`) are defined in [§7.8](07-privileged.md#78-instructions). Every opcode not listed here or there is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
+The atomic accesses of class `8` and `R` (`LR.W`, `SC.W`) are defined in [§8.11](08-virtual-memory.md#811-atomic-access). The privileged instructions of class `9` are defined in [§7.8](07-privileged.md#78-instructions) (`CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET`, `WFI`) and [§8.10](08-virtual-memory.md#810-sfencevma) (`SFENCE.VMA`). Every opcode not listed in these places is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
 
 ## 5.3 Integer arithmetic
 
@@ -256,7 +257,7 @@ Both use the R format with every field other than `op` equal to zero. `ECALL` re
 
 ## 5.10 Exceptions
 
-The base instruction set can raise the following exceptions. How an exception is delivered (trap vector, saved state, privilege change) and its cause code are defined in [chapter 7](07-privileged.md#74-traps-and-causes). The minimal environment of [chapter 9](09-platform.md#94-environment-calls) services some exceptions itself and stops at others.
+The base instruction set can raise the following exceptions. When addresses are translated, loads, stores and fetches can also raise the page faults of [§8.9](08-virtual-memory.md#89-page-faults-and-the-order-of-checks). How an exception is delivered (trap vector, saved state, privilege change) and its cause code are defined in [chapter 7](07-privileged.md#74-traps-and-causes). The minimal environment of [chapter 9](09-platform.md#94-environment-calls) services some exceptions itself and stops at others.
 
 | Exception | Raised by |
 |-----------|-----------|
