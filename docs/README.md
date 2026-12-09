@@ -14,6 +14,7 @@ A self-contained introduction to the ideas TRIUNE is built on. No prior knowledg
 
 - [System Overview](architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together
 - [Roadmap](architecture/roadmap.md)
+- [TRIUNE and RISC-V](architecture/riscv-heritage.md): what TRIUNE inherited from RISC-V and the RISC/Unix tradition, what is genuinely ternary, and which inheritances are debatable
 
 ## Decisions
 
