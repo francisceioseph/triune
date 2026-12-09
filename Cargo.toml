@@ -32,5 +32,13 @@ module_name_repetitions = "allow"
 # a register, an immediate fits a word), never for caller errors.
 missing_panics_doc = "allow"
 
+# The emulator runs millions of instructions in the tests: optimize the
+# crates on that path even in test builds.
+[profile.dev.package.tisa]
+opt-level = 2
+
+[profile.dev.package.tvm]
+opt-level = 2
+
 [profile.release]
 debug = "line-tables-only"

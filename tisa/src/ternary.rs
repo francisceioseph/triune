@@ -30,6 +30,13 @@ pub const fn max_value(n: u32) -> i128 {
 /// It is also the value of the low `n` trits of `v`.
 #[must_use]
 pub const fn wrap(v: i128, n: u32) -> i128 {
+    // Fast path: every value and width of TISA fits 64-bit arithmetic, which
+    // is many times faster than 128-bit division on common hosts.
+    if n <= POW3_64.len() as u32 - 1 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
+        let modulus = POW3_64[n as usize];
+        let r = (v as i64).rem_euclid(modulus);
+        return if r > modulus / 2 { r - modulus } else { r } as i128;
+    }
     let modulus = pow3(n);
     let r = v.rem_euclid(modulus);
     // The modulus is odd, so `modulus / 2` is exactly (3ⁿ − 1) / 2.
@@ -45,8 +52,22 @@ pub const fn wrap(v: i128, n: u32) -> i128 {
 #[must_use]
 pub const fn split(v: i128, n: u32) -> (i128, i128) {
     let low = wrap(v, n);
+    if n <= POW3_64.len() as u32 - 1 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
+        return (((v - low) as i64 / POW3_64[n as usize]) as i128, low);
+    }
     ((v - low) / pow3(n), low)
 }
+
+/// 3ⁿ for n = 0 … 39, the powers that fit an `i64`.
+const POW3_64: [i64; 40] = {
+    let mut table = [1_i64; 40];
+    let mut i = 1;
+    while i < 40 {
+        table[i] = table[i - 1] * 3;
+        i += 1;
+    }
+    table
+};
 
 /// One balanced-ternary digit: −1, 0 or +1 (spec §1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -257,11 +278,12 @@ impl Word {
     #[must_use]
     pub fn to_trits(self) -> [Trit; 27] {
         let mut trits = [Trit::Zero; 27];
-        let mut rest = i128::from(self.0);
+        let mut rest = self.0;
         for t in &mut trits {
-            let (high, low) = split(rest, 1);
-            *t = Trit::sign(low);
-            rest = high;
+            // The balanced digit: rest mod 3 in −1 … 1.
+            let low = (rest + 1).rem_euclid(3) - 1;
+            *t = Trit::sign(low.into());
+            rest = (rest - low) / 3;
         }
         trits
     }
@@ -272,8 +294,8 @@ impl Word {
         let v = trits
             .iter()
             .rev()
-            .fold(0_i128, |acc, t| acc * 3 + i128::from(t.value()));
-        Self(v as i64)
+            .fold(0_i64, |acc, t| acc * 3 + i64::from(t.value()));
+        Self(v)
     }
 
     /// Applies `f` to each pair of corresponding trits: `tritwise` of spec §5.1.

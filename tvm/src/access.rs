@@ -99,9 +99,15 @@ fn read_all(
 ///
 /// Returns the *instruction-page-fault* or *instruction-access-fault*.
 pub fn fetch(bus: &impl Bus, ctx: &Context, pc: Word) -> Result<Word, Cause> {
-    let addrs = translate_all(bus, ctx, pc, 3, AccessKind::Fetch)?;
-    let t = read_all(bus, &addrs, AccessKind::Fetch)?;
-    Ok(Word::from_trytes([t[0].1, t[1].1, t[2].1]))
+    // `pc` is a multiple of 3 and a page holds 2187 trytes, so the word lies
+    // in one page: one translation serves its three trytes.
+    debug_assert!(pc.is_aligned());
+    let p = translate(bus, ctx, pc, AccessKind::Fetch)?;
+    let read = |i: i64| {
+        bus.read(p.wrapping_add(i))
+            .map_err(|_| access_fault(AccessKind::Fetch, pc.wrapping_add(i)))
+    };
+    Ok(Word::from_trytes([read(0)?, read(1)?, read(2)?]))
 }
 
 /// Reads the word at physical address `addr` tryte by tryte, as a fetch or

@@ -63,6 +63,48 @@ impl fmt::Debug for Registers {
     }
 }
 
+/// A direct-mapped cache of decoded instruction words. Decoding is a pure
+/// function of the word, so the cache never changes what a hart does; it
+/// only saves time. Two caches always compare equal.
+#[derive(Clone)]
+struct DecodeCache(Vec<Option<(Word, Instruction)>>);
+
+/// The number of entries of a [`DecodeCache`].
+const DECODE_CACHE: usize = 4096;
+
+impl DecodeCache {
+    fn new() -> Self {
+        Self(vec![None; DECODE_CACHE])
+    }
+
+    /// Decodes `word`, through the cache.
+    fn decode(&mut self, word: Word) -> Result<Instruction, tisa::codec::DecodeError> {
+        let slot = &mut self.0[(word.value().rem_euclid(DECODE_CACHE as i64)) as usize];
+        if let Some((w, inst)) = *slot {
+            if w == word {
+                return Ok(inst);
+            }
+        }
+        let inst = Instruction::decode(word)?;
+        *slot = Some((word, inst));
+        Ok(inst)
+    }
+}
+
+impl PartialEq for DecodeCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DecodeCache {}
+
+impl core::fmt::Debug for DecodeCache {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("DecodeCache")
+    }
+}
+
 /// One hardware thread: registers, program counter, privilege mode,
 /// control registers and the reservation of `LR.W` (spec chapters 2, 7 and 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +116,7 @@ pub struct Hart {
     /// The control and status registers.
     pub csrs: Csrs,
     reservation: Option<Word>,
+    decoded: DecodeCache,
 }
 
 impl Hart {
@@ -91,6 +134,7 @@ impl Hart {
             mode: Mode::Machine,
             csrs: Csrs::new(),
             reservation: None,
+            decoded: DecodeCache::new(),
         }
     }
 
@@ -168,7 +212,17 @@ impl Hart {
     /// then unchanged; in particular `pc` still addresses the instruction.
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<(), Trap> {
         self.csrs.tick();
-        let (word, inst) = self.fetch(bus)?;
+        let pc = self.pc;
+        let word = access::fetch(bus, &self.translation(), pc).map_err(|cause| Trap {
+            cause,
+            pc,
+            word: None,
+        })?;
+        let inst = self.decoded.decode(word).map_err(|e| Trap {
+            cause: Cause::IllegalInstruction(e),
+            pc,
+            word: Some(word),
+        })?;
         self.execute(bus, inst).map_err(|cause| Trap {
             cause,
             pc: self.pc,
@@ -211,6 +265,9 @@ impl Hart {
     #[must_use]
     pub fn pending_interrupt(&self) -> Option<Interrupt> {
         let (mip, mie) = (self.csrs.read(Csr::Mip), self.csrs.read(Csr::Mie));
+        if mip == Word::ZERO || mie == Word::ZERO {
+            return None; // the common case, decided without looking at trits
+        }
         let mideleg = self.csrs.read(Csr::Mideleg);
         let mstatus = self.csrs.read(Csr::Mstatus);
         Interrupt::PRIORITY.into_iter().find(|&i| {
