@@ -1,13 +1,18 @@
 //! # TAS: the TRIUNE assembler
 //!
-//! Translates the assembly language of spec chapter 10 into a
-//! `TRIUNE-IMAGE 1` program image (spec §9.5), and back.
+//! Translates the assembly language of spec chapter 10 into a TRIUNE object
+//! (spec chapter 12) or a `TRIUNE-IMAGE 1` program image (spec §9.5), and
+//! images back into assembly.
 //!
 //! | Module | Role |
 //! |--------|------|
-//! | [`syntax`] | tokens and the structure of one line (§10.1–§10.4) |
-//! | [`assembler`] | the two passes: labels, pseudo-instructions, encoding (§10.3–§10.8) |
+//! | [`source`] | macros and inclusion (§10.8) |
+//! | [`syntax`] | tokens, expressions and the structure of one line (§10.1–§10.4) |
+//! | [`assembler`] | the two passes: sections, labels, pseudo-instructions, encoding, relocations (§10.3–§10.9) |
 //! | [`disasm`] | images back to source that reassembles to the same image |
+//!
+//! An image is the program's object linked alone by [`tld`], so a one-file
+//! program and a linked one are laid out by the same code.
 //!
 //! Encoding itself comes from the [`tisa`] crate, which TVM uses too, so the
 //! assembler and the emulator cannot disagree about an instruction.
@@ -20,7 +25,8 @@
 
 pub mod assembler;
 pub mod disasm;
+pub mod source;
 pub mod syntax;
 
-pub use assembler::{Assembly, Diagnostic, assemble};
+pub use assembler::{Assembly, Diagnostic, assemble, assemble_in, assemble_object};
 pub use disasm::disassemble;

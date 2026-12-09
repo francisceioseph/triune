@@ -110,8 +110,25 @@ fn recursive_fibonacci_runs_on_tvm() {
     assert_eq!(out, expected);
 }
 
+/// The non-zero trytes of an image, by address.
+fn memory(image: &Image) -> Vec<(i64, i16)> {
+    let mut m: Vec<(i64, i16)> = image
+        .segments
+        .iter()
+        .flat_map(|s| {
+            s.data
+                .iter()
+                .enumerate()
+                .map(move |(i, t)| (s.start.value() + i as i64, t.value()))
+        })
+        .filter(|&(_, v)| v != 0)
+        .collect();
+    m.sort_unstable();
+    m
+}
+
 #[test]
-fn disassembly_reassembles_to_the_same_image() {
+fn disassembly_reassembles_to_the_same_memory() {
     for source in [
         include_str!("../examples/hello.s"),
         include_str!("../examples/fib.s"),
@@ -121,7 +138,8 @@ fn disassembly_reassembles_to_the_same_image() {
         let again = assemble(&text)
             .unwrap_or_else(|e| panic!("{e:?}\n{text}"))
             .image();
-        assert_eq!(again, image);
+        assert_eq!(memory(&again), memory(&image));
+        assert_eq!(again.entry, image.entry);
     }
 }
 

@@ -7,12 +7,20 @@ name = "tas"
 version = "0.1.0"
 dependencies = [
  "tisa",
+ "tld",
  "tvm",
 ]
 
 [[package]]
 name = "tisa"
 version = "0.1.0"
+
+[[package]]
+name = "tld"
+version = "0.1.0"
+dependencies = [
+ "tisa",
+]
 
 [[package]]
 name = "tref"

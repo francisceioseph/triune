@@ -21,6 +21,12 @@ fn assembles_and_disassembles() {
         "{text}"
     );
 
+    let out = tas(&["-c", "examples/linked/print.s"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("TRIUNE-OBJECT 1\n"), "{text}");
+    assert!(text.contains("reloc .text 15 pcrel .bss 0"), "{text}");
+
     let out = tas(&["-d", "../tvm/examples/hello.tim"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8(out.stdout).unwrap().contains("ECALL"));

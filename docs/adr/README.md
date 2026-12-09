@@ -29,3 +29,5 @@ Rules:
 | [0017](0017-object-format.md) | Define a TRIUNE object format and link into program images | Accepted |
 | [0018](0018-tricc-compiler.md) | Write the Tri-C compiler, tricc, in Rust, starting from a subset of C | Accepted |
 | [0019](0019-tri-c-ternary-operators.md) | Give Tri-C's ternary types the C operators and `0t`/`0h` literals | Accepted |
+| [0020](0020-assembly-sections-and-expressions.md) | Add sections, expressions, constants, macros and inclusion to the assembly language | Proposed |
+| [0021](0021-text-objects-and-fixed-layout.md) | Write objects as text and link them with a fixed layout | Proposed |

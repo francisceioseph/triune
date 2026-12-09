@@ -28,8 +28,8 @@
 - [x] Chapter 6 draft: extension "B"
 - [x] Decisions: C data model, calling convention, object format, compiler ([ADR-0015](../adr/0015-c-data-model.md) to [ADR-0019](../adr/0019-tri-c-ternary-operators.md))
 - [x] Chapter 11 draft: C ABI (types, calling convention, stack layout) ([spec/11-c-abi.md](../../spec/11-c-abi.md))
-- [ ] Chapter 10: sections, relocations, character literals, constants and expressions, macros and inclusion
-- [ ] Object/executable format and linker
+- [x] Chapter 10: sections, relocations, character literals, constants and expressions, macros and inclusion ([ADR-0020](../adr/0020-assembly-sections-and-expressions.md))
+- [x] Chapter 12 draft: object format and linking ([ADR-0021](../adr/0021-text-objects-and-fixed-layout.md)); `tas -c` and the TLD linker ([tld/README.md](../../tld/README.md))
 - [ ] `tricc`: the Tri-C compiler, implementing the BiT model
 
 **Demo:** a freestanding C program (no libc) compiled and run on TVM.

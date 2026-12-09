@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 tisa.workspace = true
+tld.workspace = true
 
 [dev-dependencies]
 tvm = { path = "../tvm" }

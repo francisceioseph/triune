@@ -64,7 +64,7 @@ Any exception other than *environment-call* stops TVM, which reports the excepti
 
 ## 9.5 Program images
 
-A program is loaded from a **TRIUNE image**, a text file that lists the contents of RAM. It is meant to be easy to write and to read by hand; the linked object format of milestone M2 will replace it for compiled programs.
+A program is loaded from a **TRIUNE image**, a text file that lists the contents of RAM. It is meant to be easy to write and to read by hand. A linker writes the same format when it combines objects ([chapter 12](12-objects-and-linking.md)).
 
 The file is ASCII text, read line by line. A `#` starts a comment that runs to the end of the line. Blank lines are ignored. The lines are:
 

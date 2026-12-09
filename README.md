@@ -55,6 +55,7 @@ triune/
 ├── tisa/                  Rust: the architecture as a library (encoding, semantics)
 ├── tvm/                   Rust: the TVM emulator and its command
 ├── tas/                   Rust: the TAS assembler and disassembler
+├── tld/                   Rust: the TLD linker
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
 ├── conformance/           Self-checking assembly programs for every base instruction
 ├── scripts/check.py       Checks numeric examples and links (run before committing)

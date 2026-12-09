@@ -1,4 +1,5 @@
-//! The `tas` command: assembles TRIUNE assembly into an image, or disassembles one.
+//! The `tas` command: assembles TRIUNE assembly into an image or an object,
+//! or disassembles an image.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -7,13 +8,16 @@ use std::{env, fs};
 use tisa::image::Image;
 
 const USAGE: &str = "\
-Usage: tas [-o OUTPUT] SOURCE.s
+Usage: tas [-c] [-o OUTPUT] SOURCE.s
        tas -d IMAGE
 
 Assembles TRIUNE assembly (spec chapter 10) into a TRIUNE-IMAGE 1 file, or
-disassembles an image into assembly that reassembles to the same image.
+with -c into a TRIUNE-OBJECT 1 file for the linker tld (spec chapter 12).
+With -d, disassembles an image into assembly that reassembles to the same
+memory contents.
 
 Options:
+  -c, --compile         write an object instead of an image
   -o, --output <FILE>   write the result to FILE instead of standard output
   -d, --disassemble     read an image and write assembly
   -h, --help            print this help
@@ -29,10 +33,11 @@ struct Options {
     input: String,
     output: Option<String>,
     disassemble: bool,
+    object: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
-    let (mut input, mut output, mut disassemble) = (None, None, false);
+    let (mut input, mut output, mut disassemble, mut object) = (None, None, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -45,16 +50,21 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             }
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "-d" | "--disassemble" => disassemble = true,
+            "-c" | "--compile" => object = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ if input.is_some() => return Err("more than one input given".into()),
             _ => input = Some(arg),
         }
     }
     let input = input.ok_or("no input given")?;
+    if disassemble && object {
+        return Err("-c and -d cannot be used together".into());
+    }
     Ok(Some(Options {
         input,
         output,
         disassemble,
+        object,
     }))
 }
 
@@ -69,19 +79,27 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             Image::parse(&text).map_err(|e| (EXIT_INPUT, format!("{}: {e}", options.input)))?;
         tas::disassemble(&image, &name)
     } else {
-        match tas::assemble(&text) {
-            Ok(program) => program.image_text(&name),
-            Err(errors) => {
-                let messages: Vec<String> = errors
-                    .iter()
-                    .map(|d| match d.line {
-                        Some(line) => format!("{}:{line}: error: {}", options.input, d.message),
-                        None => format!("{}: error: {}", options.input, d.message),
-                    })
-                    .collect();
-                return Err((EXIT_INPUT, messages.join("\n")));
-            }
-        }
+        let dir = Path::new(&options.input).parent().unwrap_or(Path::new(""));
+        let read = |p: &Path| fs::read_to_string(p);
+        let result = if options.object {
+            tas::assemble_object(&text, dir)
+                .map(|o| o.to_text(&format!("Assembled by tas from {name}.")))
+        } else {
+            tas::assemble_in(&text, dir, &read).map(|program| program.image_text(&name))
+        };
+        result.map_err(|errors| {
+            let messages: Vec<String> = errors
+                .iter()
+                .map(|d| {
+                    let file = d.file.as_deref().unwrap_or(&options.input);
+                    match d.line {
+                        Some(line) => format!("{file}:{line}: error: {}", d.message),
+                        None => format!("{file}: error: {}", d.message),
+                    }
+                })
+                .collect();
+            (EXIT_INPUT, messages.join("\n"))
+        })?
     };
     if let Some(path) = &options.output {
         fs::write(path, result).map_err(|e| io(path, e))

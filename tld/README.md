@@ -1,0 +1,32 @@
+# TLD: the TRIUNE Linker
+
+**Status:** Draft. Links `TRIUNE-OBJECT 1` files ([spec chapter 12](../spec/12-objects-and-linking.md)), written by [TAS](../tas/README.md) with `tas -c`, into a `TRIUNE-IMAGE 1` file ([§9.5](../spec/09-platform.md#95-program-images)) that [TVM](../tvm/README.md) runs.
+
+## Usage
+
+```bash
+cd tas/examples/linked
+cargo run -p tas -- -c main.s -o main.tob
+cargo run -p tas -- -c print.s -o print.tob
+cargo run -p tld -- main.tob print.tob -o prog.tim
+cargo run -p tvm -- prog.tim
+```
+
+| Command | Effect |
+|---------|--------|
+| `tld OBJECT.tob…` | link, writing the image to standard output |
+| `tld OBJECT.tob… -o FILE` | link into `FILE` |
+
+The objects' sections are placed in the order the objects are given ([§12.4](../spec/12-objects-and-linking.md#124-linking)). Errors are reported as `error: file: message`, all of them at once. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
+
+## Design
+
+The object format itself, reading, writing and applying one relocation, lives in `tisa::object`, which TAS uses too. TLD adds the steps of §12.4 ([ADR-0021](../docs/adr/0021-text-objects-and-fixed-layout.md)):
+
+| Function | Role |
+|----------|------|
+| `layout` | places every section: `.text` at `0h1000`, later sections at multiples of 24, each object's section at a multiple of its alignment |
+| `globals` | collects the global symbols and reports any defined twice |
+| `link` | applies the relocations, chooses the one entry point and writes the segments; `.bss` is not written, since RAM starts as zeros |
+
+TAS links a one-file program through the same `link` function, so an image assembled directly and one linked from objects are laid out by the same code. The tests check the layout rules, symbol resolution and the error messages; TAS's tests link and run its two-file example.

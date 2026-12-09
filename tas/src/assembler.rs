@@ -1,35 +1,52 @@
-//! The two-pass assembler (spec §10.3–§10.8).
+//! The two-pass assembler (spec §10.3–§10.9).
 //!
-//! **Pass 1** reads every line, defines labels, expands pseudo-instructions
-//! and advances the location counter. Every statement's size is known here,
-//! because `LI` accepts only numbers and `LA` is always two words.
+//! The source first goes through [`crate::source`], which expands macros and
+//! inclusions. Then:
 //!
-//! **Pass 2** resolves labels, checks that every value fits its field and
-//! encodes the words.
+//! **Pass 1** reads every line, defines labels and constants, expands
+//! pseudo-instructions and advances the location counter of the current
+//! section. Every statement's size is known here, because the values that
+//! decide a size (`LI`, `.space`, `.align`, `.org`) must be absolute and
+//! known on that line.
+//!
+//! **Pass 2** evaluates every expression. An absolute value is encoded at
+//! once; a relocatable one becomes a relocation for the linker, unless the
+//! assembler can compute it, as for a branch within one section.
+//!
+//! The result is a TRIUNE object (spec chapter 12). An image is that object
+//! linked alone by `tld`.
 //!
 //! Errors do not stop either pass: every error of the program is reported,
-//! each with its line.
+//! each with its file and line.
 
 use core::fmt;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::path::Path;
 
-use tisa::image::{Image, Segment};
+use tisa::image::Image;
 use tisa::instruction::{
     DivMode, DivOp, Imm, Imm15, ImmOp, LoadOp, Offset, RegOp, StoreOp, UpperOp, Width,
 };
 use tisa::notation::Hept;
+use tisa::object::{
+    Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionName, Symbol, SymbolValue,
+    Target,
+};
 use tisa::ternary::{split, wrap};
 use tisa::{Instruction, Reg, Tryte, Word};
 
+use crate::source::{self, Reader, SourceLine};
 use crate::syntax::{Expr, Operand, Statement, parse_line};
 
-/// The location counter's initial value: the start of RAM, `0h1000` (spec §10.3).
+/// The address of `.text` in an image: the start of RAM, `0h1000` (spec §12.4).
 pub const ORIGIN: i64 = 19_683;
 
-/// An error in the source, with its line (from 1) when it has one.
+/// An error in the source, with its file and line when it has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// The included file of the error, or `None` for the main file.
+    pub file: Option<String>,
     /// The line of the error, or `None` for an error about the whole program.
     pub line: Option<usize>,
     /// What is wrong.
@@ -38,9 +55,11 @@ pub struct Diagnostic {
 
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.line {
-            Some(line) => write!(f, "line {line}: {}", self.message),
-            None => f.write_str(&self.message),
+        match (&self.file, self.line) {
+            (Some(file), Some(line)) => write!(f, "{file}:{line}: {}", self.message),
+            (None, Some(line)) => write!(f, "line {line}: {}", self.message),
+            (Some(file), None) => write!(f, "{file}: {}", self.message),
+            (None, None) => f.write_str(&self.message),
         }
     }
 }
@@ -54,27 +73,32 @@ pub struct Item {
     pub addr: Word,
     /// The source line.
     pub line: usize,
-    /// The trytes emitted.
+    /// The trytes emitted, after linking.
     pub trytes: Vec<Tryte>,
     /// The instruction, if the item is one.
     pub instruction: Option<Instruction>,
 }
 
-/// An assembled program.
+/// An assembled and linked program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assembly {
     /// The entry point.
     pub entry: Word,
-    /// Every item, sorted by address; no two overlap.
+    /// Every item that is in the image, sorted by address.
     pub items: Vec<Item>,
+    image: Image,
 }
+
+/// Evaluates an absolute expression that must be known on its line.
+type Konst<'a> = &'a dyn Fn(&Expr) -> Result<i128, String>;
 
 /// A value whose meaning may depend on labels.
 #[derive(Clone, Debug)]
 enum Val {
     /// An operand as written.
     Expr(Expr),
-    /// Half of `LA`: the high or low part of wrap27(x − anchor).
+    /// Half of `LA`: the high or low part of wrap27(x − anchor), where
+    /// `anchor` is the offset of the `AUIPC`.
     PcRel { high: bool, x: Expr, anchor: i128 },
 }
 
@@ -129,6 +153,16 @@ enum Unit {
     Octets(u8),
 }
 
+impl Unit {
+    const fn size(self) -> usize {
+        match self {
+            Self::Tryte => 1,
+            Self::Word => 3,
+            Self::Octets(n) => n as usize,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Content {
     Instruction(Proto),
@@ -138,55 +172,35 @@ enum Content {
 
 #[derive(Clone, Debug)]
 struct Pending {
-    addr: i128,
-    line: usize,
+    offset: i128,
+    /// Index of the source line.
+    at: usize,
     content: Content,
 }
 
-/// Labels and their addresses.
-struct Symbols(HashMap<String, i128>);
+/// What a name stands for.
+#[derive(Clone, Copy, Debug)]
+enum Sym {
+    /// A label: a section and an offset.
+    Label(SectionName, i128),
+    /// A constant defined by `.equ`.
+    Const(i128),
+}
 
-impl Symbols {
-    fn eval(&self, e: &Expr) -> Result<i128, String> {
-        match e {
-            Expr::Number(n) => Ok(*n),
-            Expr::Symbol(name) => self
-                .0
-                .get(name)
-                .copied()
-                .ok_or_else(|| format!("undefined label {name:?}")),
-            Expr::Hi(x) => Ok(halves(self.eval(x)?)?.0),
-            Expr::Lo(x) => Ok(halves(self.eval(x)?)?.1),
-        }
-    }
+/// What an expression evaluates to (spec §10.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    /// A number.
+    Abs(i128),
+    /// A target plus a number.
+    Rel(Target, i128),
+}
 
-    fn val(&self, v: &Val) -> Result<i128, String> {
-        match v {
-            Val::Expr(e) => self.eval(e),
-            Val::PcRel { high, x, anchor } => {
-                let (h, l) = halves(wrap(self.eval(x)? - anchor, Word::TRITS))?;
-                Ok(if *high { h } else { l })
-            }
-        }
-    }
-
-    /// The offset in instructions from `pc` to a target (spec §10.4).
-    fn target(&self, e: &Expr, pc: i128) -> Result<i128, String> {
-        match e {
-            Expr::Number(n) => Ok(*n),
-            Expr::Symbol(name) => {
-                let addr = self.eval(e)?;
-                if addr.rem_euclid(3) != 0 {
-                    return Err(format!(
-                        "label {name:?} at {} is not a multiple of 3",
-                        Hept(addr)
-                    ));
-                }
-                Ok((addr - pc) / 3)
-            }
-            Expr::Hi(_) | Expr::Lo(_) => Err("a target must be a number or a label".to_owned()),
-        }
-    }
+/// How a field is filled: now, or by the linker.
+#[derive(Clone, Debug)]
+enum Fill {
+    Num(i128),
+    Reloc(RelocKind, Target, i128),
 }
 
 /// `(%hi(x), %lo(x))`: x = h × 3⁹ + l (spec §10.4).
@@ -204,10 +218,40 @@ fn fit<const N: u32>(v: i128, what: &str) -> Result<Imm<N>, String> {
         .ok_or_else(|| format!("{what} {v} is out of range (±{})", Imm::<N>::MAX))
 }
 
+fn arith(op: char, a: i128, b: i128) -> Result<i128, String> {
+    let r = match op {
+        '+' => a.checked_add(b),
+        '-' => a.checked_sub(b),
+        '*' => a.checked_mul(b),
+        '/' | '%' if b == 0 => return Err("division by zero".to_owned()),
+        '/' => a.checked_div(b),
+        _ => a.checked_rem(b),
+    };
+    r.ok_or_else(|| "the value is too large".to_owned())
+}
+
+/// Evaluates an absolute expression whose constants are already defined.
+fn konst(e: &Expr, symbols: &HashMap<String, Sym>) -> Result<i128, String> {
+    match e {
+        Expr::Number(n) => Ok(*n),
+        Expr::Symbol(name) => match symbols.get(name) {
+            Some(Sym::Const(v)) => Ok(*v),
+            _ => Err(format!(
+                "{name} is not a constant defined on an earlier line"
+            )),
+        },
+        Expr::Neg(x) => Ok(-konst(x, symbols)?),
+        Expr::Binary(op, a, b) => arith(*op, konst(a, symbols)?, konst(b, symbols)?),
+        Expr::Hi(x) => Ok(halves(konst(x, symbols)?)?.0),
+        Expr::Lo(x) => Ok(halves(konst(x, symbols)?)?.1),
+    }
+}
+
 /// Typed access to a statement's operands.
 struct Ops<'a> {
     name: &'a str,
     operands: &'a [Operand],
+    konst: Konst<'a>,
 }
 
 impl Ops<'_> {
@@ -253,9 +297,10 @@ impl Ops<'_> {
         }
     }
 
+    /// An absolute value known on this line.
     fn number(&self, i: usize) -> Result<i128, String> {
         match &self.operands[i] {
-            Operand::Value(Expr::Number(n)) => Ok(*n),
+            Operand::Value(e) => (self.konst)(e),
             _ => Err(self.wrong(i, "a number")),
         }
     }
@@ -288,9 +333,35 @@ fn find<T: Copy>(all: &[T], name: &str, mnemonic: impl Fn(T) -> &'static str) ->
     all.iter().copied().find(|&op| mnemonic(op) == name)
 }
 
-/// Expands one instruction or pseudo-instruction at address `pc` (spec §10.5, §10.6).
+/// The pseudo-instructions of §5.11, §6.12 and §10.6.
+const PSEUDO: [&str; 26] = [
+    "NOP", "MV", "NEG", "SIGN", "SHL", "SHR", "BSHL", "BSHR", "BNOT", "ZEXT8", "SEXT8", "ZEXT16",
+    "SEXT16", "ZEXT32", "SEXT32", "J", "CALL", "RET", "BEQ", "BNE", "BLT", "BLE", "BGT", "BGE",
+    "LI", "LA",
+];
+
+/// Whether `name` (upper case) is a mnemonic or a pseudo-instruction, which
+/// a macro must not shadow (spec §10.8).
+pub(crate) fn is_mnemonic(name: &str) -> bool {
+    let base = name
+        .strip_suffix(".N")
+        .or_else(|| name.strip_suffix(".F"))
+        .unwrap_or(name);
+    tisa::Opcode::ALL
+        .iter()
+        .any(|op| op.mnemonic() == name || op.mnemonic() == base)
+        || PSEUDO.contains(&name)
+        || matches!(
+            name,
+            "WRAPU" | "WRAPS" | "BMULU" | "BMULS" | "BMULH" | "ECALL" | "EBREAK"
+        )
+}
+
+/// Expands one instruction or pseudo-instruction at offset `pc` of its
+/// section (spec §10.5, §10.6). `konst` evaluates the absolute expressions
+/// that must be known now.
 #[expect(clippy::too_many_lines, reason = "a flat table of mnemonics")]
-fn expand(stmt: &Statement, pc: i128) -> Result<Vec<Proto>, String> {
+fn expand(stmt: &Statement, pc: i128, konst: Konst<'_>) -> Result<Vec<Proto>, String> {
     // Where the target of a branch pseudo-instruction goes in the B3 expansion.
     const L: Option<()> = Some(());
     const F: Option<()> = None;
@@ -298,6 +369,7 @@ fn expand(stmt: &Statement, pc: i128) -> Result<Vec<Proto>, String> {
     let o = Ops {
         name,
         operands: &stmt.operands,
+        konst,
     };
     let reg3 = |op: RegOp, rd, rs1, rs2| Proto::Ready(Instruction::Reg { op, rd, rs1, rs2 });
     let imm = |op: ImmOp, rd, rs1, v: i128| Proto::Imm {
@@ -539,6 +611,18 @@ fn expand(stmt: &Statement, pc: i128) -> Result<Vec<Proto>, String> {
         "LA" => {
             o.arity("rd, value")?;
             let (rd, x) = (o.reg(0)?, o.value(1)?);
+            if let Ok(v) = konst(&x) {
+                // An absolute value does not depend on pc (spec §10.6).
+                let (h, l) = halves(v).map_err(|_| format!("LA: {v} does not fit a word"))?;
+                return Ok(vec![
+                    Proto::Upper {
+                        op: UpperOp::Lui,
+                        rd,
+                        value: Val::Expr(Expr::Number(h)),
+                    },
+                    imm(ImmOp::Addi, rd, rd, l),
+                ]);
+            }
             vec![
                 Proto::Upper {
                     op: UpperOp::Auipc,
@@ -565,128 +649,102 @@ fn expand(stmt: &Statement, pc: i128) -> Result<Vec<Proto>, String> {
     })
 }
 
-/// Encodes an instruction at address `pc` once labels are known.
-fn resolve(proto: &Proto, pc: i128, symbols: &Symbols) -> Result<Instruction, String> {
-    let imm15 = |v: &Val, what| fit::<15>(symbols.val(v)?, what);
-    let target = |e: &Expr| symbols.target(e, pc);
-    Ok(match proto {
-        Proto::Ready(i) => *i,
-        Proto::Imm { op, rd, rs1, value } => Instruction::Imm {
-            op: *op,
-            rd: *rd,
-            rs1: *rs1,
-            imm: imm15(value, "immediate")?,
-        },
-        Proto::Load {
-            op,
-            rd,
-            rs1,
-            offset,
-        } => Instruction::Load {
-            op: *op,
-            rd: *rd,
-            rs1: *rs1,
-            imm: imm15(offset, "offset")?,
-        },
-        Proto::Store {
-            op,
-            rs2,
-            rs1,
-            offset,
-        } => Instruction::Store {
-            op: *op,
-            rs2: *rs2,
-            rs1: *rs1,
-            imm: imm15(offset, "offset")?,
-        },
-        Proto::Jalr { rd, rs1, value } => Instruction::Jalr {
-            rd: *rd,
-            rs1: *rs1,
-            imm: imm15(value, "offset")?,
-        },
-        Proto::Upper { op, rd, value } => Instruction::Upper {
-            op: *op,
-            rd: *rd,
-            imm: fit::<18>(symbols.val(value)?, "upper immediate")?,
-        },
-        Proto::Jal { rd, target: t } => Instruction::Jal {
-            rd: *rd,
-            imm: fit::<18>(target(t)?, "JAL offset")?,
-        },
-        Proto::B3 { rs1, rs2, targets } => {
-            let [n, z, p] =
-                [0, 1, 2].map(|i| target(&targets[i]).and_then(|v| fit::<5>(v, "B3 offset")));
-            let (off_n, off_z, off_p): (Offset, Offset, Offset) = (n?, z?, p?);
-            Instruction::B3 {
-                rs1: *rs1,
-                rs2: *rs2,
-                off_n,
-                off_z,
-                off_p,
-            }
-        }
-    })
+/// One section being assembled.
+#[derive(Debug)]
+struct SectionState {
+    lc: i128,
+    align: u32,
+    pending: Vec<Pending>,
+    used: bool,
 }
 
-/// Encodes one data value (spec §10.7).
-fn data(unit: Unit, v: i128, out: &mut Vec<Tryte>) -> Result<(), String> {
-    match unit {
-        Unit::Tryte => {
-            out.push(Tryte::new(v).ok_or_else(|| format!("{v} does not fit a tryte (±9841)"))?);
-        }
-        Unit::Word => out.extend(
-            Word::new(v)
-                .ok_or_else(|| format!("{v} does not fit a word"))?
-                .to_trytes(),
-        ),
-        Unit::Octets(n) => {
-            let bits = 8 * u32::from(n);
-            if v < -(1 << (bits - 1)) || v >= 1 << bits {
-                return Err(format!("{v} does not fit {bits} bits"));
-            }
-            let mut u = v.rem_euclid(1 << bits);
-            for _ in 0..n {
-                out.push(Tryte::new(u % 256).expect("an octet fits a tryte"));
-                u /= 256;
-            }
-        }
-    }
-    Ok(())
+const fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+const fn lcm(a: u32, b: u32) -> u32 {
+    a / gcd(a, b) * b
 }
 
 /// The program being assembled: pass 1's state.
 struct Pass1 {
-    lc: i128,
-    symbols: HashMap<String, i128>,
-    pending: Vec<Pending>,
+    current: SectionName,
+    sections: HashMap<SectionName, SectionState>,
+    symbols: HashMap<String, Sym>,
+    globals: Vec<(String, usize)>,
     entry: Option<(Expr, usize)>,
 }
 
 impl Pass1 {
-    fn emit(&mut self, line: usize, content: Content, size: usize) {
-        self.pending.push(Pending {
-            addr: self.lc,
-            line,
-            content,
-        });
-        self.lc += size as i128;
+    fn section(&mut self) -> &mut SectionState {
+        self.sections
+            .get_mut(&self.current)
+            .expect("every section exists")
     }
 
-    fn statement(&mut self, line: usize, stmt: &Statement) -> Result<(), String> {
+    fn emit(&mut self, at: usize, content: Content, size: usize) {
+        let s = self.section();
+        s.used = true;
+        s.pending.push(Pending {
+            offset: s.lc,
+            at,
+            content,
+        });
+        s.lc += size as i128;
+    }
+
+    /// Advances the location counter by `n` zero trytes.
+    fn zeros(&mut self, at: usize, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if self.current == SectionName::Bss {
+            let s = self.section();
+            s.used = true;
+            s.lc += n as i128;
+        } else {
+            self.emit(at, Content::Trytes(vec![Tryte::ZERO; n]), n);
+        }
+    }
+
+    fn define(&mut self, name: &str, sym: Sym) -> Result<(), String> {
+        if self.symbols.insert(name.to_owned(), sym).is_some() {
+            return Err(format!("{name:?} is defined twice"));
+        }
+        Ok(())
+    }
+
+    fn no_bss(&self, what: &str) -> Result<(), String> {
+        if self.current == SectionName::Bss {
+            Err(format!("{what} in .bss, which holds only space"))
+        } else {
+            Ok(())
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "a flat table of directives")]
+    fn statement(&mut self, at: usize, stmt: &Statement) -> Result<(), String> {
         let name = stmt.name.as_str();
+        let symbols = self.symbols.clone();
+        let k = move |e: &Expr| konst(e, &symbols);
         let o = Ops {
             name,
             operands: &stmt.operands,
+            konst: &k,
         };
         if !name.starts_with('.') {
-            if self.lc.rem_euclid(3) != 0 {
+            self.no_bss("an instruction")?;
+            let lc = self.section().lc;
+            if lc.rem_euclid(3) != 0 {
                 return Err(format!(
-                    "instruction at {} is not at a multiple of 3; use .align",
-                    Hept(self.lc)
+                    "instruction at offset {lc} of {} is not at a multiple of 3; use .align",
+                    self.current
                 ));
             }
-            for proto in expand(stmt, self.lc)? {
-                self.emit(line, Content::Instruction(proto), Word::TRYTES);
+            let s = self.section();
+            s.align = lcm(s.align, 3);
+            for proto in expand(stmt, lc, &k)? {
+                self.emit(at, Content::Instruction(proto), Word::TRYTES);
             }
             return Ok(());
         }
@@ -696,46 +754,82 @@ impl Pass1 {
             }
             (0..o.operands.len()).map(|i| o.value(i)).collect()
         };
+        let symbol = |o: &Ops<'_>, i: usize| match o.value(i)? {
+            Expr::Symbol(s) if crate::syntax::is_label(&s) => Ok(s),
+            _ => Err(o.wrong(i, "a name")),
+        };
+        if let Some(section) = SectionName::parse(&name.to_ascii_lowercase()) {
+            o.arity("")?;
+            self.current = section;
+            return Ok(());
+        }
         match name {
+            ".GLOBAL" | ".GLOBL" => {
+                if o.operands.is_empty() {
+                    return Err(format!("{name} needs at least one name"));
+                }
+                for i in 0..o.operands.len() {
+                    self.globals.push((symbol(&o, i)?, at));
+                }
+            }
+            ".EQU" => {
+                o.arity("name, value")?;
+                let (sym, v) = (symbol(&o, 0)?, o.number(1)?);
+                self.define(&sym, Sym::Const(v))?;
+            }
             ".ORG" => {
-                o.arity("address")?;
-                let addr = o.number(0)?;
-                Word::new(addr).ok_or_else(|| format!("{addr} is not an address"))?;
-                self.lc = addr;
+                o.arity("offset")?;
+                let n = o.number(0)?;
+                let lc = self.section().lc;
+                if n < lc {
+                    return Err(format!(".org {n} is below the location counter, {lc}"));
+                }
+                self.zeros(
+                    at,
+                    usize::try_from(n - lc).map_err(|_| "too far".to_owned())?,
+                );
             }
             ".ALIGN" => {
-                o.arity("")?;
-                let pad = (3 - self.lc.rem_euclid(3)) % 3;
-                if pad > 0 {
-                    self.emit(
-                        line,
-                        Content::Trytes(vec![Tryte::ZERO; pad as usize]),
-                        pad as usize,
-                    );
-                }
+                let n = if o.operands.is_empty() {
+                    3
+                } else {
+                    o.arity("n")?;
+                    o.number(0)?
+                };
+                let n = u32::try_from(n)
+                    .ok()
+                    .filter(|&n| n > 0 && MAX_ALIGN % n == 0)
+                    .ok_or_else(|| format!(".align {n}: the alignment must divide 24"))?;
+                let s = self.section();
+                s.align = lcm(s.align, n);
+                let pad = (i128::from(n) - s.lc.rem_euclid(n.into())) % i128::from(n);
+                self.zeros(at, pad as usize);
             }
             ".SPACE" => {
                 o.arity("count")?;
                 let n = usize::try_from(o.number(0)?)
                     .map_err(|_| "the count must be a non-negative number".to_owned())?;
-                if i128::try_from(n).is_ok_and(|n| self.lc + n - 1 > i128::from(Word::MAX)) {
+                if i128::try_from(n).is_ok_and(|n| self.section().lc + n > i128::from(Word::MAX)) {
                     return Err("the space runs past the end of the address space".to_owned());
                 }
-                self.emit(line, Content::Trytes(vec![Tryte::ZERO; n]), n);
+                self.zeros(at, n);
             }
-            ".TRYTE" | ".WORD" | ".OCTET" | ".O16" | ".O32" => {
-                let (unit, size) = match name {
-                    ".TRYTE" => (Unit::Tryte, 1),
-                    ".WORD" => (Unit::Word, 3),
-                    ".OCTET" => (Unit::Octets(1), 1),
-                    ".O16" => (Unit::Octets(2), 2),
-                    _ => (Unit::Octets(4), 4),
+            ".TRYTE" | ".WORD" | ".OCTET" | ".O16" | ".O32" | ".O64" => {
+                self.no_bss("data")?;
+                let unit = match name {
+                    ".TRYTE" => Unit::Tryte,
+                    ".WORD" => Unit::Word,
+                    ".OCTET" => Unit::Octets(1),
+                    ".O16" => Unit::Octets(2),
+                    ".O32" => Unit::Octets(4),
+                    _ => Unit::Octets(8),
                 };
                 let values = values(&o)?;
-                let n = values.len() * size;
-                self.emit(line, Content::Values(unit, values), n);
+                let n = values.len() * unit.size();
+                self.emit(at, Content::Values(unit, values), n);
             }
             ".ASCII" | ".ASCIZ" => {
+                self.no_bss("data")?;
                 if o.operands.is_empty() {
                     return Err(format!("{name} needs at least one string"));
                 }
@@ -754,14 +848,14 @@ impl Pass1 {
                     }
                 }
                 let n = trytes.len();
-                self.emit(line, Content::Trytes(trytes), n);
+                self.emit(at, Content::Trytes(trytes), n);
             }
             ".ENTRY" => {
                 o.arity("address")?;
                 if self.entry.is_some() {
                     return Err("a second .entry".to_owned());
                 }
-                self.entry = Some((o.value(0)?, line));
+                self.entry = Some((o.value(0)?, at));
             }
             _ => return Err(format!("unknown directive {}", name.to_ascii_lowercase())),
         }
@@ -769,155 +863,611 @@ impl Pass1 {
     }
 }
 
-/// The entry point: `.entry`, or else `_start` (spec §10.8).
-fn entry_point(
-    entry: Option<&(Expr, usize)>,
-    symbols: &Symbols,
-) -> Result<Word, (Option<usize>, String)> {
-    let line = entry.map(|(_, line)| *line);
-    let v = match entry {
-        Some((e, _)) => symbols.eval(e).map_err(|m| (line, m))?,
-        None => symbols.0.get("_start").copied().ok_or((
-            None,
-            "no entry point: add .entry or a _start label".to_owned(),
-        ))?,
-    };
-    Word::new(v).filter(|w| w.is_aligned()).ok_or_else(|| {
-        (
-            line,
-            format!("the entry point {} is not a multiple of 3", Hept(v)),
-        )
-    })
+/// Pass 2: evaluates expressions in the context of one section.
+struct Pass2<'a> {
+    symbols: &'a HashMap<String, Sym>,
+    section: SectionName,
+    /// Whether the output is an image, so that undefined labels are errors.
+    image: bool,
 }
 
-/// Assembles a source file.
+impl Pass2<'_> {
+    fn eval(&self, expr: &Expr) -> Result<Value, String> {
+        Ok(match expr {
+            Expr::Number(n) => Value::Abs(*n),
+            Expr::Symbol(name) => match self.symbols.get(name) {
+                Some(Sym::Label(s, offset)) => Value::Rel(Target::Section(*s), *offset),
+                Some(Sym::Const(v)) => Value::Abs(*v),
+                None if self.image => return Err(format!("undefined label {name:?}")),
+                None => Value::Rel(Target::Symbol(name.clone()), 0),
+            },
+            Expr::Neg(x) => match self.eval(x)? {
+                Value::Abs(v) => Value::Abs(-v),
+                Value::Rel(..) => return Err("a label cannot be negated".to_owned()),
+            },
+            Expr::Binary(op, a, b) => match (*op, self.eval(a)?, self.eval(b)?) {
+                (op, Value::Abs(a), Value::Abs(b)) => Value::Abs(arith(op, a, b)?),
+                ('+', Value::Rel(t, a), Value::Abs(b)) | ('+', Value::Abs(b), Value::Rel(t, a)) => {
+                    Value::Rel(t, a + b)
+                }
+                ('-', Value::Rel(t, a), Value::Abs(b)) => Value::Rel(t, a - b),
+                ('-', Value::Rel(t1, a), Value::Rel(t2, b)) if t1 == t2 => Value::Abs(a - b),
+                ('-', Value::Rel(..), Value::Rel(..)) => {
+                    return Err("the difference of labels in different sections".to_owned());
+                }
+                (op, ..) => return Err(format!("a label cannot be an operand of {op}")),
+            },
+            Expr::Hi(inner) | Expr::Lo(inner) => match self.eval(inner)? {
+                Value::Abs(value) => {
+                    let (high, low) = halves(value)?;
+                    Value::Abs(if matches!(expr, Expr::Hi(_)) {
+                        high
+                    } else {
+                        low
+                    })
+                }
+                Value::Rel(..) => {
+                    return Err("%hi or %lo of a label can only be a whole immediate".to_owned());
+                }
+            },
+        })
+    }
+
+    /// How an immediate field of `trits` trits (15 or 18) is filled.
+    fn immediate(&self, e: &Expr, trits: u32) -> Result<Fill, String> {
+        let (plain, hi, lo) = if trits == 15 {
+            (RelocKind::I15, None, Some(RelocKind::Lo))
+        } else {
+            (RelocKind::U18, Some(RelocKind::Hi), None)
+        };
+        let (inner, kind) = match e {
+            Expr::Hi(x) => (x.as_ref(), hi),
+            Expr::Lo(x) => (x.as_ref(), lo),
+            _ => {
+                return Ok(match self.eval(e)? {
+                    Value::Abs(v) => Fill::Num(v),
+                    Value::Rel(t, a) => Fill::Reloc(plain, t, a),
+                });
+            }
+        };
+        match (self.eval(inner)?, kind) {
+            (Value::Abs(v), _) => {
+                let (h, l) = halves(v)?;
+                Ok(Fill::Num(if matches!(e, Expr::Hi(_)) { h } else { l }))
+            }
+            (Value::Rel(t, a), Some(kind)) => Ok(Fill::Reloc(kind, t, a)),
+            (Value::Rel(..), None) => Err(format!(
+                "{} of a label does not fit a {trits}-trit immediate",
+                if matches!(e, Expr::Hi(_)) {
+                    "%hi"
+                } else {
+                    "%lo"
+                }
+            )),
+        }
+    }
+
+    /// The offset in instructions from `pc` to a target (spec §10.4).
+    fn target(&self, e: &Expr, pc: i128, kind: RelocKind) -> Result<Fill, String> {
+        match self.eval(e)? {
+            Value::Abs(n) => Ok(Fill::Num(n)),
+            Value::Rel(Target::Section(s), offset) if s == self.section => {
+                if offset.rem_euclid(3) != 0 {
+                    return Err(format!("the target {e:?} is not a multiple of 3")
+                        .replace("Symbol(\"", "")
+                        .replace("\")", ""));
+                }
+                Ok(Fill::Num((offset - pc) / 3))
+            }
+            Value::Rel(t, a) => Ok(Fill::Reloc(kind, t, a)),
+        }
+    }
+
+    /// Half of `LA` (spec §10.6).
+    fn pcrel(&self, x: &Expr, anchor: i128, high: bool) -> Result<Fill, String> {
+        match self.eval(x)? {
+            Value::Rel(Target::Section(s), offset) if s == self.section => {
+                let (h, l) = halves(wrap(offset - anchor, Word::TRITS))?;
+                Ok(Fill::Num(if high { h } else { l }))
+            }
+            Value::Rel(t, a) if high => Ok(Fill::Reloc(RelocKind::PcRel, t, a)),
+            // The relocation on the AUIPC fills both instructions.
+            Value::Rel(..) => Ok(Fill::Num(0)),
+            Value::Abs(_) => Err(
+                "LA of an absolute value must use constants defined on earlier lines".to_owned(),
+            ),
+        }
+    }
+
+    fn val(&self, v: &Val, trits: u32) -> Result<Fill, String> {
+        match v {
+            Val::Expr(e) => self.immediate(e, trits),
+            Val::PcRel { high, x, anchor } => self.pcrel(x, *anchor, *high),
+        }
+    }
+}
+
+/// A relocation found by pass 2, before it is tied to its section.
+type Found = (RelocKind, Target, i128, usize);
+
+/// Encodes an instruction at offset `pc`, with zero in the fields that are
+/// left to relocations. Each relocation is returned with the offset of its
+/// field from the instruction (always 0).
+fn resolve(proto: &Proto, pc: i128, p2: &Pass2<'_>) -> Result<(Instruction, Vec<Found>), String> {
+    let mut relocs = Vec::new();
+    let mut take = |fill: Fill| match fill {
+        Fill::Num(v) => v,
+        Fill::Reloc(kind, t, a) => {
+            relocs.push((kind, t, a, 0));
+            0
+        }
+    };
+    let instruction = match proto {
+        Proto::Ready(i) => *i,
+        Proto::Imm { op, rd, rs1, value } => Instruction::Imm {
+            op: *op,
+            rd: *rd,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(value, 15)?), "immediate")?,
+        },
+        Proto::Load {
+            op,
+            rd,
+            rs1,
+            offset,
+        } => Instruction::Load {
+            op: *op,
+            rd: *rd,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(offset, 15)?), "offset")?,
+        },
+        Proto::Store {
+            op,
+            rs2,
+            rs1,
+            offset,
+        } => Instruction::Store {
+            op: *op,
+            rs2: *rs2,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(offset, 15)?), "offset")?,
+        },
+        Proto::Jalr { rd, rs1, value } => Instruction::Jalr {
+            rd: *rd,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(value, 15)?), "offset")?,
+        },
+        Proto::Upper { op, rd, value } => Instruction::Upper {
+            op: *op,
+            rd: *rd,
+            imm: fit::<18>(take(p2.val(value, 18)?), "upper immediate")?,
+        },
+        Proto::Jal { rd, target } => Instruction::Jal {
+            rd: *rd,
+            imm: fit::<18>(take(p2.target(target, pc, RelocKind::Jal)?), "JAL offset")?,
+        },
+        Proto::B3 { rs1, rs2, targets } => {
+            let kinds = [RelocKind::B3N, RelocKind::B3Z, RelocKind::B3P];
+            let mut offs = [Offset::new(0).expect("0"); 3];
+            for i in 0..3 {
+                offs[i] = fit::<5>(take(p2.target(&targets[i], pc, kinds[i])?), "B3 offset")?;
+            }
+            Instruction::B3 {
+                rs1: *rs1,
+                rs2: *rs2,
+                off_n: offs[0],
+                off_z: offs[1],
+                off_p: offs[2],
+            }
+        }
+    };
+    Ok((instruction, relocs))
+}
+
+/// Encodes data values (spec §10.7), with zeros where relocations go.
+fn data(unit: Unit, values: &[Expr], p2: &Pass2<'_>) -> Result<(Vec<Tryte>, Vec<Found>), String> {
+    let mut out = Vec::new();
+    let mut relocs = Vec::new();
+    for e in values {
+        let v = match (p2.eval(e)?, unit) {
+            (Value::Abs(v), _) => v,
+            (Value::Rel(t, a), Unit::Word | Unit::Octets(4 | 8)) => {
+                let kind = match unit {
+                    Unit::Word => RelocKind::Word,
+                    Unit::Octets(4) => RelocKind::O32,
+                    _ => RelocKind::O64,
+                };
+                relocs.push((kind, t, a, out.len()));
+                0
+            }
+            (Value::Rel(..), _) => {
+                return Err("only .word, .o32 and .o64 accept a label".to_owned());
+            }
+        };
+        match unit {
+            Unit::Tryte => {
+                out.push(Tryte::new(v).ok_or_else(|| format!("{v} does not fit a tryte (±9841)"))?);
+            }
+            Unit::Word => out.extend(
+                Word::new(v)
+                    .ok_or_else(|| format!("{v} does not fit a word"))?
+                    .to_trytes(),
+            ),
+            Unit::Octets(n) => {
+                let bits = 8 * u32::from(n);
+                if v < -(1 << (bits - 1)) || v >= 1 << bits {
+                    return Err(format!("{v} does not fit {bits} bits"));
+                }
+                let mut u = v.rem_euclid(1 << bits);
+                for _ in 0..n {
+                    out.push(Tryte::new(u % 256).expect("an octet fits a tryte"));
+                    u /= 256;
+                }
+            }
+        }
+    }
+    Ok((out, relocs))
+}
+
+/// One emitted statement, for the listing of an image.
+#[derive(Clone, Debug)]
+struct Listed {
+    section: SectionName,
+    offset: i128,
+    len: usize,
+    line: usize,
+    instruction: bool,
+}
+
+/// An object and what is needed to list it once linked.
+struct Translation {
+    object: Object,
+    listed: Vec<Listed>,
+}
+
+/// Reads files from the file system.
+fn read_file(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+/// The diagnostic for source line `i`.
+fn at(lines: &[SourceLine], i: usize, message: String) -> Diagnostic {
+    Diagnostic {
+        file: lines[i].file.clone(),
+        line: Some(lines[i].line),
+        message,
+    }
+}
+
+/// Pass 1: defines labels and constants and sizes every statement.
+fn pass1(lines: &[SourceLine], errors: &mut Vec<Diagnostic>) -> Pass1 {
+    let mut p1 = Pass1 {
+        current: SectionName::Text,
+        sections: SectionName::ALL
+            .into_iter()
+            .map(|s| {
+                let state = SectionState {
+                    lc: 0,
+                    align: 1,
+                    pending: Vec::new(),
+                    used: false,
+                };
+                (s, state)
+            })
+            .collect(),
+        symbols: HashMap::new(),
+        globals: Vec::new(),
+        entry: None,
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let parsed = match parse_line(&line.text) {
+            Ok(parsed) => parsed,
+            Err(message) => {
+                errors.push(at(lines, i, message));
+                continue;
+            }
+        };
+        for label in parsed.labels {
+            let section = p1.current;
+            let s = p1.section();
+            s.used = true;
+            let sym = Sym::Label(section, s.lc);
+            if let Err(message) = p1.define(&label, sym) {
+                errors.push(at(lines, i, format!("label {message}")));
+            }
+        }
+        if let Some(stmt) = parsed.statement {
+            if let Err(message) = p1.statement(i, &stmt) {
+                errors.push(at(lines, i, message));
+            }
+        }
+    }
+
+    p1
+}
+
+/// Pass 2: encodes every section, with relocations for what only the
+/// linker can compute.
+fn pass2(
+    p1: &Pass1,
+    lines: &[SourceLine],
+    image: bool,
+    errors: &mut Vec<Diagnostic>,
+) -> (Object, Vec<Listed>) {
+    let mut object = Object::default();
+    let mut listed = Vec::new();
+    for name in SectionName::ALL {
+        let state = &p1.sections[&name];
+        let p2 = Pass2 {
+            symbols: &p1.symbols,
+            section: name,
+            image,
+        };
+        let mut contents = Vec::new();
+        for p in &state.pending {
+            let encoded = match &p.content {
+                Content::Instruction(proto) => resolve(proto, p.offset, &p2)
+                    .map(|(i, r)| (i.encode().to_trytes().to_vec(), r, true)),
+                Content::Values(unit, values) => {
+                    data(*unit, values, &p2).map(|(t, r)| (t, r, false))
+                }
+                Content::Trytes(trytes) => Ok((trytes.clone(), Vec::new(), false)),
+            };
+            match encoded {
+                Ok((trytes, relocs, instruction)) => {
+                    for (kind, target, addend, offset) in relocs {
+                        object.relocs.push(Reloc {
+                            section: name,
+                            offset: (p.offset as usize) + offset,
+                            kind,
+                            target,
+                            addend,
+                        });
+                    }
+                    listed.push(Listed {
+                        section: name,
+                        offset: p.offset,
+                        len: trytes.len(),
+                        line: lines[p.at].line,
+                        instruction,
+                    });
+                    contents.extend(trytes);
+                }
+                Err(message) => {
+                    errors.push(at(lines, p.at, message));
+                    contents.extend(std::iter::repeat_n(Tryte::ZERO, p.content_size()));
+                }
+            }
+        }
+        if state.used {
+            object.sections.push(Section {
+                name,
+                size: state.lc as usize,
+                align: state.align,
+                data: contents,
+            });
+        }
+    }
+
+    (object, listed)
+}
+
+/// Adds the symbols, the entry point and the external symbols to `object`.
+fn symbols(
+    p1: &Pass1,
+    lines: &[SourceLine],
+    image: bool,
+    object: &mut Object,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let globals: HashSet<&str> = p1.globals.iter().map(|(n, _)| n.as_str()).collect();
+    for (name, i) in &p1.globals {
+        if !p1.symbols.contains_key(name) {
+            errors.push(at(
+                lines,
+                *i,
+                format!(".global {name}: nothing of that name is defined here"),
+            ));
+        }
+    }
+    let mut names: Vec<&String> = p1.symbols.keys().collect();
+    names.sort();
+    for name in names {
+        let global = globals.contains(name.as_str());
+        let value = match p1.symbols[name] {
+            Sym::Label(s, offset) => SymbolValue::Section(s, offset as usize),
+            Sym::Const(v) if global => SymbolValue::Abs(v),
+            Sym::Const(_) => continue,
+        };
+        object.symbols.push(Symbol {
+            name: name.clone(),
+            binding: if global {
+                Binding::Global
+            } else {
+                Binding::Local
+            },
+            value,
+        });
+    }
+    let p2 = Pass2 {
+        symbols: &p1.symbols,
+        section: SectionName::Text,
+        image,
+    };
+    object.entry = match &p1.entry {
+        Some((e, i)) => match p2.eval(e) {
+            Ok(Value::Abs(v)) if v.rem_euclid(3) != 0 => {
+                errors.push(at(
+                    lines,
+                    *i,
+                    format!("the entry point {} is not a multiple of 3", Hept(v)),
+                ));
+                None
+            }
+            Ok(Value::Abs(v)) => Some(Entry::Abs(v)),
+            Ok(Value::Rel(Target::Section(s), off))
+                if off.rem_euclid(3) != 0 && (image || p1.sections[&s].align % 3 == 0) =>
+            {
+                errors.push(at(
+                    lines,
+                    *i,
+                    format!("the entry point, offset {off} of {s}, is not a multiple of 3"),
+                ));
+                None
+            }
+            Ok(Value::Rel(t, a)) => Some(Entry::Target(t, a)),
+            Err(message) => {
+                errors.push(at(lines, *i, message));
+                None
+            }
+        },
+        None => match p1.symbols.get("_start") {
+            Some(Sym::Label(s, off)) => Some(Entry::Target(Target::Section(*s), *off)),
+            _ => None,
+        },
+    };
+    let defined: BTreeSet<&String> = p1.symbols.keys().collect();
+    let mut externs = BTreeSet::new();
+    let entry_target = match &object.entry {
+        Some(Entry::Target(t, _)) => Some(t),
+        _ => None,
+    };
+    for t in object.relocs.iter().map(|r| &r.target).chain(entry_target) {
+        if let Target::Symbol(name) = t {
+            if !defined.contains(name) {
+                externs.insert(name.clone());
+            }
+        }
+    }
+    object.externs = externs.into_iter().collect();
+}
+
+/// Assembles a source file into an object (spec §10.9).
+///
+/// `dir` is where relative `.include` paths start; `image` makes undefined
+/// labels errors, as they are when the object will be linked alone.
+fn translate(
+    source: &str,
+    dir: &Path,
+    read: Reader<'_>,
+    image: bool,
+) -> Result<Translation, Vec<Diagnostic>> {
+    let lines = source::expand(source, dir, read)?;
+    let mut errors = Vec::new();
+    let p1 = pass1(&lines, &mut errors);
+    let (mut object, listed) = pass2(&p1, &lines, image, &mut errors);
+    symbols(&p1, &lines, image, &mut object, &mut errors);
+    if image && object.entry.is_none() && errors.is_empty() {
+        errors.push(Diagnostic {
+            file: None,
+            line: None,
+            message: "no entry point: add .entry or a _start label".to_owned(),
+        });
+    }
+    errors.sort_by_key(|d| (d.file.is_some(), d.line));
+    if errors.is_empty() {
+        Ok(Translation { object, listed })
+    } else {
+        Err(errors)
+    }
+}
+
+impl Pending {
+    /// How many trytes the statement occupies.
+    fn content_size(&self) -> usize {
+        match &self.content {
+            Content::Instruction(_) => Word::TRYTES,
+            Content::Values(unit, values) => unit.size() * values.len(),
+            Content::Trytes(t) => t.len(),
+        }
+    }
+}
+
+/// Assembles a source file into a TRIUNE object (spec §10.9, chapter 12).
+///
+/// `dir` is the directory that relative `.include` paths start from.
+///
+/// # Errors
+///
+/// Returns every error found, in line order.
+pub fn assemble_object(source: &str, dir: &Path) -> Result<Object, Vec<Diagnostic>> {
+    translate(source, dir, &read_file, false).map(|t| t.object)
+}
+
+/// Assembles a source file into a program image: its object linked alone
+/// (spec §10.9). `.include` paths are relative to the current directory.
 ///
 /// # Errors
 ///
 /// Returns every error found, in line order.
 pub fn assemble(source: &str) -> Result<Assembly, Vec<Diagnostic>> {
-    let mut errors = Vec::new();
-    let mut p1 = Pass1 {
-        lc: ORIGIN.into(),
-        symbols: HashMap::new(),
-        pending: Vec::new(),
-        entry: None,
+    assemble_in(source, Path::new(""), &read_file)
+}
+
+/// As [`assemble`], with relative `.include` paths starting at `dir` and
+/// files read by `read`.
+///
+/// # Errors
+///
+/// Returns every error found, in line order.
+pub fn assemble_in(
+    source: &str,
+    dir: &Path,
+    read: Reader<'_>,
+) -> Result<Assembly, Vec<Diagnostic>> {
+    let t = translate(source, dir, read, true)?;
+    let input = tld::Input {
+        name: String::new(),
+        object: t.object,
     };
-
-    for (index, text) in source.lines().enumerate() {
-        let line = index + 1;
-        let mut error = |message| {
-            errors.push(Diagnostic {
-                line: Some(line),
-                message,
+    let linked = tld::link(&[input]).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|e| Diagnostic {
+                file: None,
+                line: None,
+                message: e.message,
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let mut memory: HashMap<i128, Tryte> = HashMap::new();
+    for segment in &linked.image.segments {
+        for (i, t) in segment.data.iter().enumerate() {
+            memory.insert(i128::from(segment.start) + i as i128, *t);
+        }
+    }
+    let mut items: Vec<Item> = t
+        .listed
+        .iter()
+        .filter(|l| l.len > 0 && l.section != SectionName::Bss)
+        .map(|l| {
+            let start = linked.bases[0][&l.section] + l.offset;
+            let trytes: Vec<Tryte> = (0..l.len).map(|i| memory[&(start + i as i128)]).collect();
+            let instruction = l.instruction.then(|| {
+                Instruction::decode(Word::from_trytes([trytes[0], trytes[1], trytes[2]]))
+                    .expect("the assembler and linker encode valid instructions")
             });
-        };
-        let parsed = match parse_line(text) {
-            Ok(parsed) => parsed,
-            Err(message) => {
-                error(message);
-                continue;
+            Item {
+                addr: Word::new(start).expect("linked inside the address space"),
+                line: l.line,
+                trytes,
+                instruction,
             }
-        };
-        for label in parsed.labels {
-            if p1.symbols.insert(label.clone(), p1.lc).is_some() {
-                error(format!("label {label:?} is defined twice"));
-            }
-        }
-        if let Some(stmt) = parsed.statement {
-            if let Err(message) = p1.statement(line, &stmt) {
-                error(message);
-            }
-        }
-    }
-
-    // Pass 2.
-    let symbols = Symbols(p1.symbols);
-    let mut items = Vec::new();
-    for p in &p1.pending {
-        let encoded = match &p.content {
-            Content::Instruction(proto) => {
-                resolve(proto, p.addr, &symbols).map(|i| (i.encode().to_trytes().to_vec(), Some(i)))
-            }
-            Content::Values(unit, values) => {
-                let mut trytes = Vec::new();
-                values
-                    .iter()
-                    .try_for_each(|v| data(*unit, symbols.eval(v)?, &mut trytes))
-                    .map(|()| (trytes, None))
-            }
-            Content::Trytes(trytes) => Ok((trytes.clone(), None)),
-        };
-        match encoded {
-            Ok((trytes, _)) if trytes.is_empty() => {}
-            Ok((trytes, instruction)) => {
-                let last = p.addr + trytes.len() as i128 - 1;
-                match (Word::new(p.addr), Word::new(last)) {
-                    (Some(addr), Some(_)) => items.push(Item {
-                        addr,
-                        line: p.line,
-                        trytes,
-                        instruction,
-                    }),
-                    _ => errors.push(Diagnostic {
-                        line: Some(p.line),
-                        message: "output lies outside the address space".to_owned(),
-                    }),
-                }
-            }
-            Err(message) => errors.push(Diagnostic {
-                line: Some(p.line),
-                message,
-            }),
-        }
-    }
-
+        })
+        .collect();
     items.sort_by_key(|item| item.addr);
-    for pair in items.windows(2) {
-        let end = i128::from(pair[0].addr) + pair[0].trytes.len() as i128;
-        if i128::from(pair[1].addr) < end {
-            errors.push(Diagnostic {
-                line: Some(pair[1].line),
-                message: format!(
-                    "output at {} overlaps the output of line {}",
-                    Hept(pair[1].addr.into()),
-                    pair[0].line
-                ),
-            });
-        }
-    }
-
-    let entry = entry_point(p1.entry.as_ref(), &symbols)
-        .map_err(|(line, message)| errors.push(Diagnostic { line, message }))
-        .ok();
-
-    errors.sort_by_key(|d| d.line);
-    match entry {
-        Some(entry) if errors.is_empty() => Ok(Assembly { entry, items }),
-        _ => Err(errors),
-    }
+    Ok(Assembly {
+        entry: linked.image.entry,
+        items,
+        image: linked.image,
+    })
 }
 
 impl Assembly {
-    /// The program as an image: one segment per run of consecutive trytes.
+    /// The program image.
     #[must_use]
     pub fn image(&self) -> Image {
-        let mut segments: Vec<Segment> = Vec::new();
-        for item in &self.items {
-            match segments.last_mut() {
-                Some(s) if i128::from(s.start) + s.data.len() as i128 == i128::from(item.addr) => {
-                    s.data.extend(&item.trytes);
-                }
-                _ => segments.push(Segment {
-                    start: item.addr,
-                    data: item.trytes.clone(),
-                }),
-            }
-        }
-        Image {
-            entry: self.entry,
-            segments,
-        }
+        self.image.clone()
     }
 
     /// The image as text, with each instruction as a `w` line followed by its
@@ -972,6 +1522,10 @@ mod tests {
             .collect()
     }
 
+    fn object(source: &str) -> Object {
+        assemble_object(source, Path::new("")).unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
     #[test]
     fn pseudo_instructions_expand_as_specified() {
         assert_eq!(words("NOP"), ["ADDI zero, zero, 0"]);
@@ -1014,14 +1568,104 @@ mod tests {
 
     #[test]
     fn data_directives() {
-        let a = assemble("_start: .o32 -468965076\n.octet 255, -1\n.word 25\n.asciz \"A\"\n.align")
-            .unwrap();
+        let a = assemble(
+            "_start: .o32 -468965076\n.octet 255, -1\n.word 25\n.asciz \"A\"\n.align\n.o64 -19683",
+        )
+        .unwrap();
         let t: Vec<i16> = a.image().segments[0]
             .data
             .iter()
             .map(|t| t.value())
             .collect();
-        assert_eq!(t, [44, 41, 12, 228, 255, 255, 25, 0, 0, 65, 0, 0]);
+        assert_eq!(
+            t,
+            [
+                44, 41, 12, 228, 255, 255, 25, 0, 0, 65, 0, 0, 29, 179, 255, 255, 255, 255, 255,
+                255
+            ]
+        );
+    }
+
+    #[test]
+    fn expressions_and_constants() {
+        assert_eq!(
+            words(".equ N, 4\n.equ M, N * 3 + 'A'\nLI a0, M\nLI a1, -(N - 10) / 4"),
+            ["ADDI a0, zero, 77", "ADDI a1, zero, 1"]
+        );
+        // The difference of two labels in one section is absolute.
+        let a = assemble("_start: .word end - _start, 7 % -2\nend:").unwrap();
+        let t: Vec<i16> = a.image().segments[0]
+            .data
+            .iter()
+            .map(|t| t.value())
+            .collect();
+        assert_eq!(t, [6, 0, 0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn sections_are_laid_out_in_order() {
+        let source = "\
+        .data
+value:  .word 5
+        .text
+_start: LA a0, value
+        LW a1, %lo(value)(zero)
+        .bss
+buffer: .space 10
+        .rodata
+        .align 8
+table:  .o64 buffer";
+        let a = assemble(source).unwrap();
+        let image = a.image();
+        // .text at 19 683 (2 + 1 instructions), .rodata at 19 704, .data at 19 728.
+        let starts: Vec<i64> = image.segments.iter().map(|s| s.start.value()).collect();
+        assert_eq!(starts, [19_683, 19_704, 19_728]);
+        let w: Vec<String> = a
+            .items
+            .iter()
+            .filter_map(|i| i.instruction)
+            .map(|i| i.to_string())
+            .collect();
+        // value − the AUIPC = 19 728 − 19 683 = 45.
+        assert_eq!(w[..2], ["AUIPC a0, 0", "ADDI a0, a0, 45"]);
+        // %lo(19 728) = 45, since 19 728 = 3⁹ + 45.
+        assert_eq!(w[2], "LW a1, 45(zero)");
+        // buffer is at the first multiple of 24 after .data: 19 752.
+        let o: Vec<i16> = image.segments[1].data.iter().map(|t| t.value()).collect();
+        assert_eq!(o, [40, 77, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn objects_keep_relocations_for_the_linker() {
+        let o = object(
+            ".global main\nmain: CALL helper\nLA a0, msg\nJ main\n.data\nmsg: .word msg\n.global LIMIT\n.equ LIMIT, 9",
+        );
+        let relocs: Vec<String> = o
+            .relocs
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} {} {} {}",
+                    r.section, r.offset, r.kind, r.target, r.addend
+                )
+            })
+            .collect();
+        assert_eq!(
+            relocs,
+            [
+                ".text 0 jal helper 0",
+                ".text 3 pcrel .data 0",
+                ".data 0 word .data 0"
+            ]
+        );
+        assert_eq!(o.externs, ["helper"]);
+        assert!(
+            o.symbols
+                .iter()
+                .any(|s| s.name == "LIMIT" && s.value == SymbolValue::Abs(9))
+        );
+        assert_eq!(o.entry, None);
+        assert_eq!(Object::parse(&o.to_text("")).unwrap(), o);
     }
 
     #[test]
@@ -1052,15 +1696,15 @@ mod tests {
         );
         assert_eq!(
             errors("_start: .tryte 1\nNOP"),
-            ["line 2: instruction at 0h1001 is not at a multiple of 3; use .align"]
+            ["line 2: instruction at offset 1 of .text is not at a multiple of 3; use .align"]
         );
         assert_eq!(
             errors("NOP"),
             ["no entry point: add .entry or a _start label"]
         );
         assert_eq!(
-            errors(".org 0h1000\n_start: NOP\n.org 0h1000\nNOP"),
-            ["line 4: output at 0h1000 overlaps the output of line 2"]
+            errors("_start: NOP\n.org 2"),
+            ["line 2: .org 2 is below the location counter, 3"]
         );
         assert_eq!(
             errors("_start: .tryte 9842"),
@@ -1068,7 +1712,31 @@ mod tests {
         );
         assert_eq!(
             errors(".entry y\n.tryte 1\ny: .tryte 0"),
-            ["line 1: the entry point 0h1001 is not a multiple of 3"]
+            ["line 1: the entry point, offset 1 of .text, is not a multiple of 3"]
+        );
+        assert_eq!(
+            errors("_start: LI a0, N\n.equ N, 3"),
+            ["line 1: N is not a constant defined on an earlier line"]
+        );
+        assert_eq!(
+            errors(".bss\n_start: NOP"),
+            ["line 2: an instruction in .bss, which holds only space"]
+        );
+        assert_eq!(
+            errors("_start: .word _start + _start"),
+            ["line 1: a label cannot be an operand of +"]
+        );
+        assert_eq!(
+            errors("_start: .tryte _start"),
+            ["line 1: only .word, .o32 and .o64 accept a label"]
+        );
+        assert_eq!(
+            errors(".global x\n_start: NOP"),
+            ["line 1: .global x: nothing of that name is defined here"]
+        );
+        assert_eq!(
+            errors("_start: .align 5"),
+            ["line 1: .align 5: the alignment must divide 24"]
         );
     }
 }
