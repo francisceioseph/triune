@@ -48,6 +48,8 @@ Between harts, TISA 0.1 specifies **sequential consistency**: all harts observe 
 
 ## 3.5 Open questions
 
+These questions are deferred to milestone M3.
+
 - Page size: 3⁶ = 729 or 3⁷ = 2 187 trytes (chapter 8).
 - Atomic instructions (load-reserved / store-conditional versus compare-and-swap).
 - Memory-mapped I/O regions and their ordering guarantees (chapter 9).

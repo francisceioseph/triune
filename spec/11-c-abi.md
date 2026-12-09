@@ -130,10 +130,68 @@ Variadic arguments are passed like any others. A variadic function can store `a0
 
 Memory returned by `malloc` MUST also be aligned to 24.
 
-## 11.7 Open questions
+## 11.7 Tri-C extensions
 
-- C11 §6.2.8 requires every alignment to be a power of two, and `_Alignof(__tword)` is 3. Whether to keep this deviation, or store `__tword` differently.
-- The operators and literals Tri-C provides for the ternary types, such as Kleene logic.
-- Predefined macros that identify Tri-C and TRIUNE.
-- Thread-local storage and the use of `gp` and `tp`.
+This section defines what Tri-C adds to standard C ([ADR-0019](../docs/adr/0019-tri-c-ternary-operators.md)).
+
+### Deviation from C11
+
+`_Alignof(__tword)` is 3, although C11 §6.2.8 requires every alignment to be a power of two. Only programs that use the ternary types can observe this. Programs in standard C conform.
+
+### Literals
+
+An integer literal MAY be written in balanced ternary or heptavintimal, with the prefixes `0t` and `0h` of [§1.4](01-data-types.md#14-textual-notation). Such a literal has type `__tword`. For example, `0t1T0` (= 6) and `0h1Z` (= 26).
+
+### Operators
+
+On operands of a ternary type, C's operators have these meanings:
+
+| Operator | Meaning | Instruction |
+|----------|---------|-------------|
+| `a & b` | tritwise minimum (Kleene AND) | `TMIN` |
+| `a \| b` | tritwise maximum (Kleene OR) | `TMAX` |
+| `a ^ b` | tritwise sum modulo 3 | `TSUM` |
+| `~a` | negation of every trit (Kleene NOT), which is −*a* | `SUB` |
+| `a << k`, `a >> k` | multiply by 3ᵏ; divide by 3ᵏ rounding to nearest | `SH` |
+| `+`, `-`, `*` | arithmetic, wrapped to the type's width in trits | `ADD`, `SUB`, `MUL` |
+| `/`, `%` | division truncating toward zero | `DIV`, `REM` |
+
+The result of an arithmetic operator on a `__tryte` or `__trit` MUST be wrapped to 9 trits or 1 trit: its low trits are kept, as `wrap27` keeps 27.
+
+### Conversions
+
+A conversion between a ternary type and a binary type MUST keep the value when the target type can represent it. Otherwise the result is wrapped: modulo 2ⁿ for an *n*-bit binary type, or to the low trits of a ternary type.
+
+- Such a conversion MUST be written as a cast. A compiler MUST reject an implicit one, in an assignment, an argument or a `return`, and MUST reject an operator whose operands mix a binary and a ternary type.
+- An integer constant whose value the ternary type can represent is converted implicitly.
+- When both operands of an operator are ternary, the narrower converts to the wider type.
+- The right operand of `<<` and `>>` may be binary or ternary, as C does not convert it with the left one.
+
+> **Rationale.** A cast at every crossing keeps the boundary between the binary and the ternary world visible in the source ([ADR-0003](../docs/adr/0003-posix-and-binary-interop.md)). Without it, `i & t` with an `int` and a `__tword` would silently mean either binary AND or Kleene AND.
+
+### Built-in functions
+
+| Function | Instruction |
+|----------|-------------|
+| `__builtin_tmin(a, b)` | `TMIN` |
+| `__builtin_tmax(a, b)` | `TMAX` |
+| `__builtin_tmul(a, b)` | `TMUL` |
+| `__builtin_tsum(a, b)` | `TSUM` |
+| `__builtin_tcons(a, b)` | `TCONS` |
+
+Each takes two operands of the same ternary type and returns that type. `TMUL` and `TCONS` have no operator.
+
+### Predefined macros
+
+| Macro | Value |
+|-------|-------|
+| `__triune__` | 1 |
+| `__tric__` | 1 |
+| `__LP64__` | 1 |
+| `__CHAR_UNSIGNED__` | 1 |
+| `__SIZEOF_SHORT__`, `__SIZEOF_INT__`, `__SIZEOF_LONG__`, `__SIZEOF_LONG_LONG__`, `__SIZEOF_POINTER__`, `__SIZEOF_SIZE_T__` | 2, 4, 8, 8, 8, 8 |
+
+## 11.8 Open questions
+
+- Thread-local storage and the use of `gp` and `tp` (milestone M3).
 - Floating point, with a future extension.

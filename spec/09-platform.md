@@ -109,6 +109,8 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 Open questions
 
+These questions are deferred to milestone M3.
+
 - Devices, memory-mapped I/O and interrupts (with chapter 7).
 - The boot protocol of a full system: where firmware starts and how it loads Triune OS.
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.

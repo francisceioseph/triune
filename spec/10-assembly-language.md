@@ -171,7 +171,9 @@ done:   MV      a0, t0
 
 ## 10.10 Open questions
 
+All of these are planned for milestone M2, together with the object format ([ADR-0017](../docs/adr/0017-object-format.md)):
+
+- Sections and relocations.
+- A syntax for character literals such as `'a'`.
 - Named constants (`.equ`) and arithmetic expressions on labels.
 - Macros and file inclusion.
-- Sections and relocations, together with the object format of milestone M2.
-- A syntax for character literals such as `'a'`.

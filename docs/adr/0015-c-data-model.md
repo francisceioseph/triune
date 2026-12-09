@@ -65,5 +65,5 @@ Octet loads and stores have no alignment requirement ([§6.9](../../spec/06-bina
 - `long`, `size_t` and pointer arithmetic on sizes cost 64-bit pair operations. A pointer itself fits one register.
 - Natural alignment buys no speed on TRIUNE: it is kept only for layout compatibility, and costs some padding.
 - Spec chapter 11 defines this model normatively, and spec §6.14 no longer lists the pointer question.
-- C11 §6.2.8 requires every alignment to be a power of two, and `_Alignof(__tword)` is 3. Only programs that use the ternary extension types can observe this. Whether to keep the deviation is left open in chapter 11.
+- C11 §6.2.8 requires every alignment to be a power of two, and `_Alignof(__tword)` is 3. Tri-C keeps this deviation: only programs that use the ternary extension types can observe it, and it lets the compiler use `LW` and `SW` for every `__tword`. Making `__tword` 4 trytes aligned to 4 would not help, because a multiple of 4 need not be a multiple of 3. Leaving it unaligned would force three `LT` loads for each access.
 - Reading a ternary object as `unsigned char`s raises *invalid-octet*. Library routines that copy arbitrary objects (`memcpy`, `memmove`) copy whole trytes with the base `LT`/`ST` instructions.

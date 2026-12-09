@@ -92,6 +92,4 @@ Extension "B" ([chapter 6](06-binary-extension.md)) defines this model normative
 
 ## 1.6 Open questions
 
-- Is a 16-bit-in-tryte packing worth supporting (it would need 11 trits)?
-- Final heptavintimal digit set.
 - Floating point: a balanced-ternary format (no sign trit, round-to-nearest by truncation) is attractive but is deferred to a future extension.

@@ -28,3 +28,4 @@ Rules:
 | [0016](0016-c-calling-convention.md) | Adopt the draft register roles as the C calling convention | Proposed |
 | [0017](0017-object-format.md) | Define a TRIUNE object format and link into program images | Proposed |
 | [0018](0018-tricc-compiler.md) | Write the Tri-C compiler, tricc, in Rust, starting from a subset of C | Proposed |
+| [0019](0019-tri-c-ternary-operators.md) | Give Tri-C's ternary types the C operators and `0t`/`0h` literals | Proposed |

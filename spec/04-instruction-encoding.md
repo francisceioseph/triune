@@ -95,6 +95,8 @@ The base instructions, their opcode assignments and their semantics are defined 
 
 ## 4.8 Open questions
 
+These questions are deferred beyond the current milestones. Changing the opcode width now would change every tool that encodes instructions.
+
 - A compressed (one-tryte or two-tryte) instruction format for code density.
 - A general "truth-table" instruction applying any of the 19 683 binary ternary operators, encoded as a tryte (see [ternary logic §2.5](../docs/foundations/02-ternary-logic.md#25-how-many-operators-are-there)).
 - Whether 6 opcode trits are too many; 5 trits (243 opcodes) would widen immediates by one trit.

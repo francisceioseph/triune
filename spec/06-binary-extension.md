@@ -292,6 +292,8 @@ The loop body (#5 to #7) is the whole algorithm: load an octet, `XOR` it in, mul
 
 ## 6.14 Open questions
 
+These questions will be decided by measuring code that `tricc` generates ([ADR-0018](../docs/adr/0018-tricc-compiler.md)).
+
 - Whether a fused add-and-wrap instruction is worth its opcode, given deferred wrapping (§6.7).
 - Bit-manipulation instructions common in binary ISAs: count leading or trailing zeros, population count, byte swap.
 - Whether widths above 32 should be defined, for example for 41-bit unsigned arithmetic within one word.
