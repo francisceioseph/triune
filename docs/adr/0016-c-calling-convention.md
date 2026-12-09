@@ -1,6 +1,6 @@
 # ADR-0016: Adopt the draft register roles as the C calling convention
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapters 2 and 11, assembler, C compiler, libc
 

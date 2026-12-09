@@ -28,8 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tref` crate: a reference model of the base instruction set that computes trit by trit, and a differential test that compares it with TVM on random instructions.
 - `conformance/`: self-checking assembly programs for every base instruction and every exception of §5.10, run on TVM and the reference model in lockstep.
 - Spec chapter 11 draft: the C ABI of Tri-C (LP64 data model, pointers as 8 octets, structure layout, registers, calling convention, stack).
-- ADR-0015 (C data model), ADR-0016 (C calling convention), ADR-0017 (object format), ADR-0018 (the `tricc` compiler), all proposed.
-- Spec §11.7: Tri-C extensions (ternary literals and operators, conversions, built-in functions, predefined macros). ADR-0019 (operators and literals for the ternary types, explicit casts between binary and ternary, `__builtin_t*` functions), proposed.
+- ADR-0015 (C data model), ADR-0016 (C calling convention), ADR-0017 (object format), ADR-0018 (the `tricc` compiler).
+- Spec §11.7: Tri-C extensions (ternary literals and operators, conversions, built-in functions, predefined macros). ADR-0019 (operators and literals for the ternary types, explicit casts between binary and ternary, `__builtin_t*` functions).
 
 ### Changed
 
@@ -40,6 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec chapter 4: the instruction list moves to chapter 5; doubleword loads and stores (`LD`/`SD`) are dropped from the base set; the `DIV` rounding question is resolved by ADR-0006.
 - Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).
 - Spec chapter 3, §3.3: the misalignment exceptions are named as in chapter 5.
+- ADR-0015 to ADR-0019 are accepted.
 - Open questions reviewed. Spec §1.6 closes the heptavintimal digit set as final and drops 16-bit packing (ruled out by ADR-0008). §11.7 keeps the `__tword` alignment deviation (ADR-0015). §6.14 waits for measurements from `tricc`. §10.10 is planned for M2. §3.5, §4.8 and §9.6 are deferred.
 - Spec §2.3 points to chapter 11 for the calling convention, and §6.14 no longer lists the size of C pointers, settled by ADR-0015.
 - ADR-0002 to ADR-0010, ADR-0012 and ADR-0013 are accepted. ADR-0002 now reserves the doubleword for multiply-high results, in line with ADR-0010.

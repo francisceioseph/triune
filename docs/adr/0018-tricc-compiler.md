@@ -1,6 +1,6 @@
 # ADR-0018: Write the Tri-C compiler, tricc, in Rust, starting from a subset of C
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** C compiler, toolchain, Cargo workspace, roadmap
 

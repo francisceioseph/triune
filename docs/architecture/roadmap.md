@@ -26,7 +26,7 @@
 ## M2: Binary interoperability and C
 
 - [x] Chapter 6 draft: extension "B"
-- [x] Decisions: C data model, calling convention, object format, compiler ([ADR-0015](../adr/0015-c-data-model.md) to [ADR-0018](../adr/0018-tricc-compiler.md), proposed)
+- [x] Decisions: C data model, calling convention, object format, compiler ([ADR-0015](../adr/0015-c-data-model.md) to [ADR-0019](../adr/0019-tri-c-ternary-operators.md))
 - [x] Chapter 11 draft: C ABI (types, calling convention, stack layout) ([spec/11-c-abi.md](../../spec/11-c-abi.md))
 - [ ] Chapter 10: sections, relocations, character literals, constants and expressions, macros and inclusion
 - [ ] Object/executable format and linker

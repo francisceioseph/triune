@@ -1,6 +1,6 @@
 # ADR-0019: Give Tri-C's ternary types the C operators and `0t`/`0h` literals
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapter 11, C compiler
 

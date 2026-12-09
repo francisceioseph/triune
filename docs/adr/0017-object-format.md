@@ -1,6 +1,6 @@
 # ADR-0017: Define a TRIUNE object format and link into program images
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapter 9 and a future chapter on the object format, assembler, linker, C compiler
 

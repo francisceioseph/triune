@@ -1,6 +1,6 @@
 # ADR-0015: Use an LP64 data model with unsigned `char` and natural alignment for C
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** spec chapters 6 and 11, C compiler, libc, Triune OS
 
