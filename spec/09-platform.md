@@ -1,8 +1,13 @@
 # 9. Platform
 
-**Status:** Draft. Only the minimal environment is defined so far; the full platform (devices, firmware and the boot protocol) will follow in milestone M3.
+**Status:** Draft. The full platform is decided in [ADR-0025](../docs/adr/0025-full-platform-and-firmware.md).
 
-A **platform** is everything around the processor that software can observe: which addresses hold memory, the state of the machine when it starts, how a program is loaded, and how it talks to the outside world. This chapter defines the platform that TVM provides.
+A **platform** is everything around the processor that software can observe: which addresses hold memory, the state of the machine when it starts, how a program is loaded, and how it talks to the outside world. This chapter defines the two platforms that TVM provides:
+
+- the **minimal environment** (§9.1 to §9.5), which runs one program and services its `ECALL`s itself;
+- the **full platform** (§9.6 to §9.11), with devices, firmware in mode M and a kernel in mode S.
+
+TVM runs the minimal environment unless it is given firmware.
 
 ## 9.1 The minimal environment
 
@@ -112,10 +117,126 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 | `0h1L07Z1` (= 7445251) | `ADDI a2, zero, 14` |
 | `0h91` (= 244) | `ECALL` |
 
-## 9.6 Open questions
+## 9.6 The full platform
 
-These questions are deferred to milestone M3.
+The **full platform** is a machine with one hart, RAM and three devices: a console, a timer and a power controller. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
 
-- Devices, memory-mapped I/O and the interrupts they raise.
-- The boot protocol of a full system: where firmware starts and how it loads Triune OS.
+> **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
+
+## 9.7 Memory map of the full platform
+
+| Physical addresses | Contents |
+|--------------------|----------|
+| `0hQ00` (= −6561) … −4 375 | power controller (§9.8), page −3 |
+| `0hU00` (= −4374) … −2 188 | timer (§9.8), page −2 |
+| `0hX00` (= −2187) … −1 | console (§9.8), page −1 |
+| 0 … 19 682 | not backed |
+| `0h1000` (= 19683) … 39 365 | RAM: the **firmware region** |
+| `0h2000` (= 39366) … 19 683 + *S* − 1 | RAM: the **kernel region** |
+| any other address | not backed |
+
+RAM is placed and sized as in §9.2, except that *S* MUST be at least 2 × 3⁹ = 39 366, so that the kernel region is not empty. An access to an address that is not backed raises an access fault.
+
+> **Note.** Each device has its own page ([§8.2](08-virtual-memory.md#82-pages)), so a kernel can map one device into an address space without the others. Devices sit at negative physical addresses and memory at positive ones; the sign split of virtual addresses ([§3.1](03-memory-model.md#31-address-space)) is a separate matter, chosen by the kernel.
+
+## 9.8 Devices
+
+### Registers
+
+- A device register is a **word** at an address that is a multiple of 3.
+- A register MUST be accessed with `LW`, `SW`, `LR.W` or `SC.W`. A tryte access, an octet access, an instruction fetch or a page-table read ([§8.6](08-virtual-memory.md#86-translation)) at a device address raises the access fault of that access, as does any address in a device page that holds no register.
+- Reading a register has no side effect. Only writes change a device.
+
+### Console
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `TX` | 0 | a value in 0 … 255 sends that octet to the output; any other value is ignored |
+| 3 | `RX` | the next input octet, or −1 when input has ended | any value consumes the octet that `RX` shows |
+
+The console raises no interrupt. An implementation MAY wait for input when `RX` is read.
+
+> **Note.** A serial port usually consumes a byte when its data register is read. Here a read only looks, and a write to `RX` consumes, so reads never lose input.
+
+### Timer
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `TIME` | the number of ticks since reset | ignored |
+| 3 | `TIMECMP` | the compare value | sets it |
+
+- The M timer interrupt is pending (`mip` trit 4, [§7.6](07-privileged.md#76-interrupts)) exactly when `TIME` ≥ `TIMECMP`. It stays pending until software writes a larger `TIMECMP`.
+- At reset `TIME` is 0 and `TIMECMP` is 3 812 798 742 493, the largest word.
+- On TVM, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes.
+
+> **Note.** Counting instructions instead of host time makes every run repeat exactly, which tests need. `TIME` would take millions of years of instructions to wrap.
+
+### Power controller
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `EXIT` | 0 | stops the machine; TVM exits with status wrapU(value, 8) ([§6.3](06-binary-extension.md#63-conventions)) |
+
+## 9.9 Reset and loading
+
+TVM loads two images ([§9.5](#95-program-images)): the **firmware**, which MUST lie entirely in the firmware region, and optionally a **kernel**, which MUST lie entirely in the kernel region. Each image's entry MUST be a multiple of 3 inside its own region.
+
+At reset:
+
+- Every tryte of RAM is 0, except those the images set.
+- The hart is in mode M, and every CSR holds 0.
+- `pc` holds the firmware's entry.
+- `a0` holds the hart's number, 0; `a1` the kernel's entry, or 0 without a kernel; `a2` the first address above RAM, 19 683 + *S*. Every other register holds 0.
+- The devices are as §9.8 describes.
+
+Nothing services an `ECALL` on the full platform: it is an ordinary trap. As in §9.4, if a trap would go to an `xtvec` that holds 0, TVM stops and reports it.
+
+## 9.10 Firmware
+
+The firmware is the software that runs in mode M. The repository holds one, written in TAS ([firmware/](../firmware/README.md)); any firmware that meets this section can replace it.
+
+### Starting the kernel
+
+The firmware MUST start the kernel at its entry address, in mode S, with:
+
+| State | Value |
+|-------|-------|
+| `satp`, `sstatus`, `sie` | 0 |
+| `a0` | the hart's number |
+| `a1` | 39 366, the first address of the kernel region |
+| `a2` | the first address above RAM |
+| `medeleg` | trits 1 to 9 and 12 to 16: every exception except an `ECALL` from S, so the value `0h4D1DDC` (= 64333884) |
+| `mideleg` | trits 1, 3 and 5, the S interrupts: 273 |
+
+The other registers are not defined.
+
+### Services
+
+The kernel calls the firmware with an `ECALL` from S. The service number is in `a5` and the arguments in `a0` … `a4`. The firmware writes the result to `a0`, changes no other register, and returns to the instruction after the `ECALL`.
+
+| `a5` | Service | Arguments | Result in `a0` |
+|-----:|---------|-----------|----------------|
+| 1 | `exit` | `a0` = status | does not return: writes `a0` to `EXIT` |
+| 4 | `putchar` | `a0` = octet | 0; or `EINVAL` (−22) if `a0` is not in 0 … 255 |
+| 5 | `getchar` | | the next input octet, which it consumes, or −1 when input has ended |
+| 6 | `set_timer` | `a0` = a value of `TIME` | 0 |
+| 7 | `time` | | the value of `TIME` |
+
+Any other number returns `ENOSYS` (−38).
+
+- `exit` has the number and meaning of the minimal environment's `exit` (§9.4), so a kernel's exit code works in both.
+- `set_timer` clears the S timer interrupt (`mip` trit 3). When `TIME` reaches `a0`, the S timer interrupt becomes pending; the kernel takes it if it has enabled it in `sie` ([§7.6](07-privileged.md#76-interrupts)).
+
+> **Note.** S cannot write `mip` trit 3, so it cannot clear a timer interrupt itself: it calls `set_timer` again, with the next deadline or with the largest word. The firmware implements the service with the M timer: it writes `TIMECMP` and enables the M timer interrupt; when that interrupt arrives, it sets `mip` trit 3 and disables the M timer interrupt until the next `set_timer`.
+
+### Other traps
+
+A trap that reaches the firmware and is none of the above, such as an exception in the firmware itself, is an error. The firmware SHOULD report it on the console and stop the machine with status 70.
+
+## 9.11 Open questions
+
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.
+- An interrupt controller, so that the console and the block device of milestone M4 can raise external interrupts.
+- Physical memory protection, so that the firmware region cannot be written from S.
+- A timer that counts real time, and a way for the firmware to tell the kernel its frequency.
+- A way to pass the kernel arguments or a description of the machine.

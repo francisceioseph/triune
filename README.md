@@ -59,6 +59,7 @@ triune/
 ├── tricc/                 Rust: the tricc compiler for Tri-C, with its runtime and headers
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
 ├── conformance/           Self-checking assembly programs for every base instruction
+├── firmware/              The firmware of the full platform, in TAS, and an example kernel
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md

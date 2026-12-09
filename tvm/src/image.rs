@@ -22,6 +22,9 @@ pub enum LoadError {
     OutsideRam(Word),
     /// Two segments write the same tryte.
     Overlap(Word),
+    /// The entry or a tryte lies outside the region the image must fit
+    /// (spec §9.9).
+    OutsideRegion(Word),
 }
 
 impl fmt::Display for LoadError {
@@ -30,6 +33,7 @@ impl fmt::Display for LoadError {
             Self::BadEntry(a) => write!(f, "entry {} is not a multiple of 3 inside RAM", Addr(a)),
             Self::OutsideRam(a) => write!(f, "data at {} is outside RAM", Addr(a)),
             Self::Overlap(a) => write!(f, "two segments write the tryte at {}", Addr(a)),
+            Self::OutsideRegion(a) => write!(f, "{} is outside the image's region", Addr(a)),
         }
     }
 }
@@ -73,6 +77,30 @@ pub fn load(image: &Image, ram: &mut Ram) -> Result<(), LoadError> {
     }
     debug_assert!(ram.is_backed(image.entry));
     Ok(())
+}
+
+/// Checks that `image`, its entry and every tryte, lies in `start` …
+/// `end` − 1, then loads it as [`load`] does (spec §9.9).
+///
+/// # Errors
+///
+/// Returns [`LoadError::OutsideRegion`], or an error of [`load`].
+pub fn load_region(image: &Image, ram: &mut Ram, start: Word, end: Word) -> Result<(), LoadError> {
+    let inside = |a: i128| a >= i128::from(start) && a < i128::from(end);
+    if !inside(image.entry.into()) {
+        return Err(LoadError::OutsideRegion(image.entry));
+    }
+    for segment in image.segments.iter().filter(|s| !s.data.is_empty()) {
+        let first = i128::from(segment.start);
+        let last = first + segment.data.len() as i128 - 1;
+        if !inside(first) {
+            return Err(LoadError::OutsideRegion(segment.start));
+        }
+        if !inside(last) {
+            return Err(LoadError::OutsideRegion(Word::wrapping(end.into())));
+        }
+    }
+    load(image, ram)
 }
 
 #[cfg(test)]

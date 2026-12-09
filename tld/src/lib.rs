@@ -28,7 +28,8 @@ use tisa::notation::Hept;
 use tisa::object::{Binding, Entry, MAX_ALIGN, Object, SectionName, SymbolValue, Target, apply};
 use tisa::{Tryte, Word};
 
-/// Where `.text` starts: the first address of RAM, `0h1000` (spec §12.4).
+/// Where `.text` starts by default: the first address of RAM, `0h1000`
+/// (spec §12.4).
 pub const ORIGIN: i128 = 19_683;
 
 /// An object to link, with the name used in error messages.
@@ -83,8 +84,15 @@ const fn round_up(v: i128, align: i128) -> i128 {
 /// Returns the bases and the first address after `.bss`.
 #[must_use]
 pub fn layout(inputs: &[Input]) -> (Bases, i128) {
+    layout_at(inputs, ORIGIN)
+}
+
+/// As [`layout`], with `.text` starting at the first multiple of its
+/// alignment at or after `origin`.
+#[must_use]
+pub fn layout_at(inputs: &[Input], origin: i128) -> (Bases, i128) {
     let mut bases: Bases = vec![HashMap::new(); inputs.len()];
-    let mut cursor = ORIGIN;
+    let mut cursor = origin;
     for name in SectionName::ALL {
         if name != SectionName::Text {
             cursor = round_up(cursor, MAX_ALIGN.into());
@@ -167,8 +175,18 @@ fn resolve(
 /// Returns every error found: symbols defined twice or never, relocated
 /// values that do not fit, and a missing, repeated or misaligned entry point.
 pub fn link(inputs: &[Input]) -> Result<Linked, Vec<LinkError>> {
+    link_at(inputs, ORIGIN)
+}
+
+/// As [`link`], with `.text` starting at `origin` instead of [`ORIGIN`]
+/// (spec §12.4), for a kernel of the full platform, for example.
+///
+/// # Errors
+///
+/// As [`link`].
+pub fn link_at(inputs: &[Input], origin: i128) -> Result<Linked, Vec<LinkError>> {
     let mut errors = Vec::new();
-    let (bases, end) = layout(inputs);
+    let (bases, end) = layout_at(inputs, origin);
     if end - 1 > i128::from(Word::MAX) {
         errors.push(LinkError {
             file: None,

@@ -28,5 +28,7 @@ pub mod disasm;
 pub mod source;
 pub mod syntax;
 
-pub use assembler::{Assembly, Diagnostic, assemble, assemble_in, assemble_object};
+pub use assembler::{
+    Assembly, Diagnostic, ORIGIN, assemble, assemble_at, assemble_in, assemble_object,
+};
 pub use disasm::disassemble;

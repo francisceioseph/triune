@@ -359,7 +359,7 @@ impl Hart {
                 let held = self.reservation.take() == Some(pa);
                 if held {
                     let value = self.regs.get(rs2);
-                    access::write_all(bus, pa, &value.to_trytes()).expect("checked above");
+                    access::write_checked(bus, pa, value);
                 }
                 Ok(if held {
                     Word::ZERO

@@ -16,6 +16,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
 | `tisa/`, `tvm/`, `tas/`, `tld/`, `tricc/`, `tref/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler, the linker, the C compiler, the reference model | Implement `spec/`; where they disagree, the code is wrong |
 | `conformance/` | Self-checking assembly programs, one per group of instructions | Derived from `spec/`; every expected value is computed with code |
+| `firmware/` | The firmware of the full platform, in TAS | Implements [spec §9.10](spec/09-platform.md#910-firmware) |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 

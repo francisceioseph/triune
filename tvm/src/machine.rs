@@ -80,6 +80,18 @@ pub enum Stop {
     StepLimit,
 }
 
+/// Takes a trap on `hart`, or stops if the trap vector it would use is 0
+/// (spec §9.4, §9.9).
+pub(crate) fn deliver(hart: &mut Hart, trap: Trap) -> Option<Stop> {
+    let target = hart.trap_target(&trap);
+    if hart.trap_vector(target) == Word::ZERO {
+        Some(Stop::Trap(trap))
+    } else {
+        hart.take_trap(&trap);
+        None
+    }
+}
+
 /// One hart, its RAM and its environment.
 #[derive(Debug)]
 pub struct Machine<E> {
@@ -178,13 +190,7 @@ impl<E: Environment> Machine<E> {
 
     /// Takes a trap, or stops if the trap vector it would use is 0 (spec §9.4).
     fn deliver(&mut self, trap: Trap) -> Option<Stop> {
-        let target = self.hart.trap_target(&trap);
-        if self.hart.trap_vector(target) == Word::ZERO {
-            Some(Stop::Trap(trap))
-        } else {
-            self.hart.take_trap(&trap);
-            None
-        }
+        deliver(&mut self.hart, trap)
     }
 
     /// Runs until the program exits, traps, or executes `limit` instructions.

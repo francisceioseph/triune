@@ -1,0 +1,136 @@
+//! Runs the programs of `conformance/platform` on TVM's full platform
+//! (spec §9.6 to §9.10), and the example kernel of `firmware/examples`.
+//!
+//! A program states its expected exit status with `; expect: exit N` and
+//! its console output with `; output: TEXT`, where `\n` stands for a new
+//! line. A program whose name is `devices.s` runs as firmware with no
+//! kernel; every other one runs as a kernel on `firmware/firmware.s`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tisa::image::Image;
+use tvm::machine::{Config, Stop};
+use tvm::platform::{KERNEL_BASE, MIN_RAM_SIZE, System};
+
+/// No program needs more instructions than this.
+const LIMIT: u64 = 100_000;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn assemble(path: &Path, origin: i128) -> Image {
+    let source = fs::read_to_string(path).expect("readable");
+    let read = |p: &Path| fs::read_to_string(p);
+    tas::assemble_at(&source, path.parent().expect("a directory"), &read, origin)
+        .unwrap_or_else(|errors| panic!("{}: {errors:?}", path.display()))
+        .image()
+}
+
+fn firmware() -> Image {
+    assemble(&root().join("firmware/firmware.s"), tld::ORIGIN)
+}
+
+/// The value of the comment line `; key: value`.
+fn header<'a>(source: &'a str, key: &str) -> Option<&'a str> {
+    source
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(&format!("; {key}:")))
+        .map(str::trim)
+}
+
+/// Runs firmware and an optional kernel with `input` on the console, and
+/// returns how the machine stopped and what it wrote.
+fn run(firmware: &Image, kernel: Option<&Image>, input: &[u8]) -> (Stop, String) {
+    let config = Config {
+        ram_size: MIN_RAM_SIZE,
+    };
+    let mut system = System::boot(config, firmware, kernel, input, Vec::new()).expect("boots");
+    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let output = String::from_utf8(system.into_output()).expect("ASCII output");
+    (stop, output)
+}
+
+/// Runs one program of `conformance/platform` and checks its expectations.
+fn check(name: &str, input: &[u8]) {
+    let path = root().join("conformance/platform").join(name);
+    let source = fs::read_to_string(&path).expect("readable");
+    let status: u8 = header(&source, "expect")
+        .and_then(|e| e.strip_prefix("exit "))
+        .and_then(|s| s.trim().parse().ok())
+        .expect("an `; expect: exit N` line");
+    let output = header(&source, "output").unwrap_or("").replace("\\n", "\n");
+    let (stop, got) = if name == "devices.s" {
+        run(&assemble(&path, tld::ORIGIN), None, input)
+    } else {
+        let kernel = assemble(&path, KERNEL_BASE.into());
+        run(&firmware(), Some(&kernel), input)
+    };
+    assert_eq!(stop, Stop::Exit(status), "{name}");
+    assert_eq!(got, output, "{name}");
+}
+
+#[test]
+fn the_devices_behave_as_specified() {
+    check("devices.s", b"AB");
+}
+
+#[test]
+fn the_firmware_offers_its_services() {
+    check("sbi.s", b"x");
+}
+
+/// Every program in `conformance/platform` is run by a test above.
+#[test]
+fn every_platform_program_is_run() {
+    let mut names: Vec<String> = fs::read_dir(root().join("conformance/platform"))
+        .expect("the directory")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "s"))
+        .collect();
+    names.sort();
+    assert_eq!(names, ["devices.s", "sbi.s"]);
+}
+
+/// A failing check stops the machine with its number, so the tests cannot
+/// pass by accident.
+#[test]
+fn a_failing_check_reports_its_number() {
+    let path = root().join("conformance/platform/sbi.s");
+    let source = fs::read_to_string(&path).expect("readable");
+    let broken = source.replacen("LI      a1, 39366", "LI      a1, 39367", 1);
+    assert_ne!(broken, source);
+    let read = |p: &Path| fs::read_to_string(p);
+    let kernel = tas::assemble_at(&broken, Path::new(""), &read, KERNEL_BASE.into())
+        .expect("assembles")
+        .image();
+    let (stop, _) = run(&firmware(), Some(&kernel), b"");
+    assert_eq!(stop, Stop::Exit(2));
+}
+
+#[test]
+fn the_example_kernel_ticks_three_times() {
+    let kernel = assemble(
+        &root().join("firmware/examples/ticks.s"),
+        KERNEL_BASE.into(),
+    );
+    let (stop, output) = run(&firmware(), Some(&kernel), b"");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(
+        output,
+        "Hello from mode S.\ntick\ntick\ntick\nThree ticks: bye.\n"
+    );
+}
+
+#[test]
+fn the_firmware_stops_without_a_kernel() {
+    let (stop, output) = run(&firmware(), None, b"");
+    assert_eq!(stop, Stop::Exit(70));
+    assert_eq!(output, "firmware: no kernel\n");
+}

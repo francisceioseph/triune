@@ -72,7 +72,7 @@ A linker combines objects, given in order, into a program image.
 
 **Layout.** The linker places the output sections `.text`, `.rodata`, `.data` and `.bss`, in that order:
 
-- `.text` starts at `0h1000` (= 19683), the start of RAM in the minimal environment ([§9.2](09-platform.md#92-memory-map)).
+- `.text` starts at `0h1000` (= 19683), the start of RAM in the minimal environment ([§9.2](09-platform.md#92-memory-map)), unless the linker is given another **origin**. A kernel of the full platform, for example, is linked with origin `0h2000` (= 39366), the start of the kernel region ([§9.7](09-platform.md#97-memory-map-of-the-full-platform)). `.text` starts at the first multiple of its alignment at or after the origin.
 - Each later output section starts at the first multiple of 24 at or after the end of the previous one.
 - Within an output section, the objects' sections of that name follow in the order the objects were given. Each starts at the first multiple of its own alignment at or after the end of the previous one.
 

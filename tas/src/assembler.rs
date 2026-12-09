@@ -1500,12 +1500,26 @@ pub fn assemble_in(
     dir: &Path,
     read: Reader<'_>,
 ) -> Result<Assembly, Vec<Diagnostic>> {
+    assemble_at(source, dir, read, ORIGIN.into())
+}
+
+/// As [`assemble_in`], with `.text` starting at `origin` (spec §12.4).
+///
+/// # Errors
+///
+/// Returns every error found, in line order.
+pub fn assemble_at(
+    source: &str,
+    dir: &Path,
+    read: Reader<'_>,
+    origin: i128,
+) -> Result<Assembly, Vec<Diagnostic>> {
     let t = translate(source, dir, read, true)?;
     let input = tld::Input {
         name: String::new(),
         object: t.object,
     };
-    let linked = tld::link(&[input]).map_err(|errors| {
+    let linked = tld::link_at(&[input], origin).map_err(|errors| {
         errors
             .into_iter()
             .map(|e| Diagnostic {

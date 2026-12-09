@@ -5,16 +5,18 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 use tisa::object::Object;
-use tld::{Input, link};
+use tld::{Input, link_at};
 
 const USAGE: &str = "\
-Usage: tld [-o OUTPUT] OBJECT.tob...
+Usage: tld [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
 
 Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file.
 Sections are placed in the order the objects are given.
 
 Options:
   -o, --output <FILE>   write the image to FILE instead of standard output
+  --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
+                        example 0h2000 for a kernel of the full platform
   -h, --help            print this help
   -V, --version         print the version
 
@@ -27,10 +29,12 @@ const EXIT_IO: u8 = 74;
 struct Options {
     inputs: Vec<String>,
     output: Option<String>,
+    text: i128,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let (mut inputs, mut output) = (Vec::new(), None);
+    let mut text = tld::ORIGIN;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -42,6 +46,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
                 return Ok(None);
             }
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
+            "--text" => {
+                let value = args.next().ok_or("--text needs an address")?;
+                text = tisa::notation::parse_int(&value)
+                    .map_err(|_| format!("--text: invalid address {value:?}"))?;
+            }
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ => inputs.push(arg),
         }
@@ -49,7 +58,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     if inputs.is_empty() {
         return Err("no input given".into());
     }
-    Ok(Some(Options { inputs, output }))
+    Ok(Some(Options {
+        inputs,
+        output,
+        text,
+    }))
 }
 
 fn run(options: &Options) -> Result<(), (u8, String)> {
@@ -62,7 +75,7 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             object,
         });
     }
-    let linked = link(&inputs).map_err(|errors| {
+    let linked = link_at(&inputs, options.text).map_err(|errors| {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
         (EXIT_INPUT, lines.join("\n"))
     })?;

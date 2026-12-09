@@ -1,12 +1,17 @@
-//! The `tvm` command: runs a TRIUNE image in the minimal environment.
+//! The `tvm` command: runs a TRIUNE image in the minimal environment, or
+//! firmware and a kernel on the full platform.
 
+use std::io;
 use std::process::ExitCode;
 use std::{env, fs};
 
 use tisa::notation::{Hept, parse_int};
-use tvm::env::MinimalEnv;
+use tvm::bus::Bus;
+use tvm::env::{Environment, MinimalEnv};
+use tvm::hart::Hart;
 use tvm::image::Image;
 use tvm::machine::{Config, Machine, Stop};
+use tvm::platform::System;
 
 /// Exit statuses of TVM itself, from BSD's `sysexits.h`. A program's own
 /// `exit` status is passed through unchanged.
@@ -20,10 +25,15 @@ mod status {
 
 const USAGE: &str = "\
 Usage: tvm [OPTIONS] <IMAGE>
+       tvm [OPTIONS] --firmware <FIRMWARE> [KERNEL]
 
 Runs a TRIUNE-IMAGE 1 program in the minimal environment (spec chapter 9).
+With --firmware, runs the full platform instead: the firmware starts in
+mode M, the kernel image (if any) is loaded at 0h2000, and the console
+reads standard input and writes standard output.
 
 Options:
+  --firmware <FILE>  run the full platform with this firmware image
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]
   --max-steps <N>    stop after N instructions
   --trace            print each instruction to standard error before it runs
@@ -36,7 +46,8 @@ Exit status: the program's exit status; 64 usage error; 65 invalid image;
 70 exception; 74 I/O error; 75 step limit reached.";
 
 struct Options {
-    image: String,
+    image: Option<String>,
+    firmware: Option<String>,
     config: Config,
     max_steps: Option<u64>,
     trace: bool,
@@ -58,6 +69,7 @@ fn number<T: TryFrom<i128>>(flag: &str, value: Option<String>) -> Result<T, Stri
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut image = None;
+    let mut firmware = None;
     let mut config = Config::default();
     let mut max_steps = None;
     let mut trace = false;
@@ -68,6 +80,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--ram" => config.ram_size = number("--ram", args.next())?,
             "--max-steps" => max_steps = Some(number("--max-steps", args.next())?),
             "--trace" => trace = true,
+            "--firmware" => firmware = Some(args.next().ok_or("--firmware needs a value")?),
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(format!("unknown option {flag}"));
             }
@@ -75,24 +88,93 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             _ => image = Some(arg),
         }
     }
-    let image = image.ok_or("no image given")?;
+    if image.is_none() && firmware.is_none() {
+        return Err("no image given".into());
+    }
     Ok(Command::Run(Options {
         image,
+        firmware,
         config,
         max_steps,
         trace,
     }))
 }
 
-fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
-    let text = fs::read_to_string(&options.image)
-        .map_err(|e| (status::IO, format!("{}: {e}", options.image)))?;
-    let image =
-        Image::parse(&text).map_err(|e| (status::BAD_IMAGE, format!("{}: {e}", options.image)))?;
-    let mut machine = Machine::boot(options.config, &image, MinimalEnv::stdio())
-        .map_err(|e| (status::BAD_IMAGE, format!("{}: {e}", options.image)))?;
+/// What the command needs from either platform.
+trait Runner {
+    fn hart(&self) -> &Hart;
+    fn bus(&self) -> &impl Bus;
+    fn steps(&self) -> u64;
+    fn step(&mut self) -> io::Result<Option<Stop>>;
+    fn run(&mut self, limit: Option<u64>) -> io::Result<Stop>;
+}
 
-    let io_error = |e: std::io::Error| (status::IO, format!("I/O error: {e}"));
+impl<E: Environment> Runner for Machine<E> {
+    fn hart(&self) -> &Hart {
+        Machine::hart(self)
+    }
+    fn bus(&self) -> &impl Bus {
+        self.ram()
+    }
+    fn steps(&self) -> u64 {
+        Machine::steps(self)
+    }
+    fn step(&mut self) -> io::Result<Option<Stop>> {
+        Machine::step(self)
+    }
+    fn run(&mut self, limit: Option<u64>) -> io::Result<Stop> {
+        Machine::run(self, limit)
+    }
+}
+
+impl<R: io::Read, W: io::Write> Runner for System<R, W> {
+    fn hart(&self) -> &Hart {
+        System::hart(self)
+    }
+    fn bus(&self) -> &impl Bus {
+        self.board()
+    }
+    fn steps(&self) -> u64 {
+        System::steps(self)
+    }
+    fn step(&mut self) -> io::Result<Option<Stop>> {
+        System::step(self)
+    }
+    fn run(&mut self, limit: Option<u64>) -> io::Result<Stop> {
+        System::run(self, limit)
+    }
+}
+
+fn read_image(path: &str) -> Result<Image, (u8, String)> {
+    let text = fs::read_to_string(path).map_err(|e| (status::IO, format!("{path}: {e}")))?;
+    Image::parse(&text).map_err(|e| (status::BAD_IMAGE, format!("{path}: {e}")))
+}
+
+fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
+    let bad = |e: &dyn std::fmt::Display| (status::BAD_IMAGE, e.to_string());
+    if let Some(firmware) = &options.firmware {
+        let fw = read_image(firmware)?;
+        let kernel = options.image.as_deref().map(read_image).transpose()?;
+        let system = System::boot(
+            options.config,
+            &fw,
+            kernel.as_ref(),
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )
+        .map_err(|e| bad(&e))?;
+        drive(system, options)
+    } else {
+        let path = options.image.as_deref().expect("checked by parse_args");
+        let image = read_image(path)?;
+        let machine = Machine::boot(options.config, &image, MinimalEnv::stdio())
+            .map_err(|e| (status::BAD_IMAGE, format!("{path}: {e}")))?;
+        drive(machine, options)
+    }
+}
+
+fn drive(mut machine: impl Runner, options: &Options) -> Result<ExitCode, (u8, String)> {
+    let io_error = |e: io::Error| (status::IO, format!("I/O error: {e}"));
     let stop = if options.trace {
         loop {
             if options
@@ -102,7 +184,7 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
                 break Stop::StepLimit;
             }
             let pc = machine.hart().pc();
-            if let Ok((word, inst)) = machine.hart().fetch(machine.ram()) {
+            if let Ok((word, inst)) = machine.hart().fetch(machine.bus()) {
                 eprintln!("{pc:>14}  {:<12} {inst}", Hept(word.into()).to_string());
             }
             if let Some(stop) = machine.step().map_err(io_error)? {

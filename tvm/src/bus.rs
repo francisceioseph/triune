@@ -2,8 +2,9 @@
 //!
 //! A [`Bus`] answers single-tryte reads and writes and reports which
 //! addresses are backed. Multi-tryte accesses, alignment and fault ordering
-//! are built on top of it in [`crate::access`], so a future device bus only
-//! has to implement these three methods.
+//! are built on top of it in [`crate::access`]. Aligned word accesses have
+//! their own methods, which memory gets for free and devices override: a
+//! device register is a word, not three trytes (spec §9.8).
 
 use tisa::{Tryte, Word};
 
@@ -30,6 +31,43 @@ pub trait Bus {
     /// Whether `addr` is backed by memory or a device.
     fn is_backed(&self, addr: Word) -> bool {
         self.read(addr).is_ok()
+    }
+
+    /// Whether the word at `addr`, a multiple of 3, can be read and written
+    /// as a word. By default: whether its three trytes are backed.
+    fn is_word_backed(&self, addr: Word) -> bool {
+        (0..3).all(|i| self.is_backed(addr.wrapping_add(i)))
+    }
+
+    /// Reads the word at `addr`, a multiple of 3, by its three trytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first address with nothing behind it.
+    fn read_word(&self, addr: Word) -> Result<Word, Unbacked> {
+        let t0 = self.read(addr)?;
+        let t1 = self.read(addr.wrapping_add(1))?;
+        let t2 = self.read(addr.wrapping_add(2))?;
+        Ok(Word::from_trytes([t0, t1, t2]))
+    }
+
+    /// Writes the word at `addr`, a multiple of 3, by its three trytes, or
+    /// nothing if one of them is not backed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first address with nothing behind it.
+    fn write_word(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
+        if let Some(a) = (0..3)
+            .map(|i| addr.wrapping_add(i))
+            .find(|&a| !self.is_backed(a))
+        {
+            return Err(Unbacked(a));
+        }
+        for (i, t) in value.to_trytes().into_iter().enumerate() {
+            self.write(addr.wrapping_add(i as i64), t)?;
+        }
+        Ok(())
     }
 }
 

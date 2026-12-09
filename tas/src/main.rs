@@ -8,7 +8,7 @@ use std::{env, fs};
 use tisa::image::Image;
 
 const USAGE: &str = "\
-Usage: tas [-c] [-o OUTPUT] SOURCE.s
+Usage: tas [-c] [--text ADDRESS] [-o OUTPUT] SOURCE.s
        tas -d IMAGE
 
 Assembles TRIUNE assembly (spec chapter 10) into a TRIUNE-IMAGE 1 file, or
@@ -18,6 +18,8 @@ memory contents.
 
 Options:
   -c, --compile         write an object instead of an image
+  --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
+                        example 0h2000 for a kernel of the full platform
   -o, --output <FILE>   write the result to FILE instead of standard output
   -d, --disassemble     read an image and write assembly
   -h, --help            print this help
@@ -34,10 +36,12 @@ struct Options {
     output: Option<String>,
     disassemble: bool,
     object: bool,
+    text: i128,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let (mut input, mut output, mut disassemble, mut object) = (None, None, false, false);
+    let mut text = i128::from(tas::ORIGIN);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -51,6 +55,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "-d" | "--disassemble" => disassemble = true,
             "-c" | "--compile" => object = true,
+            "--text" => {
+                let value = args.next().ok_or("--text needs an address")?;
+                text = tisa::notation::parse_int(&value)
+                    .map_err(|_| format!("--text: invalid address {value:?}"))?;
+            }
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ if input.is_some() => return Err("more than one input given".into()),
             _ => input = Some(arg),
@@ -65,6 +74,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         output,
         disassemble,
         object,
+        text,
     }))
 }
 
@@ -85,7 +95,8 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             tas::assemble_object(&text, dir)
                 .map(|o| o.to_text(&format!("Assembled by tas from {name}.")))
         } else {
-            tas::assemble_in(&text, dir, &read).map(|program| program.image_text(&name))
+            tas::assemble_at(&text, dir, &read, options.text)
+                .map(|program| program.image_text(&name))
         };
         result.map_err(|errors| {
             let messages: Vec<String> = errors

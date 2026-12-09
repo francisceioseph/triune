@@ -1,7 +1,7 @@
 //! # TVM: the TRIUNE virtual machine
 //!
 //! An emulator for the balanced-ternary TISA, running programs in the minimal
-//! environment of spec chapter 9. The architecture itself (values, encoding,
+//! environment or on the full platform of spec chapter 9. The architecture itself (values, encoding,
 //! semantics) lives in the [`tisa`] crate; this crate adds state and I/O.
 //!
 //! The layers, from the bottom up:
@@ -16,6 +16,8 @@
 //! | [`env`](mod@env) | `ECALL` services: the [`Environment`](env::Environment) trait |
 //! | [`image`] | the `TRIUNE-IMAGE 1` program format |
 //! | [`machine`] | a hart, RAM and an environment, reset from an image |
+//! | [`device`] | the console, timer and power controller of the full platform (spec §9.8) |
+//! | [`platform`] | the full platform: RAM and devices on one bus, started from firmware and a kernel |
 //!
 //! ```
 //! use tvm::env::MinimalEnv;
@@ -34,8 +36,10 @@
 pub mod access;
 pub mod bus;
 pub mod csr;
+pub mod device;
 pub mod env;
 pub mod hart;
 pub mod image;
 pub mod machine;
+pub mod platform;
 pub mod trap;

@@ -47,7 +47,7 @@ const fn access_fault(kind: AccessKind, addr: Word) -> Cause {
 ///
 /// Returns the page fault or access fault of the access.
 pub fn translate(bus: &impl Bus, ctx: &Context, va: Word, kind: AccessKind) -> Result<Word, Cause> {
-    paging::translate(ctx, va, kind, |pa| read_word(bus, pa).ok())
+    paging::translate(ctx, va, kind, |pa| read_trytes(bus, pa).ok())
         .map_err(|fault| translation_fault(fault, kind, va))
 }
 
@@ -104,8 +104,10 @@ pub fn fetch(bus: &impl Bus, ctx: &Context, pc: Word) -> Result<Word, Cause> {
     Ok(Word::from_trytes([t[0].1, t[1].1, t[2].1]))
 }
 
-/// Reads the word at physical address `addr`.
-fn read_word(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
+/// Reads the word at physical address `addr` tryte by tryte, as a fetch or
+/// a page-table read does, so that a device register cannot be read this
+/// way (spec §9.8).
+fn read_trytes(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
     let t0 = bus.read(addr)?;
     let t1 = bus.read(addr.wrapping_add(1))?;
     let t2 = bus.read(addr.wrapping_add(2))?;
@@ -133,10 +135,17 @@ pub fn check_word(
         });
     }
     let addrs = translate_all(bus, ctx, ea, 3, kind)?;
-    if let Some(&(v, _)) = addrs.iter().find(|&&(_, p)| !bus.is_backed(p)) {
+    let (va, pa) = addrs[0];
+    if !bus.is_word_backed(pa) {
+        // The first tryte with nothing behind it, or the word itself if
+        // each tryte is backed but not as a word.
+        let v = addrs
+            .iter()
+            .find(|&&(_, p)| !bus.is_backed(p))
+            .map_or(va, |&(v, _)| v);
         return Err(access_fault(kind, v));
     }
-    Ok(addrs[0].1)
+    Ok(pa)
 }
 
 /// Reads the word at physical address `pa`, which [`check_word`] has checked.
@@ -146,7 +155,16 @@ pub fn check_word(
 /// Panics if the word is not backed.
 #[must_use]
 pub fn read_checked(bus: &impl Bus, pa: Word) -> Word {
-    read_word(bus, pa).expect("checked by check_word")
+    bus.read_word(pa).expect("checked by check_word")
+}
+
+/// Writes the word at physical address `pa`, which [`check_word`] has checked.
+///
+/// # Panics
+///
+/// Panics if the word is not backed.
+pub fn write_checked(bus: &mut impl Bus, pa: Word, value: Word) {
+    bus.write_word(pa, value).expect("checked by check_word");
 }
 
 /// Performs a load of kind `access` at effective address `ea`.
@@ -201,10 +219,9 @@ pub fn store(
         // ST keeps trits t0–t8: wrap₉ of the value.
         Access::Tryte => vec![Tryte::wrapping(value.into())],
         Access::Word => {
-            if !ea.is_aligned() {
-                return Err(Cause::StoreAddressMisaligned { addr: ea });
-            }
-            value.to_trytes().to_vec()
+            let pa = check_word(bus, ctx, ea, AccessKind::Store)?;
+            write_checked(bus, pa, value);
+            return Ok(vec![pa, pa.wrapping_add(1), pa.wrapping_add(2)]);
         }
         Access::Octets { count, .. } => {
             // The value modulo 256ⁿ, one octet per tryte, least significant first.
