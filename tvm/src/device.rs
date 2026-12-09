@@ -1,15 +1,18 @@
-//! The devices of the full platform (spec §9.8): a console, a timer and a
-//! power controller.
+//! The devices of the full platform (spec §9.8): a console, a timer, a
+//! power controller, an interrupt controller and a disk.
 //!
 //! Each device answers word reads and writes at offsets from its base.
-//! Reads have no side effect; only writes change a device. The console keeps
-//! the host streams and remembers the first host I/O error, which the
-//! platform reports after the instruction that caused it.
+//! Reads have no side effect; only writes change a device. The console and
+//! the disk keep host streams and remember the first host I/O error, which
+//! the platform reports after the instruction that caused it.
 
 use core::cell::RefCell;
-use std::io::{self, Read, Write};
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 
-use tisa::Word;
+use tisa::{Trit, Tryte, Word};
 
 /// A small integer as a word.
 fn small(v: i64) -> Word {
@@ -22,44 +25,145 @@ pub const TIMECMP_RESET: Word = Word::MAX;
 /// A device register's offset from its device's base.
 pub type Offset = i64;
 
-/// The console: `TX` at offset 0, `RX` at offset 3 (spec §9.8).
+/// What the console's input has to offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// The next octet.
+    Octet(u8),
+    /// Input has ended.
+    End,
+    /// Nothing has arrived yet.
+    NotYet,
+}
+
+/// The host side of the console's input.
+pub trait Input {
+    /// The next octet, or the end of input. With `wait`, waits for one;
+    /// without, returns [`Arrival::NotYet`] if nothing has arrived.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's read error.
+    fn next(&mut self, wait: bool) -> io::Result<Arrival>;
+}
+
+/// Any reader is an input whose octets have always arrived: reading it may
+/// wait, so it never answers [`Arrival::NotYet`]. A byte string as input
+/// makes every run repeat exactly.
+impl<R: Read> Input for R {
+    fn next(&mut self, _wait: bool) -> io::Result<Arrival> {
+        let mut byte = [0_u8];
+        loop {
+            match self.read(&mut byte) {
+                Ok(0) => return Ok(Arrival::End),
+                Ok(_) => return Ok(Arrival::Octet(byte[0])),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// Input read by a host thread, so that the machine runs on while nothing
+/// has arrived: what TVM uses for its standard input (ADR-0026).
+#[derive(Debug)]
+pub struct HostInput {
+    chunks: Receiver<io::Result<Vec<u8>>>,
+    buffer: VecDeque<u8>,
+    ended: bool,
+}
+
+impl HostInput {
+    /// Starts a thread that reads `reader` until it ends.
+    pub fn spawn(mut reader: impl Read + Send + 'static) -> Self {
+        let (sender, chunks) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0_u8; 4096];
+            loop {
+                let chunk = match reader.read(&mut buf) {
+                    Ok(n) => Ok(buf[..n].to_vec()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let last = !matches!(&chunk, Ok(c) if !c.is_empty());
+                if sender.send(chunk).is_err() || last {
+                    break;
+                }
+            }
+        });
+        Self {
+            chunks,
+            buffer: VecDeque::new(),
+            ended: false,
+        }
+    }
+}
+
+impl Input for HostInput {
+    fn next(&mut self, wait: bool) -> io::Result<Arrival> {
+        loop {
+            if let Some(octet) = self.buffer.pop_front() {
+                return Ok(Arrival::Octet(octet));
+            }
+            if self.ended {
+                return Ok(Arrival::End);
+            }
+            let chunk = if wait {
+                self.chunks.recv().ok()
+            } else {
+                match self.chunks.try_recv() {
+                    Ok(chunk) => Some(chunk),
+                    Err(TryRecvError::Empty) => return Ok(Arrival::NotYet),
+                    Err(TryRecvError::Disconnected) => None,
+                }
+            };
+            match chunk {
+                Some(Ok(octets)) if !octets.is_empty() => self.buffer.extend(octets),
+                Some(Err(e)) => {
+                    self.ended = true;
+                    return Err(e);
+                }
+                _ => self.ended = true,
+            }
+        }
+    }
+}
+
+/// The console: `TX` at offset 0, `RX` at offset 3 (spec §9.8). It is
+/// interrupt source 1.
 #[derive(Debug)]
 pub struct Console<R, W> {
-    input: RefCell<Input<R>>,
+    input: RefCell<Pending<R>>,
     output: RefCell<W>,
     error: Option<io::Error>,
 }
 
 /// The input stream and the octet `RX` shows, read only when first needed.
 #[derive(Debug)]
-struct Input<R> {
+struct Pending<R> {
     reader: R,
     /// The next octet, or −1 at end of input, once it has been read.
     next: Option<i16>,
     error: Option<io::Error>,
 }
 
-impl<R: Read> Input<R> {
-    /// The octet `RX` shows: the next input octet, or −1 at the end. A host
-    /// read error counts as the end of input and is kept for the platform.
-    fn peek(&mut self) -> i16 {
-        if let Some(octet) = self.next {
-            return octet;
-        }
-        let mut byte = [0_u8];
-        let octet = loop {
-            match self.reader.read(&mut byte) {
-                Ok(0) => break -1,
-                Ok(_) => break i16::from(byte[0]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+impl<R: Input> Pending<R> {
+    /// The octet `RX` shows: the next input octet, or −1 at the end; `None`
+    /// if nothing has arrived and `wait` is false. A host read error counts
+    /// as the end of input and is kept for the platform.
+    fn peek(&mut self, wait: bool) -> Option<i16> {
+        if self.next.is_none() {
+            self.next = match self.reader.next(wait) {
+                Ok(Arrival::Octet(octet)) => Some(i16::from(octet)),
+                Ok(Arrival::End) => Some(-1),
+                Ok(Arrival::NotYet) => None,
                 Err(e) => {
                     self.error.get_or_insert(e);
-                    break -1;
+                    Some(-1)
                 }
-            }
-        };
-        self.next = Some(octet);
-        octet
+            };
+        }
+        self.next
     }
 }
 
@@ -68,11 +172,11 @@ pub const TX: Offset = 0;
 /// The offset of `RX`.
 pub const RX: Offset = 3;
 
-impl<R: Read, W: Write> Console<R, W> {
+impl<R: Input, W: Write> Console<R, W> {
     /// A console that reads `input` and writes `output`.
     pub const fn new(input: R, output: W) -> Self {
         Self {
-            input: RefCell::new(Input {
+            input: RefCell::new(Pending {
                 reader: input,
                 next: None,
                 error: None,
@@ -95,7 +199,8 @@ impl<R: Read, W: Write> Console<R, W> {
                 // What was written so far should reach the user before the
                 // program waits for input. A flush error shows on the next write.
                 let _ = self.output.borrow_mut().flush();
-                small(self.input.borrow_mut().peek().into())
+                let octet = self.input.borrow_mut().peek(true).unwrap_or(-1);
+                small(octet.into())
             }
             _ => Word::ZERO,
         }
@@ -121,11 +226,17 @@ impl<R: Read, W: Write> Console<R, W> {
             }
             RX => {
                 let input = self.input.get_mut();
-                input.peek();
+                input.peek(true);
                 input.next = None;
             }
             _ => {}
         }
+    }
+
+    /// Whether interrupt source 1 is pending: `RX` shows an octet or the end
+    /// of input (spec §9.8).
+    pub fn pending(&self) -> bool {
+        self.input.borrow_mut().peek(false).is_some()
     }
 
     /// Flushes the output.
@@ -249,6 +360,283 @@ impl Power {
     }
 }
 
+/// The interrupt sources (spec §9.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Console input.
+    Console = 1,
+    /// The disk.
+    Disk = 2,
+}
+
+impl Source {
+    /// Every source.
+    pub const ALL: [Self; 2] = [Self::Console, Self::Disk];
+
+    /// The source's number, which is its trit in `PENDING` and `ENABLE`.
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        self as u32
+    }
+}
+
+/// The interrupt controller: `PENDING` at offset 0, `ENABLE` at offset 3
+/// (spec §9.8). `PENDING` comes from the devices, so the platform reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterruptController {
+    enable: Word,
+}
+
+/// The offset of `PENDING`.
+pub const PENDING: Offset = 0;
+/// The offset of `ENABLE`.
+pub const ENABLE: Offset = 3;
+
+/// The word whose trit *n* is 1 for each source *n* in `sources`.
+#[must_use]
+pub fn source_mask(sources: impl IntoIterator<Item = Source>) -> Word {
+    let mut trits = Word::ZERO.to_trits();
+    for s in sources {
+        trits[s.number() as usize] = Trit::Pos;
+    }
+    Word::from_trits(&trits)
+}
+
+impl InterruptController {
+    /// Whether `offset` is a register.
+    #[must_use]
+    pub const fn has(offset: Offset) -> bool {
+        matches!(offset, PENDING | ENABLE)
+    }
+
+    /// `ENABLE`.
+    #[must_use]
+    pub const fn enable(&self) -> Word {
+        self.enable
+    }
+
+    /// Whether `source` is enabled.
+    #[must_use]
+    pub fn enabled(&self, source: Source) -> bool {
+        self.enable.trit(source.number()) == Trit::Pos
+    }
+
+    /// Writes a register: `ENABLE` keeps the sources whose trit is 1.
+    pub fn write(&mut self, offset: Offset, value: Word) {
+        if offset == ENABLE {
+            self.enable = source_mask(
+                Source::ALL
+                    .into_iter()
+                    .filter(|s| value.trit(s.number()) == Trit::Pos),
+            );
+        }
+    }
+}
+
+/// The host side of a disk: a file, or any stream that can seek.
+pub trait Storage: Read + Write + Seek {}
+impl<T: Read + Write + Seek> Storage for T {}
+
+/// The number of trytes in a block: one page (spec §9.8).
+pub const BLOCK_TRYTES: usize = 2187;
+/// The number of octets a block takes in a disk image (spec §9.8).
+pub const BLOCK_OCTETS: u64 = 2 * BLOCK_TRYTES as u64;
+
+/// The disk: `BLOCK`, `ADDRESS`, `COMMAND`, `STATUS` and `COUNT` at offsets
+/// 0 to 12 (spec §9.8). It is interrupt source 2.
+pub struct Disk {
+    storage: Option<Box<dyn Storage>>,
+    count: u64,
+    block: Word,
+    address: Word,
+    status: Word,
+    error: Option<io::Error>,
+}
+
+impl core::fmt::Debug for Disk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Disk")
+            .field("count", &self.count)
+            .field("block", &self.block)
+            .field("address", &self.address)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The offset of `BLOCK`.
+pub const BLOCK: Offset = 0;
+/// The offset of `ADDRESS`.
+pub const ADDRESS: Offset = 3;
+/// The offset of `COMMAND`.
+pub const COMMAND: Offset = 6;
+/// The offset of `STATUS`.
+pub const STATUS: Offset = 9;
+/// The offset of `COUNT`.
+pub const COUNT: Offset = 12;
+
+/// Why a disk could not be attached.
+#[derive(Debug)]
+pub enum DiskError {
+    /// The image's length is not a multiple of [`BLOCK_OCTETS`].
+    Length(u64),
+    /// The host could not seek in the image.
+    Io(io::Error),
+}
+
+impl core::fmt::Display for DiskError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Length(n) => write!(
+                f,
+                "a disk image's length must be a multiple of {BLOCK_OCTETS} octets, not {n}"
+            ),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for DiskError {}
+
+impl Disk {
+    /// No disk: `COUNT` is 0, so every command fails.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            storage: None,
+            count: 0,
+            block: Word::ZERO,
+            address: Word::ZERO,
+            status: Word::ZERO,
+            error: None,
+        }
+    }
+
+    /// A disk kept in `storage`, a disk image of spec §9.8.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiskError::Length`] if the image is not a whole number of
+    /// blocks, or the host's error if it cannot seek.
+    pub fn new(mut storage: Box<dyn Storage>) -> Result<Self, DiskError> {
+        let len = storage.seek(SeekFrom::End(0)).map_err(DiskError::Io)?;
+        if len % BLOCK_OCTETS != 0 {
+            return Err(DiskError::Length(len));
+        }
+        Ok(Self {
+            storage: Some(storage),
+            count: len / BLOCK_OCTETS,
+            ..Self::none()
+        })
+    }
+
+    /// Whether `offset` is a register.
+    #[must_use]
+    pub const fn has(offset: Offset) -> bool {
+        matches!(offset, BLOCK | ADDRESS | COMMAND | STATUS | COUNT)
+    }
+
+    /// Reads a register.
+    #[must_use]
+    pub fn read(&self, offset: Offset) -> Word {
+        match offset {
+            BLOCK => self.block,
+            ADDRESS => self.address,
+            STATUS => self.status,
+            COUNT => Word::new(self.count.into()).expect("a block count fits a word"),
+            _ => Word::ZERO,
+        }
+    }
+
+    /// Writes a register. A command moves a block to or from `ram` at once;
+    /// the result is whether it wrote RAM, which ends the hart's reservation.
+    pub fn write(&mut self, offset: Offset, value: Word, ram: &mut crate::bus::Ram) -> bool {
+        match offset {
+            BLOCK => self.block = value,
+            ADDRESS => self.address = value,
+            STATUS => self.status = Word::ZERO,
+            COMMAND if self.status == Word::ZERO => {
+                let into_ram = match value.value() {
+                    1 => true,
+                    -1 => false,
+                    _ => return false,
+                };
+                let ok = self.transfer(into_ram, ram);
+                self.status = small(if ok { 1 } else { -1 });
+                return ok && into_ram;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Whether interrupt source 2 is pending: `STATUS` is not 0.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.status != Word::ZERO
+    }
+
+    /// Takes the first host I/O error since the last call, if any.
+    pub fn take_error(&mut self) -> Option<io::Error> {
+        self.error.take()
+    }
+
+    /// Moves block `BLOCK` to or from the page at `ADDRESS`. Returns whether
+    /// the command succeeded.
+    fn transfer(&mut self, into_ram: bool, ram: &mut crate::bus::Ram) -> bool {
+        let Ok(block) = u64::try_from(self.block.value()) else {
+            return false;
+        };
+        if block >= self.count || self.address.value() % BLOCK_TRYTES as i64 != 0 {
+            return false;
+        }
+        let (Some(storage), Some(page)) = (
+            self.storage.as_mut(),
+            ram.range_mut(self.address, BLOCK_TRYTES),
+        ) else {
+            return false;
+        };
+        let result = if into_ram {
+            read_block(storage.as_mut(), block, page)
+        } else {
+            write_block(storage.as_mut(), block, page)
+        };
+        match result {
+            Ok(ok) => ok,
+            Err(e) => {
+                self.error.get_or_insert(e);
+                false
+            }
+        }
+    }
+}
+
+/// Reads block `block` into `page`, unless it holds an integer that is not
+/// a tryte. Returns whether it did.
+fn read_block(storage: &mut dyn Storage, block: u64, page: &mut [Tryte]) -> io::Result<bool> {
+    let mut octets = vec![0_u8; BLOCK_OCTETS as usize];
+    storage.seek(SeekFrom::Start(block * BLOCK_OCTETS))?;
+    storage.read_exact(&mut octets)?;
+    let trytes: Option<Vec<Tryte>> = octets
+        .chunks_exact(2)
+        .map(|pair| Tryte::new(i16::from_le_bytes([pair[0], pair[1]]).into()))
+        .collect();
+    let Some(trytes) = trytes else {
+        return Ok(false);
+    };
+    page.copy_from_slice(&trytes);
+    Ok(true)
+}
+
+/// Writes `page` to block `block`, through to the host.
+fn write_block(storage: &mut dyn Storage, block: u64, page: &[Tryte]) -> io::Result<bool> {
+    let octets: Vec<u8> = page.iter().flat_map(|t| t.value().to_le_bytes()).collect();
+    storage.seek(SeekFrom::Start(block * BLOCK_OCTETS))?;
+    storage.write_all(&octets)?;
+    storage.flush()?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +679,118 @@ mod tests {
         t.tick();
         assert!(t.pending());
         assert_eq!(t.read(TIME), w(2));
+    }
+
+    #[test]
+    fn console_input_is_pending_once_it_has_arrived() {
+        let c = Console::new(&b"x"[..], Vec::new());
+        assert!(c.pending());
+        let (sender, chunks) = mpsc::channel();
+        let input = HostInput {
+            chunks,
+            buffer: VecDeque::new(),
+            ended: false,
+        };
+        let mut c = Console::new(input, Vec::new());
+        assert!(!c.pending(), "nothing has arrived");
+        sender.send(Ok(b"a".to_vec())).unwrap();
+        assert!(c.pending());
+        assert_eq!(c.read(RX), w(97));
+        c.write(RX, Word::ZERO);
+        assert!(!c.pending());
+        drop(sender);
+        assert!(c.pending(), "the end of input is pending");
+        assert_eq!(c.read(RX), w(-1));
+    }
+
+    #[test]
+    fn enable_keeps_only_sources() {
+        let mut ic = InterruptController::default();
+        // Every trit 1, 0t1111 (= 40): only sources 1 and 2 stay, 0t110 (= 12).
+        ic.write(ENABLE, w(40));
+        assert_eq!(ic.enable(), w(12));
+        assert!(ic.enabled(Source::Disk));
+        // −1 in trit 1, 0tT0 (= −3), enables nothing.
+        ic.write(ENABLE, w(-3));
+        assert_eq!(ic.enable(), Word::ZERO);
+    }
+
+    fn disk(blocks: u64) -> Disk {
+        let image = vec![0_u8; (blocks * BLOCK_OCTETS) as usize];
+        Disk::new(Box::new(io::Cursor::new(image))).unwrap()
+    }
+
+    #[test]
+    fn a_disk_moves_whole_pages() {
+        let base = Word::new(19683).unwrap();
+        let mut ram = crate::bus::Ram::new(base, 3 * BLOCK_TRYTES);
+        let mut d = disk(2);
+        assert_eq!(d.read(COUNT), w(2));
+        // Write the page at 19 683 with a pattern to block 1.
+        for (i, t) in ram
+            .range_mut(base, BLOCK_TRYTES)
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            *t = Tryte::new(i as i128 - 1000).unwrap();
+        }
+        d.write(BLOCK, w(1), &mut ram);
+        d.write(ADDRESS, w(19683), &mut ram);
+        assert!(
+            !d.write(COMMAND, w(-1), &mut ram),
+            "a write leaves RAM alone"
+        );
+        assert_eq!(d.read(STATUS), w(1));
+        assert!(d.pending());
+        // A command while STATUS is not 0 is ignored.
+        d.write(ADDRESS, w(21870), &mut ram);
+        assert!(!d.write(COMMAND, w(1), &mut ram));
+        d.write(STATUS, w(5), &mut ram);
+        assert!(!d.pending());
+        assert!(d.write(COMMAND, w(1), &mut ram));
+        let page = ram.as_slice();
+        assert_eq!(page[BLOCK_TRYTES..2 * BLOCK_TRYTES], page[..BLOCK_TRYTES]);
+    }
+
+    #[test]
+    fn a_disk_command_can_fail() {
+        let base = Word::new(19683).unwrap();
+        let mut ram = crate::bus::Ram::new(base, BLOCK_TRYTES);
+        let mut d = disk(1);
+        let mut fails = |d: &mut Disk, block, address| {
+            d.write(STATUS, Word::ZERO, &mut ram);
+            d.write(BLOCK, w(block), &mut ram);
+            d.write(ADDRESS, w(address), &mut ram);
+            d.write(COMMAND, w(1), &mut ram);
+            d.read(STATUS) == w(-1)
+        };
+        assert!(!fails(&mut d, 0, 19683));
+        assert!(fails(&mut d, 1, 19683), "no block 1");
+        assert!(fails(&mut d, -1, 19683), "no block −1");
+        assert!(fails(&mut d, 0, 19686), "not a page");
+        assert!(fails(&mut d, 0, 21870), "not RAM");
+        assert!(fails(&mut Disk::none(), 0, 19683), "no disk");
+    }
+
+    #[test]
+    fn a_disk_image_holds_trytes_as_little_endian_pairs() {
+        let mut image = vec![0_u8; BLOCK_OCTETS as usize];
+        image[..4].copy_from_slice(&[0xD7, 0xFC, 0x71, 0x26]); // −809, 9841
+        let base = Word::new(19683).unwrap();
+        let mut ram = crate::bus::Ram::new(base, BLOCK_TRYTES);
+        let mut d = Disk::new(Box::new(io::Cursor::new(image.clone()))).unwrap();
+        d.write(ADDRESS, base, &mut ram);
+        d.write(COMMAND, w(1), &mut ram);
+        assert_eq!(ram.as_slice()[..2], [Tryte::new(-809).unwrap(), Tryte::MAX]);
+        // 9842 is not a tryte: 0x2672.
+        image[2] = 0x72;
+        let mut d = Disk::new(Box::new(io::Cursor::new(image))).unwrap();
+        d.write(ADDRESS, base, &mut ram);
+        d.write(COMMAND, w(1), &mut ram);
+        assert_eq!(d.read(STATUS), w(-1));
+        let odd = Disk::new(Box::new(io::Cursor::new(vec![0_u8; 3])));
+        assert!(matches!(odd, Err(DiskError::Length(3))));
     }
 
     #[test]

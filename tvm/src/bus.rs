@@ -121,6 +121,14 @@ impl Ram {
         &self.cells
     }
 
+    /// The `len` trytes from `addr`, if they are all RAM: where a device
+    /// moves a block by DMA (spec §9.8).
+    #[must_use]
+    pub fn range_mut(&mut self, addr: Word, len: usize) -> Option<&mut [Tryte]> {
+        let start = self.index(addr)?;
+        self.cells.get_mut(start..start.checked_add(len)?)
+    }
+
     fn index(&self, addr: Word) -> Option<usize> {
         let offset = addr.value().checked_sub(self.base)?;
         usize::try_from(offset)

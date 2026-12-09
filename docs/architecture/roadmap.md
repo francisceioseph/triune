@@ -46,7 +46,7 @@
 ## M4: Triune OS
 
 - [ ] Kernel: processes, system calls, scheduler
-- [ ] Interrupt controller and block device (chapter 9)
+- [x] Interrupt controller and block device (chapter 9) ([ADR-0026](../adr/0026-interrupt-controller-and-disk.md))
 - [ ] File system and block driver
 - [ ] libc subset, shell, core utilities
 - [ ] POSIX conformance work

@@ -1,18 +1,21 @@
-//! The full platform (spec §9.6 to §9.9): one hart, RAM, a console, a timer
-//! and a power controller, started from firmware and an optional kernel.
+//! The full platform (spec §9.6 to §9.9): one hart, RAM, a console, a
+//! timer, a power controller, an interrupt controller and a disk, started
+//! from firmware and an optional kernel.
 //!
 //! [`Board`] is the bus: it sends each physical address to RAM or to a
-//! device. [`System`] wires the hart to it, keeps the M timer interrupt in
-//! step with the timer, and stops when software writes the power
-//! controller's `EXIT`.
+//! device. [`System`] wires the hart to it, keeps the M timer interrupt and
+//! S external in step with the devices, and stops when software writes the
+//! power controller's `EXIT`.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 use tisa::privileged::Interrupt;
 use tisa::{Reg, Tryte, Word};
 
 use crate::bus::{Bus, Ram, Unbacked};
-use crate::device::{Console, Offset, Power, Timer};
+use crate::device::{
+    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Source, Timer, source_mask,
+};
 use crate::hart::Hart;
 use crate::image::{self, Image};
 use crate::machine::{BootError, Config, RAM_BASE, RAM_QUANTUM, Stop, deliver};
@@ -24,6 +27,10 @@ pub const CONSOLE_BASE: Word = Word::new(-2187).expect("a word");
 pub const TIMER_BASE: Word = Word::new(-4374).expect("a word");
 /// The base of the power controller's page: `0hQ00` (= −6561).
 pub const POWER_BASE: Word = Word::new(-6561).expect("a word");
+/// The base of the interrupt controller's page: `0hM00` (= −8748).
+pub const INTERRUPT_BASE: Word = Word::new(-8748).expect("a word");
+/// The base of the disk's page: `0hZC00` (= −10935).
+pub const DISK_BASE: Word = Word::new(-10_935).expect("a word");
 /// The first address of the kernel region: `0h2000` (= 39366).
 pub const KERNEL_BASE: Word = Word::new(39_366).expect("a word");
 /// The smallest RAM of the full platform: the firmware region and one more
@@ -36,6 +43,8 @@ enum Register {
     Console(Offset),
     Timer(Offset),
     Power(Offset),
+    Interrupt(Offset),
+    Disk(Offset),
 }
 
 /// The device register at `addr`, if one is there.
@@ -45,17 +54,21 @@ fn register(addr: Word) -> Option<Register> {
         -1 => Register::Console(at(CONSOLE_BASE)),
         -2 => Register::Timer(at(TIMER_BASE)),
         -3 => Register::Power(at(POWER_BASE)),
+        -4 => Register::Interrupt(at(INTERRUPT_BASE)),
+        -5 => Register::Disk(at(DISK_BASE)),
         _ => return None,
     };
     let exists = match reg {
         Register::Console(o) => Console::<io::Empty, io::Sink>::has(o),
         Register::Timer(o) => Timer::has(o),
         Register::Power(o) => Power::has(o),
+        Register::Interrupt(o) => InterruptController::has(o),
+        Register::Disk(o) => Disk::has(o),
     };
     exists.then_some(reg)
 }
 
-/// The bus of the full platform: RAM and the three devices (spec §9.7).
+/// The bus of the full platform: RAM and the five devices (spec §9.7).
 #[derive(Debug)]
 pub struct Board<R, W> {
     /// The RAM.
@@ -66,10 +79,40 @@ pub struct Board<R, W> {
     pub timer: Timer,
     /// The power controller.
     pub power: Power,
+    /// The interrupt controller.
+    pub interrupts: InterruptController,
+    /// The disk.
+    pub disk: Disk,
+    /// Whether the disk wrote RAM since the last instruction.
+    dma: bool,
+}
+
+impl<R: Input, W: Write> Board<R, W> {
+    /// Whether `source` is pending.
+    pub fn source_pending(&self, source: Source) -> bool {
+        match source {
+            Source::Console => self.console.pending(),
+            Source::Disk => self.disk.pending(),
+        }
+    }
+
+    /// `PENDING`: the sources that are pending (spec §9.8).
+    pub fn pending(&self) -> Word {
+        source_mask(Source::ALL.into_iter().filter(|&s| self.source_pending(s)))
+    }
+
+    /// The interrupt controller's output, which holds S external: some
+    /// source is pending and enabled. Disabled sources are not asked, so
+    /// that a console with input disabled does not read ahead.
+    pub fn external(&self) -> bool {
+        Source::ALL
+            .into_iter()
+            .any(|s| self.interrupts.enabled(s) && self.source_pending(s))
+    }
 }
 
 /// Device registers are words, so tryte accesses reach RAM only (spec §9.8).
-impl<R: Read, W: Write> Bus for Board<R, W> {
+impl<R: Input, W: Write> Bus for Board<R, W> {
     fn read(&self, addr: Word) -> Result<Tryte, Unbacked> {
         self.ram.read(addr)
     }
@@ -91,6 +134,9 @@ impl<R: Read, W: Write> Bus for Board<R, W> {
             Some(Register::Console(o)) => Ok(self.console.read(o)),
             Some(Register::Timer(o)) => Ok(self.timer.read(o)),
             Some(Register::Power(_)) => Ok(Word::ZERO),
+            Some(Register::Interrupt(PENDING)) => Ok(self.pending()),
+            Some(Register::Interrupt(_)) => Ok(self.interrupts.enable()),
+            Some(Register::Disk(o)) => Ok(self.disk.read(o)),
             None => self.ram.read_word(addr),
         }
     }
@@ -100,6 +146,8 @@ impl<R: Read, W: Write> Bus for Board<R, W> {
             Some(Register::Console(o)) => self.console.write(o, value),
             Some(Register::Timer(o)) => self.timer.write(o, value),
             Some(Register::Power(o)) => self.power.write(o, value),
+            Some(Register::Interrupt(o)) => self.interrupts.write(o, value),
+            Some(Register::Disk(o)) => self.dma |= self.disk.write(o, value, &mut self.ram),
             None => return self.ram.write_word(addr, value),
         }
         Ok(())
@@ -114,7 +162,7 @@ pub struct System<R, W> {
     steps: u64,
 }
 
-impl<R: Read, W: Write> System<R, W> {
+impl<R: Input, W: Write> System<R, W> {
     /// Builds the platform, loads `firmware` and `kernel` and puts the
     /// machine in the reset state of spec §9.9. The console reads `input`
     /// and writes `output`.
@@ -152,9 +200,17 @@ impl<R: Read, W: Write> System<R, W> {
                 console: Console::new(input, output),
                 timer: Timer::new(),
                 power: Power::default(),
+                interrupts: InterruptController::default(),
+                disk: Disk::none(),
+                dma: false,
             },
             steps: 0,
         })
+    }
+
+    /// Attaches `disk` in place of the empty one (spec §9.8).
+    pub fn attach_disk(&mut self, disk: Disk) {
+        self.board.disk = disk;
     }
 
     /// The hart.
@@ -186,6 +242,8 @@ impl<R: Read, W: Write> System<R, W> {
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
         let timer = self.board.timer.pending();
         self.hart.csrs.set_pending(Interrupt::MachineTimer, timer);
+        let external = self.board.external();
+        self.hart.csrs.set_external(external);
         let stop = if let Some(interrupt) = self.hart.pending_interrupt() {
             let trap = Trap {
                 cause: crate::trap::Cause::Interrupt(interrupt),
@@ -198,8 +256,14 @@ impl<R: Read, W: Write> System<R, W> {
             self.steps += 1;
             result.err().and_then(|trap| deliver(&mut self.hart, trap))
         };
+        if core::mem::take(&mut self.board.dma) {
+            self.hart.clear_reservation();
+        }
         self.board.timer.tick();
         if let Some(e) = self.board.console.take_error() {
+            return Err(e);
+        }
+        if let Some(e) = self.board.disk.take_error() {
             return Err(e);
         }
         let stop = self.board.power.exit().map(Stop::Exit).or(stop);
@@ -244,6 +308,10 @@ mod tests {
         assert_eq!(register(w(-4371)), Some(Register::Timer(3)));
         assert_eq!(register(w(-6561)), Some(Register::Power(0)));
         assert_eq!(register(w(-6558)), None);
+        assert_eq!(register(w(-8745)), Some(Register::Interrupt(3)));
+        assert_eq!(register(w(-8742)), None);
+        assert_eq!(register(w(-10923)), Some(Register::Disk(12)));
+        assert_eq!(register(w(-10920)), None);
         assert_eq!(register(w(0)), None);
     }
 

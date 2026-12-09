@@ -162,6 +162,7 @@ A trap goes to M unless it is delegated to S:
 Trit *n* of `mie` enables interrupt *n*, and trit *n* of `mip` shows it pending. Both are fields with values 0 and 1 for *n* = 1 … 6.
 
 - In `mip`, trits 1, 3 and 5 (the S interrupts) can be written by software in M. Trits 2, 4 and 6 are set and cleared only by the platform ([chapter 9](09-platform.md)); writes to them are ignored.
+- The platform MAY also hold trit 5 (S external) at 1. That trit then reads 1 when software in M has written 1 to it **or** the platform holds it; a write by software in M changes only what software wrote, and `CSRRS` and `CSRRC` compute the value they write from what software wrote, not from the value they read. On the full platform the interrupt controller holds it ([§9.8](09-platform.md#interrupt-controller)).
 - `sie` and `sip` are views of `mie` and `mip` that hold only the trits whose `mideleg` trit is 1. Software in S can write `sip` trit 1 (S software); the other trits of `sip` are read-only through `sip`.
 
 ### When an interrupt is taken

@@ -7,6 +7,7 @@ use std::{env, fs};
 
 use tisa::notation::{Hept, parse_int};
 use tvm::bus::Bus;
+use tvm::device::{Disk, HostInput, Input};
 use tvm::env::{Environment, MinimalEnv};
 use tvm::hart::Hart;
 use tvm::image::Image;
@@ -25,15 +26,17 @@ mod status {
 
 const USAGE: &str = "\
 Usage: tvm [OPTIONS] <IMAGE>
-       tvm [OPTIONS] --firmware <FIRMWARE> [KERNEL]
+       tvm [OPTIONS] --firmware <FIRMWARE> [--disk <FILE>] [KERNEL]
 
 Runs a TRIUNE-IMAGE 1 program in the minimal environment (spec chapter 9).
 With --firmware, runs the full platform instead: the firmware starts in
 mode M, the kernel image (if any) is loaded at 0h2000, and the console
-reads standard input and writes standard output.
+reads standard input and writes standard output. A disk image is a file
+of 4374-octet blocks; the machine's writes reach it at once.
 
 Options:
   --firmware <FILE>  run the full platform with this firmware image
+  --disk <FILE>      attach this disk image to the full platform
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]
   --max-steps <N>    stop after N instructions
   --trace            print each instruction to standard error before it runs
@@ -48,6 +51,7 @@ Exit status: the program's exit status; 64 usage error; 65 invalid image;
 struct Options {
     image: Option<String>,
     firmware: Option<String>,
+    disk: Option<String>,
     config: Config,
     max_steps: Option<u64>,
     trace: bool,
@@ -70,6 +74,7 @@ fn number<T: TryFrom<i128>>(flag: &str, value: Option<String>) -> Result<T, Stri
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut image = None;
     let mut firmware = None;
+    let mut disk = None;
     let mut config = Config::default();
     let mut max_steps = None;
     let mut trace = false;
@@ -81,6 +86,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--max-steps" => max_steps = Some(number("--max-steps", args.next())?),
             "--trace" => trace = true,
             "--firmware" => firmware = Some(args.next().ok_or("--firmware needs a value")?),
+            "--disk" => disk = Some(args.next().ok_or("--disk needs a value")?),
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(format!("unknown option {flag}"));
             }
@@ -91,9 +97,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     if image.is_none() && firmware.is_none() {
         return Err("no image given".into());
     }
+    if disk.is_some() && firmware.is_none() {
+        return Err("--disk needs --firmware".into());
+    }
     Ok(Command::Run(Options {
         image,
         firmware,
+        disk,
         config,
         max_steps,
         trace,
@@ -127,7 +137,7 @@ impl<E: Environment> Runner for Machine<E> {
     }
 }
 
-impl<R: io::Read, W: io::Write> Runner for System<R, W> {
+impl<R: Input, W: io::Write> Runner for System<R, W> {
     fn hart(&self) -> &Hart {
         System::hart(self)
     }
@@ -155,14 +165,24 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
     if let Some(firmware) = &options.firmware {
         let fw = read_image(firmware)?;
         let kernel = options.image.as_deref().map(read_image).transpose()?;
-        let system = System::boot(
+        let mut system = System::boot(
             options.config,
             &fw,
             kernel.as_ref(),
-            io::stdin().lock(),
+            HostInput::spawn(io::stdin()),
             io::stdout().lock(),
         )
         .map_err(|e| bad(&e))?;
+        if let Some(path) = &options.disk {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|e| (status::IO, format!("{path}: {e}")))?;
+            let disk = Disk::new(Box::new(file))
+                .map_err(|e| (status::BAD_IMAGE, format!("{path}: {e}")))?;
+            system.attach_disk(disk);
+        }
         drive(system, options)
     } else {
         let path = options.image.as_deref().expect("checked by parse_args");

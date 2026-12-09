@@ -4,13 +4,16 @@
 //!
 //! A program states its expected exit status with `; expect: exit N` and
 //! its console output with `; output: TEXT`, where `\n` stands for a new
-//! line. A program whose name is `devices.s` runs as firmware with no
-//! kernel; every other one runs as a kernel on `firmware/firmware.s`.
+//! line. `; disk: N` attaches a disk of N blocks whose trytes are all 0. A
+//! program whose name is `devices.s` runs as firmware with no kernel; every
+//! other one runs as a kernel on `firmware/firmware.s`.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use tisa::image::Image;
+use tvm::device::{BLOCK_OCTETS, Disk};
 use tvm::machine::{Config, Stop};
 use tvm::platform::{KERNEL_BASE, MIN_RAM_SIZE, System};
 
@@ -47,6 +50,24 @@ fn run(firmware: &Image, kernel: Option<&Image>, input: &[u8]) -> (Stop, String)
     run_with(MIN_RAM_SIZE, firmware, kernel, input)
 }
 
+/// As [`run`], with a disk of `blocks` blocks whose trytes are all 0.
+fn run_with_disk(
+    blocks: u64,
+    firmware: &Image,
+    kernel: Option<&Image>,
+    input: &[u8],
+) -> (Stop, String) {
+    let config = Config {
+        ram_size: MIN_RAM_SIZE,
+    };
+    let mut system = System::boot(config, firmware, kernel, input, Vec::new()).expect("boots");
+    let image = io::Cursor::new(vec![0_u8; (blocks * BLOCK_OCTETS) as usize]);
+    system.attach_disk(Disk::new(Box::new(image)).expect("a whole number of blocks"));
+    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let output = String::from_utf8(system.into_output()).expect("ASCII output");
+    (stop, output)
+}
+
 /// As [`run`], with `ram_size` trytes of RAM.
 fn run_with(
     ram_size: usize,
@@ -70,11 +91,15 @@ fn check(name: &str, input: &[u8]) {
         .and_then(|s| s.trim().parse().ok())
         .expect("an `; expect: exit N` line");
     let output = header(&source, "output").unwrap_or("").replace("\\n", "\n");
+    let blocks: Option<u64> = header(&source, "disk").map(|n| n.parse().expect("a number"));
     let (stop, got) = if name == "devices.s" {
         run(&assemble(&path, tld::ORIGIN), None, input)
     } else {
         let kernel = assemble(&path, KERNEL_BASE.into());
-        run(&firmware(), Some(&kernel), input)
+        match blocks {
+            Some(blocks) => run_with_disk(blocks, &firmware(), Some(&kernel), input),
+            None => run(&firmware(), Some(&kernel), input),
+        }
     };
     assert_eq!(stop, Stop::Exit(status), "{name}");
     assert_eq!(got, output, "{name}");
@@ -88,6 +113,16 @@ fn the_devices_behave_as_specified() {
 #[test]
 fn the_firmware_offers_its_services() {
     check("sbi.s", b"x");
+}
+
+#[test]
+fn the_interrupt_controller_raises_s_external() {
+    check("interrupts.s", b"ab");
+}
+
+#[test]
+fn the_disk_moves_blocks() {
+    check("disk.s", b"");
 }
 
 /// Every program in `conformance/platform` is run by a test above.
@@ -104,7 +139,7 @@ fn every_platform_program_is_run() {
         .filter(|n| Path::new(n).extension().is_some_and(|x| x == "s"))
         .collect();
     names.sort();
-    assert_eq!(names, ["devices.s", "sbi.s"]);
+    assert_eq!(names, ["devices.s", "disk.s", "interrupts.s", "sbi.s"]);
 }
 
 /// A failing check stops the machine with its number, so the tests cannot
@@ -134,6 +169,19 @@ fn the_example_kernel_ticks_three_times() {
     assert_eq!(
         output,
         "Hello from mode S.\ntick\ntick\ntick\nThree ticks: bye.\n"
+    );
+}
+
+/// The example kernel sleeps until the console interrupts. Input given as
+/// a byte string has all arrived, so one interrupt copies it all.
+#[test]
+fn the_echo_kernel_copies_input_on_interrupts() {
+    let kernel = assemble(&root().join("firmware/examples/echo.s"), KERNEL_BASE.into());
+    let (stop, output) = run(&firmware(), Some(&kernel), b"hello, world\nTernary 3!\n");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(
+        output,
+        "HELLO, WORLD\nTERNARY 3!\nbye after 1 interrupt(s)\n"
     );
 }
 

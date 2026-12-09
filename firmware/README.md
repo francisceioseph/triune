@@ -8,6 +8,7 @@ The firmware of the full platform: the program that runs in mode M, sets up the 
 |------|----------|
 | [firmware.s](firmware.s) | the firmware |
 | [examples/ticks.s](examples/ticks.s) | a small kernel: it prints through the firmware and takes three timer interrupts |
+| [examples/echo.s](examples/echo.s) | a small kernel: it sleeps with `WFI` and copies console input to the output on each console interrupt ([§9.8](../spec/09-platform.md#interrupt-controller)) |
 | [examples/monitor.s](examples/monitor.s) | the M3 demo: a monitor that runs three processes in mode U, each in its own address space, and switches between them on timer interrupts |
 
 ## What it does
@@ -25,6 +26,8 @@ After that it runs only for two reasons:
 - the **M timer interrupt**: it sets the S timer interrupt pending and disables its own until the next `set_timer`.
 
 Any other trap is an error: it prints a message and stops the machine with status 70.
+
+The interrupt controller and the disk ([ADR-0026](../docs/adr/0026-interrupt-controller-and-disk.md)) need nothing from the firmware: the controller raises S external, which the firmware already delegates, and the kernel reaches both devices itself.
 
 ## Running a kernel
 

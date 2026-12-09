@@ -34,6 +34,8 @@ The expected values come from the specification: its tables and examples where i
 | [privileged/trap.s](privileged/trap.s) | taking traps, `mcause`, `mepc`, `mtval`, `MRET`, `SRET`, modes U and S, what each mode may not do, delegation |
 | [privileged/interrupt.s](privileged/interrupt.s) | software interrupts, enables, priority, vectored `mtvec`, delegation, `WFI` |
 | [platform/devices.s](platform/devices.s) | the console, the timer and its interrupt, the power controller, word-only device access; run as firmware |
+| [platform/interrupts.s](platform/interrupts.s) | the interrupt controller, the console's interrupt, S external in `sip`, level-triggered sources; run as a kernel |
+| [platform/disk.s](platform/disk.s) | the disk: transfers both ways, failed and ignored commands, its interrupt, the end of a reservation; run as a kernel with a disk of three blocks |
 | [platform/sbi.s](platform/sbi.s) | the kernel's entry state, every firmware service, delegation, the S timer through `set_timer`; run as a kernel on [the firmware](../firmware/README.md) |
 | [privileged/paging.s](privileged/paging.s) | `satp`, three-level translation, aliases, negative pages, superpages, every page fault, `A`, `D`, `SUM`, `MXR`, U and S permissions, `LR.W`/`SC.W` through translation, `SFENCE.VMA` |
 
@@ -45,7 +47,7 @@ cargo test -p tref --test conformance
 
 runs every program on TVM and on the reference model ([tref](../tref/README.md)) in lockstep: both must reach the expected outcome and agree on `pc` and every register after each instruction. The same test checks that the suite contains every opcode of the base set and every rounding mode of `DIV` and `REM`. The programs in `privileged/` run on TVM alone, because the reference model does not cover chapters 7 and 8 beyond `LR.W` and `SC.W`; the test checks that they contain every privileged instruction.
 
-The programs in `platform/` run on TVM's full platform, through `cargo test -p tref --test platform`. They also state their console output in an `; output:` line, which the test checks.
+The programs in `platform/` run on TVM's full platform, through `cargo test -p tref --test platform`. They also state their console output in an `; output:` line, which the test checks, and may ask for a disk of *N* blocks of zeros with `; disk: N`.
 
 To run one program by hand:
 

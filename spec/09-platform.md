@@ -1,6 +1,6 @@
 # 9. Platform
 
-**Status:** Draft. The full platform is decided in [ADR-0025](../docs/adr/0025-full-platform-and-firmware.md).
+**Status:** Draft. The full platform is decided in [ADR-0025](../docs/adr/0025-full-platform-and-firmware.md); its interrupt controller and disk in [ADR-0026](../docs/adr/0026-interrupt-controller-and-disk.md).
 
 A **platform** is everything around the processor that software can observe: which addresses hold memory, the state of the machine when it starts, how a program is loaded, and how it talks to the outside world. This chapter defines the two platforms that TVM provides:
 
@@ -119,7 +119,7 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 The full platform
 
-The **full platform** is a machine with one hart, RAM and three devices: a console, a timer and a power controller. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
+The **full platform** is a machine with one hart, RAM and five devices: a console, a timer, a power controller, an interrupt controller and a disk. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
 
 > **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
 
@@ -127,6 +127,8 @@ The **full platform** is a machine with one hart, RAM and three devices: a conso
 
 | Physical addresses | Contents |
 |--------------------|----------|
+| `0hZC00` (= −10935) … −8 749 | disk (§9.8), page −5 |
+| `0hM00` (= −8748) … −6 562 | interrupt controller (§9.8), page −4 |
 | `0hQ00` (= −6561) … −4 375 | power controller (§9.8), page −3 |
 | `0hU00` (= −4374) … −2 188 | timer (§9.8), page −2 |
 | `0hX00` (= −2187) … −1 | console (§9.8), page −1 |
@@ -154,7 +156,7 @@ RAM is placed and sized as in §9.2, except that *S* MUST be at least 2 × 3⁹ 
 | 0 | `TX` | 0 | a value in 0 … 255 sends that octet to the output; any other value is ignored |
 | 3 | `RX` | the next input octet, or −1 when input has ended | any value consumes the octet that `RX` shows |
 
-The console raises no interrupt. An implementation MAY wait for input when `RX` is read.
+The console is interrupt source 1: it is pending while `RX` shows an octet or the end of input. Input that has not arrived yet is not pending. An implementation that cannot tell whether input has arrived without waiting MAY treat it as arrived, and wait when `RX` is read.
 
 > **Note.** A serial port usually consumes a byte when its data register is read. Here a read only looks, and a write to `RX` consumes, so reads never lose input.
 
@@ -177,9 +179,59 @@ The console raises no interrupt. An implementation MAY wait for input when `RX` 
 |-------:|----------|------|-------|
 | 0 | `EXIT` | 0 | stops the machine; TVM exits with status wrapU(value, 8) ([§6.3](06-binary-extension.md#63-conventions)) |
 
+### Interrupt controller
+
+A **source** is a device condition that can interrupt. Source *n*, for *n* = 1 … 26, is trit *n* of the controller's registers; trit 0 is never a source.
+
+| *n* | Source | Pending while |
+|----:|--------|---------------|
+| 1 | console input | `RX` shows an octet or the end of input |
+| 2 | disk | `STATUS` is not 0 |
+
+Sources are **level-triggered**: a source is pending exactly while its condition holds. Software clears it by changing the device, not the controller.
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `PENDING` | trit *n* is 1 when source *n* is pending, else 0 | ignored |
+| 3 | `ENABLE` | trit *n* is 1 when source *n* is enabled, else 0 | trit *n* becomes 1 if the written trit *n* is 1 and *n* is a source, else 0 |
+
+- The controller holds the S external interrupt (`mip` trit 5, [§7.6](07-privileged.md#76-interrupts)) at 1 while some source is both pending and enabled.
+- The platform never sets the M external interrupt (`mip` trit 6).
+- At reset `ENABLE` is 0.
+
+For example, writing 12 = `0t110` to `ENABLE` enables sources 1 and 2.
+
+> **Rationale.** With one hart and level-triggered sources, a kernel learns what to service with one `LW` of `PENDING`. A RISC-V PLIC adds priorities and a claim register, and claiming is a read with a side effect, which this section forbids.
+
+### Disk
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `BLOCK` | the block number | sets it |
+| 3 | `ADDRESS` | the physical address of the buffer | sets it |
+| 6 | `COMMAND` | 0 | 1 reads block `BLOCK` into RAM at `ADDRESS`; −1 writes RAM at `ADDRESS` to block `BLOCK`; any other value is ignored |
+| 9 | `STATUS` | 0 idle, 1 done, −1 failed | any value sets it to 0 |
+| 12 | `COUNT` | the number of blocks | ignored |
+
+- A **block** is 3⁷ = 2187 trytes, the size of a page ([§8.2](08-virtual-memory.md#82-pages)). The blocks are numbered 0 … `COUNT` − 1.
+- A command is accepted only while `STATUS` is 0. Otherwise it is ignored.
+- An accepted command **fails** if `BLOCK` is not in 0 … `COUNT` − 1, if `ADDRESS` is not a multiple of 2187, or if the 2187 trytes from `ADDRESS` are not all RAM. A failed command sets `STATUS` to −1 and changes no memory and no block.
+- Otherwise the disk moves the whole block, then sets `STATUS` to 1. It reads and writes physical memory: no translation ([chapter 8](08-virtual-memory.md)) and no permission check applies.
+- The transfer MAY finish at any time after the command. Software MUST wait for `STATUS` to change, by reading it or by taking the interrupt of source 2. On TVM it finishes before the next instruction starts.
+- A transfer into RAM ends the hart's reservation ([§8.11](08-virtual-memory.md#811-atomic-access)).
+- At reset `BLOCK`, `ADDRESS` and `STATUS` are 0. A platform without a disk shows `COUNT` = 0, so every command fails.
+
+> **Note.** This is direct memory access (DMA): one command moves a whole page while the hart goes on. Because a block is a page, a kernel's block cache can hand a cached block to an address space without copying it.
+
+### Disk images
+
+TVM keeps the disk in a host file. Each tryte of a block takes 2 octets: a little-endian two's-complement integer in −9841 … 9841. Block *b* starts at octet 4374*b*, and 4374 = `0h600`. The file's length MUST be a multiple of 4374. A block that holds an integer outside the range of a tryte cannot be read: the command fails. A write reaches the file before `STATUS` becomes 1.
+
+> **Note.** A file of zero octets of the right length is a disk whose trytes are all 0. TVM takes the disk with `--disk FILE`.
+
 ## 9.9 Reset and loading
 
-TVM loads two images ([§9.5](#95-program-images)): the **firmware**, which MUST lie entirely in the firmware region, and optionally a **kernel**, which MUST lie entirely in the kernel region. Each image's entry MUST be a multiple of 3 inside its own region.
+TVM loads two images ([§9.5](#95-program-images)) and MAY attach a disk image (§9.8): the **firmware**, which MUST lie entirely in the firmware region, and optionally a **kernel**, which MUST lie entirely in the kernel region. Each image's entry MUST be a multiple of 3 inside its own region.
 
 At reset:
 
@@ -236,7 +288,7 @@ A trap that reaches the firmware and is none of the above, such as an exception 
 ## 9.11 Open questions
 
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.
-- An interrupt controller, so that the console and the block device of milestone M4 can raise external interrupts.
+- A disk that takes time to finish a transfer, so that kernels must use its interrupt.
 - Physical memory protection, so that the firmware region cannot be written from S.
 - A timer that counts real time, and a way for the firmware to tell the kernel its frequency.
 - A way to pass the kernel arguments or a description of the machine.

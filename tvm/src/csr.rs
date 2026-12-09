@@ -13,6 +13,8 @@ const MIP_WRITABLE: [u32; 3] = [1, 3, 5];
 const SIP_WRITABLE: [u32; 1] = [Interrupt::SupervisorSoftware.number()];
 /// The interrupt trits of `mie` and `mip`.
 const INTERRUPTS: [u32; 6] = [1, 2, 3, 4, 5, 6];
+/// The trit of S external, which the platform may also hold (spec §7.6).
+const SEIP: u32 = Interrupt::SupervisorExternal.number();
 
 /// Copies the trits `which` of `from` into `into`.
 fn merge(into: Word, from: Word, which: impl IntoIterator<Item = u32>) -> Word {
@@ -50,6 +52,9 @@ pub struct Csrs {
     satp: Word,
     cycle: Word,
     instret: Word,
+    /// Whether the platform holds S external pending (spec §7.6), on top
+    /// of the trit software wrote in `mip`.
+    external: bool,
 }
 
 impl Csrs {
@@ -76,8 +81,8 @@ impl Csrs {
             Csr::Mideleg => self.mideleg,
             Csr::Mie => self.mie,
             Csr::Sie => only(self.mie, self.delegated()),
-            Csr::Mip => self.mip,
-            Csr::Sip => only(self.mip, self.delegated()),
+            Csr::Mip => self.mip_seen(),
+            Csr::Sip => only(self.mip_seen(), self.delegated()),
             Csr::Mtvec => self.mtvec,
             Csr::Stvec => self.stvec,
             Csr::Mscratch => self.mscratch,
@@ -92,6 +97,29 @@ impl Csrs {
             Csr::Mhartid => Word::ZERO,
             Csr::Cycle => self.cycle,
             Csr::Instret => self.instret,
+        }
+    }
+
+    /// `mip` as software reads it: what software wrote, with S external
+    /// also 1 while the platform holds it.
+    fn mip_seen(&self) -> Word {
+        if self.external {
+            let mut trits = self.mip.to_trits();
+            trits[SEIP as usize] = Trit::Pos;
+            Word::from_trits(&trits)
+        } else {
+            self.mip
+        }
+    }
+
+    /// The value `CSRRS` and `CSRRC` start from: as [`Csrs::read`], except
+    /// that `mip` and `sip` show S external as software wrote it (spec §7.6).
+    #[must_use]
+    pub fn read_for_update(&self, csr: Csr) -> Word {
+        match csr {
+            Csr::Mip => self.mip,
+            Csr::Sip => only(self.mip, self.delegated()),
+            _ => self.read(csr),
         }
     }
 
@@ -140,6 +168,12 @@ impl Csrs {
         let mut trits = self.mip.to_trits();
         trits[interrupt.number() as usize] = t;
         self.mip = Word::from_trits(&trits);
+    }
+
+    /// Holds or releases S external, as the platform's interrupt controller
+    /// does (spec §7.6, §9.8).
+    pub const fn set_external(&mut self, pending: bool) {
+        self.external = pending;
     }
 
     /// Counts one cycle (spec §7.9).
@@ -212,6 +246,25 @@ mod tests {
         assert_eq!(c.read(Csr::Mip), w(273));
         c.set_pending(Interrupt::MachineTimer, true);
         assert_eq!(c.read(Csr::Mip).trit(4), Trit::Pos);
+    }
+
+    #[test]
+    fn the_platform_holds_s_external_apart_from_software() {
+        let mut c = Csrs::new();
+        // Delegate S external (trit 5, = 243) so that sip shows it.
+        c.write(Csr::Mideleg, w(243));
+        c.set_external(true);
+        assert_eq!(c.read(Csr::Mip), w(243));
+        assert_eq!(c.read(Csr::Sip), w(243));
+        // Software clears its own trit; the platform still holds it.
+        c.write(Csr::Mip, Word::ZERO);
+        assert_eq!(c.read(Csr::Mip), w(243));
+        assert_eq!(c.read_for_update(Csr::Mip), Word::ZERO);
+        c.set_external(false);
+        assert_eq!(c.read(Csr::Mip), Word::ZERO);
+        // What software wrote stays when the platform lets go.
+        c.write(Csr::Mip, w(243));
+        assert_eq!(c.read(Csr::Mip), w(243));
     }
 
     #[test]

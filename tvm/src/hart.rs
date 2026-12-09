@@ -106,6 +106,12 @@ impl Hart {
         self.pc
     }
 
+    /// Ends the reservation, as a transfer into RAM by a device does
+    /// (spec §9.8).
+    pub const fn clear_reservation(&mut self) {
+        self.reservation = None;
+    }
+
     /// The physical address of the word `LR.W` reserved, if the reservation
     /// still holds (spec §8.11).
     #[must_use]
@@ -324,10 +330,11 @@ impl Hart {
         }
         let old = self.csrs.read(csr);
         if writes {
+            let base = self.csrs.read_for_update(csr);
             let new = match op {
                 CsrOp::Csrrw => operand,
-                CsrOp::Csrrs => privileged::set(old, operand),
-                CsrOp::Csrrc => privileged::clear(old, operand),
+                CsrOp::Csrrs => privileged::set(base, operand),
+                CsrOp::Csrrc => privileged::clear(base, operand),
             };
             self.csrs.write(csr, new);
         }
