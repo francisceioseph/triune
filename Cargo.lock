@@ -23,6 +23,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tos"
+version = "0.1.0"
+dependencies = [
+ "tas",
+ "tisa",
+ "tld",
+ "tricc",
+ "tvm",
+]
+
+[[package]]
 name = "tref"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,171 @@
+/* exec.c: loading a TRIUNE executable (spec §12.6, ADR-0028).
+
+   The file is a sequence of tryte pairs: a header of 8 words, then the
+   text and data segments. exec builds a new address space with the text
+   pages read-only, the data and bss pages writable, and a stack under
+   STACK_TOP that holds the arguments. */
+#include "kernel.h"
+
+#define HEADER_OCTETS 48
+#define CHUNK 486                 /* octets read at a time: 243 trytes */
+#define EACCES 13
+
+static tryte octets[CHUNK];
+
+/* The tryte held by two octets, little-endian two's complement; or 10000,
+   which is not a tryte, if they hold none. */
+static word pair(tryte lo, tryte hi) {
+    word v = (word)lo + 256 * (word)hi;
+    if (v >= 32768)
+        v = v - 65536;
+    if (v < -9841 || v > 9841)
+        return 10000;
+    return v;
+}
+
+/* Copies n trytes of the file, starting at octet off, to user address va
+   of the address space root. Returns 0, or −ENOEXEC. */
+static word load(struct inode *ip, word root, word va, word off, word n) {
+    while (n > 0) {
+        word m = n;
+        if (m > CHUNK / 2)
+            m = CHUNK / 2;
+        if (readi(ip, 0, (word)octets, off, 2 * m) != 2 * m)
+            return -ENOEXEC;
+        word page = -1;
+        tryte *dst = NULL;
+        for (word i = 0; i < m; i++) {
+            word t = pair(octets[2 * i], octets[2 * i + 1]);
+            if (t == 10000)
+                return -ENOEXEC;
+            word a = va + i;
+            if (a / PAGE != page) {
+                page = a / PAGE;
+                word pa = walkaddr(root, page * PAGE);
+                if (pa == 0)
+                    return -ENOEXEC;
+                dst = (tryte *)(pa - page * PAGE);
+            }
+            dst[a] = (tryte)t;
+        }
+        va = va + m;
+        off = off + 2 * m;
+        n = n - m;
+    }
+    return 0;
+}
+
+/* Writes the argument strings and the argv array of 8-octet pointers to
+   the top of the stack. Returns the stack pointer, a multiple of 24, with
+   argv there; or 0 if they do not fit. */
+static word push_args(word root, char **argv, word argc) {
+    word ptrs[MAXARG + 1];
+    word sp = STACK_TOP;
+    for (word i = 0; i < argc; i++) {
+        word len = strlen_k(argv[i]) + 1;
+        sp = sp - len;
+        if (copyout(root, sp, (tryte *)argv[i], len) < 0)
+            return 0;
+        ptrs[i] = sp;
+    }
+    ptrs[argc] = 0;
+    sp = sp - (argc + 1) * 8;
+    sp = sp / 24 * 24;
+    tryte array[(MAXARG + 1) * 8];
+    for (word i = 0; i <= argc; i++) {
+        word v = ptrs[i];
+        for (word k = 0; k < 8; k++) {
+            array[8 * i + k] = (tryte)(v % 256);
+            v = v / 256;
+        }
+    }
+    if (copyout(root, sp, array, (argc + 1) * 8) < 0)
+        return 0;
+    return sp;
+}
+
+/* Replaces the current process's program with the executable at path,
+   passing it argv[0] … argv[argc − 1]. Returns argc, which the system call
+   leaves in a0 for the new program; or −errno, with the process unchanged. */
+word kexec(const char *path, char **argv, word argc) {
+    struct proc *p = myproc();
+    struct inode *ip = namei(path);
+    if (ip == NULL)
+        return -ENOENT;
+    if (ip->type != T_FILE) {
+        iput(ip);
+        return -EACCES;
+    }
+    tryte h[HEADER_OCTETS];
+    word t[24];
+    word bad = (word)(readi(ip, 0, (word)h, 0, HEADER_OCTETS) != HEADER_OCTETS);
+    for (word i = 0; i < 24 && !bad; i++) {
+        t[i] = pair(h[2 * i], h[2 * i + 1]);
+        bad = (word)(t[i] == 10000);
+    }
+    if (bad || t[0] != 84 || t[1] != 88 || t[2] != 69) {
+        iput(ip);
+        return -ENOEXEC;
+    }
+    word hw[8];
+    for (word j = 0; j < 8; j++)
+        hw[j] = t[3 * j] + 19683 * (t[3 * j + 1] + 19683 * t[3 * j + 2]);
+    word entry = hw[2], tbase = hw[3], tsize = hw[4];
+    word dbase = hw[5], dsize = hw[6], bss = hw[7];
+    word stack_base = STACK_TOP - STACK_PAGES * PAGE;
+    word end = dbase + dsize + bss;
+    if (hw[1] != 1 || tsize <= 0 || dsize < 0 || bss < 0
+        || ip->size != HEADER_OCTETS + 2 * (tsize + dsize)
+        || tbase % PAGE != 0 || dbase % PAGE != 0 || tbase < USER_BASE
+        || dbase < tbase + tsize || end > stack_base
+        || entry % 3 != 0 || entry < tbase || entry >= tbase + tsize) {
+        iput(ip);
+        return -ENOEXEC;
+    }
+    word root = uvmcreate();
+    word err = 0;
+    if (root == 0)
+        err = -ENOMEM;
+    if (err == 0 && (uvmgrow(root, tbase, tbase + tsize, PTE_TEXT) < 0
+                     || uvmgrow(root, dbase, end, PTE_DATA) < 0
+                     || uvmgrow(root, stack_base, STACK_TOP, PTE_DATA) < 0))
+        err = -ENOMEM;
+    if (err == 0)
+        err = load(ip, root, tbase, HEADER_OCTETS, tsize);
+    if (err == 0)
+        err = load(ip, root, dbase, HEADER_OCTETS + 2 * tsize, dsize);
+    iput(ip);
+    word sp = 0;
+    if (err == 0) {
+        sp = push_args(root, argv, argc);
+        if (sp == 0)
+            err = -E2BIG;
+    }
+    if (err != 0) {
+        if (root != 0)
+            uvmfree(root);
+        return err;
+    }
+
+    word old = p->root;
+    p->root = root;
+    w_satp(satp_of(root));
+    if (old != 0)
+        uvmfree(old);
+    p->brk = end;
+    p->heap_base = end;
+    memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
+    p->tf.epc = entry;
+    p->tf.sp = sp;
+    p->tf.a0 = argc;
+    p->tf.a1 = sp;
+    p->tf.a2 = 0;
+    const char *last = path;
+    for (const char *s = path; *s; s++) {
+        if (*s == '/')
+            last = s + 1;
+    }
+    strncpy_k(p->name, last, 15);
+    p->name[15] = 0;
+    return argc;
+}

@@ -201,7 +201,12 @@ impl Parser {
                 format!("cannot cast {} to {ty}", e.ty),
             ));
         }
-        if ty.is_ptr() && e.ty.is_ternary() || ty.is_ternary() && e.ty.is_ptr() {
+        // A pointer is an address, one word: it converts to and from
+        // `__tword` unchanged (spec §11.7), but not to a narrower ternary type.
+        let word = |t: &Ty| matches!(**t, Type::Tword);
+        if ty.is_ptr() && e.ty.is_ternary() && !word(&e.ty)
+            || ty.is_ternary() && !word(ty) && e.ty.is_ptr()
+        {
             return Err(Diagnostic::error(
                 pos,
                 format!("cannot cast {} to {ty}: cast through an integer type", e.ty),

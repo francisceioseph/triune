@@ -1,0 +1,225 @@
+; start.s: the assembly of the Triune OS kernel (ADR-0028): its entry, the
+; trap vectors, the context switch, and one small function for each
+; control register and firmware service that the C code needs.
+;
+; Offsets in a trap frame (struct trapframe in kernel.h), in trytes:
+; kernel_sp 0, epc 3, then ra, sp, gp, tp, a0 … a5, t0 … t2, s0 … s9,
+; t3 … t5 from 6 to 81.
+
+        .equ    SET_TIMER, 6
+        .equ    TIME, 7
+        .equ    EXIT, 1
+
+        .global _start
+; The firmware starts the kernel in S with a0 = the hart, a1 = 0h2000 and
+; a2 = the end of RAM (spec §9.10). kmain takes them as its arguments.
+_start:
+        LA      sp, boot_stack_top
+        CALL    kmain
+halt:   J       halt
+
+; ----- traps -----
+
+        .global uservec
+; A trap from U. sscratch holds the process's trap frame.
+uservec:
+        CSRRW   a0, sscratch, a0        ; a0 ← the trap frame, sscratch ← the user's a0
+        SW      ra, 6(a0)
+        SW      sp, 9(a0)
+        SW      gp, 12(a0)
+        SW      tp, 15(a0)
+        SW      a1, 21(a0)
+        SW      a2, 24(a0)
+        SW      a3, 27(a0)
+        SW      a4, 30(a0)
+        SW      a5, 33(a0)
+        SW      t0, 36(a0)
+        SW      t1, 39(a0)
+        SW      t2, 42(a0)
+        SW      s0, 45(a0)
+        SW      s1, 48(a0)
+        SW      s2, 51(a0)
+        SW      s3, 54(a0)
+        SW      s4, 57(a0)
+        SW      s5, 60(a0)
+        SW      s6, 63(a0)
+        SW      s7, 66(a0)
+        SW      s8, 69(a0)
+        SW      s9, 72(a0)
+        SW      t3, 75(a0)
+        SW      t4, 78(a0)
+        SW      t5, 81(a0)
+        CSRR    t0, sscratch
+        SW      t0, 18(a0)              ; the user's a0
+        CSRR    t0, sepc
+        SW      t0, 3(a0)
+        LW      sp, 0(a0)               ; the process's kernel stack
+        LA      t0, kernelvec
+        CSRW    stvec, t0
+        CALL    usertrap
+        J       halt                    ; usertrap never returns
+
+        .global userret
+; userret(tf): returns to U with the registers of the trap frame. The
+; caller has set sepc, sstatus, stvec and sscratch.
+userret:
+        LW      ra, 6(a0)
+        LW      sp, 9(a0)
+        LW      gp, 12(a0)
+        LW      tp, 15(a0)
+        LW      a1, 21(a0)
+        LW      a2, 24(a0)
+        LW      a3, 27(a0)
+        LW      a4, 30(a0)
+        LW      a5, 33(a0)
+        LW      t0, 36(a0)
+        LW      t1, 39(a0)
+        LW      t2, 42(a0)
+        LW      s0, 45(a0)
+        LW      s1, 48(a0)
+        LW      s2, 51(a0)
+        LW      s3, 54(a0)
+        LW      s4, 57(a0)
+        LW      s5, 60(a0)
+        LW      s6, 63(a0)
+        LW      s7, 66(a0)
+        LW      s8, 69(a0)
+        LW      s9, 72(a0)
+        LW      t3, 75(a0)
+        LW      t4, 78(a0)
+        LW      t5, 81(a0)
+        LW      a0, 18(a0)
+        SRET
+
+        .global kernelvec
+; A trap in S: an interrupt while the scheduler idles, or a bug. The
+; caller-saved registers go on the current stack, which stays a multiple
+; of 24 for the call.
+kernelvec:
+        ADDI    sp, sp, -48
+        SW      ra, 0(sp)
+        SW      a0, 3(sp)
+        SW      a1, 6(sp)
+        SW      a2, 9(sp)
+        SW      a3, 12(sp)
+        SW      a4, 15(sp)
+        SW      a5, 18(sp)
+        SW      t0, 21(sp)
+        SW      t1, 24(sp)
+        SW      t2, 27(sp)
+        SW      t3, 30(sp)
+        SW      t4, 33(sp)
+        SW      t5, 36(sp)
+        CALL    kerneltrap
+        LW      ra, 0(sp)
+        LW      a0, 3(sp)
+        LW      a1, 6(sp)
+        LW      a2, 9(sp)
+        LW      a3, 12(sp)
+        LW      a4, 15(sp)
+        LW      a5, 18(sp)
+        LW      t0, 21(sp)
+        LW      t1, 24(sp)
+        LW      t2, 27(sp)
+        LW      t3, 30(sp)
+        LW      t4, 33(sp)
+        LW      t5, 36(sp)
+        ADDI    sp, sp, 48
+        SRET
+
+        .global swtch
+; swtch(old, new): saves the callee-saved registers in *old and loads
+; them from *new; returns where new last called swtch.
+swtch:
+        SW      ra, 0(a0)
+        SW      sp, 3(a0)
+        SW      s0, 6(a0)
+        SW      s1, 9(a0)
+        SW      s2, 12(a0)
+        SW      s3, 15(a0)
+        SW      s4, 18(a0)
+        SW      s5, 21(a0)
+        SW      s6, 24(a0)
+        SW      s7, 27(a0)
+        SW      s8, 30(a0)
+        SW      s9, 33(a0)
+        LW      ra, 0(a1)
+        LW      sp, 3(a1)
+        LW      s0, 6(a1)
+        LW      s1, 9(a1)
+        LW      s2, 12(a1)
+        LW      s3, 15(a1)
+        LW      s4, 18(a1)
+        LW      s5, 21(a1)
+        LW      s6, 24(a1)
+        LW      s7, 27(a1)
+        LW      s8, 30(a1)
+        LW      s9, 33(a1)
+        RET
+
+; ----- control registers -----
+
+        .global r_scause, r_stval, r_sepc, w_sepc, w_stvec, w_sscratch
+        .global w_sstatus, w_satp, w_sie, intr_on, intr_off, wfi
+r_scause:
+        CSRR    a0, scause
+        RET
+r_stval:
+        CSRR    a0, stval
+        RET
+r_sepc:
+        CSRR    a0, sepc
+        RET
+w_sepc:
+        CSRW    sepc, a0
+        RET
+w_stvec:
+        CSRW    stvec, a0
+        RET
+w_sscratch:
+        CSRW    sscratch, a0
+        RET
+w_sstatus:
+        CSRW    sstatus, a0
+        RET
+w_satp:
+        CSRW    satp, a0
+        SFENCE.VMA zero
+        RET
+w_sie:
+        CSRW    sie, a0
+        RET
+intr_on:
+        LI      t0, 1
+        CSRS    sstatus, t0
+        RET
+intr_off:
+        LI      t0, 1
+        CSRC    sstatus, t0
+        RET
+wfi:
+        WFI
+        RET
+
+; ----- firmware services (spec §9.10) -----
+
+        .global sbi_set_timer, sbi_time, sbi_exit
+sbi_set_timer:
+        LI      a5, SET_TIMER
+        ECALL
+        RET
+sbi_time:
+        LI      a5, TIME
+        ECALL
+        RET
+sbi_exit:
+        LI      a5, EXIT
+        ECALL
+
+; ----- the boot stack -----
+
+        .bss
+        .align  24
+boot_stack:
+        .space  6552
+boot_stack_top:

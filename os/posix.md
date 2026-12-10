@@ -1,0 +1,50 @@
+# Triune OS and POSIX
+
+**Status:** Draft. Informative: where Triune OS and its C library stand against POSIX.1-2017. The interface itself is defined in [interface.md](interface.md).
+
+Triune OS aims at POSIX compatibility so that C software can be ported to it ([ADR-0003](../docs/adr/0003-posix-and-binary-interop.md)). The first version, of milestone M4, covers what a shell and the core utilities need. This page lists, for each area, what exists, what differs, and what is missing.
+
+## The foundations
+
+| Requirement | State |
+|-------------|-------|
+| `CHAR_BIT` = 8 | Met: `char` holds an octet in a tryte ([spec §11.1](../spec/11-c-abi.md#111-data-types)) |
+| Integer types of at least 32 bits, `long` of 64 | Met: the LP64 model |
+| Files and pipes as streams of octets | Met: a tryte outside 0 … 255 cannot be written ([interface.md §2](interface.md#2-system-calls)) |
+| Error values in `errno` | Met, with Linux's values |
+
+## System interfaces
+
+| Area | Implemented | Differs | Missing |
+|------|-------------|---------|---------|
+| Processes | `fork`, `execve`, `execv`, `execvp`, `_exit`, `wait`, `waitpid`, `getpid`, `getppid` | `execvp` searches only `/bin`; the environment is always empty | `vfork`, `posix_spawn`, process groups, sessions, `nice` |
+| Signals | `kill` | Any signal ends the process | handlers, `sigaction`, masks, `alarm`, `pause`, job control |
+| Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat` | `open` with a directory descriptor other than `AT_FDCWD` is refused | `link`, `rename`, `symlink`, `fcntl`, `ftruncate`, `access`, `chmod`, `umask`, `select`, `poll` |
+| Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
+| Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks | `mmap`, `munmap`, `mprotect` |
+| Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
+| Time | | `TIME` counts instructions; there is no clock call | `time`, `clock_gettime`, `sleep`, `nanosleep` |
+| Terminals | a line discipline on `/dev/console` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
+| System | `uname` | | `sysconf`, `pathconf` |
+| Threads | | | `pthread_*` |
+
+## The C library
+
+| Header | Implemented |
+|--------|-------------|
+| `<stdio.h>` | `fopen`, `fclose`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fputc`, `putc`, `putchar`, `fputs`, `puts`, `fread`, `fwrite`, `feof`, `ferror`, `fileno`, `printf`, `fprintf`, `sprintf`, `snprintf`, `vfprintf`, `vsnprintf`, `perror`. `printf` knows the flags `-` and `0`, a width, `l`, and `d i u x X o c s p %`; no precision and no floating point |
+| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `getenv` (always `NULL`) |
+| `<string.h>` | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strdup`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp` |
+| `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
+| `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
+
+## Utilities
+
+| Utility | Options |
+|---------|---------|
+| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, quotes, `cd`, `exit`, `wait`; no variables, globbing or control flow |
+| `cat`, `cp`, `echo` (`-n`), `grep` (`-v`, `-c`; a fixed string), `kill` (`-N`), `ls` (`-a`, `-l`), `mkdir`, `pwd`, `rm` (`-d`), `true`, `false`, `uname` (`-a`), `wc` (`-l`, `-w`, `-c`) | as listed |
+
+## Tests
+
+`cargo test -p tos` boots the system on TVM and checks, through the shell, processes, files and directories, pipes, redirections, preemption, `kill`, faults, files that outlive a boot, and the error values of common mistakes ([os/tests/boot.rs](tests/boot.rs)). A conformance suite measured against POSIX itself is future work.

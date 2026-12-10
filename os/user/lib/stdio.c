@@ -1,0 +1,400 @@
+/* stdio.c: buffered streams and formatted output.
+
+   Standard output is flushed at each new line, standard error at once.
+   printf understands the flags '-' and '0', a width, the length 'l', and
+   the conversions d i u x X o c s p and %. */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+struct FILE {
+    int fd;
+    int unbuffered;
+    int line;                     /* flush output at each new line */
+    int rpos, rlen;               /* read buffer */
+    int wlen;                     /* write buffer */
+    int eof, err;
+    char rbuf[BUFSIZ];
+    char wbuf[BUFSIZ];
+};
+
+static FILE std_files[3];
+static int std_ready;
+FILE *stdin = &std_files[0];
+FILE *stdout = &std_files[1];
+FILE *stderr = &std_files[2];
+
+static void setup(void) {
+    if (std_ready)
+        return;
+    std_ready = 1;
+    for (int i = 0; i < 3; i++) {
+        std_files[i].fd = i;
+        std_files[i].unbuffered = 0;
+        std_files[i].line = 0;
+        std_files[i].rpos = 0;
+        std_files[i].rlen = 0;
+        std_files[i].wlen = 0;
+        std_files[i].eof = 0;
+        std_files[i].err = 0;
+    }
+    std_files[1].line = 1;
+    std_files[2].unbuffered = 1;
+}
+
+FILE *fopen(const char *path, const char *mode) {
+    int flags;
+    if (mode[0] == 'r')
+        flags = mode[1] == '+' ? O_RDWR : O_RDONLY;
+    else if (mode[0] == 'w')
+        flags = (mode[1] == '+' ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+    else if (mode[0] == 'a')
+        flags = (mode[1] == '+' ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
+    else {
+        errno = EINVAL;
+        return NULL;
+    }
+    int fd = open(path, flags);
+    if (fd < 0)
+        return NULL;
+    FILE *f = malloc(sizeof(FILE));
+    if (f == NULL) {
+        close(fd);
+        return NULL;
+    }
+    f->fd = fd;
+    f->unbuffered = 0;
+    f->line = 0;
+    f->rpos = 0;
+    f->rlen = 0;
+    f->wlen = 0;
+    f->eof = 0;
+    f->err = 0;
+    return f;
+}
+
+int fflush(FILE *f) {
+    setup();
+    if (f == NULL) {
+        fflush(stdout);
+        return fflush(stderr);
+    }
+    int done = 0;
+    while (done < f->wlen) {
+        ssize_t n = write(f->fd, f->wbuf + done, (size_t)(f->wlen - done));
+        if (n <= 0) {
+            f->err = 1;
+            f->wlen = 0;
+            return EOF;
+        }
+        done += (int)n;
+    }
+    f->wlen = 0;
+    return 0;
+}
+
+int fclose(FILE *f) {
+    int r = fflush(f);
+    if (close(f->fd) < 0)
+        r = EOF;
+    if (f != stdin && f != stdout && f != stderr)
+        free(f);
+    return r;
+}
+
+int fgetc(FILE *f) {
+    setup();
+    if (f == stdin)
+        fflush(stdout);
+    if (f->rpos == f->rlen) {
+        if (f->eof)
+            return EOF;
+        ssize_t n = read(f->fd, f->rbuf, BUFSIZ);
+        if (n <= 0) {
+            if (n < 0)
+                f->err = 1;
+            else
+                f->eof = 1;
+            return EOF;
+        }
+        f->rpos = 0;
+        f->rlen = (int)n;
+    }
+    unsigned char c = (unsigned char)f->rbuf[f->rpos];
+    f->rpos++;
+    return c;
+}
+
+int getc(FILE *f) {
+    return fgetc(f);
+}
+
+int getchar(void) {
+    return fgetc(stdin);
+}
+
+char *fgets(char *s, int n, FILE *f) {
+    int i = 0;
+    while (i < n - 1) {
+        int c = fgetc(f);
+        if (c == EOF)
+            break;
+        s[i] = (char)c;
+        i++;
+        if (c == '\n')
+            break;
+    }
+    if (i == 0)
+        return NULL;
+    s[i] = 0;
+    return s;
+}
+
+int fputc(int c, FILE *f) {
+    setup();
+    f->wbuf[f->wlen] = (char)c;
+    f->wlen++;
+    if (f->unbuffered || f->wlen == BUFSIZ || (f->line && c == '\n'))
+        if (fflush(f) == EOF)
+            return EOF;
+    return (unsigned char)c;
+}
+
+int putc(int c, FILE *f) {
+    return fputc(c, f);
+}
+
+int putchar(int c) {
+    return fputc(c, stdout);
+}
+
+int fputs(const char *s, FILE *f) {
+    while (*s) {
+        if (fputc((unsigned char)*s, f) == EOF)
+            return EOF;
+        s++;
+    }
+    return 0;
+}
+
+int puts(const char *s) {
+    if (fputs(s, stdout) == EOF)
+        return EOF;
+    return fputc('\n', stdout);
+}
+
+size_t fread(void *p, size_t size, size_t n, FILE *f) {
+    char *d = p;
+    size_t total = size * n;
+    size_t i = 0;
+    for (; i < total; i++) {
+        int c = fgetc(f);
+        if (c == EOF)
+            break;
+        d[i] = (char)c;
+    }
+    return size == 0 ? 0 : i / size;
+}
+
+size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
+    const char *s = p;
+    size_t total = size * n;
+    for (size_t i = 0; i < total; i++) {
+        if (fputc((unsigned char)s[i], f) == EOF)
+            return size == 0 ? 0 : i / size;
+    }
+    return n;
+}
+
+int feof(FILE *f) {
+    return f->eof;
+}
+
+int ferror(FILE *f) {
+    return f->err;
+}
+
+int fileno(FILE *f) {
+    return f->fd;
+}
+
+/* A destination of formatted output: a stream, or a string of limited size. */
+struct sink {
+    FILE *f;
+    char *s;
+    size_t cap;
+    size_t len;
+};
+
+static void emit(struct sink *k, char c) {
+    if (k->f != NULL) {
+        fputc((unsigned char)c, k->f);
+    } else if (k->len + 1 < k->cap) {
+        k->s[k->len] = c;
+    }
+    k->len++;
+}
+
+static void emit_padded(struct sink *k, const char *s, int len, int width, int left, char pad) {
+    if (!left)
+        for (int i = len; i < width; i++)
+            emit(k, pad);
+    for (int i = 0; i < len; i++)
+        emit(k, s[i]);
+    if (left)
+        for (int i = len; i < width; i++)
+            emit(k, ' ');
+}
+
+static int format(struct sink *k, const char *fmt, va_list ap) {
+    char digits[24];
+    for (; *fmt; fmt++) {
+        if (*fmt != '%') {
+            emit(k, *fmt);
+            continue;
+        }
+        fmt++;
+        int left = 0;
+        char pad = ' ';
+        for (;; fmt++) {
+            if (*fmt == '-')
+                left = 1;
+            else if (*fmt == '0')
+                pad = '0';
+            else
+                break;
+        }
+        int width = 0;
+        while (*fmt >= '0' && *fmt <= '9') {
+            width = width * 10 + (*fmt - '0');
+            fmt++;
+        }
+        int lng = 0;
+        while (*fmt == 'l') {
+            lng = 1;
+            fmt++;
+        }
+        char c = *fmt;
+        if (c == 0)
+            break;
+        if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o' || c == 'p') {
+            unsigned long v;
+            int neg = 0;
+            unsigned long base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : 10;
+            if (c == 'p') {
+                v = (unsigned long)va_arg(ap, void *);
+            } else if (c == 'd' || c == 'i') {
+                long s = lng ? va_arg(ap, long) : (long)va_arg(ap, int);
+                if (s < 0) {
+                    neg = 1;
+                    v = (unsigned long)-s;
+                } else {
+                    v = (unsigned long)s;
+                }
+            } else {
+                v = lng ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int);
+            }
+            int n = 0;
+            do {
+                unsigned long d = v % base;
+                digits[n] = (char)(d < 10 ? '0' + d : (c == 'X' ? 'A' : 'a') + d - 10);
+                n++;
+                v = v / base;
+            } while (v != 0);
+            if (c == 'p') {
+                digits[n] = 'x';
+                digits[n + 1] = '0';
+                n += 2;
+            }
+            if (neg)
+                digits[n++] = '-';
+            char out[24];
+            for (int i = 0; i < n; i++)
+                out[i] = digits[n - 1 - i];
+            if (neg && pad == '0' && !left) {
+                emit(k, '-');
+                emit_padded(k, out + 1, n - 1, width - 1, 0, '0');
+            } else {
+                emit_padded(k, out, n, width, left, left ? ' ' : pad);
+            }
+        } else if (c == 'c') {
+            char ch = (char)va_arg(ap, int);
+            emit_padded(k, &ch, 1, width, left, ' ');
+        } else if (c == 's') {
+            const char *s = va_arg(ap, const char *);
+            if (s == NULL)
+                s = "(null)";
+            emit_padded(k, s, (int)strlen(s), width, left, ' ');
+        } else {
+            emit(k, c);
+        }
+    }
+    return (int)k->len;
+}
+
+int vfprintf(FILE *f, const char *fmt, va_list ap) {
+    setup();
+    struct sink k;
+    k.f = f;
+    k.s = NULL;
+    k.cap = 0;
+    k.len = 0;
+    return format(&k, fmt, ap);
+}
+
+int vsnprintf(char *s, size_t n, const char *fmt, va_list ap) {
+    struct sink k;
+    k.f = NULL;
+    k.s = s;
+    k.cap = n;
+    k.len = 0;
+    int r = format(&k, fmt, ap);
+    if (n > 0)
+        s[k.len < n ? k.len : n - 1] = 0;
+    return r;
+}
+
+int printf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vfprintf(stdout, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int fprintf(FILE *f, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int snprintf(char *s, size_t n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(s, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int sprintf(char *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(s, 4096, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+void perror(const char *s) {
+    if (s != NULL && *s) {
+        fputs(s, stderr);
+        fputs(": ", stderr);
+    }
+    fputs(strerror(errno), stderr);
+    fputc('\n', stderr);
+}

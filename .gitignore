@@ -7,6 +7,7 @@
 # Generated documentation output
 /site/
 /build/
+/os/build/
 
 # Rust build output
 /target/

@@ -1,0 +1,21 @@
+[package]
+name = "tos"
+description = "Builds Triune OS: its kernel, programs and disk image, and the mkfs of its file system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tisa.workspace = true
+tas.workspace = true
+tld.workspace = true
+tricc = { path = "../tricc" }
+
+[dev-dependencies]
+tvm = { path = "../tvm" }
+
+[lints]
+workspace = true

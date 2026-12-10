@@ -1,0 +1,67 @@
+# Triune OS
+
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md) (kernel and system interface) and [ADR-0029](../docs/adr/0029-triune-os-file-system.md) (file system).
+
+A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic kernel in the style of xv6, with a file system in the style of MINIX and Unix v6, a C library, a shell and core utilities. It runs on TVM's full platform ([spec §9.6](../spec/09-platform.md#96-the-full-platform)), started by the [firmware](../firmware/README.md).
+
+| Path | Contents |
+|------|----------|
+| [interface.md](interface.md) | the system interface: programs, system calls, files, errors, structures (normative) |
+| [posix.md](posix.md) | what Triune OS covers of POSIX |
+| [kernel/](kernel/) | the kernel |
+| [user/lib/](user/lib/), [user/include/](user/include/) | the C library and its headers |
+| [user/bin/](user/bin/) | the programs: `init`, `sh` and the utilities |
+| [root/](root/) | files copied to the system disk, such as `/etc/motd` |
+| [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
+| [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
+
+## Running it
+
+```bash
+cargo run --release -p tos
+cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim
+```
+
+The first command builds the firmware, the kernel and a disk image into `os/build/`; the second boots it. The kernel echoes what is typed, so a terminal's own echo doubles each character; turn it off around the session:
+
+```bash
+stty -icanon -echo; cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim; stty sane
+```
+
+The disk keeps what the system writes. `exit` leaves the shell, and the machine stops with its status.
+
+## The kernel
+
+| Module | Role |
+|--------|------|
+| `start.s` | entry, trap vectors `uservec` and `kernelvec`, `swtch`, control registers, firmware calls |
+| `main.c` | boot |
+| `kalloc.c` | free physical pages |
+| `vm.c` | page tables; `copyin` and `copyout`, which walk a process's tables in software |
+| `proc.c` | processes, the round-robin scheduler, `sleep` and `wakeup`, `fork`, `exit`, `wait`, `kill` |
+| `trap.c` | traps from U and S, the timer, the interrupt controller |
+| `syscall.c`, `sysproc.c`, `sysfile.c` | the system calls |
+| `exec.c` | loading executables |
+| `console.c`, `disk.c` | the console's line discipline and the disk driver |
+| `bio.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the file system, open files, pipes |
+| `printf.c`, `string.c` | output and memory routines |
+
+Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
+
+- **Every address space has the kernel in it.** Root entry 0 of every page table is one superpage that maps the kernel's half, pages −265 720 … 265 720, to themselves, without `U`. Programs live from `0h3000000` (= 1162261467) up, in root entry 1, so a trap needs no change of `satp`.
+- **The kernel is not preemptive.** It runs with interrupts off and switches processes only in `sleep`, `yield` and `exit`; the scheduler takes interrupts while it waits with `WFI`. So no data structure needs a lock.
+- **The kernel never trusts a user pointer.** `copyin` and `copyout` walk the process's tables; a bad pointer is `EFAULT`.
+- **Words for the machine, octets for programs.** Page tables, inodes and directories are made of words; files and pipes hold octets, one per tryte.
+
+## Building
+
+`tos` ([src/lib.rs](src/lib.rs)) compiles the C files with `tricc`, assembles the TAS files and links them with `tld`:
+
+- the kernel at `0h2000` (= 39366), `start.s` first and `end.s` last, so that `kernel_end` marks the first free page;
+- each program as an executable at `0h3000000`, with `crt0.s`, the system call stub `sys.s`, the C library and `tricc`'s runtime.
+
+`tos::mkfs::Fs` builds file systems; `tos::system_disk` builds the system disk with every program in `/bin`. `tos::kernel_with_symbols` also returns the kernel's labels, and the ignored test `profile` uses them to show where the kernel spends its time:
+
+```bash
+cargo test --release -p tos --test boot -- --ignored --nocapture profile
+```

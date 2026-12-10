@@ -59,7 +59,8 @@ triune/
 ├── tricc/                 Rust: the tricc compiler for Tri-C, with its runtime and headers
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
 ├── conformance/           Self-checking assembly programs for every base instruction
-├── firmware/              The firmware of the full platform, in TAS, and an example kernel
+├── firmware/              The firmware of the full platform, in TAS, and example kernels
+├── os/                    Triune OS: kernel, C library, shell and utilities, in Tri-C
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md
@@ -80,6 +81,7 @@ New to ternary computing? Read in this order:
 4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
 5. The [specification](spec/README.md) itself.
 6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
+7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt.
 
 ## Roadmap
 

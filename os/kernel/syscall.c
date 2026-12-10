@@ -1,0 +1,85 @@
+/* syscall.c: the system call table (os/interface.md). The number is in a5,
+   up to five arguments in a0 … a4, and the result goes back in a0: a value,
+   or −errno. The numbers are Linux's generic ones (ADR-0028). */
+#include "kernel.h"
+
+word sys_getcwd(void);
+word sys_dup(void);
+word sys_dup3(void);
+word sys_mkdirat(void);
+word sys_unlinkat(void);
+word sys_chdir(void);
+word sys_openat(void);
+word sys_close(void);
+word sys_pipe2(void);
+word sys_getdents64(void);
+word sys_lseek(void);
+word sys_read(void);
+word sys_write(void);
+word sys_fstat(void);
+word sys_exit(void);
+word sys_yield(void);
+word sys_kill(void);
+word sys_uname(void);
+word sys_getpid(void);
+word sys_getppid(void);
+word sys_brk(void);
+word sys_clone(void);
+word sys_execve(void);
+word sys_wait4(void);
+
+/* Argument n, in 0 … 4. */
+word arg(word n) {
+    struct trapframe *tf = &myproc()->tf;
+    if (n == 0)
+        return tf->a0;
+    if (n == 1)
+        return tf->a1;
+    if (n == 2)
+        return tf->a2;
+    if (n == 3)
+        return tf->a3;
+    return tf->a4;
+}
+
+/* Copies the string at user address addr. Returns its length, or −errno. */
+word fetchstr(word addr, char *buf, word max) {
+    word n = copyinstr(myproc()->root, buf, addr, max);
+    if (n < 0)
+        return -EFAULT;
+    return n;
+}
+
+void syscall(void) {
+    struct proc *p = myproc();
+    word r;
+    switch (p->tf.a5) {
+    case 17: r = sys_getcwd(); break;
+    case 23: r = sys_dup(); break;
+    case 24: r = sys_dup3(); break;
+    case 34: r = sys_mkdirat(); break;
+    case 35: r = sys_unlinkat(); break;
+    case 49: r = sys_chdir(); break;
+    case 56: r = sys_openat(); break;
+    case 57: r = sys_close(); break;
+    case 59: r = sys_pipe2(); break;
+    case 61: r = sys_getdents64(); break;
+    case 62: r = sys_lseek(); break;
+    case 63: r = sys_read(); break;
+    case 64: r = sys_write(); break;
+    case 80: r = sys_fstat(); break;
+    case 93: r = sys_exit(); break;
+    case 94: r = sys_exit(); break;
+    case 124: r = sys_yield(); break;
+    case 129: r = sys_kill(); break;
+    case 160: r = sys_uname(); break;
+    case 172: r = sys_getpid(); break;
+    case 173: r = sys_getppid(); break;
+    case 214: r = sys_brk(); break;
+    case 220: r = sys_clone(); break;
+    case 221: r = sys_execve(); break;
+    case 260: r = sys_wait4(); break;
+    default: r = -ENOSYS; break;
+    }
+    p->tf.a0 = r;
+}

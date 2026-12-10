@@ -1,0 +1,100 @@
+/* trap.c: traps from U and from S, and device interrupts. */
+#include "kernel.h"
+
+#define PENDING ((volatile word *)(word)-8748)   /* interrupt controller (spec §9.8) */
+#define ENABLE ((volatile word *)(word)-8745)
+#define SOURCE_CONSOLE 3                          /* source 1: 0t10 */
+#define SIE_BITS 270                              /* S external (243) and S timer (27) */
+#define SSTATUS_TO_USER -702                      /* SPP = U (−729), SPIE = 1 (27), SIE = 0 */
+#define CAUSE_ECALL_U 9
+#define CAUSE_TIMER -3
+#define CAUSE_EXTERNAL -5
+#define SIGSEGV 11
+
+void trapinit(void) {
+    w_stvec((word)kernelvec);
+    *ENABLE = SOURCE_CONSOLE;
+    w_sie(SIE_BITS);
+    sbi_set_timer(sbi_time() + QUANTUM);
+}
+
+/* Handles an interrupt. Returns 2 for the timer, 1 for a device, else 0. */
+static word devintr(word cause) {
+    if (cause == CAUSE_TIMER) {
+        sbi_set_timer(sbi_time() + QUANTUM);
+        return 2;
+    }
+    if (cause == CAUSE_EXTERNAL) {
+        if (*PENDING != 0)
+            consoleintr();
+        return 1;
+    }
+    return 0;
+}
+
+/* A trap from U: a system call, an interrupt, or a fault that ends the
+   process with SIGSEGV. */
+void usertrap(void) {
+    struct proc *p = myproc();
+    word cause = r_scause();
+    if (cause == CAUSE_ECALL_U) {
+        if (p->killed)
+            kexit(p->killed);
+        p->tf.epc = p->tf.epc + 3;
+        syscall();
+    } else if (cause < 0) {
+        if (devintr(cause) == 2)
+            yield();
+    } else {
+        kputs("[kernel] pid ");
+        kputnum(p->pid);
+        kputs(" (");
+        kputs(p->name);
+        kputs("): ");
+        if (cause == 14)
+            kputs("instruction-page-fault");
+        else if (cause == 15)
+            kputs("load-page-fault");
+        else if (cause == 16)
+            kputs("store-page-fault");
+        else {
+            kputs("exception ");
+            kputnum(cause);
+        }
+        kputs(" at address ");
+        kputnum(r_stval());
+        kputs("\n");
+        p->killed = SIGSEGV;
+    }
+    if (p->killed)
+        kexit(p->killed);
+    usertrapret();
+}
+
+/* Returns to the current process in U. */
+_Noreturn void usertrapret(void) {
+    struct proc *p = myproc();
+    w_stvec((word)uservec);
+    p->tf.kernel_sp = p->kstack_top;
+    w_sscratch((word)&p->tf);
+    w_sstatus(SSTATUS_TO_USER);
+    w_sepc(p->tf.epc);
+    userret(&p->tf);
+    panic("userret returned");
+}
+
+/* A trap in S: an interrupt while the scheduler waits, or a kernel bug. */
+void kerneltrap(void) {
+    word cause = r_scause();
+    if (cause >= 0) {
+        kputs("kernel trap ");
+        kputnum(cause);
+        kputs(" at ");
+        kputnum(r_sepc());
+        kputs(", stval ");
+        kputnum(r_stval());
+        kputs("\n");
+        panic("kernel trap");
+    }
+    devintr(cause);
+}

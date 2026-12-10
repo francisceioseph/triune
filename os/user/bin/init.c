@@ -1,0 +1,44 @@
+/* init: the first process. It opens the console as standard input,
+   output and error, writes /etc/motd, runs the shell, and ends with the shell's status, which
+   stops the machine (os/interface.md). */
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(void) {
+    if (open("/dev/console", O_RDWR) != 0)
+        return 1;
+    dup(0);
+    dup(0);
+    int motd = open("/etc/motd", O_RDONLY);
+    if (motd >= 0) {
+        char buf[256];
+        long n;
+        while ((n = read(motd, buf, sizeof buf)) > 0)
+            write(1, buf, (size_t)n);
+        close(motd);
+    }
+    char *argv[2];
+    argv[0] = "sh";
+    argv[1] = NULL;
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("init: fork");
+        return 1;
+    }
+    if (pid == 0) {
+        execv("/bin/sh", argv);
+        perror("init: /bin/sh");
+        _exit(127);
+    }
+    int status = 0;
+    for (;;) {
+        pid_t w = wait(&status);
+        if (w == pid)
+            break;
+        if (w < 0)
+            return 1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}

@@ -645,3 +645,24 @@ fn accesses_through_pointers_are_kept() {
         3
     );
 }
+
+/// A pointer converts to and from `__tword` by a cast, keeping its address
+/// (spec §11.7); not to a narrower ternary type.
+#[test]
+fn pointers_cast_to_and_from_words() {
+    assert_eq!(
+        status(
+            "int cell = 42;\n\
+             int main(void) { __tword a = (__tword)&cell; int *p = (int *)(a + 0); return *p + (int)(a % 3); }"
+        ),
+        42
+    );
+    let err = tricc::compile(
+        "t.c",
+        "int x; __tryte f(void) { return (__tryte)&x; }",
+        &Options::default(),
+        tricc::Stage::Asm,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("cannot cast"), "{err}");
+}

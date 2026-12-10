@@ -508,7 +508,8 @@ impl Gen {
         if to.is_ternary() {
             let w = self.index_word(v);
             let (lo, hi) = if from_ptr {
-                (i128::MIN, i128::MAX)
+                // An address is a word, so it needs no wrapping into one.
+                Type::Tword.range()
             } else {
                 from_range(from)
             };

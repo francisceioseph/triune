@@ -1,0 +1,236 @@
+//! Boots Triune OS on TVM's full platform and checks what it does: the M4
+//! demo, files that outlive a boot, preemption, pipes and errors.
+//!
+//! `cargo test -p tos --test boot -- --ignored --nocapture profile` runs a
+//! session while sampling `pc`, and prints where the kernel spends its time.
+
+use std::cell::RefCell;
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::rc::Rc;
+
+use tos::mkfs::Fs;
+use tvm::device::Disk;
+use tvm::machine::{Config, Stop};
+use tvm::platform::System;
+
+/// No session needs more instructions than this.
+const LIMIT: u64 = 200_000_000;
+
+/// RAM for the tests: 3¹⁴ trytes, 2187 pages.
+const RAM: usize = 4_782_969;
+
+/// A disk image that outlives the machine that uses it.
+#[derive(Clone, Debug)]
+struct SharedDisk(Rc<RefCell<Cursor<Vec<u8>>>>);
+
+impl Read for SharedDisk {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.borrow_mut().read(buf)
+    }
+}
+
+impl Write for SharedDisk {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for SharedDisk {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.borrow_mut().seek(pos)
+    }
+}
+
+/// A disk with `/dev/console`, `/tmp` and the given programs, `(path, program)`.
+fn disk(programs: &[(&str, &str)]) -> SharedDisk {
+    let mut fs = Fs::new(1000, 100);
+    fs.add_device("/dev/console", 1).unwrap();
+    fs.mkdir("/tmp").unwrap();
+    for (path, name) in programs {
+        let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
+        fs.add_file(path, &exec.to_octets()).unwrap();
+    }
+    SharedDisk(Rc::new(RefCell::new(Cursor::new(fs.image().unwrap()))))
+}
+
+/// The system disk of `tos`.
+fn system_disk() -> SharedDisk {
+    let image = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    SharedDisk(Rc::new(RefCell::new(Cursor::new(image))))
+}
+
+/// Boots the system on `disk` with `input` on the console; returns how the
+/// machine stopped and what it wrote after the kernel's two lines of boot
+/// messages, which give sizes that depend on the build.
+fn boot(disk: &SharedDisk, input: &[u8]) -> (Stop, String) {
+    let firmware = tos::firmware().unwrap();
+    let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let config = Config { ram_size: RAM };
+    let mut system =
+        System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
+    system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
+    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let output = String::from_utf8_lossy(&system.into_output()).into_owned();
+    let mut lines = output.splitn(3, '\n');
+    assert_eq!(lines.next(), Some("Triune OS for TRIUNE, M4"), "{output}");
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("memory: ")),
+        "{output}"
+    );
+    (stop, lines.next().unwrap_or("").to_owned())
+}
+
+const MOTD: &str = "Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.\n\
+                    Type ls /bin to see the commands.\n";
+
+#[test]
+fn init_runs_the_shell_with_its_arguments() {
+    let disk = disk(&[("/bin/init", "init"), ("/bin/sh", "hello")]);
+    let (stop, output) = boot(&disk, b"");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(output, "hello from Triune OS, pid 2\nargv[0] = sh\n");
+}
+
+/// The M4 demo: Triune OS boots to a shell prompt, and the shell runs
+/// commands with files, directories, pipes and redirections, a background
+/// process that the timer preempts, and a process that faults.
+#[test]
+fn the_m4_demo_boots_to_a_shell() {
+    let input = "uname -a\n\
+                 ls /bin\n\
+                 mkdir /home\n\
+                 cd /home\n\
+                 echo 'ternary is balanced' > notes.txt\n\
+                 echo 'binary is not' >> notes.txt\n\
+                 cat notes.txt\n\
+                 grep balanced notes.txt | wc -c\n\
+                 ls -l\n\
+                 cp notes.txt copy.txt\n\
+                 rm copy.txt\n\
+                 ls\n\
+                 spin &\n\
+                 echo the shell runs while spin computes\n\
+                 kill -9 15\n\
+                 fault\n\
+                 cat /nonexistent\n\
+                 cd /\n\
+                 exit 7\n";
+    let (stop, output) = boot(&system_disk(), input.as_bytes());
+    assert_eq!(stop, Stop::Exit(7), "{output}");
+    let expected = format!(
+        "{MOTD}\
+         / $ uname -a\n\
+         Triune triune 0.4 M4 triune\n\
+         / $ ls /bin\n\
+         cat\ncp\necho\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nspin\ntrue\nuname\nwc\n\
+         / $ mkdir /home\n\
+         / $ cd /home\n\
+         /home $ echo 'ternary is balanced' > notes.txt\n\
+         /home $ echo 'binary is not' >> notes.txt\n\
+         /home $ cat notes.txt\n\
+         ternary is balanced\n\
+         binary is not\n\
+         /home $ grep balanced notes.txt | wc -c\n     20\n\
+         /home $ ls -l\n\
+         -   1       34 notes.txt\n\
+         /home $ cp notes.txt copy.txt\n\
+         /home $ rm copy.txt\n\
+         /home $ ls\n\
+         notes.txt\n\
+         /home $ spin &\n\
+         [15]\n\
+         /home $ echo the shell runs while spin computes\n\
+         the shell runs while spin computes\n\
+         /home $ kill -9 15\n\
+         [15] done\n\
+         /home $ fault\n\
+         writing to address 0...\n\
+         [kernel] pid 18 (fault): store-page-fault at address 0\n\
+         sh: process 18: segmentation fault\n\
+         /home $ cat /nonexistent\n\
+         cat: /nonexistent: No such file or directory\n\
+         /home $ cd /\n\
+         / $ exit 7\n"
+    );
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn files_outlive_a_boot() {
+    let disk = system_disk();
+    let (stop, _) = boot(&disk, b"echo kept > /tmp/note\nmkdir /tmp/dir\n");
+    assert_eq!(stop, Stop::Exit(0));
+    let (stop, output) = boot(&disk, b"cat /tmp/note\nls /tmp\n");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(
+        output,
+        format!("{MOTD}/ $ cat /tmp/note\nkept\n/ $ ls /tmp\ndir\nnote\n/ $ \n")
+    );
+}
+
+#[test]
+fn a_pipe_carries_a_whole_program() {
+    let size = tos::program("sh").unwrap().to_octets().len();
+    let (stop, output) = boot(&system_disk(), b"cat /bin/sh | wc -c\n");
+    assert_eq!(stop, Stop::Exit(0));
+    assert_eq!(
+        output,
+        format!("{MOTD}/ $ cat /bin/sh | wc -c\n{size:7}\n/ $ \n")
+    );
+}
+
+#[test]
+fn errors_come_back_as_errno() {
+    let input = "cd /bin/sh\nrm -d /bin\nmkdir /tmp\nrm /tmp\nnosuch\nexit\n";
+    let (stop, output) = boot(&system_disk(), input.as_bytes());
+    assert_eq!(stop, Stop::Exit(127), "the status of the last command");
+    assert_eq!(
+        output,
+        format!(
+            "{MOTD}\
+             / $ cd /bin/sh\nsh: cd: /bin/sh: Not a directory\n\
+             / $ rm -d /bin\nrm: /bin: Directory not empty\n\
+             / $ mkdir /tmp\nmkdir: /tmp: File exists\n\
+             / $ rm /tmp\nrm: /tmp: Is a directory\n\
+             / $ nosuch\nsh: nosuch: command not found\n\
+             / $ exit\n"
+        )
+    );
+}
+
+/// Samples `pc` every 97 instructions of a short session and prints the
+/// kernel functions where most samples fall.
+#[test]
+#[ignore = "a tool: prints a profile of the kernel"]
+fn profile() {
+    let firmware = tos::firmware().unwrap();
+    let (kernel, syms) = tos::kernel_with_symbols().unwrap();
+    let config = Config { ram_size: RAM };
+    let input = &b"ls /bin | wc -l\n"[..];
+    let mut system = System::boot(config, &firmware, Some(&kernel), input, Vec::new()).unwrap();
+    system.attach_disk(Disk::new(Box::new(system_disk())).unwrap());
+    let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    'run: loop {
+        for _ in 0..97 {
+            if system.step().unwrap().is_some() {
+                break 'run;
+            }
+        }
+        let pc = i128::from(system.hart().pc());
+        let name = if pc >= tos::USER_BASE {
+            "(user)".to_owned()
+        } else {
+            tos::symbol_at(&syms, pc).unwrap_or("?").to_owned()
+        };
+        *counts.entry(name).or_default() += 1;
+    }
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+    eprintln!("{} instructions", system.steps());
+    for (name, c) in v.iter().take(20) {
+        eprintln!("{c:8} {name}");
+    }
+}

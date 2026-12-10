@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tisa", "tvm", "tas", "tld", "tref", "tricc"]
+members = ["tisa", "tvm", "tas", "tld", "tref", "tricc", "os"]
 
 [workspace.package]
 version = "0.1.0"
@@ -35,6 +35,15 @@ missing_panics_doc = "allow"
 # The emulator runs millions of instructions in the tests: optimize the
 # crates on that path even in test builds.
 [profile.dev.package.tisa]
+opt-level = 2
+
+[profile.dev.package.tricc]
+opt-level = 2
+
+[profile.dev.package.tas]
+opt-level = 2
+
+[profile.dev.package.tld]
 opt-level = 2
 
 [profile.dev.package.tvm]

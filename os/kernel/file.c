@@ -1,0 +1,82 @@
+/* file.c: open files. A file is a pipe, an inode, or a device; several
+   descriptors, in one process or several, may share it. */
+#include "kernel.h"
+
+#define CONSOLE_MAJOR 1
+
+static struct file files[NFILE];
+
+struct file *filealloc(void) {
+    for (word i = 0; i < NFILE; i++) {
+        if (files[i].ref == 0) {
+            struct file *f = &files[i];
+            f->ref = 1;
+            f->type = FD_NONE;
+            f->readable = 0;
+            f->writable = 0;
+            f->off = 0;
+            f->pipe = NULL;
+            f->ip = NULL;
+            return f;
+        }
+    }
+    return NULL;
+}
+
+struct file *filedup(struct file *f) {
+    f->ref++;
+    return f;
+}
+
+void fileclose(struct file *f) {
+    f->ref--;
+    if (f->ref > 0)
+        return;
+    if (f->type == FD_PIPE)
+        pipeclose(f->pipe, f->writable);
+    else if (f->type == FD_INODE || f->type == FD_DEVICE)
+        iput(f->ip);
+    f->type = FD_NONE;
+}
+
+/* Reads at most n octets to user address dst. */
+word fileread(struct file *f, word dst, word n) {
+    if (!f->readable)
+        return -EBADF;
+    if (f->type == FD_PIPE)
+        return piperead(f->pipe, dst, n);
+    if (f->type == FD_DEVICE) {
+        if (f->ip->major == CONSOLE_MAJOR)
+            return consoleread(dst, n);
+        return -ENOTTY;
+    }
+    if (f->type == FD_INODE) {
+        if (f->ip->type == T_DIR)
+            return -EISDIR;
+        word r = readi(f->ip, 1, dst, f->off, n);
+        if (r > 0)
+            f->off = f->off + r;
+        return r;
+    }
+    return -EBADF;
+}
+
+/* Writes n octets from user address src. */
+word filewrite(struct file *f, word src, word n) {
+    if (!f->writable)
+        return -EBADF;
+    if (f->type == FD_PIPE)
+        return pipewrite(f->pipe, src, n);
+    if (f->type == FD_DEVICE) {
+        if (f->ip->major == CONSOLE_MAJOR)
+            return consolewrite(src, n);
+        return -ENOTTY;
+    }
+    if (f->type == FD_INODE) {
+        word r = writei(f->ip, 1, src, f->off, n);
+        if (r > 0)
+            f->off = f->off + r;
+        return r;
+    }
+    return -EBADF;
+}

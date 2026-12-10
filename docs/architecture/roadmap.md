@@ -45,14 +45,14 @@
 
 ## M4: Triune OS
 
-- [ ] Kernel: processes, system calls, scheduler
+- [x] Kernel: processes, system calls, scheduler ([ADR-0028](../adr/0028-triune-os-kernel.md), [os/](../../os/README.md))
 - [x] Interrupt controller and block device (chapter 9) ([ADR-0026](../adr/0026-interrupt-controller-and-disk.md))
 - [x] Executable format for programs loaded by the OS ([ADR-0027](../adr/0027-executable-format.md))
-- [ ] File system and block driver
-- [ ] libc subset, shell, core utilities
-- [ ] POSIX conformance work
+- [x] File system and block driver ([ADR-0029](../adr/0029-triune-os-file-system.md))
+- [x] libc subset, shell, core utilities
+- [x] POSIX conformance work: what is covered and what is missing ([os/posix.md](../../os/posix.md))
 
-**Demo:** booting Triune OS to a shell prompt in TVM.
+**Demo:** booting Triune OS to a shell prompt in TVM. *(It boots: [os/README.md](../../os/README.md#running-it); the test `the_m4_demo_boots_to_a_shell` replays a session.)*
 
 ## Beyond
 

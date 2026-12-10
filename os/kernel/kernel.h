@@ -1,0 +1,264 @@
+/* kernel.h: the declarations shared by every module of the Triune OS
+   kernel (ADR-0028). The kernel is written in Tri-C: addresses, page
+   numbers and counts are __tword values, held in one register each; plain
+   int appears only where C's binary semantics are wanted, such as the
+   flags of openat. */
+#ifndef KERNEL_H
+#define KERNEL_H
+
+typedef __tword word;
+typedef __tryte tryte;
+
+#define NULL ((void *)0)
+
+/* Sizes and limits. */
+#define PAGE 2187                 /* trytes in a page and in a block (spec §8.2) */
+#define NPROC 32                  /* processes */
+#define NOFILE 16                 /* open files per process */
+#define NFILE 64                  /* open files in the system */
+#define NINODE 48                 /* inodes in memory */
+#define NBUF 32                   /* blocks in the cache */
+#define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
+#define MAXARG 16                 /* arguments of execve */
+#define MAXPATH 128               /* octets in a path, with its 0 */
+#define QUANTUM 20000             /* ticks between preemptions */
+
+/* The user half of an address space (ADR-0028). */
+#define USER_BASE 0h3000000       /* 1 162 261 467: where programs are linked */
+#define STACK_TOP 0h4000000       /* 1 549 681 956: the top of the user stack */
+#define STACK_PAGES 8
+
+/* Page-table entries (spec §8.5): 9 × the page's address + the flags. */
+#define PTE_V 1
+#define PTE_R 3
+#define PTE_W 9
+#define PTE_X 27
+#define PTE_U 81
+#define PTE_A 729
+#define PTE_D 2187
+#define PTE_KERNEL 2956           /* V R W X A D: the kernel half, one superpage */
+#define PTE_TEXT 841              /* V R X U A */
+#define PTE_DATA 3010             /* V R W U A D */
+#define SATP_MODE 0h900000000     /* t26 = 1: 3^26 = 2541865828329 */
+
+/* Linux error values (ADR-0028). */
+#define EPERM 1
+#define ENOENT 2
+#define ESRCH 3
+#define EINTR 4
+#define EIO 5
+#define E2BIG 7
+#define ENOEXEC 8
+#define EBADF 9
+#define ECHILD 10
+#define EAGAIN 11
+#define ENOMEM 12
+#define EFAULT 14
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
+#define EINVAL 22
+#define ENFILE 23
+#define EMFILE 24
+#define ENOTTY 25
+#define EFBIG 27
+#define ENOSPC 28
+#define ESPIPE 29
+#define EPIPE 32
+#define ERANGE 34
+#define ENAMETOOLONG 36
+#define ENOSYS 38
+#define ENOTEMPTY 39
+
+/* start.s: registers, firmware calls and the context switch. */
+struct context {
+    word ra, sp, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
+};
+struct trapframe {
+    word kernel_sp, epc;
+    word ra, sp, gp, tp, a0, a1, a2, a3, a4, a5, t0, t1, t2;
+    word s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, t3, t4, t5;
+};
+void swtch(struct context *old, struct context *new);
+void userret(struct trapframe *tf);
+void uservec(void);
+void kernelvec(void);
+word r_scause(void);
+word r_stval(void);
+word r_sepc(void);
+void w_sepc(word v);
+void w_stvec(word v);
+void w_sscratch(word v);
+void w_sstatus(word v);
+void w_satp(word v);
+void w_sie(word v);
+void intr_on(void);
+void intr_off(void);
+void wfi(void);
+void sbi_set_timer(word t);
+word sbi_time(void);
+_Noreturn void sbi_exit(word status);
+extern char kernel_end[];
+
+/* printf.c */
+void kputc(word c);
+void kputs(const char *s);
+void kputnum(word v);
+_Noreturn void panic(const char *s);
+
+/* string.c: copies of trytes, which hold any value. */
+void memmove_t(tryte *dst, const tryte *src, word n);
+void memset_t(tryte *dst, word v, word n);
+word strlen_k(const char *s);
+word strncmp_k(const char *a, const char *b, word n);
+void strncpy_k(char *dst, const char *src, word n);
+
+/* kalloc.c */
+void kinit(word start, word end);
+word kalloc(void);
+void kfree(word pa);
+word kfree_pages(void);
+
+/* vm.c */
+word kvm_satp(void);
+void kvminit(void);
+word *walk(word root, word va, word alloc);
+word mappage(word root, word va, word pa, word flags);
+word walkaddr(word root, word va);
+word uvmcreate(void);
+void uvmfree(word root);
+word uvmcopy(word from, word to);
+word uvmgrow(word root, word from, word to, word flags);
+void uvmshrink(word root, word from, word to);
+word copyout(word root, word dst, const tryte *src, word n);
+word copyin(word root, tryte *dst, word src, word n);
+word copyinstr(word root, char *dst, word src, word max);
+word satp_of(word root);
+
+/* proc.c */
+#define UNUSED 0
+#define USED 1
+#define SLEEPING 2
+#define RUNNABLE 3
+#define RUNNING 4
+#define ZOMBIE 5
+struct file;
+struct inode;
+struct proc {
+    word state, pid, killed, xstate, chan_set;
+    void *chan;
+    struct proc *parent;
+    word root;                    /* the root page table's address */
+    word brk;                     /* the end of the heap */
+    word heap_base;               /* where the heap began: the data segment's end */
+    word kstack_top;
+    struct trapframe tf;
+    struct context ctx;
+    struct file *ofile[NOFILE];
+    struct inode *cwd;
+    char cwdpath[MAXPATH];
+    char name[16];
+};
+struct proc *myproc(void);
+void procinit(void);
+struct proc *allocproc(void);
+void freeproc(struct proc *p);
+void userinit(void);
+_Noreturn void scheduler(void);
+void sched(void);
+void yield(void);
+void sleep(void *chan);
+void wakeup(void *chan);
+word kfork(void);
+_Noreturn void kexit(word status);
+word kwait(word pid, word status_addr, word options);
+word kkill(word pid, word sig);
+word killed(struct proc *p);
+
+/* trap.c */
+void trapinit(void);
+_Noreturn void usertrapret(void);
+void usertrap(void);
+void kerneltrap(void);
+
+/* syscall.c */
+void syscall(void);
+word arg(word n);
+word fetchstr(word addr, char *buf, word max);
+
+/* exec.c */
+word kexec(const char *path, char **argv, word argc);
+
+/* console.c */
+void consoleinit(void);
+void consoleintr(void);
+word consoleread(word dst, word n);
+word consolewrite(word src, word n);
+
+/* disk.c */
+void disk_rw(word block, word pa, word write);
+word disk_blocks(void);
+
+/* bio.c */
+struct buf {
+    word valid, refcnt, blockno;
+    word data;                    /* the address of the buffer's page */
+    struct buf *prev, *next;
+};
+void binit(void);
+struct buf *bread(word blockno);
+void bwrite(struct buf *b);
+void brelse(struct buf *b);
+
+/* fs.c */
+#define T_DIR 1
+#define T_FILE 2
+#define T_DEV 3
+#define DIRSIZ 24
+#define NDIRECT 12
+#define NINDIRECT 729
+struct inode {
+    word inum, ref, valid;
+    word type, major, minor, nlink, size;
+    word addrs[NDIRECT + 1];
+};
+void fsinit(void);
+struct inode *iget(word inum);
+struct inode *idup(struct inode *ip);
+void ilock(struct inode *ip);
+void iput(struct inode *ip);
+void iupdate(struct inode *ip);
+struct inode *ialloc(word type);
+void itrunc(struct inode *ip);
+word readi(struct inode *ip, word user, word dst, word off, word n);
+word writei(struct inode *ip, word user, word src, word off, word n);
+struct inode *dirlookup(struct inode *dp, const char *name, word *poff);
+word dirlink(struct inode *dp, const char *name, word inum);
+word dirent_at(struct inode *dp, word off, word *inum, char *name);
+struct inode *namei(const char *path);
+struct inode *nameiparent(const char *path, char *name);
+
+/* file.c */
+#define FD_NONE 0
+#define FD_PIPE 1
+#define FD_INODE 2
+#define FD_DEVICE 3
+struct pipe;
+struct file {
+    word type, ref, readable, writable, off;
+    struct pipe *pipe;
+    struct inode *ip;
+};
+struct file *filealloc(void);
+struct file *filedup(struct file *f);
+void fileclose(struct file *f);
+word fileread(struct file *f, word dst, word n);
+word filewrite(struct file *f, word src, word n);
+
+/* pipe.c */
+word pipealloc(struct file **f0, struct file **f1);
+void pipeclose(struct pipe *pi, word writable);
+word piperead(struct pipe *pi, word dst, word n);
+word pipewrite(struct pipe *pi, word src, word n);
+
+#endif

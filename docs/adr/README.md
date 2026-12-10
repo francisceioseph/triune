@@ -37,3 +37,5 @@ Rules:
 | [0025](0025-full-platform-and-firmware.md) | Define a full TVM platform with a console, a timer, a power device and firmware in TAS | Accepted |
 | [0026](0026-interrupt-controller-and-disk.md) | Add an interrupt controller, console interrupts and a disk with DMA to the full platform | Accepted |
 | [0027](0027-executable-format.md) | Store programs for Triune OS as binary executables of tryte pairs, with text and data on separate pages | Accepted |
+| [0028](0028-triune-os-kernel.md) | Build Triune OS as a monolithic kernel in Tri-C, with Linux system call numbers and a split address space | Proposed |
+| [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Proposed |

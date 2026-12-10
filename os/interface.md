@@ -1,0 +1,164 @@
+# The system interface of Triune OS
+
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md) and [ADR-0029](../docs/adr/0029-triune-os-file-system.md).
+
+This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
+
+## 1. Programs
+
+A program is a TRIUNE executable ([spec §12.6](../spec/12-objects-and-linking.md#126-executables)) linked at `0h3000000` (= 1162261467):
+
+```bash
+tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
+```
+
+`execve` rejects an executable whose text starts below `0h3000000`, or whose data and bss reach the stack.
+
+### Address space
+
+| Addresses | Contents | Access in U |
+|-----------|----------|-------------|
+| below `0h3000000` | the kernel, RAM and devices | none |
+| `0h3000000` (= 1162261467) … | the text segment | read, execute |
+| from the data base | the data segment, its bss, then the heap that `brk` grows | read, write |
+| 1 549 664 460 … 1 549 681 955 | the stack, 8 pages of 2187 trytes | read, write |
+| `0h4000000` (= 1549681956) | the top of the stack | |
+
+Any other access faults, and the kernel ends the process with signal 11.
+
+### Start
+
+A program starts at its entry in mode U with:
+
+| Register | Value |
+|----------|-------|
+| `a0` | `argc` |
+| `a1` | `argv`: the address of `argc` + 1 pointers of 8 octets each ([spec §11.2](../spec/11-c-abi.md#112-pointers)), the last 0 |
+| `a2` | 0: there is no environment |
+| `sp` | a multiple of 24, at or below `argv` |
+
+The argument strings are above `argv`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
+
+## 2. System calls
+
+A program calls the kernel with `ECALL`, the call's number in `a5` and its arguments in `a0` … `a4`. The result comes back in `a0`; no other register changes.
+
+- Every argument and result is a word. A C `int`, `long`, `size_t` or pointer is passed as its value.
+- A call that fails returns −*errno*, where *errno* is one of §4.
+- The numbers are those of Linux's generic table. A call has Linux's meaning except where the table restricts it.
+
+| `a5` | Call | Arguments | Result and restrictions |
+|-----:|------|-----------|-------------------------|
+| 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
+| 23 | `dup` | fd | the lowest free descriptor |
+| 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
+| 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
+| 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
+| 49 | `chdir` | path | 0 |
+| 56 | `openat` | dirfd, path, flags | a descriptor; see §3 |
+| 57 | `close` | fd | 0 |
+| 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
+| 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
+| 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or the console |
+| 63 | `read` | fd, buffer, count | octets read; 0 at the end |
+| 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255 |
+| 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
+| 93, 94 | `exit`, `exit_group` | status | does not return |
+| 124 | `sched_yield` | | 0 |
+| 129 | `kill` | pid, signal | 0; the process ends with that signal |
+| 160 | `uname` | address | 0; writes `struct utsname` (§5) |
+| 172 | `getpid` | | the process's id |
+| 173 | `getppid` | | its parent's id, or 0 |
+| 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
+| 220 | `clone` | flags, stack | `fork`: flags MUST be 17 (`SIGCHLD`) and the stack 0. The parent gets the child's id, the child 0 |
+| 221 | `execve` | path, argv, envp | does not return on success; envp is ignored. At most 16 arguments of 255 octets |
+| 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
+
+Any other number returns `ENOSYS`.
+
+> **Note.** `execve` returns `argc` in `a0` to the new program, so that the system call's result and the start state of §1 agree.
+
+### Wait status
+
+`wait4` writes the status as Linux does: (*code* mod 256) × 256 for a process that called `exit(code)`, or the signal's number for one that a signal ended. A fault ends a process with signal 11 (`SIGSEGV`).
+
+## 3. Files
+
+Paths are octet strings of at most 127 octets; names have at most 24 octets (longer ones are cut). A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
+
+`openat` takes these flags, as Linux defines them:
+
+| Flag | Value | Meaning |
+|------|------:|---------|
+| `O_RDONLY`, `O_WRONLY`, `O_RDWR` | 0, 1, 2 | the access |
+| `O_CREAT` | 64 | create a file that does not exist |
+| `O_EXCL` | 128 | with `O_CREAT`, fail with `EEXIST` if it exists |
+| `O_TRUNC` | 512 | empty a file opened for writing |
+| `O_APPEND` | 1024 | start at the end of the file |
+| `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
+
+A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
+
+### The console
+
+`/dev/console` is the device with major number 1. Reading it returns at most one line, up to and including its new line. Its line discipline:
+
+- echoes input when a program waits for it, and input typed ahead when it is read;
+- erases a character on backspace (8) or delete (127), and the line on Ctrl-U (21);
+- treats Ctrl-D (4) as the end of input when a line is empty, and the end of the host's input in the same way.
+
+### Pipes
+
+A pipe holds 2100 octets. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and returns `EPIPE` once every reader has closed it.
+
+## 4. Errors
+
+| *errno* | Name | | *errno* | Name |
+|--------:|------|-|--------:|------|
+| 2 | `ENOENT` | | 20 | `ENOTDIR` |
+| 3 | `ESRCH` | | 21 | `EISDIR` |
+| 4 | `EINTR` | | 22 | `EINVAL` |
+| 7 | `E2BIG` | | 23 | `ENFILE` |
+| 8 | `ENOEXEC` | | 24 | `EMFILE` |
+| 9 | `EBADF` | | 27 | `EFBIG` |
+| 10 | `ECHILD` | | 28 | `ENOSPC` |
+| 11 | `EAGAIN` | | 29 | `ESPIPE` |
+| 12 | `ENOMEM` | | 32 | `EPIPE` |
+| 13 | `EACCES` | | 34 | `ERANGE` |
+| 14 | `EFAULT` | | 38 | `ENOSYS` |
+| 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
+
+## 5. Structures
+
+Every field is binary, stored as octets, least significant first ([spec §11.1](../spec/11-c-abi.md#111-data-types)).
+
+`struct stat`, 32 octets:
+
+| Octets | Field | Type | Value |
+|-------:|-------|------|-------|
+| 0–7 | `st_dev` | `unsigned long` | 1, or 0 for a pipe |
+| 8–15 | `st_ino` | `unsigned long` | the inode number |
+| 16–19 | `st_mode` | `unsigned int` | `0040755` for a directory, `0100755` for a file, `0020666` for a device, `0010600` for a pipe (octal) |
+| 20–23 | `st_nlink` | `unsigned int` | the links |
+| 24–31 | `st_size` | `long` | the size in octets |
+
+`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device), then the name and a 0.
+
+`struct utsname`: six fields of 65 octets, `sysname`, `nodename`, `release`, `version`, `machine` and `domainname`.
+
+## 6. Limits
+
+| Limit | Value |
+|-------|------:|
+| processes | 32 |
+| open descriptors per process | 16 |
+| open files in the system | 64 |
+| arguments of `execve` | 16 |
+| octets in a path | 127 |
+| octets in a name | 24 |
+| octets in a file | 1 620 567 |
+| ticks of the timer between preemptions | 20 000 |
+
+## 7. The first process
+
+The kernel runs `/bin/init` as process 1, with no descriptors open. When process 1 ends, the machine stops ([spec §9.10](../spec/09-platform.md#services)) with its exit code, or 128 + the signal that ended it.

@@ -1,0 +1,244 @@
+//! # tos: building Triune OS
+//!
+//! Builds the pieces that boot Triune OS on TVM's full platform (ADR-0028):
+//!
+//! | Function | Builds |
+//! |----------|--------|
+//! | [`firmware`] | the firmware, `firmware/firmware.s` |
+//! | [`kernel`] | the kernel image, from `os/kernel/`, linked at `0h2000` |
+//! | [`program`] | one program of `os/user/bin/`, with the C library of `os/user/lib/`, as an executable linked at `0h3000000` |
+//! | [`system_disk`] | the disk image: every program in `/bin`, `/dev/console`, and the files of `os/root/` |
+//! | [`mkfs::Fs`] | any file system image |
+//!
+//! The sources are read from the repository at run time, so that a change
+//! to the C code needs no rebuild of this crate.
+
+pub mod mkfs;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tisa::exec::Executable;
+use tisa::image::Image;
+use tricc::{Options, Stage};
+
+/// The first address of the kernel region (spec §9.7).
+pub const KERNEL_BASE: i128 = 39_366;
+/// Where programs are linked: `0h3000000` (ADR-0028).
+pub const USER_BASE: i128 = 1_162_261_467;
+/// The blocks of the system disk.
+pub const DISK_BLOCKS: usize = 2187;
+/// The inodes of the system disk.
+pub const DISK_INODES: usize = 400;
+
+/// The `os/` directory.
+#[must_use]
+pub fn os_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(path: &Path) -> Result<String, Vec<String>> {
+    fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
+}
+
+/// Compiles a C file or assembles a TAS file into an object.
+fn object(path: &Path, include: &[PathBuf]) -> Result<tld::Input, Vec<String>> {
+    let name = path.display().to_string();
+    let text = read(path)?;
+    let asm = if path.extension().is_some_and(|e| e == "c") {
+        let options = Options {
+            include_dirs: include.to_vec(),
+        };
+        tricc::compile(&name, &text, &options, Stage::Asm)
+            .map_err(|e| vec![e.to_string()])?
+            .text
+    } else {
+        text
+    };
+    let object = tricc::assemble(&name, &asm)?;
+    Ok(tld::Input { name, object })
+}
+
+/// The tricc runtime's support routines, without its start-up code.
+fn runtime() -> Result<tld::Input, Vec<String>> {
+    let (name, text) = tricc::RUNTIME
+        .iter()
+        .find(|(n, _)| *n == "rt.s")
+        .expect("tricc has rt.s");
+    let object = tricc::assemble(name, text)?;
+    Ok(tld::Input {
+        name: format!("<runtime>/{name}"),
+        object,
+    })
+}
+
+/// The files of `dir` with extension `ext`, sorted by name.
+fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Vec<String>> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| vec![format!("{}: {e}", dir.display())])?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == ext))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+#[allow(clippy::needless_pass_by_value)] // the shape map_err hands over
+fn link_errors(errors: Vec<tld::LinkError>) -> Vec<String> {
+    errors.iter().map(ToString::to_string).collect()
+}
+
+/// The firmware of the full platform.
+///
+/// # Errors
+///
+/// Returns the assembler's messages.
+pub fn firmware() -> Result<Image, Vec<String>> {
+    let path = os_dir().join("../firmware/firmware.s");
+    let text = read(&path)?;
+    let dir = path.parent().expect("a directory");
+    let reader = |p: &Path| fs::read_to_string(p);
+    tas::assemble_at(&text, dir, &reader, tld::ORIGIN)
+        .map(|a| a.image())
+        .map_err(|es| es.iter().map(ToString::to_string).collect())
+}
+
+/// The kernel image: `start.s` first, for its entry, then the C modules and
+/// the runtime, and `end.s` last, so that `kernel_end` follows everything.
+///
+/// # Errors
+///
+/// Returns the compiler's, assembler's or linker's messages.
+pub fn kernel() -> Result<Image, Vec<String>> {
+    kernel_with_symbols().map(|(image, _)| image)
+}
+
+/// The labels of linked objects and their addresses, sorted by address: a
+/// map for reading traces and samples of `pc`.
+pub type Symbols = Vec<(i128, String)>;
+
+fn symbols(inputs: &[tld::Input], bases: &tld::Bases) -> Symbols {
+    let mut out: Symbols = Vec::new();
+    for (input, base) in inputs.iter().zip(bases) {
+        for sym in &input.object.symbols {
+            if sym.name.starts_with("__B") {
+                continue; // the compiler's labels of basic blocks
+            }
+            if let tisa::object::SymbolValue::Section(section, offset) = sym.value {
+                out.push((base[&section] + offset as i128, sym.name.clone()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// As [`kernel`], with the kernel's symbols.
+///
+/// # Errors
+///
+/// As [`kernel`].
+pub fn kernel_with_symbols() -> Result<(Image, Symbols), Vec<String>> {
+    let dir = os_dir().join("kernel");
+    let mut inputs = vec![object(&dir.join("start.s"), &[])?];
+    for c in files(&dir, "c")? {
+        inputs.push(object(&c, &[])?);
+    }
+    inputs.push(runtime()?);
+    inputs.push(object(&dir.join("end.s"), &[])?);
+    let linked = tld::link_at(&inputs, KERNEL_BASE).map_err(link_errors)?;
+    let syms = symbols(&inputs, &linked.bases);
+    Ok((linked.image, syms))
+}
+
+/// The symbol at or below `addr`.
+#[must_use]
+pub fn symbol_at(symbols: &Symbols, addr: i128) -> Option<&str> {
+    let i = symbols.partition_point(|(a, _)| *a <= addr);
+    i.checked_sub(1).map(|i| symbols[i].1.as_str())
+}
+
+/// The objects of the C library, with its start-up code first.
+fn library() -> Result<Vec<tld::Input>, Vec<String>> {
+    let lib = os_dir().join("user/lib");
+    let include = vec![os_dir().join("user/include")];
+    let mut inputs = vec![object(&lib.join("crt0.s"), &[])?];
+    inputs.push(object(&lib.join("sys.s"), &[])?);
+    for c in files(&lib, "c")? {
+        inputs.push(object(&c, &include)?);
+    }
+    inputs.push(runtime()?);
+    Ok(inputs)
+}
+
+/// The names of the programs in `os/user/bin`.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be read.
+pub fn program_names() -> Result<Vec<String>, Vec<String>> {
+    Ok(files(&os_dir().join("user/bin"), "c")?
+        .iter()
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect())
+}
+
+/// Program `name` of `os/user/bin`, as an executable.
+///
+/// # Errors
+///
+/// Returns the compiler's, assembler's or linker's messages.
+pub fn program(name: &str) -> Result<Executable, Vec<String>> {
+    let include = vec![os_dir().join("user/include")];
+    let path = os_dir().join("user/bin").join(format!("{name}.c"));
+    let mut inputs = library()?;
+    inputs.insert(1, object(&path, &include)?);
+    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
+}
+
+/// The system disk: every program in `/bin`, `/dev/console`, an empty
+/// `/tmp`, and the files of `os/root/` at the same paths.
+///
+/// # Errors
+///
+/// Returns the messages of a program that does not build, or of the file
+/// system.
+pub fn system_disk() -> Result<Vec<u8>, Vec<String>> {
+    let mut fs = mkfs::Fs::new(DISK_BLOCKS, DISK_INODES);
+    let err = |e: mkfs::FsError| vec![e.to_string()];
+    fs.add_device("/dev/console", 1).map_err(err)?;
+    fs.mkdir("/tmp").map_err(err)?;
+    for name in program_names()? {
+        let exec = program(&name).map_err(|mut e| {
+            e.insert(0, format!("program {name}:"));
+            e
+        })?;
+        fs.add_file(&format!("/bin/{name}"), &exec.to_octets())
+            .map_err(err)?;
+    }
+    add_tree(&mut fs, &os_dir().join("root"), "")?;
+    fs.image().map_err(err)
+}
+
+/// Adds the files under `dir` at `prefix`.
+fn add_tree(fs: &mut mkfs::Fs, dir: &Path, prefix: &str) -> Result<(), Vec<String>> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    let mut entries: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().expect("a name").to_string_lossy();
+        let target = format!("{prefix}/{name}");
+        if path.is_dir() {
+            fs.mkdir(&target).map_err(|e| vec![e.to_string()])?;
+            add_tree(fs, &path, &target)?;
+        } else {
+            let data = fs::read(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+            fs.add_file(&target, &data)
+                .map_err(|e| vec![e.to_string()])?;
+        }
+    }
+    Ok(())
+}
