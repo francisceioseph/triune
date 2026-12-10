@@ -44,7 +44,7 @@ struct TOObject {
 
 - `isa` is at offset 0 and `refcount` at offset 9, the first multiple of 3 after the pointer's 8 octets.
 - The structure is aligned to 24 ([spec §11.3](../../spec/11-c-abi.md#113-structures-and-unions)) and its size is 24.
-- An instance of a class is a C structure whose first member is the structure of its superclass. The root class's structure is `struct TOObject` itself. Its fields follow, in declaration order, so a pointer to an instance is a pointer to each of its ancestors.
+- An instance begins with the header. Each class's own instance variables follow, the root's first, each class's in a structure of its own at an offset that the runtime sets ([ADR-0032](0032-tobjc-modules-and-types.md#1-interfaces)). A pointer to an instance is a pointer to each of its ancestors.
 - `refcount` −1 marks an object that is never freed: classes and string literals.
 
 ### Classes
@@ -60,14 +60,19 @@ struct TOClass {
     __tword refcount;                 /* −1 */
     struct TOClass *superclass;       /* 0 for a root class */
     const char *name;
-    long instance_size;               /* trytes, sizeof the instance structure */
+    long instance_size;               /* trytes; 0 until the runtime lays the class out */
     long method_count;
     const struct TOMethod *methods;
     struct TOExtension *extensions;   /* 0; filled by the runtime */
     struct TOCacheEntry *cache;       /* 0; allocated by the runtime */
     long cache_size;                  /* 0 */
+    long ivar_base;                   /* 0; where its own instance variables start */
+    long ivar_size;                   /* the size of its own instance variables */
 };
 ```
+
+- The compiler gives `ivar_size`, the size of `struct <M>_<C>_ivars`, and leaves `instance_size` 0. The runtime lays the class out before its first instance ([ADR-0032](0032-tobjc-modules-and-types.md#1-interfaces)).
+- A class written by hand gives its `instance_size`. It is then laid out already: the Foundation's classes do this.
 
 - A class is an object: its first two members are an object's header.
 - The compiler emits each class and its **metaclass** as static, positional initializers, complete at link time.
@@ -136,7 +141,8 @@ Structures are never passed or returned by value in a message. A structure retur
 
 ### Allocation
 
-- `to_alloc(Class cls)` takes `cls->instance_size` trytes from `malloc`, which aligns them to 24, and fills them with 0.
+- `to_alloc(Class cls)` first lays out `cls` and its superclasses if they are not: `ivar_base` is the superclass's `instance_size` rounded up to 24, and `instance_size` is `ivar_base + ivar_size`.
+- It takes `cls->instance_size` trytes from `malloc`, which aligns them to 24, and fills them with 0.
 - It sets `isa` to `cls` and `refcount` to 1.
 - `to_created(id obj, Class cls)` returns `obj`, or, if it is `nil`, writes `cannot create a <class>: out of memory` to standard error and calls `abort`. The compiler wraps `C(args)` in it, since that expression is never `nil` ([ADR-0032](0032-tobjc-modules-and-types.md#5-non-null-types)).
 
@@ -145,7 +151,7 @@ Structures are never passed or returned by value in a message. A structure retur
 | Symbol | Meaning |
 |--------|---------|
 | `TO_cls_<M>_<C>`, `TO_meta_<M>_<C>` | class `C` of module `M` and its metaclass |
-| `struct <M>_<C>` | the instance structure |
+| `struct <M>_<C>_ivars` | the class's own instance variables |
 | `TO_imp_<M>_<C>_<s>`, `TO_cimp_<M>_<C>_<s>` | instance and class method for selector `s` |
 | `TO_methods_<M>_<C>`, `TO_cmethods_<M>_<C>` | their tables |
 | `TO_str_<M>_<n>` | string literal *n* of module `M` |

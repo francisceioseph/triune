@@ -46,10 +46,18 @@ class Label : Named {
     func title() -> TOString {
         return text;
     }
+
+    func nickname() -> TOString {
+        return "tag";
+    }
 }
 
 func introduce(n: Named) {
     n.greet();
+    // nickname is optional: ask first.
+    if n.respondsTo(#selector(nickname)) {
+        [n nickname].print();
+    }
 }
 
 // A Shape, or nil.

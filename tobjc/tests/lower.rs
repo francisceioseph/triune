@@ -63,13 +63,13 @@ fn a_module_lowers_to_c_that_tricc_compiles() {
 fn the_c_holds_classes_methods_and_messages() {
     let c = c_of(ZOO).c;
     for part in [
-        "struct Zoo_Animal {\n    struct TOObject super;\n    id _name;\n    long _legs;\n    long serial;\n};",
-        "struct Zoo_Dog {\n    struct Zoo_Animal super;\n};",
-        "static id TO_imp_Zoo_Animal_initWithName_legs_(struct Zoo_Animal *self, SEL _cmd, id name, long legs)",
-        "static void TO_imp_Zoo_Animal_moveWithTo__(struct Zoo_Animal *self, SEL _cmd, id place, _Bool fast)",
+        "struct Zoo_Animal_ivars {\n    id _name;\n    long _legs;\n    long serial;\n};",
+        "static id TO_imp_Zoo_Animal_initWithName_legs_(id self, SEL _cmd, id name, long legs)",
+        "static void TO_imp_Zoo_Animal_moveWithTo__(id self, SEL _cmd, id place, _Bool fast)",
+        "static id TO_imp_Zoo_Animal_name(id self, SEL _cmd) {\n    return ((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name;\n}",
         "static id TO_cimp_Zoo_Animal_kingdom(Class self, SEL _cmd)",
-        "(self->_legs = legs);",
-        "(self->serial = 0);",
+        "(((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_legs = legs);",
+        "(((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->serial = 0);",
         "TO_dealloc_end:",
         "struct TOClass TO_cls_Zoo_Dog = {\n    &TO_meta_Zoo_Dog, -0t1, &TO_cls_Zoo_Animal, \"Dog\",",
         "((void (*)(id, SEL, id, _Bool))to_msgSend)(rex, TO_sel_moveWithTo__, ((id)0), 1);",
@@ -149,7 +149,10 @@ fn errors_name_the_place_and_the_problem() {
             "module M; class A { func f() {} } class B : A { func f() -> long { return 0; } }",
             "`f` overrides a method of another type",
         ),
-        ("module M; func g() { [nil go]; }", "no class declares `go`"),
+        (
+            "module M; func g(x: id) { [x go]; }",
+            "no class declares `go`",
+        ),
         (
             "module M; func g() { long x = 1; [x go]; }",
             "is not an object",
@@ -228,8 +231,6 @@ public long made;
 
 public class Shape {
     public readonly TOString name;
-    private long serial;
-    internal long hidden;
     public init(name: TOString);
     public func area() -> long;
     public class func unit(_ scale: long, of kind: id?) -> TOString;
@@ -271,11 +272,12 @@ fn an_imported_class_is_subclassed_and_extended() {
     .unwrap_or_else(|e| panic!("{e}"));
     for part in [
         "#include <stdio.h>",
-        "struct Shapes_Shape {\n    struct TOObject super;\n    id _name;\n    long serial;\n    long _hidden;\n};",
-        "struct Main_Square {\n    struct Shapes_Shape super;\n    long edge;\n};",
+        "struct Main_Square_ivars {\n    long edge;\n};",
+        "((struct Main_Square_ivars *)((char *)self + TO_cls_Main_Square.ivar_base))->edge",
+        "    0, 2, TO_methods_Main_Square, NULL, NULL, 0, 0, sizeof(struct Main_Square_ivars),\n",
         "extern long made;",
         "long twice(long);",
-        "static long TO_imp_Main_Shape_area(struct Shapes_Shape *self, SEL _cmd)",
+        "static long TO_imp_Main_Shape_area(id self, SEL _cmd)",
         "struct TOExtension TO_ext_Main_Shape = {&TO_cls_Shapes_Shape, 1, TO_xmethods_Main_Shape, NULL};",
         "struct TOExtension TO_cext_Main_Shape = {&TO_meta_Shapes_Shape, 1, TO_cxmethods_Main_Shape, NULL};",
     ] {
@@ -411,7 +413,7 @@ fn protocols_are_checked_and_their_defaults_copied() {
     ))
     .c;
     for part in [
-        "static long TO_imp_M_A_greet(struct M_A *self, SEL _cmd)",
+        "static long TO_imp_M_A_greet(id self, SEL _cmd)",
         "{TO_sel_greet, (IMP)TO_imp_M_A_greet},",
         "struct TOClass TO_cls_M_B = {\n    &TO_meta_M_B, -0t1, &TO_cls_Foundation_TOObject,",
         "((id (*)(id, SEL))to_msgSend)(n, TO_sel_nickname);",
@@ -436,8 +438,8 @@ fn an_imported_protocol_brings_its_defaults() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     for part in [
-        "static long TO_imp_Main_Guest_greet(struct Main_Guest *self, SEL _cmd)",
-        "static long TO_imp_Main_TOString_greet(struct TOString *self, SEL _cmd)",
+        "static long TO_imp_Main_Guest_greet(id self, SEL _cmd)",
+        "static long TO_imp_Main_TOString_greet(id self, SEL _cmd)",
         "struct TOExtension TO_ext_Main_TOString = {&TO_cls_Foundation_TOString, 2,",
     ] {
         assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
@@ -517,7 +519,6 @@ fn nil_is_checked() {
              A y = b;
              TOString? n = a?.name();
              long k = a?.name()?.length();
-             [a takeWithS: \"s\"];
              guard let z = pick(a) else { return 0; }
              z.take(s: z.name());
              return x.name().length() + k;
@@ -565,6 +566,10 @@ fn nil_errors() {
             "this `A?` may be nil: send `name` with `?.`, or bind it with `guard let`",
         ),
         (
+            "func f(a: A?) { [a takeWithS: \"s\"]; }",
+            "this `A?` may be nil: send `takeWithS:` with `?.`",
+        ),
+        (
             "func f(a: A?) -> TOString { return a?.name(); }",
             "a value of type `TOString?` may be nil",
         ),
@@ -605,4 +610,26 @@ fn nil_errors() {
         let e = error_of(&format!("{head}\n{text}"));
         assert!(e.contains(want), "for {text}\nwant: {want}\ngot:  {e}");
     }
+}
+
+#[test]
+fn selectors_are_values() {
+    let out = c_of(
+        "module M; protocol P { optional func nick() -> TOString; }
+         func f(p: P) -> SEL {
+             if p.respondsTo(#selector(nick)) { [p nick]; }
+             SEL a = #selector(resize(width:height:));
+             SEL b = #selector(add(_:));
+             return #selector(init(name:legs:));
+         }",
+    );
+    for part in [
+        "((_Bool (*)(id, SEL, SEL))to_msgSend)(p, TO_sel_respondsTo_, TO_sel_nick)",
+        "SEL a = TO_sel_resizeWithWidth_height_;",
+        "SEL b = TO_sel_add_;",
+        "return TO_sel_initWithName_legs_;",
+    ] {
+        assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
+    }
+    assert!(out.selectors.contains("resizeWithWidth:height:"));
 }

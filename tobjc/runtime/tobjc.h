@@ -50,6 +50,13 @@ struct TOClass {
     struct TOExtension *extensions;
     struct TOCacheEntry *cache;
     long cache_size;
+    /* Where the class's own instance variables start in an instance, and
+       their size, in trytes (ADR-0032). The compiler gives ivar_size and
+       leaves instance_size 0; the runtime then lays the class out after
+       its superclass, before the first instance. A class written by hand,
+       with instance_size set, keeps that size. */
+    long ivar_base;
+    long ivar_size;
 };
 
 /* Where to_msgSendSuper starts its lookup. */

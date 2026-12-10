@@ -1039,6 +1039,25 @@ impl Parser {
                 self.expect_punct(")")?;
                 ExprKind::Paren(Box::new(e))
             }
+            Kind::Punct("#") => {
+                self.bump();
+                if !self.eat_word("selector") {
+                    return self.error("`selector` after `#`");
+                }
+                self.expect_punct("(")?;
+                let base = self.ident()?;
+                let mut labels = Vec::new();
+                if self.eat_punct("(") {
+                    while !self.eat_punct(")") {
+                        let l = self.ident()?;
+                        self.expect_punct(":")?;
+                        labels.push((l != "_").then_some(l));
+                    }
+                }
+                self.expect_punct(")")?;
+                let labels: Vec<Option<&str>> = labels.iter().map(Option::as_deref).collect();
+                ExprKind::Selector(crate::classes::selector(&base, &labels))
+            }
             Kind::Punct("[") => {
                 self.bump();
                 let receiver = self.unary()?;

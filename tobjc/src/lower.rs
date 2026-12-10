@@ -1,9 +1,11 @@
 //! Lowering: a checked [`Module`] to Tri-C (ADR-0031, `tobjc/language.md`).
 //!
-//! Every object is an `id` in the generated C, except `self` inside an
-//! instance method, which points to the class's instance structure so that
-//! instance variables are `self->…`. A message is a call of `to_msgSend`
-//! cast to the method's type, found from the receiver's static type.
+//! Every object is an `id` in the generated C, `self` included. A class's
+//! own instance variables are a structure, `struct <M>_<C>_ivars`, which
+//! the runtime places in an instance after its superclass's, at the offset
+//! `ivar_base` of the class (ADR-0032). A message is a call of
+//! `to_msgSend` cast to the method's type, found from the receiver's
+//! static type.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -543,7 +545,7 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
         name: c.name.clone(),
         module: module.to_owned(),
         superclass: Some(superclass),
-        struct_name: format!("struct {module}_{}", c.name),
+        struct_name: format!("struct {module}_{}_ivars", c.name),
         methods: std::collections::BTreeMap::new(),
         class_methods: std::collections::BTreeMap::new(),
         ivars: Vec::new(),
@@ -552,6 +554,14 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
     };
     for f in &c.fields {
         let ty = classes.resolve_in(&f.ty, iface)?;
+        // An interface lists public properties only, for their accessors:
+        // another module never sees where they are stored.
+        if iface {
+            if f.public && !f.private {
+                add_accessors(&mut info, f, ty);
+            }
+            continue;
+        }
         if f.private {
             info.ivars.push(Ivar {
                 name: f.name.clone(),
@@ -563,27 +573,30 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
             name: format!("_{}", f.name),
             ty: ty.clone(),
         });
-        if iface && !f.public {
-            continue;
-        }
-        info.methods.insert(
-            f.name.clone(),
-            Sig {
-                params: vec![],
-                ret: ty.clone(),
-            },
-        );
-        if !f.readonly {
-            info.methods.insert(
-                format!("set{}:", capitalized(&f.name)),
-                Sig {
-                    params: vec![ty],
-                    ret: Type::Void,
-                },
-            );
-        }
+        add_accessors(&mut info, f, ty);
     }
     Ok(info)
+}
+
+/// The getter of property `f`, of type `ty`, and its setter unless it is
+/// `readonly`.
+fn add_accessors(info: &mut ClassInfo, f: &crate::ast::Field, ty: Type) {
+    info.methods.insert(
+        f.name.clone(),
+        Sig {
+            params: vec![],
+            ret: ty.clone(),
+        },
+    );
+    if !f.readonly {
+        info.methods.insert(
+            format!("set{}:", capitalized(&f.name)),
+            Sig {
+                params: vec![ty],
+                ret: Type::Void,
+            },
+        );
+    }
 }
 
 /// Adds `methods` to class `class`, checking each against the method of
@@ -664,6 +677,16 @@ fn declared_type(base: &Type, v: &Declarator) -> Result<Type> {
         ));
     }
     Ok(unknown())
+}
+
+/// The instance variable `name` of class `c`, in `self`: in `c`'s own
+/// structure, at `c`'s `ivar_base` (ADR-0032).
+fn ivar_path(c: &ClassInfo, name: &str) -> String {
+    format!(
+        "(({} *)((char *)self + {}.ivar_base))->{name}",
+        c.struct_name,
+        c.cls_symbol()
+    )
 }
 
 /// Whether a block ends by leaving its scope, as the `else` of `guard`
@@ -787,16 +810,11 @@ impl Gen {
                 c.meta_symbol()
             );
         }
-        for c in &own {
-            let sup = self
-                .classes
-                .get(c.superclass.as_deref().unwrap_or(ROOT))
-                .expect("checked");
-            let _ = writeln!(
-                out,
-                "\n{} {{\n    {} super;",
-                c.struct_name, sup.struct_name
-            );
+        for c in own
+            .iter()
+            .filter(|c| c.module == self.module && !c.ivars.is_empty())
+        {
+            let _ = writeln!(out, "\n{} {{", c.struct_name);
             for v in &c.ivars {
                 let _ = writeln!(out, "    {} {};", v.ty.c(), v.name);
             }
@@ -883,12 +901,11 @@ impl Gen {
         for f in c.fields.iter().filter(|f| !f.private) {
             let t = self.classes.resolve(&f.ty)?.c();
             let getter = format!("TO_imp_{prefix}_{}", mangled(&f.name));
+            let path = ivar_path(&info, &format!("_{}", f.name));
             let _ = write!(
                 out,
-                "\n{}static {t} {getter}({} *self, SEL _cmd) {{\n    return self->_{};\n}}\n",
+                "\n{}static {t} {getter}(id self, SEL _cmd) {{\n    return {path};\n}}\n",
                 self.line(f.pos),
-                info.struct_name,
-                f.name
             );
             table.push((f.name.clone(), getter));
             if !f.readonly {
@@ -896,8 +913,7 @@ impl Gen {
                 let setter = format!("TO_imp_{prefix}_{}", mangled(&sel));
                 let _ = write!(
                     out,
-                    "\nstatic void {setter}({} *self, SEL _cmd, {t} value) {{\n    self->_{} = value;\n}}\n",
-                    info.struct_name, f.name
+                    "\nstatic void {setter}(id self, SEL _cmd, {t} value) {{\n    {path} = value;\n}}\n",
                 );
                 table.push((sel, setter));
             }
@@ -922,7 +938,7 @@ impl Gen {
         let cmethods = self.method_table(&mut out, &format!("TO_cmethods_{prefix}"), &ctable);
         let _ = write!(
             out,
-            "\nstruct TOClass {} = {{\n    &TO_meta_Foundation_TOObject, -0t1, &{}, \"{}\",\n    sizeof(struct TOClass), {}, {cmethods}, NULL, NULL, 0,\n}};\n",
+            "\nstruct TOClass {} = {{\n    &TO_meta_Foundation_TOObject, -0t1, &{}, \"{}\",\n    sizeof(struct TOClass), {}, {cmethods}, NULL, NULL, 0, 0, 0,\n}};\n",
             info.meta_symbol(),
             sup.meta_symbol(),
             c.name,
@@ -930,13 +946,17 @@ impl Gen {
         );
         let _ = write!(
             out,
-            "\nstruct TOClass {} = {{\n    &{}, -0t1, &{}, \"{}\",\n    sizeof({}), {}, {methods}, NULL, NULL, 0,\n}};\n",
+            "\nstruct TOClass {} = {{\n    &{}, -0t1, &{}, \"{}\",\n    0, {}, {methods}, NULL, NULL, 0, 0, {},\n}};\n",
             info.cls_symbol(),
             info.meta_symbol(),
             sup.cls_symbol(),
             c.name,
-            info.struct_name,
-            table.len()
+            table.len(),
+            if info.ivars.is_empty() {
+                "0".to_owned()
+            } else {
+                format!("sizeof({})", info.struct_name)
+            }
         );
         Ok(out)
     }
@@ -973,7 +993,7 @@ impl Gen {
         let receiver = if class_method {
             "Class self".to_owned()
         } else {
-            format!("{} *self", info.struct_name)
+            "id self".to_owned()
         };
         let mut params = vec![receiver, "SEL _cmd".to_owned()];
         params.extend(self.params(&m.params)?);
@@ -1276,16 +1296,13 @@ impl Gen {
             return None;
         }
         let class = self.f.class.as_deref()?;
-        for (depth, c) in self.classes.chain(class).into_iter().enumerate() {
+        for c in self.classes.chain(class) {
             // Another module's instance variables are not named here.
             if c.module != self.module {
                 continue;
             }
             if let Some(v) = c.ivars.iter().find(|v| v.name == name) {
-                return Some((
-                    format!("self->{}{name}", "super.".repeat(depth)),
-                    v.ty.clone(),
-                ));
+                return Some((ivar_path(c, name), v.ty.clone()));
             }
         }
         None
@@ -1422,6 +1439,7 @@ impl Gen {
                     tb,
                 )
             }
+            ExprKind::Selector(sel) => (self.sel(sel), Type::C("SEL".into())),
             ExprKind::OptDot(x, name) => {
                 self.optional_send = true;
                 self.send(x, name, &[], e.pos)?
@@ -1604,7 +1622,7 @@ impl Gen {
             }
             _ => {
                 let (code, t) = self.expr(recv)?;
-                if t.is_nullable() && !bracket && !optional {
+                if t.is_nullable() && !optional {
                     return Err(Diag::new(
                         recv.pos,
                         format!(
@@ -1623,11 +1641,11 @@ impl Gen {
                     }
                     Type::Class => Self::unique(&self.classes.any_class_method(sel), sel, pos)?,
                     Type::Proto(p) => match self.classes.protocol_method(p, sel) {
-                        Some((_, true)) if !bracket => {
+                        Some((_, true)) if !bracket && !optional => {
                             return Err(Diag::new(
                                 pos,
                                 format!(
-                                    "`{sel}` is optional in `{p}`: send it in brackets, `[x {sel}]`"
+                                    "`{sel}` is optional in `{p}`: send it in brackets, `[x {sel}]`, or with `?.`"
                                 ),
                             ));
                         }

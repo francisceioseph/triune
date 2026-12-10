@@ -1,6 +1,6 @@
 # ADR-0032: Share TObjC modules through text interfaces, and add extensions, protocols and non-null types at compile time
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** `tobjc/`, [tobjc/language.md](../../tobjc/language.md), `tos`
 
@@ -17,6 +17,7 @@ Phase F3 of milestone M5 ([ADR-0030](0030-triune-objective-c.md#scope-of-the-fir
 
 - what a module's interface holds, and who writes it;
 - where the modules that programs share are kept;
+- how a subclass in another module lays out its instance variables;
 - how an extension reaches its class when it is in another module;
 - whether protocols exist at run time;
 - how far the compiler checks `nil`.
@@ -24,7 +25,7 @@ Phase F3 of milestone M5 ([ADR-0030](0030-triune-objective-c.md#scope-of-the-fir
 The constraints come from what exists:
 
 - A module is one `.to` file, compiled alone to one C file ([ADR-0030](0030-triune-objective-c.md)).
-- A subclass's instance structure embeds its superclass's ([ADR-0031](0031-tobjc-runtime-abi.md#objects)). Compiling a subclass therefore needs the superclass's full layout.
+- In F2, a subclass's instance structure embedded its superclass's ([ADR-0031](0031-tobjc-runtime-abi.md#objects)). Compiling a subclass therefore needed the superclass's full layout.
 - The runtime already has `struct TOExtension` and attaches the extensions listed by the program module, lazily ([ADR-0031](0031-tobjc-runtime-abi.md#lookup)).
 - `tos` rebuilds every program from its sources each time. Nothing is installed or versioned.
 
@@ -42,8 +43,10 @@ The constraints come from what exists:
    - classes, with their public methods, written without bodies;
    - extensions;
    - functions;
-   - variables, without their initializers.
-4. **All** the instance variables of a public class, public or not, in order, each marked `public`, `internal` or `private`. A subclass in another module lays its own instance variables out after them.
+   - variables, without their initializers;
+   - the public properties of a public class, for their accessors.
+
+An interface holds no instance variable that is not a public property, and no field. Where they are stored stays the module's own (§2).
 
 **Importing.** `import M;` reads `M.toi`, then, the same way, every interface that `M.toi` imports.
 
@@ -60,6 +63,14 @@ The constraints come from what exists:
 - It links a program with the library modules it imports, directly or not.
 - `tobjc`, the command, writes `M.toi` next to `M.c`, and looks for imported interfaces in the module's directory, then in each `-I` directory.
 
+**Layout at run time.** A class's own instance variables form a structure of their own, `struct <M>_<C>_ivars`. The superclass's structure is not embedded. The runtime places that structure in an instance at an offset fixed at run time, as Objective-C 2 does with its "non-fragile" instance variables:
+
+- The compiler sets the class's `ivar_size` to the structure's size, or 0 without instance variables, and leaves its `instance_size` at 0 ([ADR-0031](0031-tobjc-runtime-abi.md#classes)).
+- Before the first instance, `to_alloc` lays the class out, its superclasses first. `ivar_base` is the superclass's `instance_size` rounded up to 24, the largest alignment ([spec §11.6](../../spec/11-c-abi.md#116-the-stack)). `instance_size` is `ivar_base + ivar_size`.
+- A method reaches instance variable `x` of its class `C` as `((struct M_C_ivars *)((char *)self + TO_cls_M_C.ivar_base))->x`. `self` is an `id`.
+- A class whose `instance_size` is not 0 is already laid out. This covers the Foundation's classes and classes written by hand in C, which embed their superclass's structure as before.
+
+So a module's instance variables can change without recompiling the modules that subclass its classes.
 ### 2. Visibility
 
 - `public` before a class, extension, function, variable, method, initializer or property puts it in the interface.
@@ -67,7 +78,7 @@ The constraints come from what exists:
 - `private` keeps its meanings:
   - before a class member, a field without accessors;
   - at the top level, a C `static`.
-- A property that is not public is laid out in the interface but has no accessors there. A method that is not public is not in the interface. Another module cannot send either one: the compiler reports that the class does not respond. At run time the method is still in the class's table, because messages are dynamic.
+- A property that is not public is not in the interface, and neither are fields. A method that is not public is not in the interface. Another module cannot send either one: the compiler reports that the class does not respond. At run time the method is still in the class's table, because messages are dynamic.
 - Methods of another module cannot name its instance variables, even inherited ones. They use the accessors.
 
 ### 3. Extensions
@@ -110,7 +121,9 @@ The constraints come from what exists:
 **Protocol types.** P, as a type, is an object of a class that adopts P. In the C it is an `id`. §5 checks what is stored in one.
 
 - A message to it MUST be one of P's methods, of the protocols P inherits, or of `TOObject`. Its type comes from there.
-- An `optional` method MUST be sent in brackets, `[x m]`. The receiver may not implement it, and then the program aborts, as for any message that is not understood. The dot spelling `x.m()` is rejected.
+- An `optional` method MUST be sent in brackets, `[x m]`, or with `?.`. The dot spelling `x.m()` is rejected. If the receiver does not implement the method, the program aborts, as for any message that is not understood. A program checks first with `x.respondsTo(#selector(m))`.
+
+**Selectors as values.** `#selector(m)`, `#selector(m(a:b:))` and `#selector(m(_:))` are expressions of type `SEL`. They name the selector of a method declared with those labels, by the rule of [ADR-0030](0030-triune-objective-c.md#selectors): `#selector(resize(width:height:))` is `resizeWithWidth:height:`. Each lowers to the selector's symbol, `TO_sel_…`, which the program module defines.
 
 ### 5. Non-null types
 
@@ -120,8 +133,7 @@ The constraints come from what exists:
 |------------|------|
 | `nil` | `id?` |
 | a string literal, `self`, a class name, `C(args)` | non-null |
-| a message in brackets, `[e m]`, to a `T?` | the method's result; `R?` if `R` is an object type |
-| `e?.m()`, `e?.p` | the same: `R?` for an object, the scalar itself otherwise (0 when `e` is `nil`) |
+| `e?.m()`, `e?.p` | the method's result: `R?` for an object type `R`, the scalar itself otherwise (0 when `e` is `nil`) |
 | `a ?? b` | `b`'s type |
 | `(T)e` | `T`, unchecked |
 
@@ -136,8 +148,7 @@ C values are not checked.
 
 **Sending to a value that may be `nil`.**
 
-- The bracket spelling `[e m]` stays allowed: a message to `nil` gives 0, as always.
-- The dot spellings `e.m()` and `e.p` are errors. The program uses `e?.m()`, or binds `e` with `guard let`.
+- Every spelling that does not say `?` is an error: `e.m()`, `e.p` and `[e m]`. The program uses `e?.m()`, or binds `e` with `guard let`. As in Swift, sending to a value that may be `nil` is always written as such.
 - `?.` sends the same message, since `to_msgSend` already answers `nil` with 0.
 
 **`a ?? b`.** `a` MUST be an object. The compiler gives each `??` a temporary, `id TO_tmp_<n>`, declared at the start of the function, and writes `((TO_tmp_<n> = a) ? TO_tmp_<n> : (id)(b))`. So `b` is evaluated only when `a` is `nil`. `??` is used inside functions and methods only.
@@ -165,9 +176,13 @@ C values are not checked.
 
 An interface in its own format needs its own reader and writer, and nobody can read it. A text interface in the language is read by the existing parser, shows a module's public face at a glance, and is a useful document by itself.
 
-### Interfaces without private instance variables
+### Interfaces with every instance variable
 
-Objective-C 2 keeps instance variables out of headers and finds their offsets at run time ("non-fragile" instance variables). That needs offsets in variables and a runtime step at class loading, which ADR-0031 avoids. `tos` always rebuilds everything, so a fragile layout costs nothing here.
+The interface could list a public class's instance variables, and a subclass in another module could embed the superclass's structure, as in Objective-C 1. That needs no runtime step, and `tos` always rebuilds everything. But it makes a module's private storage part of its interface, and a change to it breaks every module that subclasses it ("fragile" instance variables). The offset costs one load and one addition per access.
+
+### Brackets as the way to send to `nil`
+
+`[e m]` could stay allowed on a `T?`, as Objective-C's way of messaging `nil`, with an `R?` result. The checks would then have a hole that needs no `?`, and the two spellings would mean different things.
 
 ### One directory per program
 
@@ -180,7 +195,8 @@ The driver could merge every extension into its class's table and need no runtim
 ## Consequences
 
 - Programs can be split into modules, and modules shared through `os/user/lib/to/`.
-- Changing a public class's instance variables means recompiling the modules that import it. `tos` always does.
+- A class's instance variables can change without recompiling the modules that import or subclass it. Every access to an instance variable reads the class's `ivar_base`.
+- ADR-0031's class structure gains `ivar_base` and `ivar_size`.
 - An extension in another module costs one attachment at the first miss, and one more search per extension at each cache miss.
 - Visibility is enforced by the compiler only. A message built at run time can still reach an internal method.
 - Class names are global to a program.

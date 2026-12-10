@@ -74,7 +74,7 @@ There is no floating point, as in Tri-C.
   - Storing `nil`, or a value of type `T?`, into a `T` is an error, in an initializer, an assignment, an argument or a `return`.
   - A value of class `D` may be stored into a `C` only if `D` is `C` or a subclass. It may be stored into a protocol type `P` only if `D` adopts `P`. `id` takes and gives any object.
   - A non-null object variable MUST have an initializer. Instance variables are not checked: they hold `nil` until an initializer sets them.
-  - `e.m()` and `e.p` are errors when `e` is a `T?`. `[e m]` is allowed and gives `R?` for an object result `R`.
+  - `e.m()`, `e.p` and `[e m]` are errors when `e` is a `T?`.
   - `e?.m()` and `e?.p` send to `e`, or give `nil` (or 0) if `e` is `nil`. Their type is `R?` for an object result.
   - `a ?? b` gives `a` if it is not `nil`, otherwise `b`, which is evaluated only then. `a` MUST be an object. The type is `b`'s.
   - `guard let x = e else { … }` binds `x` of type `T` from `e` of type `T?`, for the rest of the block, or runs the `else` block. That block MUST end with `return`, `break`, `continue`, `goto`, `abort()` or `exit()`.
@@ -134,7 +134,7 @@ class Animal : TOObject {
   - A setter, selector `setP:` (with `p`'s first letter in upper case), stores its argument in `_p`.
 - `readonly T p;` has no setter.
 - `private T f;` is a plain **field**, without accessors, named `f`.
-- Instance variables are laid out after the superclass's, in declaration order ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#objects)).
+- Instance variables are laid out after the superclass's, in declaration order. **F3.** The runtime places them, so a class of another module can change its own without breaking its subclasses ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 - Inside a method, an instance variable is named directly (`_legs`, `serial`), unless a local variable or a parameter of the same name hides it.
 
 ### 4.3 Methods
@@ -187,7 +187,7 @@ class Dog : Animal, Named { … }
 - A class that adopts `P` MUST have, itself, through a superclass or through an extension, every method of `P` and of the protocols `P` inherits, except the optional ones, with the same types.
 - `extension P { … }` gives a protocol's methods default implementations. It MAY add other methods, and it MUST be in `P`'s module. A class that adopts `P` without one of those methods gets the default, compiled for that class.
 - `extension C : P { … }` makes an existing class conform to `P`.
-- `P` as a type is an object of a class that adopts `P`. Only `P`'s methods, those of the protocols it inherits and those of `TOObject` may be sent to it. An `optional` method MUST be sent in brackets, `[x m]`, since the object may not implement it.
+- `P` as a type is an object of a class that adopts `P`. Only `P`'s methods, those of the protocols it inherits and those of `TOObject` may be sent to it. An `optional` method MUST be sent in brackets, `[x m]`, or with `?.`, since the object may not implement it. `x.respondsTo(#selector(m))` tells whether it does.
 
 ### 4.5 Visibility
 
@@ -240,6 +240,7 @@ window.resize(width: 800, height: 600)
   - When the receiver is `id`, the compiler finds the method among the classes it knows. If two methods with that selector have different types, the message is an error.
 - **Arguments** are converted to the parameter types, as in a C call.
 - **A message to `nil`** gives 0, `false` or `nil` of the result type.
+- **F3.** `#selector(m)`, `#selector(m(a:b:))` and `#selector(m(_:))` are values of type `SEL`: the selector of a method declared with those labels, by the rule of §4.3. `#selector(resize(width:height:))` is `resizeWithWidth:height:`.
 
 ### 5.3 Creating objects
 

@@ -4,10 +4,10 @@
 //!
 //! An interface is text in the language itself, which the parser reads with
 //! [`parse_interface`]: the module's `cimport` and `import` lines, then its
-//! public classes, extensions, functions and variables, with methods and
-//! functions declared without bodies. A public class lists all its
-//! instance variables, public or not, because a subclass in another module
-//! lays its own out after them.
+//! public classes, protocols, extensions, functions and variables, with
+//! methods and functions declared without bodies. A public class lists only
+//! its public properties: the runtime lays out a subclass in another module
+//! after it, so its instance variables stay its own.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -61,16 +61,9 @@ pub fn write(m: &Module) -> String {
                     let _ = write!(out, " : {}", names.join(", "));
                 }
                 out.push_str(" {\n");
-                for f in &c.fields {
-                    let vis = if f.private {
-                        "private"
-                    } else if f.public {
-                        "public"
-                    } else {
-                        "internal"
-                    };
+                for f in c.fields.iter().filter(|f| f.public && !f.private) {
                     let ro = if f.readonly { " readonly" } else { "" };
-                    let _ = writeln!(out, "    {vis}{ro} {} {};", ty(&f.ty), f.name);
+                    let _ = writeln!(out, "    public{ro} {} {};", ty(&f.ty), f.name);
                 }
                 methods(&mut out, &c.methods);
                 out.push_str("}\n");

@@ -314,6 +314,8 @@ pub enum ExprKind {
     Coalesce(Box<Expr>, Box<Expr>),
     /// `e?.name`: a message to `e`, or `nil` or 0 if `e` is `nil`.
     OptDot(Box<Expr>, String),
+    /// `#selector(m(a:b:))`: a selector, by Swift's rule (§5.2).
+    Selector(String),
     /// `(T)e`.
     Cast(Ty, Box<Expr>),
     /// `sizeof(T)`.

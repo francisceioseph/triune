@@ -48,6 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0032 (proposed): TObjC modules share text interfaces (`.toi`), and extensions, protocols and non-null types are checked at compile time. `tobjc`, phase F3a of M5: `import`, interfaces, `public` and `internal`, and extensions, of classes of the same or another module. `tos` compiles the library modules of `os/user/lib/to/` and links programs with those they import; `shapes`, a demo in two modules, runs from the shell.
 - `tobjc`, phase F3b of M5: protocols, with optional methods, inheritance, protocol types and default methods in `extension P { … }`, copied into the classes that adopt them, from the same module or another.
 - `tobjc`, phase F3c of M5: non-null object types, `T?`, `??`, `?.` and `guard let`, and class and protocol types checked where values are stored. `C(args)` aborts through the new `to_created` of `libtobjc` if memory runs out. F2 code that stores `nil` declares its variables `T?`; `zoo` does.
+- ADR-0032, after review: a message to a `T?` is written with `?.` in every spelling, brackets included; `#selector(m(a:))` gives a `SEL`; and instance variables are laid out at run time, after the superclass's, so interfaces no longer list them. ADR-0031's class structure gains `ivar_base` and `ivar_size`.
 
 ### Changed
 
@@ -63,6 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec chapter 3, §3.3: the misalignment exceptions are named as in chapter 5.
 - ADR-0015 to ADR-0019 are accepted.
 - ADR-0028 (Triune OS kernel), ADR-0029 (its file system) and ADR-0030 (Triune Objective-C) are accepted.
+- ADR-0032 (TObjC modules, interfaces and types) is accepted.
 - Spec chapter 10: sections, `.global`, expressions with absolute and relocatable values, `.equ`, character literals, `.align n`, `.o64`, macros and `.include` (ADR-0020). `.org` sets an offset in the current section, and `LA` of an absolute value loads it with `LUI`/`ADDI`.
 - `tas`: writes objects with `-c`; an image is the object linked alone. The disassembler places segments with section offsets.
 - Open questions reviewed. Spec §1.6 closes the heptavintimal digit set as final and drops 16-bit packing (ruled out by ADR-0008). §11.7 keeps the `__tword` alignment deviation (ADR-0015). §6.14 waits for measurements from `tricc`. §10.10 is planned for M2. §3.5, §4.8 and §9.6 are deferred.

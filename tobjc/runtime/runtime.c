@@ -135,7 +135,20 @@ struct TOSuper *to_super(struct TOSuper *s, id receiver, Class cls) {
     return s;
 }
 
+/* Lays out cls, after its superclass, unless it is laid out already: its
+   instance variables start at the superclass's size, rounded up to 24, the
+   largest alignment (spec §11.6). */
+static void layout(Class cls) {
+    if (cls->instance_size != 0)
+        return;
+    layout(cls->superclass);
+    long base = (cls->superclass->instance_size + 23) / 24 * 24;
+    cls->ivar_base = base;
+    cls->instance_size = base + cls->ivar_size;
+}
+
 id to_alloc(Class cls) {
+    layout(cls);
     id obj = malloc((size_t)cls->instance_size);
     if (obj == NULL)
         return NULL;

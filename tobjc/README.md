@@ -36,7 +36,7 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **Types are checked where values are stored** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)): `nil` or a `T?` cannot go into a `T`, and a class or protocol type takes only its subclasses or adopters. `a ?? b` uses a temporary per use, `TO_tmp_<n>`, declared at the start of the function, and `guard let` becomes a declaration and an `if`.
 
-**Every object is an `id` in the C**, except `self` in an instance method. There `self` points to the class's instance structure, so instance variables are `self->_name`, or `self->super._name` for a superclass's.
+**Every object is an `id` in the C**, `self` included. A class's own instance variables are a structure, `struct M_C_ivars`, which the runtime places in an instance after its superclass's. A method reaches them at the class's `ivar_base`: `((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name`. So a library module can change its classes' instance variables without breaking the subclasses that other modules declare ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 
 **A message is lowered from the receiver's static type.**
 
@@ -51,7 +51,7 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **Each method and function starts with a comment naming the line of the module** it comes from, `/* zoo.to:16 */`, since Tri-C has no `#line`.
 
-**Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists all its instance variables, so that a subclass in another module can lay its own out after them. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
+**Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists only its public properties. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
 
 **A protocol exists only at compile time.** The compiler checks that each class that adopts it has its methods, and copies into the class the default methods of `extension P { … }` it lacks. An interface repeats those defaults with their bodies, so that a class of another module can adopt the protocol.
 
