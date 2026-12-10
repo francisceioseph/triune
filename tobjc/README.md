@@ -45,6 +45,8 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 - getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`;
 - a `weak` variable is stored with `to_weak_store`, read with `to_weak_load`, which retains, and unregistered with `to_weak_store(&x, 0)` when its scope or object ends; an `unowned` one is a plain `id`.
 
+**Ternary control flow** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow), proposed). A `tribool` is a `__trit`; a `bool` stored into one becomes `(b ? 1 : -1)`. `&&&` and `|||` are `__builtin_tmin` and `__builtin_tmax`. `a <=> b` keeps its operands in `TO_l_<n>` and `TO_r_<n>`, of their own type, and gives `(TO_l > TO_r) - (TO_l < TO_r)` cast to `__trit`. `branch` is a `switch` on `(long)` of its value, with one block and a `break` per case.
+
 **Every object is an `id` in the C**, `self` included. A class's own instance variables are a structure, `struct M_C_ivars`, which the runtime places in an instance after its superclass's. A method reaches them at the class's `ivar_base`: `((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name`. So a library module can change its classes' instance variables without breaking the subclasses that other modules declare ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 
 **A message is lowered from the receiver's static type.**

@@ -806,3 +806,95 @@ fn weak_and_unowned_references() {
         assert!(e.contains(want), "{text}\ngave: {e}");
     }
 }
+
+const TERNARY: &str = "module M;
+cimport \"stdio.h\";
+func f(a: long, b: long, ready: tribool, done: bool) -> trit {
+    tribool t = done;
+    tribool u = true;
+    t = done &&& unknown;
+    tribool v = ~~~(ready ||| false);
+    branch (a <=> b) {
+    case -1:
+        printf(c\"less\\n\");
+    case 0:
+        printf(c\"same\\n\");
+    case 1:
+        for (long i = 0; i < 2; i++) { break; }
+    }
+    branch v {
+    case true: return 1;
+    case unknown: return 0;
+    case false: return -1;
+    }
+    return a <=> b;
+}
+";
+
+#[test]
+fn ternary_control_flow() {
+    let c = c_of(TERNARY).c;
+    for part in [
+        "__trit f(long a, long b, __trit ready, _Bool done) {\n    long TO_l_0, TO_r_0;\n",
+        "    __trit t = ((__trit)((done) ? 1 : -1));\n",
+        "    __trit u = 1;\n",
+        "(t = __builtin_tmin(((__trit)((done) ? 1 : -1)), 0));",
+        "__trit v = ((__trit)-((__builtin_tmax(ready, -1))));",
+        "switch ((long)((((__trit)((TO_l_0 = a), (TO_r_0 = b), (TO_l_0 > TO_r_0) - (TO_l_0 < TO_r_0))))))\n    {\n    case -1:\n        {\n",
+        "        }\n        break;\n    case 0:\n",
+        "    switch ((long)(v))\n    {\n    case 1:\n",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("ternary.c", &c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{c}");
+    }
+}
+
+#[test]
+fn ternary_errors() {
+    for (text, want) in [
+        (
+            "module M; func f(t: trit) { branch t { case -1: ; case 1: ; } }",
+            "0 is missing",
+        ),
+        (
+            "module M; func f(t: trit) { branch t { case 1: ; case 1: ; case 0: ; } }",
+            "case 1 is repeated",
+        ),
+        (
+            "module M; func f(t: tribool) { branch t { case 1: ; case 0: ; case -1: ; } }",
+            "a case of a `tribool` is false, unknown or true",
+        ),
+        (
+            "module M; func f(n: long) { branch n { case -1: ; case 0: ; case 1: ; } }",
+            "not a `long`",
+        ),
+        (
+            "module M; func f(t: trit) { branch t { case -1: break; case 0: ; case 1: ; } }",
+            "remove its `break`",
+        ),
+        (
+            "module M; func f(n: long) -> tribool { return n &&& true; }",
+            "not a `long`",
+        ),
+        (
+            "module M; func f(t: trit) { tribool b = t; }",
+            "convert it with a cast",
+        ),
+        (
+            "module M; func f(a: id) -> trit { return a <=> a; }",
+            "not objects",
+        ),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+    // A loop inside a case may break.
+    c_of(
+        "module M; func f(t: trit) { branch t { case -1: while (true) { break; } case 0: ; case 1: ; } }",
+    );
+}

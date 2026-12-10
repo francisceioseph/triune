@@ -810,6 +810,8 @@ enum FrameKind {
     Loop,
     /// The body of a `switch`.
     Switch,
+    /// The cases of the `branch` at a position, which end by themselves.
+    Branch(Pos),
 }
 
 /// A scope, with what leaving it must do for the local variables declared
@@ -847,6 +849,9 @@ struct FnCtx {
     /// The temporaries that own a value until the end of the current
     /// statement.
     pending: Vec<usize>,
+    /// The C types of the operands of each `<=>`, which keeps them in
+    /// `TO_l_<n>` and `TO_r_<n>`.
+    cmps: Vec<String>,
     /// Whether a condition needs `TO_cond`, to release temporaries after
     /// it is evaluated.
     cond: bool,
@@ -875,6 +880,9 @@ impl FnCtx {
         }
         if self.cond {
             out.push_str("    long TO_cond;\n");
+        }
+        for (i, t) in self.cmps.iter().enumerate() {
+            let _ = writeln!(out, "    {t} TO_l_{i}, TO_r_{i};");
         }
         if let Some(t) = &self.ret_var {
             let _ = writeln!(out, "    {t} TO_ret;");
@@ -1488,10 +1496,8 @@ impl Gen {
             }
             Stmt::Case(e) => format!("{ind}case {}:\n", self.value(e)?.code),
             Stmt::Default => format!("{ind}default:\n"),
-            Stmt::Break => format!(
-                "{}{ind}break;\n",
-                self.f.leaving(&ind, |k| k != FrameKind::Block)
-            ),
+            Stmt::Break => self.break_stmt(&ind)?,
+            Stmt::Branch(e, cases, pos) => self.branch(e, cases, *pos, depth)?,
             Stmt::Continue => format!(
                 "{}{ind}continue;\n",
                 self.f.leaving(&ind, |k| k == FrameKind::Loop)
@@ -1531,6 +1537,145 @@ impl Gen {
             }
             Stmt::Return(e, pos) => self.return_stmt(e.as_ref(), *pos, depth)?,
         })
+    }
+
+    /// `break`, which releases the locals of the scopes it leaves; it may
+    /// not leave a case of `branch`.
+    fn break_stmt(&self, ind: &str) -> Result<String> {
+        if let Some(FrameKind::Branch(pos)) = self
+            .f
+            .frames
+            .iter()
+            .rev()
+            .map(|f| f.kind)
+            .find(|k| *k != FrameKind::Block)
+        {
+            return Err(Diag::new(
+                pos,
+                "each case of this `branch` ends by itself: remove its `break`",
+            ));
+        }
+        Ok(format!(
+            "{}{ind}break;\n",
+            self.f.leaving(ind, |k| k != FrameKind::Block)
+        ))
+    }
+
+    /// The value of a case of `branch` on a `tribool` or a `trit`, or
+    /// `None` if it is not one of the three.
+    fn case_value(c: &Expr, tribool: bool) -> Option<i8> {
+        match (&c.kind, tribool) {
+            (ExprKind::Bool(b), true) => Some(if *b { 1 } else { -1 }),
+            (ExprKind::Unknown, true) => Some(0),
+            (ExprKind::Number(n), false) => match n.as_str() {
+                "0" | "0t0" => Some(0),
+                "1" | "0t1" => Some(1),
+                "0tT" => Some(-1),
+                _ => None,
+            },
+            (ExprKind::Unary("-", x), false) if matches!(&x.kind, ExprKind::Number(n) if n == "1") => {
+                Some(-1)
+            }
+            _ => None,
+        }
+    }
+
+    /// `branch (e) { case v: … }`: a `switch` on the value, which `tricc`
+    /// lowers to one comparison and a `B3` (ADR-0035).
+    fn branch(
+        &mut self,
+        e: &Expr,
+        cases: &[(Expr, Vec<Stmt>)],
+        pos: Pos,
+        depth: usize,
+    ) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let v = self.value(e)?;
+        let tribool = match &v.ty {
+            Type::Tribool => true,
+            Type::C(c) if c == "__trit" => false,
+            t => {
+                return Err(Diag::new(
+                    e.pos,
+                    format!(
+                        "`branch` chooses by a `trit` or a `tribool`, not a `{}`",
+                        t.name()
+                    ),
+                ));
+            }
+        };
+        let names = if tribool {
+            ["false", "unknown", "true"]
+        } else {
+            ["-1", "0", "1"]
+        };
+        let mut seen: Vec<i8> = Vec::new();
+        for (c, _) in cases {
+            let Some(value) = Self::case_value(c, tribool) else {
+                return Err(Diag::new(
+                    c.pos,
+                    format!(
+                        "a case of a `{}` is {}, {} or {}",
+                        v.ty.name(),
+                        names[0],
+                        names[1],
+                        names[2]
+                    ),
+                ));
+            };
+            if seen.contains(&value) {
+                return Err(Diag::new(
+                    c.pos,
+                    format!(
+                        "case {} is repeated",
+                        names[usize::try_from(value + 1).expect("in range")]
+                    ),
+                ));
+            }
+            seen.push(value);
+        }
+        let missing: Vec<&str> = (-1i8..=1)
+            .filter(|x| !seen.contains(x))
+            .map(|x| names[usize::try_from(x + 1).expect("in range")])
+            .collect();
+        if !missing.is_empty() {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "`branch` needs a case for each value: {} is missing",
+                    missing.join(" and ")
+                ),
+            ));
+        }
+        let scrutinee = if self.f.pending.is_empty() {
+            format!("(long)({})", v.code)
+        } else {
+            self.f.cond = true;
+            let clears = self.flush_comma();
+            format!("(TO_cond = (long)({}){clears}, TO_cond)", v.code)
+        };
+        let mut out = format!("{ind}switch ({scrutinee})\n{ind}{{\n");
+        self.f.frames.push(Frame {
+            kind: FrameKind::Branch(pos),
+            strong: Vec::new(),
+        });
+        for ((_, body), value) in cases.iter().zip(&seen) {
+            let text = self.stmts(body, depth + 2);
+            let text = match text {
+                Ok(t) => t,
+                Err(e) => {
+                    self.f.frames.pop();
+                    return Err(e);
+                }
+            };
+            let _ = write!(
+                out,
+                "{ind}case {value}:\n{ind}    {{\n{text}{ind}    }}\n{ind}    break;\n"
+            );
+        }
+        self.f.frames.pop();
+        let _ = writeln!(out, "{ind}}}");
+        Ok(out)
     }
 
     /// `for`. A first clause that declares objects, or that needs
@@ -1623,7 +1768,8 @@ impl Gen {
                 let code = if counted(&ret) {
                     Self::owning(v, &ret)
                 } else {
-                    self.hold(v).code
+                    let v = self.hold(v);
+                    Self::convert(&ret, v).code
                 };
                 let inner = format!("{ind}    ");
                 let clears = self.flush(&inner);
@@ -1702,6 +1848,7 @@ impl Gen {
                     if let Some(why) = self.classes.mismatch(&t, &val.ty) {
                         return Err(Diag::new(e.pos, why));
                     }
+                    let val = Self::convert(&t, val);
                     let code = if strong {
                         Self::owning(val, &t)
                     } else if weak {
@@ -1874,6 +2021,12 @@ impl Gen {
             ExprKind::CStr(s) => Val::new(s.clone(), Type::C("const char *".into())),
             ExprKind::Nil => Val::new("((id)0)", Type::Obj(None).nullable()),
             ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
+            ExprKind::Unknown => Val::new("0", Type::Tribool),
+            ExprKind::Unary("~~~", x) => {
+                let v = self.value(x)?;
+                let v = Self::kleene(v, "~~~", x.pos)?;
+                Val::new(format!("((__trit)-({}))", v.code), Type::Tribool)
+            }
             ExprKind::SelfRef => match (&self.f.kind, &self.f.class) {
                 (Some(MethodKind::Class), Some(_)) => Val::new("((id)self)", Type::Class),
                 (Some(_), Some(c)) => Val::new("((id)self)", Type::Obj(Some(c.clone()))),
@@ -1998,9 +2151,85 @@ impl Gen {
         })
     }
 
+    /// `v` converted to `target`: a `bool` becomes a `tribool`, `true` 1
+    /// and `false` −1 (ADR-0030).
+    fn convert(target: &Type, v: Val) -> Val {
+        if *target != Type::Tribool || v.ty != Type::C("_Bool".into()) {
+            return v;
+        }
+        let code = match v.code.as_str() {
+            "1" => "1".to_owned(),
+            "0" => "-1".to_owned(),
+            c => format!("((__trit)(({c}) ? 1 : -1))"),
+        };
+        Val::new(code, Type::Tribool)
+    }
+
+    /// An operand of a Kleene operator, `op`: a `tribool`, or a `bool`
+    /// converted to one.
+    fn kleene(v: Val, op: &str, pos: Pos) -> Result<Val> {
+        match &v.ty {
+            Type::Tribool => Ok(v),
+            Type::C(c) if c == "_Bool" => Ok(Self::convert(&Type::Tribool, v)),
+            // A constant, or a C function's result.
+            Type::C(c) if c.is_empty() => Ok(Val::new(v.code, Type::Tribool)),
+            t => Err(Diag::new(
+                pos,
+                format!("`{op}` takes `tribool` values, not a `{}`", t.name()),
+            )),
+        }
+    }
+
+    /// `a <=> b`: −1, 0 or 1, a `trit`, as `a` is less than, equal to or
+    /// greater than `b`. Each operand is evaluated once, into a temporary
+    /// of its own type.
+    fn compare(&mut self, e: &Expr, a: &Expr, b: &Expr) -> Result<Val> {
+        if self.f.scopes.is_empty() {
+            return Err(Diag::new(
+                e.pos,
+                "`<=>` is used inside functions and methods only",
+            ));
+        }
+        let va = self.value(a)?;
+        let vb = self.value(b)?;
+        for (v, x) in [(&va, a), (&vb, b)] {
+            if v.ty.is_object() {
+                return Err(Diag::new(x.pos, "`<=>` compares numbers, not objects"));
+            }
+        }
+        let c_type = [&va.ty, &vb.ty]
+            .into_iter()
+            .map(Type::c)
+            .find(|c| !c.is_empty())
+            .unwrap_or_else(|| "long".to_owned());
+        let i = self.f.cmps.len();
+        self.f.cmps.push(c_type);
+        Ok(Val::new(
+            format!(
+                "((__trit)((TO_l_{i} = {}), (TO_r_{i} = {}), (TO_l_{i} > TO_r_{i}) - (TO_l_{i} < TO_r_{i})))",
+                va.code, vb.code
+            ),
+            Type::C("__trit".into()),
+        ))
+    }
+
     /// A binary operator. `=` into a place that holds an object stores
     /// through `to_store`, which releases the old value (ADR-0034).
     fn binary(&mut self, e: &Expr, op: &str, a: &Expr, b: &Expr) -> Result<Val> {
+        if op == "&&&" || op == "|||" {
+            let va = self.value(a)?;
+            let va = Self::kleene(va, op, a.pos)?;
+            let vb = self.value(b)?;
+            let vb = Self::kleene(vb, op, b.pos)?;
+            let f = if op == "&&&" { "tmin" } else { "tmax" };
+            return Ok(Val::new(
+                format!("__builtin_{f}({}, {})", va.code, vb.code),
+                Type::Tribool,
+            ));
+        }
+        if op == "<=>" {
+            return self.compare(e, a, b);
+        }
         if op == "="
             && let ExprKind::Dot(recv, _) = &a.kind
             && self.is_receiver(recv)?
@@ -2055,6 +2284,11 @@ impl Gen {
             return Ok(Val::new(format!("to_store(&{}, {code})", va.code), va.ty));
         }
         let vb = self.hold(vb);
+        let vb = if op == "=" {
+            Self::convert(&va.ty, vb)
+        } else {
+            vb
+        };
         let t = if assigns || ["+", "-", "*", "/", "%"].contains(&op) {
             va.ty
         } else {
@@ -2095,12 +2329,16 @@ impl Gen {
         let mut parts = Vec::new();
         for (i, v) in values.iter().enumerate() {
             let a = self.value(v)?;
-            if let Some(p) = params.as_ref().and_then(|p| p.get(i))
+            let p = params.as_ref().and_then(|p| p.get(i));
+            if let Some(p) = p
                 && let Some(why) = self.classes.mismatch(p, &a.ty)
             {
                 return Err(Diag::new(v.pos, why));
             }
-            parts.push(a.code);
+            parts.push(match p {
+                Some(p) => Self::convert(p, a).code,
+                None => a.code,
+            });
         }
         let t = if matches!(f.kind, ExprKind::Ident(_)) {
             vf.ty
@@ -2324,7 +2562,7 @@ impl Gen {
             if let Some(why) = self.classes.mismatch(p, &v.ty) {
                 return Err(Diag::new(a.pos, why));
             }
-            parts.push(v.code);
+            parts.push(Self::convert(p, v).code);
         }
         Ok(format!(
             "(({}){entry})({})",

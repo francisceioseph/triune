@@ -1,11 +1,12 @@
-// zoo: the demo of Triune Objective-C (milestone M5, phases F2 to F4).
+// zoo: the demo of Triune Objective-C (milestone M5, phases F2 to F5).
 //
 // Classes with properties, an initializer, overriding and super, a class
 // method, messages in both spellings, a message to nil through `?.`, and
 // dealloc. The compiler counts references (ARC): each animal leaves the
 // zoo when the last variable that holds it goes out of scope, a weak
 // reference breaks the cycle between a keeper and an animal, and no
-// object is left alive at the end.
+// object is left alive at the end. Animals compare their legs with `<=>`
+// and `branch`, and a `tribool` says whether Rex wants food.
 module Zoo;
 
 cimport "stdio.h";
@@ -87,6 +88,19 @@ class Bird : Animal {
     }
 }
 
+// Compares two animals' legs: `<=>` gives a trit, and `branch` has a case
+// for each of its values.
+func compare(a: Animal, b: Animal) {
+    branch (a.legs <=> b.legs) {
+    case -1:
+        printf(c"%s has fewer legs than %s\n", a.name.cString(), b.name.cString());
+    case 0:
+        printf(c"%s has as many legs as %s\n", a.name.cString(), b.name.cString());
+    case 1:
+        printf(c"%s has more legs than %s\n", a.name.cString(), b.name.cString());
+    }
+}
+
 func main() -> int {
     {
         Dog rex = Dog(name: "Rex");
@@ -99,8 +113,22 @@ func main() -> int {
         snail.introduce();
         printf(c"Rex knows %ld tricks\n", rex.tricks());
 
+        // Kleene logic: awake and maybe hungry is maybe.
+        tribool awake = true;
+        tribool hungry = unknown;
+        branch (awake &&& hungry) {
+        case true:
+            printf(c"Rex wants food\n");
+        case unknown:
+            printf(c"Rex may want food\n");
+        case false:
+            printf(c"Rex is fine\n");
+        }
+
         snail.name = "Gary";
         snail.introduce();
+        compare(rex, kiwi);
+        compare(snail, kiwi);
 
         Animal? nobody = nil;
         printf(c"nobody has %ld legs\n", nobody?.legs);

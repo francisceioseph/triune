@@ -19,6 +19,9 @@ pub enum Type {
     Proto(String),
     /// An object, class or protocol type that may hold `nil`, `T?` (§2.2).
     Nullable(Box<Type>),
+    /// A Kleene truth value, `tribool`: `false` = −1, `unknown` = 0,
+    /// `true` = 1 (ADR-0035). It is a `__trit` in C, but not a `trit`.
+    Tribool,
     /// Any C type, spelled as in C.
     C(String),
 }
@@ -32,6 +35,7 @@ impl Type {
             Type::Obj(_) | Type::Proto(_) => "id".into(),
             Type::Class => "Class".into(),
             Type::Nullable(t) => t.c(),
+            Type::Tribool => "__trit".into(),
             Type::C(s) => s.clone(),
         }
     }
@@ -71,6 +75,9 @@ impl Type {
             Type::Obj(Some(c)) | Type::Proto(c) => c.clone(),
             Type::Class => "Class".into(),
             Type::Nullable(t) => format!("{}?", t.name()),
+            Type::Tribool => "tribool".into(),
+            Type::C(s) if s == "__trit" => "trit".into(),
+            Type::C(s) if s == "_Bool" => "bool".into(),
             Type::C(s) => s.clone(),
         }
     }
@@ -335,6 +342,15 @@ impl Classes {
     /// expected (§2.2), or `None` if it can. C values are not checked.
     #[must_use]
     pub fn mismatch(&self, to: &Type, from: &Type) -> Option<String> {
+        // A trit and a tribool are told apart (ADR-0035).
+        let trit = Type::C("__trit".into());
+        if (*to == Type::Tribool && *from == trit) || (*to == trit && *from == Type::Tribool) {
+            return Some(format!(
+                "a `{}` is given where a `{}` is expected: convert it with a cast",
+                from.name(),
+                to.name()
+            ));
+        }
         if !to.is_object() || !from.is_object() {
             return None;
         }
@@ -483,6 +499,9 @@ impl Classes {
         }
         if words == ["void"] && ty.stars == 0 {
             return Ok(Type::Void);
+        }
+        if words == ["tribool"] && ty.stars == 0 {
+            return Ok(Type::Tribool);
         }
         let mut text: Vec<&str> = words
             .iter()

@@ -24,13 +24,14 @@ const TYPE_WORDS: &[&str] = &[
 /// Binary operators by precedence, lowest first; assignment and `?:` are
 /// handled apart.
 const LEVELS: &[&[&str]] = &[
-    &["||"],
-    &["&&"],
+    &["||", "|||"],
+    &["&&", "&&&"],
     &["|"],
     &["^"],
     &["&"],
     &["==", "!="],
     &["<", "<=", ">", ">="],
+    &["<=>"],
     &["<<", ">>"],
     &["+", "-"],
     &["*", "/", "%"],
@@ -107,7 +108,10 @@ enum Body {
 
 /// Keywords that name values, never types.
 fn is_value_word(s: &str) -> bool {
-    matches!(s, "self" | "super" | "nil" | "true" | "false" | "sizeof")
+    matches!(
+        s,
+        "self" | "super" | "nil" | "true" | "false" | "unknown" | "sizeof"
+    )
 }
 
 struct Parser {
@@ -685,6 +689,28 @@ impl Parser {
 
     /// The body of `if` or `while`: a block, or any statement after a
     /// condition in parentheses.
+    /// The cases of `branch`, after its value: `{ case v: statements … }`.
+    fn branch(&mut self, e: Expr, pos: Pos) -> Result<Stmt> {
+        self.expect_punct("{")?;
+        let mut cases = Vec::new();
+        while !self.eat_punct("}") {
+            if !self.eat_word("case") {
+                return self.error("`case`");
+            }
+            let v = self.expr()?;
+            self.expect_punct(":")?;
+            let mut body = Vec::new();
+            while !self.is_punct("}") && !matches!(self.peek(), Kind::Ident(w) if w == "case") {
+                if *self.peek() == Kind::Eof {
+                    return self.error("`}`");
+                }
+                body.push(self.stmt()?);
+            }
+            cases.push((v, body));
+        }
+        Ok(Stmt::Branch(e, cases, pos))
+    }
+
     fn body(&mut self) -> Result<Box<Stmt>> {
         if self.is_punct("{") {
             Ok(Box::new(Stmt::Block(self.block()?)))
@@ -755,6 +781,11 @@ impl Parser {
                     };
                     self.expect_punct(")")?;
                     return Ok(Stmt::For(init, cond, step, self.body()?));
+                }
+                "branch" => {
+                    self.bump();
+                    let e = self.expr()?;
+                    return self.branch(e, pos);
                 }
                 "switch" => {
                     self.bump();
@@ -906,7 +937,7 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr> {
         let pos = self.pos();
         if let Kind::Punct(p) = *self.peek()
-            && ["-", "+", "!", "~", "*", "&", "++", "--"].contains(&p)
+            && ["-", "+", "!", "~", "~~~", "*", "&", "++", "--"].contains(&p)
         {
             self.bump();
             let e = self.unary()?;
@@ -1118,6 +1149,7 @@ impl Parser {
                     "nil" => ExprKind::Nil,
                     "true" => ExprKind::Bool(true),
                     "false" => ExprKind::Bool(false),
+                    "unknown" => ExprKind::Unknown,
                     "self" => ExprKind::SelfRef,
                     "super" => ExprKind::Super,
                     _ => ExprKind::Ident(s),

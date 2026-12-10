@@ -269,6 +269,9 @@ pub enum Stmt {
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     /// `switch`.
     Switch(Expr, Box<Stmt>),
+    /// `branch (e) { case v: … }`, with each case's value and statements
+    /// (ADR-0035).
+    Branch(Expr, Vec<(Expr, Vec<Stmt>)>, Pos),
     /// `case e:`.
     Case(Expr),
     /// `default:`.
@@ -324,6 +327,8 @@ pub enum ExprKind {
     Nil,
     /// `true` or `false`.
     Bool(bool),
+    /// `unknown`, a `tribool` (ADR-0035).
+    Unknown,
     /// `self`.
     SelfRef,
     /// `super`, only as a receiver.

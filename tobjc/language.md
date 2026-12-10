@@ -56,7 +56,9 @@ module Zoo;
 
 - `true` and `false` are `bool`.
 - Converted to `tribool`, `true` gives 1 and `false` gives −1.
-- **F5.** `unknown` is a `tribool` only.
+- **F5.** `unknown` is a `tribool` only, and a keyword.
+- **F5.** A `bool` becomes a `tribool` where it is stored: in an initializer, an assignment, an argument or a `return` ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)).
+- **F5.** `trit` and `tribool` are distinct types, although both are a `__trit` in C: one is given for the other only through a cast.
 
 There is no floating point, as in Tri-C.
 
@@ -264,12 +266,16 @@ window.resize(width: 800, height: 600)
 
 **F5.**
 
-| Operator | Meaning |
-|----------|---------|
-| `a <=> b` | −1, 0 or 1 as `a` is less than, equal to or greater than `b`, a `trit` |
-| `a &&& b` | Kleene AND of two `tribool`s: their minimum |
-| `a \|\|\| b` | Kleene OR: their maximum |
-| `~~~a` | Kleene NOT: the negation |
+| Operator | Meaning | Lowered to |
+|----------|---------|------------|
+| `a <=> b` | −1, 0 or 1 as `a` is less than, equal to or greater than `b`, a `trit` | each operand into a temporary, then `(a > b) - (a < b)` |
+| `a &&& b` | Kleene AND of two `tribool`s: their minimum | `__builtin_tmin(a, b)` |
+| `a \|\|\| b` | Kleene OR: their maximum | `__builtin_tmax(a, b)` |
+| `~~~a` | Kleene NOT: the negation | `-(a)` |
+
+- `<=>` binds tighter than `<` and looser than `<<`. `&&&` binds as `&&`, and `|||` as `||`.
+- The operands of `&&&`, `|||` and `~~~` are `tribool`s; a `bool` is converted first.
+- `<=>` compares numbers, not objects.
 
 ## 6. Statements
 
@@ -297,7 +303,10 @@ branch (ready) {
 }
 ```
 
-Each case ends at the next one, without `break`. Every value MUST have a case.
+- The value MUST be a `trit` or a `tribool`.
+- The cases of a `trit` are `-1`, `0` and `1`; those of a `tribool` are `true`, `unknown` and `false`. Each value MUST have exactly one case, in any order.
+- Each case ends at the next one. A `break` that would leave a case MUST NOT be written; a `break` inside a loop or a `switch` within a case is allowed.
+- `branch` becomes a `switch` on the value, which `tricc` lowers to one comparison and a `B3` ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)).
 
 **Later.** `throws`, `try`, `do`/`catch` and `defer`.
 
