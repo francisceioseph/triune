@@ -233,3 +233,24 @@ fn processes_fork_pipe_and_wait() {
          now in /bin\n"
     );
 }
+
+/// Programs are linked with collection (ADR-0040): one that uses nothing
+/// of the C library or of `libtobjc` carries none of it, whether written
+/// in C or in Triune Objective-C.
+#[test]
+fn programs_carry_only_what_they_reach() {
+    let size = |e: tisa::exec::Executable| e.to_octets().len();
+    let empty = std::env::temp_dir().join(format!("tos-empty-{}.to", std::process::id()));
+    std::fs::write(
+        &empty,
+        "module Empty;\n\nfunc main(argc: int, argv: char **) -> int {\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let to = size(tos::objc_program(&empty).unwrap_or_else(|e| panic!("{}", e.join("\n"))));
+    let _ = std::fs::remove_file(&empty);
+    let c = size(tos::program("true").unwrap());
+    // Before collection, `true` was 25 752 octets and the empty TObjC
+    // program 70 366.
+    assert!(c < 3_000, "true is {c} octets");
+    assert!(to < 3_000, "an empty TObjC program is {to} octets");
+}

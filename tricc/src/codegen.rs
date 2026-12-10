@@ -40,17 +40,16 @@ const B3_REACH: i64 = 121;
 pub fn emit(m: &Module, source: &str) -> Result<String> {
     let mut out = format!("; Compiled by tricc from {source}.\n");
     let mut labels = 0;
-    out.push_str("\n        .text\n");
+    // Each function and each item of data in a section of its own, so that
+    // a linker can leave out what a program does not use (spec §12.4,
+    // ADR-0040).
     for f in &m.funcs {
+        let _ = write!(out, "\n        .section .text.{}", f.name);
         out.push_str(&function(f, &mut labels)?);
     }
     for section in [".rodata", ".data", ".bss"] {
-        let items: Vec<&Data> = m.data.iter().filter(|d| d.section == section).collect();
-        if items.is_empty() {
-            continue;
-        }
-        let _ = writeln!(out, "\n        {section}");
-        for d in items {
+        for d in m.data.iter().filter(|d| d.section == section) {
+            let _ = writeln!(out, "\n        .section {section}.{}", d.label);
             data(&mut out, d);
         }
     }

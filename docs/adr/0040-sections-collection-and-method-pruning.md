@@ -87,3 +87,17 @@ The linker would remove a method's table row when nothing names its selector. A 
 - `tos` compiles the Foundation and each imported module once per program, instead of once per build. This costs about 0.1 s per module and per program.
 - A future way to make a selector at run time, such as from a string, would break the rule of §4. It would need every method kept, or a list of the selectors that may be made.
 - The kernel stays as it is. If code is ever reached only through an address the linker does not see, collecting it would need a way to name extra roots.
+
+## Measurements
+
+Sizes in octets of the executables `tos` builds, and the instructions TVM runs for the session `ls /bin | wc -l` of the `profile` test:
+
+| | Before | Collection (§1–3) |
+|---|---:|---:|
+| `true` | 25 752 | 1 580 |
+| An empty TObjC program | 70 366 | 1 580 |
+| `pwd` | 108 294 | 68 502 |
+| `cat` | 111 190 | 82 638 |
+| `sh` | 136 836 | 115 144 |
+| The 20 programs of `/bin` | 1 772 754 | 1 255 728 |
+| Instructions of `ls /bin \| wc -l` | 10.8 million | 9.67 million |

@@ -30,7 +30,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-A TObjC utility is about 100 000 octets, and `sh` 136 596, against 26 000 for a small program in C, because the runtime, the Foundation and `System` are linked into each one.
+A TObjC utility is about 80 000 octets, and `sh` 115 144, against 1 580 for `true`: programs are linked with collection, but every class a program uses keeps all its methods, and through them much of the Foundation and `System`.
 
 ## Running it
 
@@ -75,7 +75,7 @@ Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
 `tos` ([src/lib.rs](src/lib.rs)) compiles the C files with `tricc`, assembles the TAS files and links them with `tld`:
 
 - the kernel at `0h2000` (= 39366), `start.s` first and `end.s` last, so that `kernel_end` marks the first free page;
-- each program as an executable at `0h3000000`, with `crt0.s`, the system call stub `sys.s`, the C library and `tricc`'s runtime.
+- each program as an executable at `0h3000000`, with `crt0.s`, the system call stub `sys.s`, the C library and `tricc`'s runtime, collecting the sections it cannot reach ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)): a program carries only the functions and data it uses.
 
 `tos::mkfs::Fs` builds file systems; `tos::system_disk` builds the system disk with every program in `/bin`. `tos::kernel_with_symbols` also returns the kernel's labels, and the ignored test `profile` uses them to show where the kernel spends its time:
 

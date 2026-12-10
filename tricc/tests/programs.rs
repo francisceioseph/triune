@@ -666,3 +666,37 @@ fn pointers_cast_to_and_from_words() {
     .unwrap_err();
     assert!(err.to_string().contains("cannot cast"), "{err}");
 }
+
+/// Each function and each item of data gets a section of its own, so that
+/// a linker can leave out the ones a program does not use (ADR-0040).
+#[test]
+fn each_function_and_item_of_data_has_its_own_section() {
+    let src = "static int count;\nint table[2] = {1, 2};\n\
+               static int helper(void) { return count; }\n\
+               const char *name(void) { return \"hi\"; }\n\
+               int main(void) { return helper(); }\n";
+    let asm = tricc::compile("t.c", src, &Options::default(), tricc::Stage::Asm)
+        .unwrap()
+        .text;
+    for section in [
+        ".text.helper",
+        ".text.name",
+        ".text.main",
+        ".rodata.__str0",
+        ".data.table",
+        ".bss.count",
+    ] {
+        assert!(
+            asm.contains(&format!(".section {section}\n")),
+            "{section} in\n{asm}"
+        );
+    }
+    let object = tricc::assemble("t.s", &asm).unwrap();
+    let call = object
+        .relocs
+        .iter()
+        .find(|r| r.section.to_string() == ".text.main")
+        .expect("main calls helper through a relocation");
+    // helper is static: the relocation names its section.
+    assert_eq!(call.target.to_string(), ".text.helper");
+}

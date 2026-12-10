@@ -315,7 +315,7 @@ pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
     );
     inputs.extend(objc_library()?);
     inputs.push(program_module(selectors.iter().map(String::as_str), &[])?);
-    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
+    tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
 /// The names of the programs in `os/user/bin`.
@@ -350,7 +350,7 @@ pub fn program(name: &str) -> Result<Executable, Vec<String>> {
     let path = dir.join(format!("{name}.c"));
     let mut inputs = library()?;
     inputs.insert(1, object(&path, &include)?);
-    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
+    tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
 /// The Triune Objective-C module at `path`, as an executable: compiled by
@@ -394,7 +394,7 @@ pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
         .flat_map(|m| m.out.extensions.iter().cloned())
         .collect();
     inputs.push(program_module(selectors, &extensions)?);
-    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
+    tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
 /// The system disk: every program in `/bin`, `/dev/console`, an empty

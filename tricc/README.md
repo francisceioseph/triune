@@ -57,7 +57,7 @@ The runtime is written in TAS (`runtime/`) and linked into every program. `crt0.
 | semantic analysis | `sema`, `types` | types, implicit conversions, the ternary rules of spec §11.7, constant folding |
 | IR generation | `irgen` | the typed AST to SSA form; lowers C types to words |
 | optimization | `opt` | copy propagation, constant folding, dead-code elimination; out of SSA |
-| code generation | `codegen` | linear-scan register allocation, frames, branches, assembly |
+| code generation | `codegen` | linear-scan register allocation, frames, branches, assembly; each function and each item of data in a section of its own, `.text.`*name* or `.rodata.`*label*, so that `tld --gc-sections` can leave out what a program does not use ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)) |
 
 The parser calls the semantic functions as it builds each expression, because C needs types while it parses (`sizeof`, array sizes, `case` labels). The typed AST makes every implicit conversion an explicit cast, so the IR generator needs none of C's typing rules.
 
