@@ -49,6 +49,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tobjc`, phase F3b of M5: protocols, with optional methods, inheritance, protocol types and default methods in `extension P { … }`, copied into the classes that adopt them, from the same module or another.
 - `tobjc`, phase F3c of M5: non-null object types, `T?`, `??`, `?.` and `guard let`, and class and protocol types checked where values are stored. `C(args)` aborts through the new `to_created` of `libtobjc` if memory runs out. F2 code that stores `nil` declares its variables `T?`; `zoo` does.
 - ADR-0032, after review: a message to a `T?` is written with `?.` in every spelling, brackets included; `#selector(m(a:))` gives a `SEL`; and instance variables are laid out at run time, after the superclass's, so interfaces no longer list them. ADR-0031's class structure gains `ivar_base` and `ivar_size`.
+- ADR-0033 (proposed): Triune OS's userland in TObjC, over a system layer of classes, after M5's ARC and Foundation; kernel, C library, `init` and `sh` stay in C. The roadmap gains milestone M6.
 
 ### Changed
 
