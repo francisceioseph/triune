@@ -11,7 +11,7 @@
 //! is the virtual one.
 
 use tisa::instruction::Access;
-use tisa::paging::{self, AccessKind, Context, Fault};
+use tisa::paging::{self, AccessKind, Context, Fault, Pte};
 use tisa::semantics::wrap_binary;
 use tisa::{Tryte, Word};
 
@@ -46,9 +46,106 @@ const fn access_fault(kind: AccessKind, addr: Word) -> Cause {
 /// # Errors
 ///
 /// Returns the page fault or access fault of the access.
-pub fn translate(bus: &impl Bus, ctx: &Context, va: Word, kind: AccessKind) -> Result<Word, Cause> {
-    paging::translate(ctx, va, kind, |pa| read_trytes(bus, pa).ok())
-        .map_err(|fault| translation_fault(fault, kind, va))
+pub fn translate(bus: &impl Bus, ctx: &Mmu<'_>, va: Word, kind: AccessKind) -> Result<Word, Cause> {
+    let Some(root) = ctx.ctx.root else {
+        return Ok(va);
+    };
+    let fault = |fault| translation_fault(fault, kind, va);
+    let vpn = paging::page(va);
+    let cached = ctx.tlb.and_then(|t| t.lookup(root, vpn));
+    let (pte, level) = if let Some(hit) = cached {
+        hit
+    } else {
+        let found = paging::walk(root, va, |pa| read_trytes(bus, pa).ok()).map_err(fault)?;
+        if let Some(tlb) = ctx.tlb {
+            tlb.insert(root, vpn, found);
+        }
+        found
+    };
+    paging::leaf(&ctx.ctx, pte, level, va, kind).map_err(fault)
+}
+
+/// What a translation needs: the context of spec §8.6 and, optionally, a
+/// TLB that keeps copies of leaf entries (spec §8.10).
+#[derive(Clone, Copy, Debug)]
+pub struct Mmu<'a> {
+    /// Mode, root table, `SUM` and `MXR`.
+    pub ctx: Context,
+    /// Copies of translations, or `None` to walk the tables every time.
+    pub tlb: Option<&'a Tlb>,
+}
+
+impl Mmu<'_> {
+    /// No translation and no TLB.
+    pub const BARE: Self = Self {
+        ctx: Context::BARE,
+        tlb: None,
+    };
+}
+
+/// The number of entries of a [`Tlb`].
+const TLB_ENTRIES: usize = 512;
+
+/// A TLB: copies of the leaf entries that translations found, keyed by the
+/// root table and the virtual page (spec §8.10). Keying by the root keeps
+/// address spaces apart, but a change to an entry is seen only after
+/// [`Tlb::flush`], which `SFENCE.VMA` calls. Permissions are checked on each
+/// access, from the copy. Two TLBs always compare equal: a TLB changes
+/// only how fast a hart runs, never what it does when software follows
+/// §8.10.
+#[derive(Clone)]
+pub struct Tlb(core::cell::RefCell<Vec<Option<TlbEntry>>>);
+
+/// A copy in a [`Tlb`]: the root table's page, the virtual page, and the
+/// leaf entry found for it with its level.
+type TlbEntry = (i64, i64, Pte, u32);
+
+impl Tlb {
+    /// An empty TLB.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(core::cell::RefCell::new(vec![None; TLB_ENTRIES]))
+    }
+
+    fn slot(vpn: i64) -> usize {
+        vpn.rem_euclid(TLB_ENTRIES as i64) as usize
+    }
+
+    fn lookup(&self, root: i64, vpn: i64) -> Option<(Pte, u32)> {
+        match self.0.borrow()[Self::slot(vpn)] {
+            Some((r, v, pte, level)) if r == root && v == vpn => Some((pte, level)),
+            _ => None,
+        }
+    }
+
+    fn insert(&self, root: i64, vpn: i64, (pte, level): (Pte, u32)) {
+        self.0.borrow_mut()[Self::slot(vpn)] = Some((root, vpn, pte, level));
+    }
+
+    /// Forgets every copy.
+    pub fn flush(&self) {
+        self.0.borrow_mut().fill(None);
+    }
+}
+
+impl Default for Tlb {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for Tlb {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Tlb {}
+
+impl core::fmt::Debug for Tlb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Tlb")
+    }
 }
 
 /// The virtual and physical addresses of the `count` trytes from `va`, in
@@ -56,7 +153,7 @@ pub fn translate(bus: &impl Bus, ctx: &Context, va: Word, kind: AccessKind) -> R
 /// so each page is translated once.
 fn translate_all(
     bus: &impl Bus,
-    ctx: &Context,
+    ctx: &Mmu<'_>,
     va: Word,
     count: usize,
     kind: AccessKind,
@@ -66,7 +163,7 @@ fn translate_all(
         let v = va.wrapping_add(i as i64);
         let p = match out.last() {
             Some(&(prev_v, prev_p))
-                if ctx.root.is_none() || paging::page(prev_v) == paging::page(v) =>
+                if ctx.ctx.root.is_none() || paging::page(prev_v) == paging::page(v) =>
             {
                 prev_p.wrapping_add(1)
             }
@@ -98,7 +195,7 @@ fn read_all(
 /// # Errors
 ///
 /// Returns the *instruction-page-fault* or *instruction-access-fault*.
-pub fn fetch(bus: &impl Bus, ctx: &Context, pc: Word) -> Result<Word, Cause> {
+pub fn fetch(bus: &impl Bus, ctx: &Mmu<'_>, pc: Word) -> Result<Word, Cause> {
     // `pc` is a multiple of 3 and a page holds 2187 trytes, so the word lies
     // in one page: one translation serves its three trytes.
     debug_assert!(pc.is_aligned());
@@ -129,7 +226,7 @@ fn read_trytes(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
 /// Returns the exception the access raises.
 pub fn check_word(
     bus: &impl Bus,
-    ctx: &Context,
+    ctx: &Mmu<'_>,
     ea: Word,
     kind: AccessKind,
 ) -> Result<Word, Cause> {
@@ -178,7 +275,7 @@ pub fn write_checked(bus: &mut impl Bus, pa: Word, value: Word) {
 /// # Errors
 ///
 /// Returns the exception the load raises.
-pub fn load(bus: &impl Bus, ctx: &Context, access: Access, ea: Word) -> Result<Word, Cause> {
+pub fn load(bus: &impl Bus, ctx: &Mmu<'_>, access: Access, ea: Word) -> Result<Word, Cause> {
     let kind = AccessKind::Load;
     match access {
         Access::Tryte => {
@@ -216,7 +313,7 @@ pub fn load(bus: &impl Bus, ctx: &Context, access: Access, ea: Word) -> Result<W
 /// Returns the exception the store raises; then nothing has been written.
 pub fn store(
     bus: &mut impl Bus,
-    ctx: &Context,
+    ctx: &Mmu<'_>,
     access: Access,
     ea: Word,
     value: Word,
@@ -290,25 +387,25 @@ mod tests {
     #[test]
     fn word_round_trip_is_little_endian() {
         let mut ram = ram();
-        store(&mut ram, &Context::BARE, Access::Word, w(BASE), w(25)).unwrap();
+        store(&mut ram, &Mmu::BARE, Access::Word, w(BASE), w(25)).unwrap();
         // 25 = 0h1Y fits the first tryte.
         assert_eq!(ram.as_slice()[0], Tryte::new(25).unwrap());
-        assert_eq!(load(&ram, &Context::BARE, Access::Word, w(BASE)), Ok(w(25)));
+        assert_eq!(load(&ram, &Mmu::BARE, Access::Word, w(BASE)), Ok(w(25)));
     }
 
     #[test]
     fn alignment_is_checked_before_access() {
         let mut ram = ram();
         assert_eq!(
-            load(&ram, &Context::BARE, Access::Word, w(1)),
+            load(&ram, &Mmu::BARE, Access::Word, w(1)),
             Err(Cause::LoadAddressMisaligned { addr: w(1) })
         );
         assert_eq!(
-            store(&mut ram, &Context::BARE, Access::Word, w(BASE + 1), w(0)),
+            store(&mut ram, &Mmu::BARE, Access::Word, w(BASE + 1), w(0)),
             Err(Cause::StoreAddressMisaligned { addr: w(BASE + 1) })
         );
         assert_eq!(
-            load(&ram, &Context::BARE, Access::Word, w(0)),
+            load(&ram, &Mmu::BARE, Access::Word, w(0)),
             Err(Cause::LoadAccessFault { addr: w(0) })
         );
     }
@@ -319,13 +416,7 @@ mod tests {
         // An SO32 at the last 2 trytes of RAM faults on the third tryte and writes nothing.
         let ea = w(BASE + 7);
         assert_eq!(
-            store(
-                &mut ram,
-                &Context::BARE,
-                octets(4, false),
-                ea,
-                w(0x0101_0101)
-            ),
+            store(&mut ram, &Mmu::BARE, octets(4, false), ea, w(0x0101_0101)),
             Err(Cause::StoreAccessFault { addr: w(BASE + 9) })
         );
         assert!(ram.as_slice().iter().all(|&t| t == Tryte::ZERO));
@@ -338,17 +429,17 @@ mod tests {
         let trytes = [44, 41, 12, 228].map(|v| Tryte::new(v).unwrap());
         write_all(&mut ram, w(BASE), &trytes).unwrap();
         assert_eq!(
-            load(&ram, &Context::BARE, octets(4, false), w(BASE)),
+            load(&ram, &Mmu::BARE, octets(4, false), w(BASE)),
             Ok(w(3_826_002_220))
         );
         assert_eq!(
-            load(&ram, &Context::BARE, octets(4, true), w(BASE)),
+            load(&ram, &Mmu::BARE, octets(4, true), w(BASE)),
             Ok(w(-468_965_076))
         );
         // Storing the signed value gives the same octets.
         store(
             &mut ram,
-            &Context::BARE,
+            &Mmu::BARE,
             octets(4, false),
             w(BASE + 4),
             w(-468_965_076),
@@ -363,11 +454,11 @@ mod tests {
         ram.write(w(BASE + 8), Tryte::new(-1).unwrap()).unwrap();
         // The tryte at BASE + 8 is not an octet, but BASE + 9 is unbacked: access first.
         assert_eq!(
-            load(&ram, &Context::BARE, octets(2, false), w(BASE + 8)),
+            load(&ram, &Mmu::BARE, octets(2, false), w(BASE + 8)),
             Err(Cause::LoadAccessFault { addr: w(BASE + 9) })
         );
         assert_eq!(
-            load(&ram, &Context::BARE, octets(1, false), w(BASE + 8)),
+            load(&ram, &Mmu::BARE, octets(1, false), w(BASE + 8)),
             Err(Cause::InvalidOctet {
                 addr: w(BASE + 8),
                 value: Tryte::new(-1).unwrap()
@@ -379,10 +470,7 @@ mod tests {
     fn tryte_store_keeps_low_trits() {
         let mut ram = ram();
         // 9842 = 3⁹ − 9841 wraps to −9841.
-        store(&mut ram, &Context::BARE, Access::Tryte, w(BASE), w(9842)).unwrap();
-        assert_eq!(
-            load(&ram, &Context::BARE, Access::Tryte, w(BASE)),
-            Ok(w(-9841))
-        );
+        store(&mut ram, &Mmu::BARE, Access::Tryte, w(BASE), w(9842)).unwrap();
+        assert_eq!(load(&ram, &Mmu::BARE, Access::Tryte, w(BASE)), Ok(w(-9841)));
     }
 }

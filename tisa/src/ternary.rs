@@ -32,7 +32,7 @@ pub const fn max_value(n: u32) -> i128 {
 pub const fn wrap(v: i128, n: u32) -> i128 {
     // Fast path: every value and width of TISA fits 64-bit arithmetic, which
     // is many times faster than 128-bit division on common hosts.
-    if n <= POW3_64.len() as u32 - 1 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
+    if n < POW3_64.len() as u32 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
         let modulus = POW3_64[n as usize];
         let r = (v as i64).rem_euclid(modulus);
         return if r > modulus / 2 { r - modulus } else { r } as i128;
@@ -52,7 +52,7 @@ pub const fn wrap(v: i128, n: u32) -> i128 {
 #[must_use]
 pub const fn split(v: i128, n: u32) -> (i128, i128) {
     let low = wrap(v, n);
-    if n <= POW3_64.len() as u32 - 1 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
+    if n < POW3_64.len() as u32 && v >= i64::MIN as i128 / 2 && v <= i64::MAX as i128 / 2 {
         return (((v - low) as i64 / POW3_64[n as usize]) as i128, low);
     }
     ((v - low) / pow3(n), low)
@@ -253,6 +253,12 @@ impl Word {
     /// `self + rhs`, wrapped: the address and `pc` arithmetic of spec §3.1.
     #[must_use]
     pub const fn wrapping_add(self, rhs: i64) -> Self {
+        // Most sums stay in range, and need no reduction.
+        if let Some(v) = self.0.checked_add(rhs) {
+            if v >= Self::MIN.0 && v <= Self::MAX.0 {
+                return Self(v);
+            }
+        }
         Self::wrapping(self.0 as i128 + rhs as i128)
     }
 
@@ -270,8 +276,11 @@ impl Word {
     #[must_use]
     pub const fn trit(self, i: u32) -> Trit {
         assert!(i < Self::TRITS, "trit index out of range");
-        let (high, _) = split(self.0 as i128, i);
-        Trit::sign(wrap(high, 1))
+        // In 64 bits: drop the low i trits, then take the balanced digit.
+        let p = POW3_64[i as usize];
+        let low = (self.0 + p / 2).rem_euclid(p) - p / 2;
+        let high = (self.0 - low) / p;
+        Trit::sign(((high + 1).rem_euclid(3) - 1) as i128)
     }
 
     /// The word's trits, least significant (`t0`) first.

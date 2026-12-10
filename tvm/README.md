@@ -67,10 +67,11 @@ Principles the code follows:
 - **A pure core, an imperative shell.** Semantics are pure functions in `tisa`; the hart only moves values. A trapping instruction is detected before any write, so it has no effect, as §5.10 requires.
 - **Small traits at the seams.** `Bus` lets devices join RAM later; `Environment` lets Triune OS replace the minimal environment; `MinimalEnv` is generic over its streams so tests run programs against in-memory buffers.
 - **No dependencies.** The crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
+- **Caches that never change behavior.** The hart caches decoded instruction words, and keeps a TLB of 512 leaf entries keyed by root table and virtual page, which `SFENCE.VMA` empties (§8.10). Permissions are checked on every access from the cached entry.
 
 ## Not yet implemented
 
 - A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
 - Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
 - `WFI` is a no-op, as §7.8 allows: a kernel that waits for input spins on it, and the host thread of `HostInput` delivers input meanwhile.
-- A disk transfer finishes before the next instruction, as §9.8 allows. `SFENCE.VMA` is a no-op too: TVM keeps no copies of translations (§8.10), so every access walks the tables.
+- A disk transfer finishes before the next instruction, as §9.8 allows.

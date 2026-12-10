@@ -117,6 +117,7 @@ pub struct Hart {
     pub csrs: Csrs,
     reservation: Option<Word>,
     decoded: DecodeCache,
+    tlb: access::Tlb,
 }
 
 impl Hart {
@@ -135,6 +136,7 @@ impl Hart {
             csrs: Csrs::new(),
             reservation: None,
             decoded: DecodeCache::new(),
+            tlb: access::Tlb::new(),
         }
     }
 
@@ -183,6 +185,14 @@ impl Hart {
         )
     }
 
+    /// The translation context with this hart's TLB.
+    fn mmu(&self) -> access::Mmu<'_> {
+        access::Mmu {
+            ctx: self.translation(),
+            tlb: Some(&self.tlb),
+        }
+    }
+
     /// Fetches and decodes the instruction at `pc` without executing it.
     ///
     /// # Errors
@@ -191,7 +201,7 @@ impl Hart {
     /// *illegal-instruction* trap that executing it would raise.
     pub fn fetch(&self, bus: &impl Bus) -> Result<(Word, Instruction), Trap> {
         let pc = self.pc;
-        let word = access::fetch(bus, &self.translation(), pc).map_err(|cause| Trap {
+        let word = access::fetch(bus, &self.mmu(), pc).map_err(|cause| Trap {
             cause,
             pc,
             word: None,
@@ -213,7 +223,7 @@ impl Hart {
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<(), Trap> {
         self.csrs.tick();
         let pc = self.pc;
-        let word = access::fetch(bus, &self.translation(), pc).map_err(|cause| Trap {
+        let word = access::fetch(bus, &self.mmu(), pc).map_err(|cause| Trap {
             cause,
             pc,
             word: None,
@@ -264,24 +274,34 @@ impl Hart {
     /// The interrupt to take before the next instruction, if any (spec §7.6).
     #[must_use]
     pub fn pending_interrupt(&self) -> Option<Interrupt> {
-        let (mip, mie) = (self.csrs.read(Csr::Mip), self.csrs.read(Csr::Mie));
-        if mip == Word::ZERO || mie == Word::ZERO {
-            return None; // the common case, decided without looking at trits
+        let ready = self.csrs.ready_mask();
+        if ready == 0 {
+            return None; // the common case, decided without whole-word trits
         }
-        let mideleg = self.csrs.read(Csr::Mideleg);
+        // Which ready interrupts a mode would take, as masks; then the first
+        // in priority order.
+        let delegated = self.csrs.delegated_mask();
         let mstatus = self.csrs.read(Csr::Mstatus);
-        Interrupt::PRIORITY.into_iter().find(|&i| {
-            let n = i.number();
-            let ready = mip.trit(n) == Trit::Pos && mie.trit(n) == Trit::Pos;
-            let (target, enable) = if mideleg.trit(n) == Trit::Pos {
-                (Mode::Supervisor, status::SIE)
-            } else {
-                (Mode::Machine, status::MIE)
-            };
-            ready
-                && (self.mode < target
-                    || (self.mode == target && mstatus.trit(enable) == Trit::Pos))
-        })
+        let takes = |target: Mode, enable: u32| {
+            self.mode < target || (self.mode == target && mstatus.trit(enable) == Trit::Pos)
+        };
+        let to_s = if takes(Mode::Supervisor, status::SIE) {
+            delegated
+        } else {
+            0
+        };
+        let to_m = if takes(Mode::Machine, status::MIE) {
+            !delegated
+        } else {
+            0
+        };
+        let chosen = ready & (to_s | to_m);
+        if chosen == 0 {
+            return None;
+        }
+        Interrupt::PRIORITY
+            .into_iter()
+            .find(|i| chosen & (1 << i.number()) != 0)
     }
 
     /// Whether some interrupt is ready, taken or not: what ends a `WFI`
@@ -339,8 +359,8 @@ impl Hart {
     }
 
     /// `MRET`, `SRET`, `WFI` (spec §7.8) and `SFENCE.VMA` (spec §8.10).
-    /// `WFI` returns at once: no device of the minimal environment raises an
-    /// interrupt. `SFENCE.VMA` has nothing to do: TVM keeps no translations.
+    /// `WFI` returns at once, as §7.8 allows. `SFENCE.VMA` empties the TLB,
+    /// whatever page it names.
     fn system(&mut self, inst: Instruction) -> Result<(), Cause> {
         match inst {
             Instruction::Mret => {
@@ -353,6 +373,9 @@ impl Hart {
             }
             _ => {
                 self.require(Mode::Supervisor, &inst)?;
+                if matches!(inst, Instruction::SfenceVma { .. }) {
+                    self.tlb.flush();
+                }
                 self.pc = self.pc.wrapping_add(3);
             }
         }
@@ -411,7 +434,7 @@ impl Hart {
 
     /// `LR.W` and `SC.W` (spec §8.11). Returns the value for `rd`.
     fn atomic(&mut self, bus: &mut impl Bus, inst: Instruction) -> Result<Word, Cause> {
-        let ctx = self.translation();
+        let ctx = self.mmu();
         match inst {
             Instruction::LrW { rs1, .. } => {
                 let pa = access::check_word(bus, &ctx, self.regs.get(rs1), AccessKind::Load)?;
@@ -474,11 +497,11 @@ impl Hart {
             } => (rd, semantics::binary_mul_high(x(rs1), x(rs2), width)),
             Instruction::Load { op, rd, rs1, imm } => {
                 let ea = x(rs1).wrapping_add(imm.into());
-                (rd, access::load(bus, &self.translation(), op.access(), ea)?)
+                (rd, access::load(bus, &self.mmu(), op.access(), ea)?)
             }
             Instruction::Store { op, rs2, rs1, imm } => {
                 let ea = x(rs1).wrapping_add(imm.into());
-                let written = access::store(bus, &self.translation(), op.access(), ea, x(rs2))?;
+                let written = access::store(bus, &self.mmu(), op.access(), ea, x(rs2))?;
                 self.stored(&written);
                 (Reg::ZERO, Word::ZERO)
             }

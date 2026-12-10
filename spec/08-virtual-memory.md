@@ -201,7 +201,7 @@ An implementation MAY keep copies of translations (a TLB). A change to `satp` or
 - `rd` and `rs2` MUST be 0, as MUST `fn` ([§5.1](05-base-instructions.md#strict-decoding)). `rs2` is kept for an address-space identifier.
 - `SFENCE.VMA` raises *illegal-instruction* in U.
 
-> **Note.** TVM keeps no copies, so `SFENCE.VMA` does nothing there. Software must still use it to run on other implementations.
+> **Note.** TVM keeps a TLB of 512 leaf entries, keyed by the root table and the virtual page, and `SFENCE.VMA` empties it whatever `rs1` names. A program that changes an entry without `SFENCE.VMA` can see the old translation on TVM.
 
 ## 8.11 Atomic access
 

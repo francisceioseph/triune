@@ -385,6 +385,8 @@ impl Source {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InterruptController {
     enable: Word,
+    /// `ENABLE` as a bit mask, bit *n* for source *n*.
+    bits: u8,
 }
 
 /// The offset of `PENDING`.
@@ -417,18 +419,19 @@ impl InterruptController {
 
     /// Whether `source` is enabled.
     #[must_use]
-    pub fn enabled(&self, source: Source) -> bool {
-        self.enable.trit(source.number()) == Trit::Pos
+    pub const fn enabled(&self, source: Source) -> bool {
+        self.bits & (1 << source.number()) != 0
     }
 
     /// Writes a register: `ENABLE` keeps the sources whose trit is 1.
     pub fn write(&mut self, offset: Offset, value: Word) {
         if offset == ENABLE {
-            self.enable = source_mask(
-                Source::ALL
-                    .into_iter()
-                    .filter(|s| value.trit(s.number()) == Trit::Pos),
-            );
+            let on: Vec<Source> = Source::ALL
+                .into_iter()
+                .filter(|s| value.trit(s.number()) == Trit::Pos)
+                .collect();
+            self.bits = on.iter().fold(0, |b, s| b | 1 << s.number());
+            self.enable = source_mask(on);
         }
     }
 }

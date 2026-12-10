@@ -16,6 +16,20 @@ const INTERRUPTS: [u32; 6] = [1, 2, 3, 4, 5, 6];
 /// The trit of S external, which the platform may also hold (spec §7.6).
 const SEIP: u32 = Interrupt::SupervisorExternal.number();
 
+/// Bit *n* set for each *n* in 1 … 6 whose trit is 1 in `w`.
+fn interrupt_bits(w: Word) -> u8 {
+    let mut v = w.value();
+    let mut bits = 0;
+    for n in 0..=6 {
+        let t = (v + 1).rem_euclid(3) - 1;
+        if t == 1 && n > 0 {
+            bits |= 1 << n;
+        }
+        v = (v - t) / 3;
+    }
+    bits
+}
+
 /// Copies the trits `which` of `from` into `into`.
 fn merge(into: Word, from: Word, which: impl IntoIterator<Item = u32>) -> Word {
     let mut trits = into.to_trits();
@@ -55,6 +69,9 @@ pub struct Csrs {
     /// Whether the platform holds S external pending (spec §7.6), on top
     /// of the trit software wrote in `mip`.
     external: bool,
+    /// `mip`, `mie` and `mideleg` as bit masks, kept in step with them: the
+    /// hart checks interrupts before every instruction.
+    masks: [u8; 3],
 }
 
 impl Csrs {
@@ -127,6 +144,19 @@ impl Csrs {
     /// field rules, and a view changes only the trits it shows. Writes to a
     /// read-only register are ignored; refusing them is the caller's job.
     pub fn write(&mut self, csr: Csr, value: Word) {
+        self.write_field(csr, value);
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.masks = [
+            interrupt_bits(self.mip),
+            interrupt_bits(self.mie),
+            interrupt_bits(self.mideleg),
+        ];
+    }
+
+    fn write_field(&mut self, csr: Csr, value: Word) {
         let value = privileged::legalize(csr, value);
         match csr {
             Csr::Mstatus => self.mstatus = value,
@@ -161,13 +191,36 @@ impl Csrs {
         }
     }
 
+    /// The interrupts that are both pending (in `mip`, as software reads it)
+    /// and enabled (in `mie`), as a bit mask: bit *n* for interrupt *n*.
+    /// This is what the hart checks before every instruction, so it avoids
+    /// converting whole words to trits.
+    #[must_use]
+    pub fn ready_mask(&self) -> u8 {
+        let mut pending = self.masks[0];
+        if self.external {
+            pending |= 1 << SEIP;
+        }
+        pending & self.masks[1]
+    }
+
+    /// The interrupts delegated to S, as a bit mask: bit *n* for interrupt *n*.
+    #[must_use]
+    pub const fn delegated_mask(&self) -> u8 {
+        self.masks[2]
+    }
+
     /// Sets or clears an interrupt's pending trit in `mip`, as the platform
     /// does for the M interrupts (spec §7.6).
     pub fn set_pending(&mut self, interrupt: Interrupt, pending: bool) {
         let t = if pending { Trit::Pos } else { Trit::Zero };
+        if self.mip.trit(interrupt.number()) == t {
+            return;
+        }
         let mut trits = self.mip.to_trits();
         trits[interrupt.number() as usize] = t;
         self.mip = Word::from_trits(&trits);
+        self.refresh();
     }
 
     /// Holds or releases S external, as the platform's interrupt controller

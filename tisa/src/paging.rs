@@ -204,26 +204,26 @@ impl Context {
     }
 }
 
-/// Translates virtual address `va` for an access of `kind` (spec §8.6).
-/// `read` reads the word at a physical address, or returns `None` if nothing
-/// is behind it.
+/// Walks the tables for virtual address `va` (spec §8.6) and returns the
+/// leaf entry and its level, without checking permissions: the part of a
+/// translation that an implementation may keep a copy of (spec §8.10).
+/// `read` reads one entry at a physical address, or `None` if no memory is
+/// behind it.
 ///
 /// # Errors
 ///
-/// Returns the [`Fault`] that stops the translation.
-pub fn translate(
-    ctx: &Context,
+/// Returns [`Fault::Page`] for an invalid address or entry, or a pointer at
+/// level 0, and [`Fault::Access`] if an entry cannot be read.
+pub fn walk(
+    root: i64,
     va: Word,
-    kind: AccessKind,
     mut read: impl FnMut(Word) -> Option<Word>,
-) -> Result<Word, Fault> {
-    let Some(mut table) = ctx.root else {
-        return Ok(va);
-    };
+) -> Result<(Pte, u32), Fault> {
     if !is_valid(va) {
         return Err(Fault::Page);
     }
     let vpn = page(va);
+    let mut table = root;
     for level in (0..LEVELS).rev() {
         let pte = Pte(read(entry_address(table, index(vpn, level))).ok_or(Fault::Access)?);
         if !pte.is_valid() {
@@ -233,20 +233,55 @@ pub fn translate(
             table = pte.ppn();
             continue;
         }
-        let low_trits = INDEX_TRITS * level;
-        let (_, ppn_low) = split(pte.ppn().into(), low_trits);
-        let misaligned = ppn_low != 0;
-        let needs_dirty = kind == AccessKind::Store && !pte.has(flag::D);
-        if !ctx.allows(pte, kind) || misaligned || !pte.has(flag::A) || needs_dirty {
-            return Err(Fault::Page);
-        }
-        let (_, vpn_low) = split(vpn.into(), low_trits);
-        let ppn = i128::from(pte.ppn()) + vpn_low;
-        let pa = ppn * i128::from(PAGE_SIZE) + i128::from(offset(va));
-        return Ok(Word::new(pa).expect("an 18-trit page number gives a word address"));
+        return Ok((pte, level));
     }
-    // A pointer at level 0.
     Err(Fault::Page)
+}
+
+/// Checks an access of `kind` at `va` against the leaf `pte` found at
+/// `level` (spec §8.6, §8.7) and returns the physical address.
+///
+/// # Errors
+///
+/// Returns [`Fault::Page`] if the access is not allowed.
+pub fn leaf(
+    ctx: &Context,
+    pte: Pte,
+    level: u32,
+    va: Word,
+    kind: AccessKind,
+) -> Result<Word, Fault> {
+    let vpn = page(va);
+    let low_trits = INDEX_TRITS * level;
+    let (_, ppn_low) = split(pte.ppn().into(), low_trits);
+    let misaligned = ppn_low != 0;
+    let needs_dirty = kind == AccessKind::Store && !pte.has(flag::D);
+    if !ctx.allows(pte, kind) || misaligned || !pte.has(flag::A) || needs_dirty {
+        return Err(Fault::Page);
+    }
+    let (_, vpn_low) = split(vpn.into(), low_trits);
+    let ppn = i128::from(pte.ppn()) + vpn_low;
+    let pa = ppn * i128::from(PAGE_SIZE) + i128::from(offset(va));
+    Ok(Word::new(pa).expect("an 18-trit page number gives a word address"))
+}
+
+/// Translates virtual address `va` for an access of `kind` in the context
+/// `ctx` (spec §8.6): [`walk`], then [`leaf`].
+///
+/// # Errors
+///
+/// Returns the fault of the access.
+pub fn translate(
+    ctx: &Context,
+    va: Word,
+    kind: AccessKind,
+    read: impl FnMut(Word) -> Option<Word>,
+) -> Result<Word, Fault> {
+    let Some(root) = ctx.root else {
+        return Ok(va);
+    };
+    let (pte, level) = walk(root, va, read)?;
+    leaf(ctx, pte, level, va, kind)
 }
 
 #[cfg(test)]
