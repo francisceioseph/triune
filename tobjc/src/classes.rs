@@ -17,6 +17,8 @@ pub enum Type {
     Class,
     /// An object of a class that adopts a protocol (§4.4).
     Proto(String),
+    /// An object, class or protocol type that may hold `nil`, `T?` (§2.2).
+    Nullable(Box<Type>),
     /// Any C type, spelled as in C.
     C(String),
 }
@@ -29,6 +31,7 @@ impl Type {
             Type::Void => "void".into(),
             Type::Obj(_) | Type::Proto(_) => "id".into(),
             Type::Class => "Class".into(),
+            Type::Nullable(t) => t.c(),
             Type::C(s) => s.clone(),
         }
     }
@@ -37,7 +40,48 @@ impl Type {
     /// messages.
     #[must_use]
     pub fn is_object(&self) -> bool {
-        matches!(self, Type::Obj(_) | Type::Class | Type::Proto(_))
+        match self {
+            Type::Obj(_) | Type::Class | Type::Proto(_) => true,
+            Type::Nullable(t) => t.is_object(),
+            _ => false,
+        }
+    }
+
+    /// Whether the value may be `nil`.
+    #[must_use]
+    pub fn is_nullable(&self) -> bool {
+        matches!(self, Type::Nullable(_))
+    }
+
+    /// The type without `?`.
+    #[must_use]
+    pub fn nonnull(&self) -> &Type {
+        match self {
+            Type::Nullable(t) => t,
+            t => t,
+        }
+    }
+
+    /// The type as written in the language.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Type::Void => "void".into(),
+            Type::Obj(None) => "id".into(),
+            Type::Obj(Some(c)) | Type::Proto(c) => c.clone(),
+            Type::Class => "Class".into(),
+            Type::Nullable(t) => format!("{}?", t.name()),
+            Type::C(s) => s.clone(),
+        }
+    }
+
+    /// The type with `?`, if it is an object's.
+    #[must_use]
+    pub fn nullable(self) -> Type {
+        match self {
+            Type::Obj(_) | Type::Class | Type::Proto(_) => Type::Nullable(Box::new(self)),
+            t => t,
+        }
     }
 }
 
@@ -159,6 +203,7 @@ impl Classes {
     #[must_use]
     pub fn foundation() -> Self {
         let obj = |c: Option<&str>| Type::Obj(c.map(str::to_owned));
+        let maybe = |c: Option<&str>| obj(c).nullable();
         let c = |s: &str| Type::C(s.to_owned());
         let sig = |params: Vec<Type>, ret: Type| Sig { params, ret };
         let object = ClassInfo {
@@ -175,7 +220,7 @@ impl Classes {
                 ("respondsTo:".into(), sig(vec![c("SEL")], c("_Bool"))),
                 ("description".into(), sig(vec![], obj(Some("TOString")))),
             ]),
-            class_methods: BTreeMap::from([("alloc".into(), sig(vec![], obj(None)))]),
+            class_methods: BTreeMap::from([("alloc".into(), sig(vec![], maybe(None)))]),
             ivars: Vec::new(),
             visible: true,
             protocols: Vec::new(),
@@ -271,6 +316,47 @@ impl Classes {
         self.protocol_chain(name)
             .into_iter()
             .find_map(|p| p.methods.get(sel))
+    }
+
+    /// Whether class `class`, or a superclass, adopts protocol `proto`,
+    /// directly or through the protocols it inherits.
+    #[must_use]
+    pub fn adopts(&self, class: &str, proto: &str) -> bool {
+        self.chain(class).iter().any(|c| {
+            c.protocols
+                .iter()
+                .any(|q| self.protocol_chain(q).iter().any(|p| p.name == proto))
+        })
+    }
+
+    /// Why a value of type `from` cannot be stored where a `to` is
+    /// expected (§2.2), or `None` if it can. C values are not checked.
+    #[must_use]
+    pub fn mismatch(&self, to: &Type, from: &Type) -> Option<String> {
+        if !to.is_object() || !from.is_object() {
+            return None;
+        }
+        if from.is_nullable() && !to.is_nullable() {
+            return Some(format!(
+                "a value of type `{}` may be nil, but `{}` cannot hold nil",
+                from.name(),
+                to.name()
+            ));
+        }
+        let fits = match (to.nonnull(), from.nonnull()) {
+            (Type::Obj(None), _) | (_, Type::Obj(None)) | (Type::Class, Type::Class) => true,
+            (Type::Obj(Some(c)), Type::Obj(Some(d))) => self.chain(d).iter().any(|x| x.name == *c),
+            (Type::Proto(p), Type::Obj(Some(d))) => self.adopts(d, p),
+            (Type::Proto(p), Type::Proto(q)) => self.protocol_chain(q).iter().any(|x| x.name == *p),
+            _ => false,
+        };
+        (!fits).then(|| {
+            format!(
+                "a value of type `{}` is given where a `{}` is expected",
+                from.name(),
+                to.name()
+            )
+        })
     }
 
     /// The class named `name`, to change.
@@ -384,8 +470,14 @@ impl Classes {
                         format!("`{name}` is already a reference: write it without `*`"),
                     ));
                 }
-                return Ok(t);
+                return Ok(if ty.optional { t.nullable() } else { t });
             }
+        }
+        if ty.optional {
+            return Err(Diag::new(
+                ty.pos,
+                "only an object type may be optional, with `?`",
+            ));
         }
         if words == ["void"] && ty.stars == 0 {
             return Ok(Type::Void);

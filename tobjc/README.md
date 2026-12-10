@@ -34,6 +34,8 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 - an identifier followed by a name (`size_t n`);
 - an identifier followed by stars and a name (`FILE *f =`).
 
+**Types are checked where values are stored** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)): `nil` or a `T?` cannot go into a `T`, and a class or protocol type takes only its subclasses or adopters. `a ?? b` uses a temporary per use, `TO_tmp_<n>`, declared at the start of the function, and `guard let` becomes a declaration and an `if`.
+
 **Every object is an `id` in the C**, except `self` in an instance method. There `self` points to the class's instance structure, so instance variables are `self->_name`, or `self->super._name` for a superclass's.
 
 **A message is lowered from the receiver's static type.**

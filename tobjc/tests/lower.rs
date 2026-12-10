@@ -15,7 +15,7 @@ class Animal {
     }
 
     func speak() -> TOString { return \"...\"; }
-    func move(to place: id, _ fast: bool) {}
+    func move(to place: id?, _ fast: bool) {}
     class func kingdom() -> TOString { return \"Animalia\"; }
     func dealloc() { serial = 0; }
 }
@@ -126,7 +126,7 @@ fn errors_name_the_place_and_the_problem() {
         ),
         (
             "module M; class A { func go() -> long { return 0; } } \
-             class B { func go() -> id { return nil; } } func g(x: id) { x.go(); }",
+             class B { func go() -> id? { return nil; } } func g(x: id) { x.go(); }",
             "classes declare `go` with different types",
         ),
         (
@@ -190,7 +190,7 @@ public class Shape {
     long hidden;
     public init(name: TOString) { super.init(); _name = name; }
     public func area() -> long { return 0; }
-    public class func unit(_ scale: long, of kind: id) -> TOString { return \"u\"; }
+    public class func unit(_ scale: long, of kind: id?) -> TOString { return \"u\"; }
     func secret() -> long { return serial; }
 }
 class Internal { }
@@ -232,7 +232,7 @@ public class Shape {
     internal long hidden;
     public init(name: TOString);
     public func area() -> long;
-    public class func unit(_ scale: long, of kind: id) -> TOString;
+    public class func unit(_ scale: long, of kind: id?) -> TOString;
 }
 
 public extension TOString {
@@ -498,5 +498,111 @@ fn protocol_errors() {
             Ok(out) => panic!("for {text}: compiled\n{}", out.c),
             Err(e) => assert!(e.contains(want), "for {text}\nwant: {want}\ngot:  {e}"),
         }
+    }
+}
+
+#[test]
+fn nil_is_checked() {
+    let c = c_of(
+        "module M;
+         class A {
+             TOString? nick;
+             func name() -> TOString { return \"a\"; }
+             func take(s: TOString) {}
+         }
+         class B : A { }
+         func pick(a: A?) -> A? { return a; }
+         func f(a: A?, b: B) -> long {
+             A x = a ?? b;
+             A y = b;
+             TOString? n = a?.name();
+             long k = a?.name()?.length();
+             [a takeWithS: \"s\"];
+             guard let z = pick(a) else { return 0; }
+             z.take(s: z.name());
+             return x.name().length() + k;
+         }",
+    )
+    .c;
+    for part in [
+        "    id TO_tmp_0;\n",
+        "id x = ((TO_tmp_0 = a) ? TO_tmp_0 : (id)(b));",
+        "id n = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_name);",
+        "    id z = pick(a);\n    if (!z)\n    {\n        return 0;\n    }\n",
+        "to_created(((id (*)(id, SEL))to_msgSend)(((id (*)(id, SEL))to_msgSend)((id)&TO_cls_M_A, TO_sel_alloc), TO_sel_init), &TO_cls_M_A)",
+    ] {
+        if part.starts_with("to_created") {
+            let c2 = c_of("module M; class A { } func f() { A a = A(); }").c;
+            assert!(c2.contains(part), "missing:\n{part}\nin:\n{c2}");
+            continue;
+        }
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+}
+
+#[test]
+fn nil_errors() {
+    let head = "module M;
+         protocol P { func p(); }
+         class A { func name() -> TOString { return \"a\"; } func take(s: TOString) {} }
+         class B : A { }
+         class C : P { func p() {} }";
+    let cases = [
+        (
+            "func f() { TOString s = nil; }",
+            "a value of type `id?` may be nil, but `TOString` cannot hold nil",
+        ),
+        (
+            "func f(x: TOString?) { A a = A(); a.take(s: x); }",
+            "a value of type `TOString?` may be nil",
+        ),
+        (
+            "func f() { TOString s; }",
+            "`s` cannot hold nil, so it needs a value; or declare it `TOString?`",
+        ),
+        (
+            "func f(a: A?) { a.name(); }",
+            "this `A?` may be nil: send `name` with `?.`, or bind it with `guard let`",
+        ),
+        (
+            "func f(a: A?) -> TOString { return a?.name(); }",
+            "a value of type `TOString?` may be nil",
+        ),
+        (
+            "func f(a: A) { B b = a; }",
+            "a value of type `A` is given where a `B` is expected",
+        ),
+        (
+            "func f(a: A) { P p = a; }",
+            "a value of type `A` is given where a `P` is expected",
+        ),
+        (
+            "func f(c: C) { P p = c; A? a = nil; a = c; }",
+            "a value of type `C` is given where a `A?` is expected",
+        ),
+        (
+            "func f(a: A?) { guard let b = a else { } }",
+            "the `else` of `guard` must leave the scope",
+        ),
+        (
+            "func f() { long? n = 0; }",
+            "only an object type may be optional",
+        ),
+        (
+            "func g(a: A) {} func f(a: A?) { g(a); }",
+            "a value of type `A?` may be nil",
+        ),
+        (
+            "A? global = nil; long n = 1; TOString t = nil;",
+            "may be nil",
+        ),
+        (
+            "id x = nil ?? nil;",
+            "`??` is used inside functions and methods only",
+        ),
+    ];
+    for (text, want) in cases {
+        let e = error_of(&format!("{head}\n{text}"));
+        assert!(e.contains(want), "for {text}\nwant: {want}\ngot:  {e}");
     }
 }

@@ -1,8 +1,8 @@
 // zoo: the demo of Triune Objective-C (milestone M5, phase F2).
 //
 // Classes with properties, an initializer, overriding and super, a class
-// method, messages in both spellings, a message to nil, and reference
-// counts with dealloc.
+// method, messages in both spellings, a message to nil through `?.`, and
+// reference counts with dealloc.
 module Zoo;
 
 cimport "stdio.h";
@@ -81,8 +81,8 @@ func main() -> int {
     snail.name = "Gary";
     snail.introduce();
 
-    Animal nobody = nil;
-    printf(c"nobody has %ld legs\n", nobody.legs);
+    Animal? nobody = nil;
+    printf(c"nobody has %ld legs\n", nobody?.legs);
 
     [rex retain];
     rex.release();

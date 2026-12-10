@@ -107,19 +107,57 @@ The constraints come from what exists:
   - The copy of an extension's default goes into the extension's table.
 - So that other modules can adopt P, the interface repeats the default methods *with their bodies*: their source, written back from their tokens. The interface parser accepts bodies wherever a method may have one.
 
-**Protocol types.** P, as a type, is an object of a class that adopts P. In the C it is an `id`.
+**Protocol types.** P, as a type, is an object of a class that adopts P. In the C it is an `id`. §5 checks what is stored in one.
 
 - A message to it MUST be one of P's methods, of the protocols P inherits, or of `TOObject`. Its type comes from there.
 - An `optional` method MUST be sent in brackets, `[x m]`. The receiver may not implement it, and then the program aborts, as for any message that is not understood. The dot spelling `x.m()` is rejected.
-- Assigning an object whose class does not adopt P to a P is not checked yet; F3c checks types at assignment.
 
 ### 5. Non-null types
 
-To be written in phase F3c, with these limits:
+**Which types may be `nil`.** An object type is non-null unless it is written with `?`: `T?`, `id?`, `Class?`, `P?`. In the C, both are `id` or `Class`.
 
-- A non-null local object variable needs an initializer.
-- A non-null instance variable is not checked: it holds `nil` until an initializer sets it.
+| Expression | Type |
+|------------|------|
+| `nil` | `id?` |
+| a string literal, `self`, a class name, `C(args)` | non-null |
+| a message in brackets, `[e m]`, to a `T?` | the method's result; `R?` if `R` is an object type |
+| `e?.m()`, `e?.p` | the same: `R?` for an object, the scalar itself otherwise (0 when `e` is `nil`) |
+| `a ?? b` | `b`'s type |
+| `(T)e` | `T`, unchecked |
+
+**Storing a value.** Storing means an initializer, an assignment with `=`, an argument of a message or of a function, or a `return`. Storing a `T?` or `nil` into a non-null `T` is an error. The compiler also checks the class:
+
+- A `D` can be stored in a `C` if `D` is `C` or a subclass.
+- A `D` can be stored in a protocol type `P` if `D` or a superclass adopts `P`, or a protocol that inherits it.
+- A `Q` can be stored in a `P` if `Q` inherits `P`.
+- `id` is stored, and receives, anything.
+
+C values are not checked.
+
+**Sending to a value that may be `nil`.**
+
+- The bracket spelling `[e m]` stays allowed: a message to `nil` gives 0, as always.
+- The dot spellings `e.m()` and `e.p` are errors. The program uses `e?.m()`, or binds `e` with `guard let`.
+- `?.` sends the same message, since `to_msgSend` already answers `nil` with 0.
+
+**`a ?? b`.** `a` MUST be an object. The compiler gives each `??` a temporary, `id TO_tmp_<n>`, declared at the start of the function, and writes `((TO_tmp_<n> = a) ? TO_tmp_<n> : (id)(b))`. So `b` is evaluated only when `a` is `nil`. `??` is used inside functions and methods only.
+
+**`guard let x = e else { … }`.**
+
+- `e` MUST be an object.
+- The `else` block MUST end with `return`, `break`, `continue`, `goto` or a call of `abort` or `exit`. The check reads the last statement only.
+- `x` has `e`'s type without `?` in the rest of the enclosing block.
+- It lowers to `id x = e; if (!x) { … }`.
+
+**Variables.**
+
+- A non-null object variable, local or global, needs an initializer.
+- A non-null instance variable is not checked: it holds `nil` until an initializer sets it, as in Objective-C with `nonnull`.
 - There is no flow analysis beyond `guard let`.
+
+**Creating an object.** `C(args)` is non-null. `to_alloc` may return `nil` when memory runs out, so the compiler wraps the creation in `to_created`, which aborts in that case ([ADR-0031](0031-tobjc-runtime-abi.md#allocation)). Foundation's `alloc` is declared `id?`.
+
+**Migration.** F2 code that stores `nil` in an object variable declares it `T?`.
 
 ## Alternatives considered
 

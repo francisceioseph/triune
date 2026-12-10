@@ -72,6 +72,8 @@ struct Imported {
     classes: Classes,
     /// Their visible functions and variables, by name.
     globals: HashMap<String, Type>,
+    /// The parameters' types of their visible functions.
+    funcs: HashMap<String, Vec<Type>>,
     /// The C declarations of those functions and variables.
     externs: String,
     /// Their `cimport` headers, in order, each once.
@@ -91,6 +93,7 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
     let Imported {
         mut classes,
         mut globals,
+        mut funcs,
         externs,
         mut cimports,
     } = import(m, interfaces)?;
@@ -171,6 +174,11 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
                     .as_ref()
                     .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
                 globals.insert(f.name.clone(), ret);
+                let mut types = Vec::new();
+                for p in &f.params {
+                    types.push(classes.resolve(&p.ty)?);
+                }
+                funcs.insert(f.name.clone(), types);
             }
             Item::Class(_) | Item::Extension(_) | Item::Protocol(_) => {}
         }
@@ -189,6 +197,8 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
         strings: Vec::new(),
         extensions: Vec::new(),
         bracket: false,
+        optional_send: false,
+        funcs,
         f: FnCtx::default(),
     };
     let mut out = g.module(&m, &cimports, &externs)?;
@@ -258,9 +268,13 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
                         .as_ref()
                         .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
                     let mut params = Vec::new();
+                    let mut types = Vec::new();
                     for p in &f.params {
-                        params.push(classes.resolve(&p.ty)?.c());
+                        let t = classes.resolve(&p.ty)?;
+                        params.push(t.c());
+                        types.push(t);
                     }
+                    out.funcs.insert(f.name.clone(), types);
                     if params.is_empty() {
                         params.push("void".into());
                     }
@@ -534,7 +548,7 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
         class_methods: std::collections::BTreeMap::new(),
         ivars: Vec::new(),
         visible: true,
-        protocols: Vec::new(),
+        protocols: c.protocols.clone(),
     };
     for f in &c.fields {
         let ty = classes.resolve_in(&f.ty, iface)?;
@@ -652,6 +666,20 @@ fn declared_type(base: &Type, v: &Declarator) -> Result<Type> {
     Ok(unknown())
 }
 
+/// Whether a block ends by leaving its scope, as the `else` of `guard`
+/// must.
+fn leaves(body: &[Stmt]) -> bool {
+    match body.last() {
+        Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_)) => true,
+        Some(Stmt::Block(b)) => leaves(b),
+        Some(Stmt::Expr(Expr {
+            kind: ExprKind::Call(f, _),
+            ..
+        })) => matches!(&f.kind, ExprKind::Ident(n) if n == "abort" || n == "exit"),
+        _ => false,
+    }
+}
+
 /// The method being lowered.
 #[derive(Clone, Debug, Default)]
 struct FnCtx {
@@ -665,6 +693,25 @@ struct FnCtx {
     scopes: Vec<HashMap<String, Type>>,
     /// Whether it sends to `super`.
     uses_super: bool,
+    /// The result type, which `return` checks; `None` in an initializer.
+    ret: Option<Type>,
+    /// How many temporaries, `TO_tmp_<n>`, its `??` need.
+    temps: usize,
+}
+
+impl FnCtx {
+    /// The declarations that begin the body: the temporaries, and the
+    /// `struct TOSuper` that messages to `super` fill.
+    fn head(&self) -> String {
+        let mut out = String::new();
+        if self.uses_super {
+            out.push_str("    struct TOSuper TO_super;\n");
+        }
+        for i in 0..self.temps {
+            let _ = writeln!(out, "    id TO_tmp_{i};");
+        }
+        out
+    }
 }
 
 struct Gen {
@@ -678,8 +725,13 @@ struct Gen {
     /// The extensions of other modules' classes, as written.
     extensions: Vec<ExtensionRef>,
     /// Whether the message being sent is written in brackets, which may
-    /// send an `optional` method of a protocol.
+    /// send an `optional` method of a protocol, and to a value that may be
+    /// `nil`.
     bracket: bool,
+    /// Whether the message being sent is written with `?.`.
+    optional_send: bool,
+    /// The parameters' types of the functions, by name.
+    funcs: HashMap<String, Vec<Type>>,
     f: FnCtx,
 }
 
@@ -809,10 +861,15 @@ impl Gen {
         };
         let storage = if f.private { "static " } else { "" };
         let proto = format!("{storage}{} {}({params})", ret.c(), f.name);
+        self.f.ret = Some(ret);
         let body = self.stmts(&f.body, 1)?;
         Ok((
             proto.clone(),
-            format!("\n{}{proto} {{\n{body}}}\n", self.line(f.pos)),
+            format!(
+                "\n{}{proto} {{\n{}{body}}}\n",
+                self.line(f.pos),
+                self.f.head()
+            ),
         ))
     }
 
@@ -910,6 +967,8 @@ impl Gen {
             dealloc: sel == "dealloc",
             scopes: vec![HashMap::new()],
             uses_super: false,
+            ret: (m.kind != MethodKind::Init).then(|| sig.ret.clone()),
+            temps: 0,
         };
         let receiver = if class_method {
             "Class self".to_owned()
@@ -936,11 +995,7 @@ impl Gen {
                 self.sel("dealloc")
             );
         }
-        let head = if self.f.uses_super {
-            "    struct TOSuper TO_super;\n"
-        } else {
-            ""
-        };
+        let head = self.f.head();
         let text = format!(
             "\n{}static {ret} {name}({}) {{\n{head}{body}}}\n",
             self.line(m.pos),
@@ -1077,6 +1132,26 @@ impl Gen {
             Stmt::Label(l, s) => format!("{l}:\n{}", self.stmt(s, depth)?),
             Stmt::Block(_) => self.sub(s, depth)?,
             Stmt::Empty => format!("{ind};\n"),
+            Stmt::Guard(name, e, body, pos) => {
+                let (s, t) = self.expr(e)?;
+                if !t.is_object() {
+                    return Err(Diag::new(e.pos, "`guard let` binds an object"));
+                }
+                if !leaves(body) {
+                    return Err(Diag::new(
+                        *pos,
+                        "the `else` of `guard` must leave the scope: end it with `return`, `break`, `continue`, `goto`, `abort()` or `exit()`",
+                    ));
+                }
+                let els = self.stmts(body, depth + 1)?;
+                if let Some(scope) = self.f.scopes.last_mut() {
+                    scope.insert(name.clone(), t.nonnull().clone());
+                }
+                format!(
+                    "{ind}{} {name} = {s};\n{ind}if (!{name})\n{ind}{{\n{els}{ind}}}\n",
+                    t.c()
+                )
+            }
             Stmt::Return(e, pos) => {
                 let init = self.f.kind == Some(MethodKind::Init);
                 match e {
@@ -1086,7 +1161,15 @@ impl Gen {
                         return Err(Diag::new(*pos, "this method returns no value"));
                     }
                     None => format!("{ind}return;\n"),
-                    Some(e) => format!("{ind}return {};\n", self.expr(e)?.0),
+                    Some(e) => {
+                        let (s, t) = self.expr(e)?;
+                        if let Some(r) = &self.f.ret
+                            && let Some(why) = self.classes.mismatch(r, &t)
+                        {
+                            return Err(Diag::new(e.pos, why));
+                        }
+                        format!("{ind}return {s};\n")
+                    }
                 }
             }
         })
@@ -1131,8 +1214,28 @@ impl Gen {
                     None => text.push_str("[]"),
                 }
             }
-            if let Some(init) = &v.init {
-                let _ = write!(text, " = {}", self.init(init)?);
+            match &v.init {
+                Some(Init::Expr(e)) => {
+                    let (s, te) = self.expr(e)?;
+                    if let Some(why) = self.classes.mismatch(&t, &te) {
+                        return Err(Diag::new(e.pos, why));
+                    }
+                    let _ = write!(text, " = {s}");
+                }
+                Some(init) => {
+                    let _ = write!(text, " = {}", self.init(init)?);
+                }
+                None if t.is_object() && !t.is_nullable() => {
+                    return Err(Diag::new(
+                        v.pos,
+                        format!(
+                            "`{}` cannot hold nil, so it needs a value; or declare it `{}?`",
+                            v.name,
+                            t.name()
+                        ),
+                    ));
+                }
+                None => {}
             }
             parts.push(text);
             if let Some(scope) = self.f.scopes.last_mut() {
@@ -1241,7 +1344,7 @@ impl Gen {
                 )
             }
             ExprKind::CStr(s) => (s.clone(), Type::C("const char *".into())),
-            ExprKind::Nil => ("((id)0)".into(), Type::Obj(None)),
+            ExprKind::Nil => ("((id)0)".into(), Type::Obj(None).nullable()),
             ExprKind::Bool(b) => (if *b { "1" } else { "0" }.into(), Type::C("_Bool".into())),
             ExprKind::SelfRef => match (&self.f.kind, &self.f.class) {
                 (Some(MethodKind::Class), Some(_)) => ("((id)self)".into(), Type::Class),
@@ -1279,7 +1382,12 @@ impl Gen {
                     ));
                 }
                 let (sa, ta) = self.expr(a)?;
-                let (sb, _) = self.expr(b)?;
+                let (sb, tb) = self.expr(b)?;
+                if *op == "="
+                    && let Some(why) = self.classes.mismatch(&ta, &tb)
+                {
+                    return Err(Diag::new(b.pos, why));
+                }
                 let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(op);
                 let t = if assigns || ["+", "-", "*", "/", "%"].contains(op) {
                     ta
@@ -1288,11 +1396,35 @@ impl Gen {
                 };
                 (format!("({sa} {op} {sb})"), t)
             }
-            ExprKind::Cond(c, a, b) => {
-                let sc = self.expr(c)?.0;
+            ExprKind::Cond(cond, yes, no) => {
+                let sc = self.expr(cond)?.0;
+                let (sa, ta) = self.expr(yes)?;
+                let (sb, tb) = self.expr(no)?;
+                let ty = if tb.is_nullable() { ta.nullable() } else { ta };
+                (format!("({sc} ? {sa} : {sb})"), ty)
+            }
+            ExprKind::Coalesce(a, b) => {
+                if self.f.scopes.is_empty() {
+                    return Err(Diag::new(
+                        e.pos,
+                        "`??` is used inside functions and methods only",
+                    ));
+                }
                 let (sa, ta) = self.expr(a)?;
-                let sb = self.expr(b)?.0;
-                (format!("({sc} ? {sa} : {sb})"), ta)
+                if !ta.is_object() {
+                    return Err(Diag::new(a.pos, "the left side of `??` is an object"));
+                }
+                let (sb, tb) = self.expr(b)?;
+                let i = self.f.temps;
+                self.f.temps += 1;
+                (
+                    format!("((TO_tmp_{i} = {sa}) ? TO_tmp_{i} : (id)({sb}))"),
+                    tb,
+                )
+            }
+            ExprKind::OptDot(x, name) => {
+                self.optional_send = true;
+                self.send(x, name, &[], e.pos)?
             }
             ExprKind::Cast(ty, x) => {
                 let t = self.classes.resolve(ty)?;
@@ -1349,6 +1481,10 @@ impl Gen {
         {
             return self.send(recv, &selector(name, &labels), &values, pos);
         }
+        if let ExprKind::OptDot(recv, name) = &f.kind {
+            self.optional_send = true;
+            return self.send(recv, &selector(name, &labels), &values, pos);
+        }
         if let ExprKind::Ident(name) = &f.kind
             && let Some(class) = self.class_named(name)
         {
@@ -1361,9 +1497,19 @@ impl Gen {
             ));
         }
         let (sf, tf) = self.expr(f)?;
+        let params = match &f.kind {
+            ExprKind::Ident(n) if self.local(n).is_none() => self.funcs.get(n).cloned(),
+            _ => None,
+        };
         let mut parts = Vec::new();
-        for v in &values {
-            parts.push(self.expr(v)?.0);
+        for (i, v) in values.iter().enumerate() {
+            let (s, t) = self.expr(v)?;
+            if let Some(p) = params.as_ref().and_then(|p| p.get(i))
+                && let Some(why) = self.classes.mismatch(p, &t)
+            {
+                return Err(Diag::new(v.pos, why));
+            }
+            parts.push(s);
         }
         let t = if matches!(f.kind, ExprKind::Ident(_)) {
             tf
@@ -1393,12 +1539,20 @@ impl Gen {
             self.sel("alloc")
         );
         let call = self.emit_send("to_msgSend", "id", &alloc, init_sel, &sig, args, pos)?;
-        Ok((call, Type::Obj(Some(class.name.clone()))))
+        Ok((
+            format!("to_created({call}, &{})", class.cls_symbol()),
+            Type::Obj(Some(class.name.clone())),
+        ))
     }
 
     /// Sends `sel` with `args` to `recv`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "super, classes, and objects of each kind of type"
+    )]
     fn send(&mut self, recv: &Expr, sel: &str, args: &[Expr], pos: Pos) -> Result<(String, Type)> {
         let bracket = std::mem::take(&mut self.bracket);
+        let optional = std::mem::take(&mut self.optional_send);
         let not_found = |who: &str| Diag::new(pos, format!("{who} does not respond to `{sel}`"));
         if let ExprKind::Super = recv.kind {
             let (Some(kind), Some(class)) = (self.f.kind, self.f.class.clone()) else {
@@ -1450,7 +1604,16 @@ impl Gen {
             }
             _ => {
                 let (code, t) = self.expr(recv)?;
-                let sig = match &t {
+                if t.is_nullable() && !bracket && !optional {
+                    return Err(Diag::new(
+                        recv.pos,
+                        format!(
+                            "this `{}` may be nil: send `{sel}` with `?.`, or bind it with `guard let`",
+                            t.name()
+                        ),
+                    ));
+                }
+                let mut sig = match t.nonnull() {
                     Type::Obj(Some(c)) => match self.classes.instance_method(c, sel) {
                         Some(s) => s.clone(),
                         None => return Err(not_found(&format!("`{c}`"))),
@@ -1483,6 +1646,10 @@ impl Gen {
                         ));
                     }
                 };
+                // A message to a value that may be nil may give nil.
+                if t.is_nullable() || optional {
+                    sig.ret = sig.ret.nullable();
+                }
                 (code, sig)
             }
         };
@@ -1528,8 +1695,12 @@ impl Gen {
             ));
         }
         let mut parts = vec![receiver.to_owned(), self.sel(sel)];
-        for a in args {
-            parts.push(self.expr(a)?.0);
+        for (a, p) in args.iter().zip(&sig.params) {
+            let (s, t) = self.expr(a)?;
+            if let Some(why) = self.classes.mismatch(p, &t) {
+                return Err(Diag::new(a.pos, why));
+            }
+            parts.push(s);
         }
         Ok(format!(
             "(({}){entry})({})",

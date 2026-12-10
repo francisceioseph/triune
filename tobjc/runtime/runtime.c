@@ -166,3 +166,12 @@ Class to_class_of(id obj) {
 _Bool to_responds(id obj, SEL sel) {
     return obj != NULL && to_find(obj->isa, sel) != NULL;
 }
+
+id to_created(id obj, Class cls) {
+    if (obj == NULL) {
+        fflush(stdout);
+        fprintf(stderr, "cannot create a %s: out of memory\n", cls->name);
+        abort();
+    }
+    return obj;
+}

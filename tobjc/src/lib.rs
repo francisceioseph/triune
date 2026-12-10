@@ -53,8 +53,10 @@ pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, Str
     for m in &interfaces {
         if module_imports.iter().any(|(n, _)| *n == m.name) {
             for item in &m.items {
-                if let ast::Item::Class(c) = item {
-                    visible.push(c.name.clone());
+                match item {
+                    ast::Item::Class(c) => visible.push(c.name.clone()),
+                    ast::Item::Protocol(p) => visible.push(p.name.clone()),
+                    _ => {}
                 }
             }
         }

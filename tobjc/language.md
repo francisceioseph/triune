@@ -69,13 +69,16 @@ There is no floating point, as in Tri-C.
 | `Class` | a reference to a class |
 | `SEL` | a selector |
 
-- **F2.** Every object type MAY hold `nil`.
-- **F3.** An object type is non-null unless written with `?`:
-  - `TOString` cannot hold `nil`; `TOString?` can.
-  - Assigning `nil`, or a value of type `T?`, to a `T` is an error.
-  - `a ?? b` gives `a` if it is not `nil`, otherwise `b`.
-  - `guard let x = e else { … }` binds `x` of type `T` from `e` of type `T?`, or runs the block, which MUST leave the scope.
-  - `e?.m()` sends `m` to `e`, or gives `nil` (or 0) if `e` is `nil`.
+- **F3.** An object type is non-null unless written with `?` ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)). In F2, every object type could hold `nil`. Code from F2 that stores `nil` in a variable declares it `T?`.
+  - `TOString` cannot hold `nil`; `TOString?` can. `nil` is an `id?`. Only object types may be written with `?`.
+  - Storing `nil`, or a value of type `T?`, into a `T` is an error, in an initializer, an assignment, an argument or a `return`.
+  - A value of class `D` may be stored into a `C` only if `D` is `C` or a subclass. It may be stored into a protocol type `P` only if `D` adopts `P`. `id` takes and gives any object.
+  - A non-null object variable MUST have an initializer. Instance variables are not checked: they hold `nil` until an initializer sets them.
+  - `e.m()` and `e.p` are errors when `e` is a `T?`. `[e m]` is allowed and gives `R?` for an object result `R`.
+  - `e?.m()` and `e?.p` send to `e`, or give `nil` (or 0) if `e` is `nil`. Their type is `R?` for an object result.
+  - `a ?? b` gives `a` if it is not `nil`, otherwise `b`, which is evaluated only then. `a` MUST be an object. The type is `b`'s.
+  - `guard let x = e else { … }` binds `x` of type `T` from `e` of type `T?`, for the rest of the block, or runs the `else` block. That block MUST end with `return`, `break`, `continue`, `goto`, `abort()` or `exit()`.
+  - `C(args)` is never `nil`: the program aborts if memory runs out.
 - **F5.** Generic classes such as `TOArray<Element>` take type arguments. They are checked at compile time and erased to `id` in the generated C.
 
 ## 3. Declarations at the top level
@@ -325,7 +328,7 @@ Classes and string literals are never freed.
 
 | Class | Methods |
 |-------|---------|
-| `TOObject` | `class func alloc() -> id`, `init() -> id`, `retain() -> id`, `release()`, `dealloc()`, `class() -> Class`, `respondsTo(_ sel: SEL) -> bool`, `description() -> TOString` |
+| `TOObject` | `class func alloc() -> id?`, `init() -> id`, `retain() -> id`, `release()`, `dealloc()`, `class() -> Class`, `respondsTo(_ sel: SEL) -> bool`, `description() -> TOString` |
 | `TOString` | `init(cString: const char *)`, `length() -> long`, `cString() -> const char *`, `print()` |
 
 - `respondsTo(_:)` has the selector `respondsTo:`.

@@ -138,6 +138,7 @@ Structures are never passed or returned by value in a message. A structure retur
 
 - `to_alloc(Class cls)` takes `cls->instance_size` trytes from `malloc`, which aligns them to 24, and fills them with 0.
 - It sets `isa` to `cls` and `refcount` to 1.
+- `to_created(id obj, Class cls)` returns `obj`, or, if it is `nil`, writes `cannot create a <class>: out of memory` to standard error and calls `abort`. The compiler wraps `C(args)` in it, since that expression is never `nil` ([ADR-0032](0032-tobjc-modules-and-types.md#5-non-null-types)).
 
 ### Names of generated symbols
 

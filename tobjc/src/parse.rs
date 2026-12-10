@@ -80,7 +80,7 @@ pub fn imports(tokens: &[Token]) -> Vec<(String, Pos)> {
 fn parse_as(tokens: Vec<Token>, classes: &[&str], interface: bool) -> Result<Module> {
     let mut known: Vec<String> = classes.iter().map(|s| (*s).to_owned()).collect();
     for w in tokens.windows(2) {
-        if w[0].kind == Kind::Ident("class".into())
+        if (w[0].kind == Kind::Ident("class".into()) || w[0].kind == Kind::Ident("protocol".into()))
             && let Kind::Ident(name) = &w[1].kind
             && name != "func"
         {
@@ -534,6 +534,13 @@ impl Parser {
         if !matches!(self.peek(), Kind::Ident(_)) {
             return false;
         }
+        // `T? x =`, `T? x;`: an optional type.
+        if matches!(self.peek_at(1), Kind::Punct("?"))
+            && matches!(self.peek_at(2), Kind::Ident(_))
+            && matches!(self.peek_at(3), Kind::Punct("=" | ";" | ","))
+        {
+            return true;
+        }
         let mut n = 1;
         while matches!(self.peek_at(n), Kind::Punct("*")) {
             n += 1;
@@ -571,7 +578,13 @@ impl Parser {
             stars += 1;
             while self.eat_word("const") {}
         }
-        Ok(Ty { words, stars, pos })
+        let optional = self.eat_punct("?");
+        Ok(Ty {
+            words,
+            stars,
+            optional,
+            pos,
+        })
     }
 
     fn var_decl(&mut self) -> Result<VarDecl> {
@@ -763,6 +776,18 @@ impl Parser {
                     self.expect_punct(";")?;
                     return Ok(Stmt::Goto(l));
                 }
+                "guard" if matches!(self.peek_at(1), Kind::Ident(s) if s == "let") => {
+                    self.bump();
+                    self.bump();
+                    let name = self.ident()?;
+                    self.expect_punct("=")?;
+                    let e = self.expr()?;
+                    if !self.eat_word("else") {
+                        return self.error("`else`");
+                    }
+                    let body = self.block()?;
+                    return Ok(Stmt::Guard(name, e, body, pos));
+                }
                 _ => {}
             }
             if matches!(self.peek_at(1), Kind::Punct(":")) {
@@ -801,8 +826,22 @@ impl Parser {
         Ok(lhs)
     }
 
+    /// `a ?? b`, which groups to the right and binds less than `||`.
+    fn coalesce(&mut self) -> Result<Expr> {
+        let a = self.binary(0)?;
+        if self.eat_punct("??") {
+            let b = self.coalesce()?;
+            let pos = a.pos;
+            return Ok(Expr {
+                kind: ExprKind::Coalesce(Box::new(a), Box::new(b)),
+                pos,
+            });
+        }
+        Ok(a)
+    }
+
     fn cond(&mut self) -> Result<Expr> {
-        let c = self.binary(0)?;
+        let c = self.coalesce()?;
         if self.eat_punct("?") {
             let a = self.expr()?;
             self.expect_punct(":")?;
@@ -957,6 +996,12 @@ impl Parser {
                 let name = self.ident()?;
                 e = Expr {
                     kind: ExprKind::Arrow(Box::new(e), name),
+                    pos,
+                };
+            } else if self.eat_punct("?.") {
+                let name = self.ident()?;
+                e = Expr {
+                    kind: ExprKind::OptDot(Box::new(e), name),
                     pos,
                 };
             } else if self.is_punct("++") || self.is_punct("--") {

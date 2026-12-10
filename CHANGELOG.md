@@ -47,6 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tobjc`, the compiler of Triune Objective-C to Tri-C, phase F2 of M5: modules, classes with properties, initializers, instance and class methods, `super`, messages in both spellings, string literals and manual reference counts. `tos` builds `os/user/bin/NAME.to` as `/bin/NAME`; `zoo`, the demo, runs from the shell.
 - ADR-0032 (proposed): TObjC modules share text interfaces (`.toi`), and extensions, protocols and non-null types are checked at compile time. `tobjc`, phase F3a of M5: `import`, interfaces, `public` and `internal`, and extensions, of classes of the same or another module. `tos` compiles the library modules of `os/user/lib/to/` and links programs with those they import; `shapes`, a demo in two modules, runs from the shell.
 - `tobjc`, phase F3b of M5: protocols, with optional methods, inheritance, protocol types and default methods in `extension P { … }`, copied into the classes that adopt them, from the same module or another.
+- `tobjc`, phase F3c of M5: non-null object types, `T?`, `??`, `?.` and `guard let`, and class and protocol types checked where values are stored. `C(args)` aborts through the new `to_created` of `libtobjc` if memory runs out. F2 code that stores `nil` declares its variables `T?`; `zoo` does.
 
 ### Changed
 

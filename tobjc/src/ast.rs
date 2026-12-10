@@ -48,6 +48,8 @@ pub struct Ty {
     pub words: Vec<String>,
     /// The number of `*`.
     pub stars: usize,
+    /// `T?`: an object type that may hold `nil` (§2.2).
+    pub optional: bool,
     /// Where the type starts.
     pub pos: Pos,
 }
@@ -255,6 +257,8 @@ pub enum Stmt {
     Label(String, Box<Stmt>),
     /// `{ … }`.
     Block(Vec<Stmt>),
+    /// `guard let x = e else { … }`, at a position (§2.2).
+    Guard(String, Expr, Vec<Stmt>, Pos),
     /// `;`.
     Empty,
 }
@@ -306,6 +310,10 @@ pub enum ExprKind {
     Binary(&'static str, Box<Expr>, Box<Expr>),
     /// `a ? b : c`.
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `a ?? b`: `a` unless it is `nil`, else `b` (§2.2).
+    Coalesce(Box<Expr>, Box<Expr>),
+    /// `e?.name`: a message to `e`, or `nil` or 0 if `e` is `nil`.
+    OptDot(Box<Expr>, String),
     /// `(T)e`.
     Cast(Ty, Box<Expr>),
     /// `sizeof(T)`.

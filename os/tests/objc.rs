@@ -120,6 +120,9 @@ fn the_demos_run_from_the_shell() {
          hello!\n\
          I am square\n\
          I am a label\n\
+         square #2: area 9 units\n\
+         none has area 0\n\
+         dot #1: area 1 units\n\
          / $ \n"
     );
 }

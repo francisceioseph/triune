@@ -2,8 +2,9 @@
 //
 // It imports the library module Shapes, subclasses its class Shape, gives
 // Shape a method of its own and replaces another with an extension, uses
-// the extension of TOString that Shapes declares, and adopts its protocol
-// Named, whose default greet it takes.
+// the extension of TOString that Shapes declares, adopts its protocol
+// Named, whose default greet it takes, and handles a Shape that may be nil
+// with `??`, `?.` and `guard let`.
 module Drawing;
 
 cimport "stdio.h";
@@ -51,6 +52,14 @@ func introduce(n: Named) {
     n.greet();
 }
 
+// A Shape, or nil.
+func pick(first: bool, shape: Shape) -> Shape? {
+    if first {
+        return shape;
+    }
+    return nil;
+}
+
 func main() -> int {
     Shape dot = Shape(name: "dot");
     Square square = Square(side: 3);
@@ -63,6 +72,14 @@ func main() -> int {
     introduce(square);
     introduce(tag);
     tag.release();
+
+    Shape? none = pick(false, dot);
+    (none ?? square).describe();
+    printf(c"none has area %ld\n", none?.area());
+    guard let found = pick(true, dot) else {
+        return 1;
+    }
+    found.describe();
     square.release();
     dot.release();
     return 0;

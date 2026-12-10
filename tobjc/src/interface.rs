@@ -172,6 +172,9 @@ fn ty(t: &Ty) -> String {
         s.push(' ');
         s.push_str(&"*".repeat(t.stars));
     }
+    if t.optional {
+        s.push('?');
+    }
     s
 }
 
@@ -260,8 +263,10 @@ impl Loading<'_> {
             return Err(at(format!("`{file}` is the interface of `{}`", m.name)));
         }
         for item in &m.items {
-            if let Item::Class(c) = item {
-                self.classes.push(c.name.clone());
+            match item {
+                Item::Class(c) => self.classes.push(c.name.clone()),
+                Item::Protocol(p) => self.classes.push(p.name.clone()),
+                _ => {}
             }
         }
         self.done.push(m);
