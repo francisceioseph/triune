@@ -98,6 +98,13 @@ void to_free(id obj);
 id to_store(id *slot, id owned);
 void to_clear(id *slot);
 long to_live_objects(void);
+
+/* Weak references (ADR-0034). to_weak_store makes *slot a weak reference
+   to obj, or to nothing if obj is nil, and returns obj; the runtime sets
+   *slot to nil when obj is freed. to_weak_load returns the object *slot
+   refers to, retained, or nil. */
+id to_weak_store(id *slot, id obj);
+id to_weak_load(id *slot);
 Class to_class_of(id obj);
 _Bool to_responds(id obj, SEL sel);
 

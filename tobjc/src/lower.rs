@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use crate::ast::{
     Arg, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
-    Module, Protocol, Stmt, VarDecl,
+    Module, Protocol, Ref, Stmt, VarDecl,
 };
 use crate::classes::{
     ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
@@ -129,9 +129,7 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
     }
     for item in &m.items {
         if let Item::Class(c) = item {
-            let info = class_info(&classes, &m.name, c, false)?;
-            let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
-            classes.add(info);
+            let sup = add_class(&mut classes, &m.name, c, false)?;
             add_methods(&mut classes, &c.name, &sup, &c.methods, false, false)?;
         }
     }
@@ -247,10 +245,8 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
                         let first = c.superclass.take().expect("checked");
                         c.protocols.insert(0, first);
                     }
-                    let mut info = class_info(classes, &im.name, &c, true)?;
-                    info.visible = visible(&c.name);
-                    let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
-                    classes.add(info);
+                    let sup = add_class(classes, &im.name, &c, true)?;
+                    classes.get_mut(&c.name).expect("added").visible = visible(&c.name);
                     add_methods(classes, &c.name, &sup, &c.methods, true, false)?;
                 }
                 Item::Protocol(p) => protocol_methods(classes, p, true)?,
@@ -514,10 +510,11 @@ fn merge_extensions(m: &Module, classes: &Classes) -> Module {
     out
 }
 
-/// What the compiler knows of class `c` of `module` before its methods:
-/// its instance variables and accessors. In an interface (`iface`), only
-/// public properties have accessors that other modules may name.
-fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result<ClassInfo> {
+/// Adds what the compiler knows of class `c` of `module` before its
+/// methods: its instance variables and accessors. In an interface
+/// (`iface`), only public properties have accessors that other modules may
+/// name. Returns the superclass's name.
+fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Result<String> {
     if let Some(other) = classes.get(&c.name) {
         return Err(Diag::new(
             c.pos,
@@ -541,7 +538,7 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
             ),
         ));
     }
-    let mut info = ClassInfo {
+    let info = ClassInfo {
         name: c.name.clone(),
         module: module.to_owned(),
         superclass: Some(superclass),
@@ -552,13 +549,22 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
         visible: true,
         protocols: c.protocols.clone(),
     };
+    let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+    // The class is known before its fields' types are read, so that a
+    // field may hold an instance of its own class.
+    classes.add(info);
+    let mut types = Vec::new();
     for f in &c.fields {
-        let ty = classes.resolve_in(&f.ty, iface)?;
+        types.push(classes.resolve_in(&f.ty, iface)?);
+    }
+    let info = classes.get_mut(&c.name).expect("added");
+    for (f, ty) in c.fields.iter().zip(types) {
+        check_reference(f.reference, &ty, &f.name, f.pos)?;
         // An interface lists public properties only, for their accessors:
         // another module never sees where they are stored.
         if iface {
             if f.public && !f.private {
-                add_accessors(&mut info, f, ty);
+                add_accessors(info, f, ty);
             }
             continue;
         }
@@ -566,16 +572,42 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
             info.ivars.push(Ivar {
                 name: f.name.clone(),
                 ty,
+                reference: f.reference,
             });
             continue;
         }
         info.ivars.push(Ivar {
             name: format!("_{}", f.name),
             ty: ty.clone(),
+            reference: f.reference,
         });
-        add_accessors(&mut info, f, ty);
+        add_accessors(info, f, ty);
     }
-    Ok(info)
+    Ok(sup)
+}
+
+/// An error if `weak` or `unowned` is given to a type it does not fit
+/// (ADR-0034).
+fn check_reference(r: Ref, ty: &Type, name: &str, pos: Pos) -> Result<()> {
+    if r != Ref::Strong && !counted(ty) {
+        return Err(Diag::new(
+            pos,
+            format!(
+                "`{name}` is `{}`, so it holds an object",
+                r.keyword().trim()
+            ),
+        ));
+    }
+    if r == Ref::Weak && !ty.is_nullable() {
+        return Err(Diag::new(
+            pos,
+            format!(
+                "`{name}` is `weak`, so it becomes nil when its object is freed: declare it `{}?`",
+                ty.name()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The getter of property `f`, of type `ty`, and its setter unless it is
@@ -708,9 +740,22 @@ fn leaves(body: &[Stmt]) -> bool {
 fn ivar_clears(info: &ClassInfo) -> String {
     let mut out = String::new();
     for v in info.ivars.iter().filter(|v| counted(&v.ty)) {
-        let _ = writeln!(out, "    to_clear(&{});", ivar_path(info, &v.name));
+        if let Some(c) = release(v.reference, &ivar_path(info, &v.name)) {
+            let _ = writeln!(out, "    {c};");
+        }
     }
     out
+}
+
+/// The C that lets go of a place of kind `r` that holds an object, `place`:
+/// a strong one is released, a weak one unregistered; an unowned one
+/// needs nothing.
+fn release(r: Ref, place: &str) -> Option<String> {
+    match r {
+        Ref::Strong => Some(format!("to_clear(&{place})")),
+        Ref::Weak => Some(format!("to_weak_store(&{place}, 0)")),
+        Ref::Unowned => None,
+    }
 }
 
 /// Whether values of type `t` are counted by ARC (ADR-0034): objects, but
@@ -767,8 +812,8 @@ enum FrameKind {
     Switch,
 }
 
-/// A scope, with the strong local variables declared in it so far, which
-/// leaving it releases.
+/// A scope, with what leaving it must do for the local variables declared
+/// in it so far: the C that releases each, in order of declaration.
 #[derive(Clone, Debug)]
 struct Frame {
     kind: FrameKind,
@@ -790,7 +835,7 @@ struct FnCtx {
     dealloc: bool,
     /// Local variables and parameters, innermost scope last; the first
     /// holds the parameters.
-    scopes: Vec<HashMap<String, Type>>,
+    scopes: Vec<HashMap<String, (Type, Ref)>>,
     /// The scopes of the body, innermost last, for ARC.
     frames: Vec<Frame>,
     /// Whether it sends to `super`.
@@ -808,6 +853,9 @@ struct FnCtx {
     /// The C type of `TO_ret`, which holds a result while `return`
     /// releases.
     ret_var: Option<String>,
+    /// Statements that must follow the current declaration, before its
+    /// temporaries are released: the stores into `weak` variables.
+    after: Vec<String>,
     /// Whether it has a `goto`.
     goto: bool,
     /// Whether it has a strong local variable.
@@ -844,7 +892,7 @@ impl FnCtx {
                 break;
             }
             for v in f.strong.iter().rev() {
-                let _ = writeln!(out, "{ind}to_clear(&{v});");
+                let _ = writeln!(out, "{ind}{v};");
             }
         }
         out
@@ -982,7 +1030,7 @@ impl Gen {
                 .scopes
                 .last_mut()
                 .expect("a scope")
-                .insert(p.name.clone(), t);
+                .insert(p.name.clone(), (t, Ref::Strong));
         }
         Ok(out)
     }
@@ -1031,7 +1079,14 @@ impl Gen {
             let path = ivar_path(&info, &format!("_{}", f.name));
             // ARC: a getter returns its value owned, and a setter keeps its
             // own reference (ADR-0034).
-            let (get, set) = if counted(&ty) {
+            let (get, set) = if f.reference == Ref::Weak {
+                (
+                    format!("to_weak_load(&{path})"),
+                    format!("to_weak_store(&{path}, value)"),
+                )
+            } else if f.reference == Ref::Unowned {
+                (format!("to_retain({path})"), format!("{path} = value"))
+            } else if counted(&ty) {
                 (
                     format!("to_retain({path})"),
                     format!("to_store(&{path}, to_retain(value))"),
@@ -1282,6 +1337,15 @@ impl Gen {
         }
     }
 
+    /// The statements that follow a declaration.
+    fn after(&mut self, ind: &str) -> String {
+        let mut out = String::new();
+        for s in std::mem::take(&mut self.f.after) {
+            let _ = writeln!(out, "{ind}{s};");
+        }
+        out
+    }
+
     /// Releases the temporaries of the statement, as statements.
     fn flush(&mut self, ind: &str) -> String {
         let mut out = String::new();
@@ -1318,8 +1382,12 @@ impl Gen {
         })
     }
 
-    /// Records the strong local `name`, which leaving its scope releases.
-    fn declare_strong(&mut self, name: &str, pos: Pos) -> Result<()> {
+    /// Records the local `name`, of kind `r`, which leaving its scope lets
+    /// go of.
+    fn declare_held(&mut self, name: &str, r: Ref, pos: Pos) -> Result<()> {
+        let Some(c) = release(r, name) else {
+            return Ok(());
+        };
         let n = self.f.frames.len();
         if n >= 2
             && self.f.frames[n - 2].kind == FrameKind::Switch
@@ -1334,7 +1402,7 @@ impl Gen {
         }
         self.f.strong = true;
         if let Some(f) = self.f.frames.last_mut() {
-            f.strong.push(name.to_owned());
+            f.strong.push(c);
         }
         Ok(())
     }
@@ -1358,7 +1426,7 @@ impl Gen {
         ) {
             let ind = "    ".repeat(depth);
             for v in frame.strong.iter().rev() {
-                let _ = writeln!(out, "{ind}to_clear(&{v});");
+                let _ = writeln!(out, "{ind}{v};");
             }
         }
         self.f.scopes.pop();
@@ -1386,7 +1454,8 @@ impl Gen {
             }
             Stmt::Decl(d) => {
                 let text = self.var_decl(d, "")?;
-                format!("{ind}{text}\n{}", self.flush(&ind))
+                let after = self.after(&ind);
+                format!("{ind}{text}\n{after}{}", self.flush(&ind))
             }
             Stmt::If(c, t, e) => {
                 let c = self.cond(c, false)?;
@@ -1449,11 +1518,11 @@ impl Gen {
                 let init = Self::owning(v, &t);
                 let clears = self.flush(&ind);
                 if counted(&t) {
-                    self.declare_strong(name, *pos)?;
+                    self.declare_held(name, Ref::Strong, *pos)?;
                 }
                 let els = self.stmts(body, depth + 1)?;
                 if let Some(scope) = self.f.scopes.last_mut() {
-                    scope.insert(name.clone(), t.nonnull().clone());
+                    scope.insert(name.clone(), (t.nonnull().clone(), Ref::Strong));
                 }
                 format!(
                     "{ind}{} {name} = {init};\n{clears}{ind}if (!{name})\n{ind}{{\n{els}{ind}}}\n",
@@ -1493,7 +1562,7 @@ impl Gen {
             }
             Some(_) => unreachable!("the parser makes a declaration or an expression"),
         };
-        let init_clears = self.flush(&inner);
+        let init_clears = self.after(&inner) + &self.flush(&inner);
         let strong = self.f.frames.last().expect("pushed").strong.clone();
         let wrapped = !init_clears.is_empty() || !strong.is_empty();
         let cond = cond.map(|c| self.cond(c, false)).transpose()?;
@@ -1524,7 +1593,7 @@ impl Gen {
         let mut out =
             format!("{ind}{{\n{inner}{init};\n{init_clears}{inner}for (; {cond}; {step})\n{body}");
         for v in strong.iter().rev() {
-            let _ = writeln!(out, "{inner}to_clear(&{v});");
+            let _ = writeln!(out, "{inner}{v};");
         }
         let _ = writeln!(out, "{ind}}}");
         Ok(out)
@@ -1599,10 +1668,25 @@ impl Gen {
     fn var_decl(&mut self, d: &VarDecl, ind: &str) -> Result<String> {
         let base = self.classes.resolve(&d.ty)?;
         let local = !self.f.scopes.is_empty();
+        let r = d.reference;
         let mut parts = Vec::new();
         for v in &d.vars {
             let t = declared_type(&base, v)?;
-            let strong = local && counted(&t) && v.stars == 0 && v.dims.is_empty();
+            check_reference(r, &t, &v.name, v.pos)?;
+            if r != Ref::Strong && !local {
+                return Err(Diag::new(
+                    v.pos,
+                    format!(
+                        "`{}` is `{}`: only local variables and properties can be",
+                        v.name,
+                        r.keyword().trim()
+                    ),
+                ));
+            }
+            // A pointer or an array of objects is left to the program.
+            let held = local && counted(&t) && v.stars == 0 && v.dims.is_empty();
+            let strong = held && r == Ref::Strong;
+            let weak = held && r == Ref::Weak;
             let mut text = format!("{}{}", "*".repeat(v.stars), v.name);
             for dim in &v.dims {
                 match dim {
@@ -1620,6 +1704,13 @@ impl Gen {
                     }
                     let code = if strong {
                         Self::owning(val, &t)
+                    } else if weak {
+                        // A weak variable is registered once it exists.
+                        let val = self.hold(val);
+                        self.f
+                            .after
+                            .push(format!("to_weak_store(&{}, {})", v.name, val.code));
+                        "0".to_owned()
                     } else {
                         self.hold(val).code
                     };
@@ -1638,15 +1729,15 @@ impl Gen {
                         ),
                     ));
                 }
-                None if strong => text.push_str(" = 0"),
+                None if strong || weak => text.push_str(" = 0"),
                 None => {}
             }
-            if strong {
-                self.declare_strong(&v.name, v.pos)?;
+            if held {
+                self.declare_held(&v.name, r, v.pos)?;
             }
             parts.push(text);
             if let Some(scope) = self.f.scopes.last_mut() {
-                scope.insert(v.name.clone(), t);
+                scope.insert(v.name.clone(), (t, d.reference));
             }
         }
         Ok(format!("{ind}{} {};", base.c(), parts.join(", ")))
@@ -1673,12 +1764,22 @@ impl Gen {
             .iter()
             .rev()
             .find_map(|s| s.get(name))
-            .cloned()
+            .map(|(t, _)| t.clone())
+    }
+
+    /// How the local `name` holds its object.
+    fn local_ref(&self, name: &str) -> Ref {
+        self.f
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .map_or(Ref::Strong, |(_, r)| *r)
     }
 
     /// The instance variable `name` of the current class or a superclass, as
     /// a C path from `self`.
-    fn ivar(&self, name: &str) -> Option<(String, Type)> {
+    fn ivar(&self, name: &str) -> Option<(String, Type, Ref)> {
         if matches!(self.f.kind, None | Some(MethodKind::Class)) {
             return None;
         }
@@ -1689,10 +1790,19 @@ impl Gen {
                 continue;
             }
             if let Some(v) = c.ivars.iter().find(|v| v.name == name) {
-                return Some((ivar_path(c, name), v.ty.clone()));
+                return Some((ivar_path(c, name), v.ty.clone(), v.reference));
             }
         }
         None
+    }
+
+    /// The local variable or instance variable `name`: its C, its type and
+    /// how it holds its object.
+    fn place(&self, name: &str) -> Option<(String, Type, Ref)> {
+        if let Some(t) = self.local(name) {
+            return Some((name.to_owned(), t, self.local_ref(name)));
+        }
+        self.ivar(name)
     }
 
     /// Whether `name` is a class here, not hidden by a variable.
@@ -1737,10 +1847,13 @@ impl Gen {
     fn expr(&mut self, e: &Expr) -> Result<Val> {
         Ok(match &e.kind {
             ExprKind::Ident(n) => {
-                if let Some(t) = self.local(n) {
-                    Val::new(n.clone(), t)
-                } else if let Some((path, t)) = self.ivar(n) {
-                    Val::new(path, t)
+                if let Some((place, t, r)) = self.place(n) {
+                    // A read of a weak reference retains what it finds.
+                    if r == Ref::Weak {
+                        Val::owned(format!("to_weak_load(&{place})"), t)
+                    } else {
+                        Val::new(place, t)
+                    }
                 } else if let Some(t) = self.globals.get(n) {
                     Val::new(n.clone(), t.clone())
                 } else if let Some(c) = self.class_named(n) {
@@ -1896,6 +2009,22 @@ impl Gen {
                 e.pos,
                 "a property assignment is a statement: it gives no value",
             ));
+        }
+        if op == "="
+            && let ExprKind::Ident(n) = &a.kind
+            && let Some((place, t, r)) = self.place(n)
+            && r != Ref::Strong
+        {
+            let vb = self.expr(b)?;
+            if let Some(why) = self.classes.mismatch(&t, &vb.ty) {
+                return Err(Diag::new(b.pos, why));
+            }
+            let vb = self.hold(vb);
+            return Ok(if r == Ref::Weak {
+                Val::new(format!("to_weak_store(&{place}, {})", vb.code), t)
+            } else {
+                Val::new(format!("({place} = {})", vb.code), t)
+            });
         }
         let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(&op);
         let va = if assigns {

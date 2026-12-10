@@ -7,7 +7,7 @@
 
 use crate::ast::{
     Arg, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item, Method,
-    MethodKind, Module, Param, Protocol, Stmt, Ty, VarDecl,
+    MethodKind, Module, Param, Protocol, Ref, Stmt, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -264,8 +264,10 @@ impl Parser {
                     public,
                     pos,
                 }));
-            } else if self.is_type_start() {
+            } else if self.is_type_start() || self.is_reference_start() {
+                let reference = self.reference();
                 let mut d = self.var_decl()?;
+                d.reference = reference;
                 d.private = private;
                 d.public = public;
                 m.items.push(Item::Var(d));
@@ -360,6 +362,7 @@ impl Parser {
                 public |= p;
                 private |= q;
             }
+            let reference = self.reference();
             if let Some(m) = self.method(public, Body::Required)? {
                 c.methods.push(m);
             } else {
@@ -369,6 +372,7 @@ impl Parser {
                 self.expect_punct(";")?;
                 c.fields.push(Field {
                     ty,
+                    reference,
                     name,
                     readonly,
                     private,
@@ -587,6 +591,23 @@ impl Parser {
         })
     }
 
+    /// Whether a declaration starts here with `weak` or `unowned`.
+    fn is_reference_start(&self) -> bool {
+        matches!(self.peek(), Kind::Ident(w) if w == "weak" || w == "unowned")
+            && matches!(self.peek_at(1), Kind::Ident(_))
+    }
+
+    /// `weak` or `unowned`, if one comes next (ADR-0034).
+    fn reference(&mut self) -> Ref {
+        if self.eat_word("weak") {
+            Ref::Weak
+        } else if self.eat_word("unowned") {
+            Ref::Unowned
+        } else {
+            Ref::Strong
+        }
+    }
+
     fn var_decl(&mut self) -> Result<VarDecl> {
         let ty = self.ty()?;
         let mut vars = Vec::new();
@@ -625,6 +646,7 @@ impl Parser {
         }
         Ok(VarDecl {
             ty,
+            reference: Ref::Strong,
             vars,
             private: false,
             public: false,
@@ -795,6 +817,12 @@ impl Parser {
                 self.bump();
                 return Ok(Stmt::Label(w, Box::new(self.stmt()?)));
             }
+        }
+        if self.is_reference_start() {
+            let reference = self.reference();
+            let mut d = self.var_decl()?;
+            d.reference = reference;
+            return Ok(Stmt::Decl(d));
         }
         if self.is_type_start() {
             return Ok(Stmt::Decl(self.var_decl()?));

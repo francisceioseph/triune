@@ -63,7 +63,13 @@ pub fn write(m: &Module) -> String {
                 out.push_str(" {\n");
                 for f in c.fields.iter().filter(|f| f.public && !f.private) {
                     let ro = if f.readonly { " readonly" } else { "" };
-                    let _ = writeln!(out, "    public{ro} {} {};", ty(&f.ty), f.name);
+                    let _ = writeln!(
+                        out,
+                        "    public{ro} {}{} {};",
+                        f.reference.keyword(),
+                        ty(&f.ty),
+                        f.name
+                    );
                 }
                 methods(&mut out, &c.methods);
                 out.push_str("}\n");

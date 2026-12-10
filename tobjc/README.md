@@ -9,7 +9,7 @@
 | [language.md](language.md) | the language (normative) |
 | [runtime/tobjc.h](runtime/tobjc.h) | the runtime's types and functions, included by the generated C |
 | [runtime/msgsend.s](runtime/msgsend.s) | `to_msgSend` and `to_msgSendSuper`, trampolines in TAS |
-| [runtime/runtime.c](runtime/runtime.c) | lookup with a cache per class, allocation, reference counts, `to_store` and `to_clear` for ARC |
+| [runtime/runtime.c](runtime/runtime.c) | lookup with a cache per class, allocation, reference counts, `to_store` and `to_clear` for ARC, the side table of weak references |
 | [runtime/foundation.c](runtime/foundation.c) | `TOObject` and `TOString`, written by hand in the form the compiler emits |
 | [src/lib.rs](src/lib.rs) | the crate: the runtime's files, and the program module that defines the selectors |
 
@@ -42,7 +42,8 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 - a result that is not used is passed to `to_release`;
 - storing into a strong variable or property goes through `to_store`, which releases the old value; a borrowed value is retained first;
 - a strong local is released with `to_clear` at the end of its scope, and by `break`, `continue` and `return`, which keeps the result in `TO_ret` meanwhile;
-- getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`.
+- getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`;
+- a `weak` variable is stored with `to_weak_store`, read with `to_weak_load`, which retains, and unregistered with `to_weak_store(&x, 0)` when its scope or object ends; an `unowned` one is a plain `id`.
 
 **Every object is an `id` in the C**, `self` included. A class's own instance variables are a structure, `struct M_C_ivars`, which the runtime places in an instance after its superclass's. A method reaches them at the class's `ivar_base`: `((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name`. So a library module can change its classes' instance variables without breaking the subclasses that other modules declare ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 

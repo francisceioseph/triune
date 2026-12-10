@@ -124,6 +124,8 @@ pub struct Ivar {
     pub name: String,
     /// Its type.
     pub ty: Type,
+    /// How it holds its object.
+    pub reference: crate::ast::Ref,
 }
 
 /// A class the compiler knows.

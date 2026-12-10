@@ -184,6 +184,76 @@ void to_clear(id *slot) {
     to_release(old);
 }
 
+/* The side table of weak references: for each object, the addresses of
+   the weak references to it, in lists hashed by the object's address. */
+#define WEAK_BUCKETS 61
+
+struct TOWeak {
+    id obj;
+    id *slot;
+    struct TOWeak *next;
+};
+
+static struct TOWeak *weak_table[WEAK_BUCKETS];
+
+static long weak_bucket(id obj) {
+    long h = (long)obj % WEAK_BUCKETS;
+    return h < 0 ? h + WEAK_BUCKETS : h;
+}
+
+/* Takes slot out of the table, if it refers to an object. */
+static void weak_unregister(id *slot) {
+    if (*slot == NULL)
+        return;
+    for (struct TOWeak **p = &weak_table[weak_bucket(*slot)]; *p != NULL; p = &(*p)->next) {
+        if ((*p)->slot == slot) {
+            struct TOWeak *w = *p;
+            *p = w->next;
+            free(w);
+            return;
+        }
+    }
+}
+
+/* Sets every weak reference to obj to nil, before obj is freed. */
+static void weak_zero(id obj) {
+    struct TOWeak **p = &weak_table[weak_bucket(obj)];
+    while (*p != NULL) {
+        struct TOWeak *w = *p;
+        if (w->obj == obj) {
+            *w->slot = NULL;
+            *p = w->next;
+            free(w);
+        } else {
+            p = &w->next;
+        }
+    }
+}
+
+id to_weak_store(id *slot, id obj) {
+    weak_unregister(slot);
+    *slot = obj;
+    /* An object that is never freed needs no entry. */
+    if (obj == NULL || obj->refcount == -0t1)
+        return obj;
+    struct TOWeak *w = malloc(sizeof(struct TOWeak));
+    if (w == NULL) {
+        fflush(stdout);
+        say("no memory for a weak reference\n");
+        abort();
+    }
+    w->obj = obj;
+    w->slot = slot;
+    long b = weak_bucket(obj);
+    w->next = weak_table[b];
+    weak_table[b] = w;
+    return obj;
+}
+
+id to_weak_load(id *slot) {
+    return to_retain(*slot);
+}
+
 id to_retain(id obj) {
     if (obj != NULL && obj->refcount != -0t1)
         obj->refcount = obj->refcount + 0t1;
@@ -194,8 +264,10 @@ void to_release(id obj) {
     if (obj == NULL || obj->refcount == -0t1)
         return;
     obj->refcount = obj->refcount - 0t1;
-    if (obj->refcount == 0t0)
+    if (obj->refcount == 0t0) {
+        weak_zero(obj);
         ((void (*)(id, SEL))to_msgSend)(obj, TO_sel_dealloc);
+    }
 }
 
 Class to_class_of(id obj) {

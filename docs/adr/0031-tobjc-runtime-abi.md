@@ -138,6 +138,7 @@ Structures are never passed or returned by value in a message. A structure retur
 - `to_retain` adds 1 to `refcount` and `to_release` subtracts 1. Both ignore −1 and `nil`.
 - When `to_release` takes the count from 1 to 0, it sends `dealloc`. The root class's `dealloc` calls `to_free`, which calls `free`.
 - For ARC ([ADR-0034](0034-tobjc-arc.md)), `to_store(id *slot, id owned)` puts `owned` into `*slot`, releases the old value and returns `owned`; `to_clear(id *slot)` releases `*slot` and sets it to `nil`.
+- `to_weak_store(id *slot, id obj)` makes `*slot` a weak reference to `obj` and returns `obj`. A side table, 61 lists hashed by the object's address, records the address of each weak reference to an object that can be freed. `to_weak_load(id *slot)` returns `*slot` retained. When `to_release` takes a count to 0, it sets the object's weak references to `nil` and removes them from the table, before it sends `dealloc`.
 - `to_live_objects()` returns the number of objects `to_alloc` made that `to_free` has not freed; tests and demos check it for leaks.
 - A Triune OS process has one thread, so plain loads and stores are enough ([ADR-0030](0030-triune-objective-c.md#reference-counts)).
 

@@ -54,6 +54,30 @@ pub struct Ty {
     pub pos: Pos,
 }
 
+/// How a variable or property holds an object (ADR-0034).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ref {
+    /// Counted: the object lives while it is held.
+    #[default]
+    Strong,
+    /// `weak`: not counted, and set to `nil` when the object is freed.
+    Weak,
+    /// `unowned`: not counted, and left as it is.
+    Unowned,
+}
+
+impl Ref {
+    /// The keyword, with a space after it; empty for a strong reference.
+    #[must_use]
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Ref::Strong => "",
+            Ref::Weak => "weak ",
+            Ref::Unowned => "unowned ",
+        }
+    }
+}
+
 /// A class declaration (§4).
 #[derive(Clone, Debug)]
 pub struct Class {
@@ -110,6 +134,8 @@ pub struct Protocol {
 pub struct Field {
     /// Its type.
     pub ty: Ty,
+    /// `weak` or `unowned`: how it holds its object (ADR-0034).
+    pub reference: Ref,
     /// Its name.
     pub name: String,
     /// `readonly`: no setter.
@@ -192,6 +218,8 @@ pub struct Func {
 pub struct VarDecl {
     /// The base type.
     pub ty: Ty,
+    /// `weak` or `unowned`: how its variables hold their objects.
+    pub reference: Ref,
     /// Each declarator.
     pub vars: Vec<Declarator>,
     /// `private` at the top level.

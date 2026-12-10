@@ -109,11 +109,14 @@ fn the_demos_run_from_the_shell() {
          Ant, 6 legs: ...\n\
          Ant leaves the zoo\n\
          after the visit, 3 animals\n\
+         Sam looks after Rex\n\
+         Sam goes home\n\
+         Rex has no keeper now\n\
          Gary leaves the zoo\n\
          Kiwi leaves the zoo\n\
          Rex leaves the zoo\n\
          0 animals, 0 objects alive\n\
-         / $ zoo | wc -l\n     14\n\
+         / $ zoo | wc -l\n     17\n\
          / $ shapes\n\
          dot #1: area 1 units\n\
          square #2: area 9 units\n\

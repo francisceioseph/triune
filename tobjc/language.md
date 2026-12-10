@@ -136,6 +136,7 @@ class Animal : TOObject {
 - `private T f;` is a plain **field**, without accessors, named `f`.
 - Instance variables are laid out after the superclass's, in declaration order. **F3.** The runtime places them, so a class of another module can change its own without breaking its subclasses ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 - Inside a method, an instance variable is named directly (`_legs`, `serial`), unless a local variable or a parameter of the same name hides it.
+- **F4.** `weak` or `unowned` before the type of a property or field says how it holds its object (§7): `weak Keeper? keeper;`, `private unowned Node root;`. It comes after `public`, `private` and `readonly`.
 
 ### 4.3 Methods
 
@@ -328,7 +329,17 @@ A program MUST NOT:
 - use `goto` in a function with a local variable of an object type;
 - declare a variable of an object type directly in the body of a `switch`, outside a block of its own.
 
-**F4.** `weak` references, of type `T?`, become `nil` when their object is freed; `unowned` references are not counted.
+**F4.** A property, a field or a local variable may hold its object without counting it:
+
+| Declaration | Type | Counted | When the object is freed |
+|-------------|------|---------|--------------------------|
+| `weak T? x` | MUST be `T?` | no | `x` becomes `nil` |
+| `unowned T x` | `T` or `T?` | no | `x` is left pointing at freed memory |
+
+- Reading a `weak` reference gives the object owned, or `nil`, so it cannot be freed while it is used.
+- Reading an `unowned` reference gives it borrowed. Using it after its object is freed is undefined: `unowned` is for references known to outlive their holder.
+- A `weak` reference breaks a cycle: a parent that holds its child strongly, and a child that refers to its parent weakly, are both freed when the last outside reference goes.
+- Global variables, parameters, pointers and arrays cannot be `weak` or `unowned`.
 
 **Later.** `autoreleasepool`, closures, actors and `async`/`await`.
 

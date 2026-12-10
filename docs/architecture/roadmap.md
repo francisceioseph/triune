@@ -60,7 +60,7 @@
 - [x] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C ([tobjc/README.md](../../tobjc/README.md))
 - [x] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings ([os/user/bin/zoo.to](../../os/user/bin/zoo.to) runs from the shell)
 - [x] Types: nullability, protocols, extensions, modules and `.toi` interfaces ([ADR-0032](../adr/0032-tobjc-modules-and-types.md); [os/user/bin/shapes.to](../../os/user/bin/shapes.to) imports [os/user/lib/to/Shapes.to](../../os/user/lib/to/Shapes.to))
-- [ ] ARC: retain and release inserted by the compiler, owned results, `weak`, `unowned` ([ADR-0034](../adr/0034-tobjc-arc.md), proposed)
+- [x] ARC: retain and release inserted by the compiler, owned results, `weak`, `unowned` ([ADR-0034](../adr/0034-tobjc-arc.md), proposed; [os/user/bin/zoo.to](../../os/user/bin/zoo.to) ends with no object alive)
 - [ ] Ternary control flow (`branch`, `<=>`, `tribool`), literals, the Foundation classes in TObjC, and generic collections ([ADR-0035](../adr/0035-tobjc-ternary-control-and-foundation.md), proposed)
 
 **Demo:** an object-oriented TObjC program, compiled through Tri-C, run from Triune OS's shell.

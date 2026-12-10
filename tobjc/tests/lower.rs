@@ -735,3 +735,74 @@ fn arc_errors() {
     // objects.
     c_of("module M; func f(k: long) { k = 1; goto out; out: return; }");
 }
+
+#[test]
+fn weak_and_unowned_references() {
+    let out = c_of(
+        "module M;
+         class Node {
+             weak Node? parent;
+             unowned Node? root;
+             private weak Node? sibling;
+             func link(n: Node) -> long {
+                 sibling = n;
+                 weak Node? w = n;
+                 unowned Node u = n;
+                 w = nil;
+                 return sibling?.parent == nil;
+             }
+         }",
+    );
+    let c = &out.c;
+    let path =
+        |f: &str| format!("((struct M_Node_ivars *)((char *)self + TO_cls_M_Node.ivar_base))->{f}");
+    for part in [
+        format!("    return to_weak_load(&{});", path("_parent")),
+        format!("    to_weak_store(&{}, value);", path("_parent")),
+        format!("    return to_retain({});", path("_root")),
+        format!("    {} = value;", path("_root")),
+        format!("    to_weak_store(&{}, n);", path("sibling")),
+        "    id w = 0;\n    to_weak_store(&w, n);\n".to_owned(),
+        "    id u = n;\n".to_owned(),
+        "    to_weak_store(&w, ((id)0));\n".to_owned(),
+        format!("((TO_tmp_0 = to_weak_load(&{}))", path("sibling")),
+        // dealloc unregisters weak instance variables, and leaves unowned
+        // ones alone.
+        format!(
+            "    to_weak_store(&{}, 0);\n    to_weak_store(&{}, 0);\n    ((void",
+            path("_parent"),
+            path("sibling")
+        ),
+        "        to_weak_store(&w, 0);\n        return TO_ret;\n".to_owned(),
+    ] {
+        assert!(c.contains(&part), "missing:\n{part}\nin:\n{c}");
+    }
+    assert!(!c.contains(&format!("to_clear(&{})", path("_root"))), "{c}");
+    let toi = c_of("module M; public class A { public weak A? up; }").interface;
+    assert!(toi.contains("    public weak A? up;"), "{toi}");
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir()],
+    };
+    if let Err(e) = tricc::compile("weak.c", c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{c}");
+    }
+
+    for (text, want) in [
+        ("module M; class A { weak A parent; }", "declare it `A?`"),
+        (
+            "module M; func f(a: id) { weak id w = a; }",
+            "declare it `id?`",
+        ),
+        (
+            "module M; class A { weak long n; }",
+            "so it holds an object",
+        ),
+        (
+            "module M; weak id? g;",
+            "only local variables and properties",
+        ),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+}

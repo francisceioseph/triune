@@ -3,7 +3,8 @@
 // Classes with properties, an initializer, overriding and super, a class
 // method, messages in both spellings, a message to nil through `?.`, and
 // dealloc. The compiler counts references (ARC): each animal leaves the
-// zoo when the last variable that holds it goes out of scope, and no
+// zoo when the last variable that holds it goes out of scope, a weak
+// reference breaks the cycle between a keeper and an animal, and no
 // object is left alive at the end.
 module Zoo;
 
@@ -11,9 +12,26 @@ cimport "stdio.h";
 
 private long population = 0;
 
+// A keeper holds a favorite animal, which refers back to its keeper
+// weakly: the cycle does not keep them alive.
+class Keeper {
+    readonly TOString name;
+    id? favorite;
+
+    init(name: TOString) {
+        super.init();
+        _name = name;
+    }
+
+    func dealloc() {
+        printf(c"%s goes home\n", _name.cString());
+    }
+}
+
 class Animal {
     TOString name;
     readonly long legs;
+    weak Keeper? keeper;
 
     init(name: TOString, legs: long) {
         super.init();
@@ -92,6 +110,19 @@ func main() -> int {
             visitor.introduce();
         }
         printf(c"after the visit, %ld animals\n", [Animal population]);
+
+        {
+            Keeper sam = Keeper(name: "Sam");
+            sam.favorite = rex;
+            rex.keeper = sam;
+            guard let k = rex.keeper else {
+                return 1;
+            }
+            printf(c"%s looks after %s\n", k.name.cString(), rex.name.cString());
+        }
+        if rex.keeper == nil {
+            printf(c"Rex has no keeper now\n");
+        }
     }
     printf(c"%ld animals, %ld objects alive\n", Animal.population(), to_live_objects());
     return 0;
