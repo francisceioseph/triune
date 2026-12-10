@@ -999,6 +999,14 @@ fn error_errors() {
             "is not an error",
         ),
         (
+            "func g() { do { long n = 1; } catch { } }",
+            "nothing in the body of this `do` throws",
+        ),
+        (
+            "func g() { do { do { try f(); } catch { } } catch { } }",
+            "nothing in the body of this `do` throws",
+        ),
+        (
             "func g() { long n = try? f(); }",
             "`try?` gives nil on an error",
         ),

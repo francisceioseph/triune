@@ -351,14 +351,14 @@ do {
 }
 ```
 
-- `throws`, after the parameters and before `->`, marks a function, a method or a method of a protocol that may throw. It is part of the method's type: an override, the implementation of a protocol's method, and every class that answers a selector sent to `id`, MUST agree on it. Interfaces carry it.
+- `throws`, after the parameters and before `->`, marks a function, a method or a method of a protocol that may throw. It is part of the method's type: an override, the implementation of a protocol's method, and every class that answers a selector sent to `id`, MUST agree on it; a method without `throws` cannot override one with it. Interfaces carry it.
 - An initializer and `main` MUST NOT be declared `throws`.
 - `throw e;` throws `e`, which MUST be of class `TOError` or a subclass, and not optional.
 - A call of something that may throw MUST be marked with `try`, `try?` or `try!`, and the mark MUST begin one of these statements: `try e;`, a declaration of one variable `T x = try e;`, an assignment `x = try e;`, `return try e;`, or `guard let x = try e else { … }`.
-- In the expression after the mark, only the outermost call may throw; its receiver and arguments MUST NOT. The call runs before anything else in the statement, and the statement's target is written only if it does not throw.
+- In the expression after the mark, only the outermost call may throw; its receiver and arguments MUST NOT. A mark whose expression holds no call that may throw is an error. The call runs before anything else in the statement, and the statement's target is written only if it does not throw.
 - After `try`, an error leaves the scopes between the call and the innermost `do` that holds it, running their exits, and goes to that `do`'s clauses; outside a `do`, it leaves the function, which MUST be declared `throws`. The function then returns zero.
 - `try?` gives `nil` on an error, and drops the error; its call MUST give an object, unless the statement is `try? e;`. `try!` writes `fatal error: ` and the error's description to standard error on an error, and aborts.
-- The clauses of `do` are tried in order: `catch let e as C` takes an error of class `C` or a subclass, and binds it as a `C`; `catch let e` takes any error, and `catch` any without a name. A clause after one that takes any error MUST NOT be written. An error that no clause takes goes on as from a `try` at the `do`.
+- The clauses of `do` are tried in order: `catch let e as C` takes an error of class `C` or a subclass, and binds it as a `C`; `catch let e` takes any error, and `catch` any without a name. A clause after one that takes any error MUST NOT be written. The body of a `do` MUST hold a `try` or `throw` whose error reaches its clauses. An error that no clause takes goes on as from a `try` at the `do`.
 - An error with nowhere to go is a compile-time error: a `try` or `throw` outside a `do` that takes it, in a function not declared `throws`.
 
 ## 7. Memory

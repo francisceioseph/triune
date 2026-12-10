@@ -1044,6 +1044,9 @@ struct FnCtx {
     vals: Vec<String>,
     /// How many `do`/`catch` it has.
     dos: usize,
+    /// The `do`/`catch` whose body has a `try` or `throw` that reaches
+    /// their clauses.
+    caught: HashSet<usize>,
 }
 
 impl FnCtx {
@@ -1830,7 +1833,7 @@ impl Gen {
     /// The C that takes an error where it goes from here: through the
     /// exits of the scopes it leaves, to the `catch` of the innermost
     /// `do`, or out of the function, which returns zero (ADR-0037).
-    fn propagate(&self, ind: &str, pos: Pos) -> Result<String> {
+    fn propagate(&mut self, ind: &str, pos: Pos) -> Result<String> {
         let mut target = None;
         for f in self.f.frames.iter().rev() {
             match f.kind {
@@ -1849,7 +1852,10 @@ impl Gen {
         }
         let leave = self.f.leaving(ind, |k| matches!(k, FrameKind::Do(_)));
         match target {
-            Some(n) => Ok(format!("{leave}{ind}goto TO_catch_{n};\n")),
+            Some(n) => {
+                self.f.caught.insert(n);
+                Ok(format!("{leave}{ind}goto TO_catch_{n};\n"))
+            }
             None if self.f.throws => {
                 let zero = match &self.f.ret {
                     Some(Type::Void) | None => "",
@@ -2027,6 +2033,12 @@ impl Gen {
         let body_c = self.stmts(body, depth + 1);
         self.f.frames.pop();
         let body_c = body_c?;
+        if !self.f.caught.contains(&n) {
+            return Err(Diag::new(
+                pos,
+                "nothing in the body of this `do` throws, so its `catch` clauses never run: remove the `do`",
+            ));
+        }
         let mut out = format!(
             "{ind}{{\n{body_c}{ind}}}\n{ind}goto TO_done_{n};\nTO_catch_{n}:\n{ind}{{\n{inner}id TO_err = to_caught();\n"
         );

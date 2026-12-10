@@ -1,6 +1,6 @@
 # ADR-0037: Throw `TOError` objects through a slot of the runtime, mark each throwing call with `try` at the start of a statement, and run `defer` blocks on every exit
 
-- **Status:** Proposed
+- **Status:** Proposed; to be accepted once M7c has used it
 - **Date:** 2026-12-10
 - **Affects:** `tobjc/` (language definition, compiler, runtime, Foundation), `os/user/lib/to/System.to`, `os/user/bin/*.to`, [ADR-0036](0036-tobjc-system-layer.md)
 
@@ -48,7 +48,7 @@ defer { f.close(); }
 
 ### 3. Throwing
 
-- `func f(…) throws -> T` declares a function, a method or a method of a protocol that may throw. `throws` is part of its type: an override, an implementation of a protocol's method and every class that answers a selector sent to `id` MUST agree on it. Interfaces (`.toi`) print and read it.
+- `func f(…) throws -> T` declares a function, a method or a method of a protocol that may throw. `throws` is part of its type: an override, an implementation of a protocol's method and every class that answers a selector sent to `id` MUST agree on it. A method that does not throw cannot override one that does, as Swift allows: one rule for every case is simpler to state and to check. Interfaces (`.toi`) print and read it.
 - An `init` cannot throw: *Later*. A class that may fail to make an object gives a `class func` instead.
 - `main` cannot throw: *Later*.
 - `throw e` throws `e`, a `TOError`. It MUST be inside a function that `throws`, or inside a `do` that catches it.
@@ -66,6 +66,7 @@ A call to something that throws MUST be marked `try`, and `try` MUST begin one o
 | `guard let` | `guard let line = try f.readLine() else { break; }` |
 
 - The expression after `try` holds one throwing call, its outermost one. Its arguments cannot throw. A chain that throws twice is written as two statements.
+- A `try` whose expression holds no call that throws is an error, where Swift warns: `tobjc` has no warnings, and a needless `try` misleads the reader.
 - `try? e` gives `T?`: `nil` if `e` throws, and the error is released. It is allowed in the same places.
 - `try! e` gives `T`. If `e` throws, the program writes `fatal error: ` and the error's description to standard error, and aborts.
 
@@ -84,6 +85,7 @@ do {
 
 - The `catch` clauses are tried in order. `catch let e as C` takes an error of class `C` or a subclass, and binds it as a `C`; `catch let e` takes any error; `catch` takes any without a name.
 - Without a clause that takes any error, an error that no clause takes goes on, and the `do` MUST then be in a function that `throws` or in another `do`.
+- A `do` whose body has no `try` or `throw` that reaches its clauses is an error: they would never run. An error caught by a `do` nested in the body does not count.
 
 ### 6. Lowering: a slot of the runtime
 
