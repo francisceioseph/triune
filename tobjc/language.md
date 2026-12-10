@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), and proposed in [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC) and [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics).
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -314,14 +314,14 @@ Classes and string literals are never freed.
 
 **F4.** The compiler counts references itself (ARC):
 
+- every object a message or function returns is owned by the caller, which releases it unless it stores it ([ADR-0034](../docs/adr/0034-tobjc-arc.md));
 - it retains a value stored into a strong variable or property and releases the old one;
 - it releases local variables at the end of their scope;
-- `retain` and `release` may no longer be written;
-- `weak` references become `nil` when their object is freed;
-- `unowned` references are not counted;
-- `autoreleasepool { … }` releases, at its end, the objects returned to it.
+- `retain`, `release`, `autorelease`, `dealloc` and `alloc` may no longer be sent;
+- `weak` references, of type `T?`, become `nil` when their object is freed;
+- `unowned` references are not counted.
 
-**Later.** Closures, actors and `async`/`await`.
+**Later.** `autoreleasepool`, closures, actors and `async`/`await`.
 
 ## 8. The Foundation classes
 

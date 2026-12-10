@@ -43,3 +43,5 @@ Rules:
 | [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Proposed |
 | [0032](0032-tobjc-modules-and-types.md) | Share TObjC modules through text interfaces, and add extensions, protocols and non-null types at compile time | Accepted |
 | [0033](0033-tobjc-userland.md) | Write Triune OS's userland in TObjC, over a system layer of classes, once ARC and the Foundation exist | Proposed |
+| [0034](0034-tobjc-arc.md) | Count TObjC references in the compiler, with owned results and no autorelease pools | Proposed |
+| [0035](0035-tobjc-ternary-control-and-foundation.md) | Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic | Proposed |

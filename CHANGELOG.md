@@ -50,6 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tobjc`, phase F3c of M5: non-null object types, `T?`, `??`, `?.` and `guard let`, and class and protocol types checked where values are stored. `C(args)` aborts through the new `to_created` of `libtobjc` if memory runs out. F2 code that stores `nil` declares its variables `T?`; `zoo` does.
 - ADR-0032, after review: a message to a `T?` is written with `?.` in every spelling, brackets included; `#selector(m(a:))` gives a `SEL`; and instance variables are laid out at run time, after the superclass's, so interfaces no longer list them. ADR-0031's class structure gains `ivar_base` and `ivar_size`.
 - ADR-0033 (proposed): Triune OS's userland in TObjC, over a system layer of classes, after M5's ARC and Foundation; kernel, C library, `init` and `sh` stay in C. The roadmap gains milestone M6.
+- ADR-0034 (proposed): ARC for TObjC, phase F4 of M5. Object results are owned (+1) and released by the caller, as in Swift; there are no autorelease pools, so `autoreleasepool` moves to *Later*. `weak` uses a side table in the runtime; `unowned` is not counted. ADR-0035 (proposed): phase F5 of M5. `branch`, `<=>` and the `tribool` operators lowered to `switch` and the `__builtin_t*` functions; `TONumber`, `TOArray` and `TODictionary` written in TObjC, in a `Foundation` module every module imports implicitly; number and collection literals; generics for the collections only.
 
 ### Changed
 
