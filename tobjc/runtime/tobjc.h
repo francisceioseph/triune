@@ -144,10 +144,12 @@ id to_array_literal(long n, ...);
 id to_dictionary_literal(long n, ...);
 
 /* String interpolation (ADR-0038): new strings, owned by the caller. A
-   string of a C string, NULL giving "(null)"; of a number in decimal; and
+   string of a C string, NULL giving "(null)"; of a number in decimal; of
+   a tribool as "true", "unknown" or "false"; and
    of the n strings that follow joined, nil giving "nil". */
 id to_string_of_cstring(const char *s);
 id to_string_of_long(long n);
+id to_string_of_tribool(long t);
 id to_interpolate(long n, ...);
 
 /* The selectors libtobjc itself sends. */

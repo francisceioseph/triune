@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation). and [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`). It stays a Draft while closures are to come.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`) and [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation). It stays a Draft while closures are to come.
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -273,7 +273,7 @@ window.resize(width: 800, height: 600)
   - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
 - **M8.** ([ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md))
   - `"pid \(pid): \(name)"` interpolates: `\(` starts an expression, which ends at the `)` that matches it, and the string holds its description. `\\(` is a backslash and `(`.
-  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; a `bool` as `true` or `false`; a C string by its text. A value of any other type MUST be converted first.
+  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
   - A string that interpolates is a new, owned `TOString`, not an immortal one.
 
 ### 5.5 Ternary operators

@@ -90,7 +90,7 @@ Decided in [ADR-0037](../adr/0037-tobjc-errors-and-defer.md).
 
 ## M8: The shell in TObjC
 
-Proposed in [ADR-0038](../adr/0038-tobjc-string-interpolation.md) and [ADR-0039](../adr/0039-tobjc-processes-and-the-shell.md).
+Decided in [ADR-0038](../adr/0038-tobjc-string-interpolation.md) and [ADR-0039](../adr/0039-tobjc-processes-and-the-shell.md).
 
 - [x] String interpolation, `"pid \(pid)"` ([os/tests/objc/interpolation.to](../../os/tests/objc/interpolation.to))
 - [x] Processes in the system layer: `fork`, `exec`, `wait`, pipes and redirection ([os/tests/objc/processes.to](../../os/tests/objc/processes.to))

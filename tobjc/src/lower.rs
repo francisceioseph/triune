@@ -3263,7 +3263,8 @@ impl Gen {
     }
 
     /// A string that describes `v`, owned: an object's `description`, an
-    /// integer in decimal, a `bool` as `true` or `false`, a C string's
+    /// integer in decimal, a `bool` as `true` or `false`, a `tribool` as
+    /// `true`, `unknown` or `false`, a C string's
     /// text (ADR-0038).
     fn describe(&mut self, v: Val, pos: Pos) -> Result<Val> {
         if v.ty.is_object() {
@@ -3287,7 +3288,9 @@ impl Gen {
                 ]
                 .contains(w)
             });
-        let code = if c == "_Bool" {
+        let code = if v.ty == Type::Tribool {
+            format!("to_string_of_tribool((long)({}))", v.code)
+        } else if c == "_Bool" {
             format!("to_string_of_cstring(({}) ? \"true\" : \"false\")", v.code)
         } else if integer {
             format!("to_string_of_long((long)({}))", v.code)
@@ -3302,7 +3305,7 @@ impl Gen {
             return Err(Diag::new(
                 pos,
                 format!(
-                    "a string describes an object, an integer, a `bool` or a C string, not a {name}: convert it"
+                    "a string describes an object, an integer, a `bool`, a `tribool` or a C string, not a {name}: convert it"
                 ),
             ));
         };

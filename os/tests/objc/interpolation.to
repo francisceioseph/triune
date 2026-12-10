@@ -22,11 +22,12 @@ class Point {
 func show() {
     long n = -42;
     bool yes = true;
+    tribool maybe = unknown;
     const char *c = c"C";
     TOString name = "Rex";
     TOString? none = nil;
     TOArray<TONumber> list = [#1, #2];
-    "n = \(n), \(yes), \(c), \(name)".print();
+    "n = \(n), \(yes), \(maybe), \(c), \(name)".print();
     "a point: \(Point(x: 3, y: -4)); nothing: \(none)".print();
     "nested: \("[\(list.count())]") and \(list)".print();
     "quotes \"\(name)\" and \\(not this)".print();

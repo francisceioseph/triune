@@ -208,7 +208,7 @@ fn strings_describe_their_values() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
         output,
-        "n = -42, true, C, Rex\n\
+        "n = -42, true, unknown, C, Rex\n\
          a point: (3, -4); nothing: nil\n\
          nested: [2] and [1, 2]\n\
          quotes \"Rex\" and \\(not this)\n\

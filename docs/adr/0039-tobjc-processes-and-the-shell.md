@@ -1,6 +1,6 @@
 # ADR-0039: Give the system layer processes, pipes and redirection, and write `sh` in TObjC
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `os/user/lib/to/System.to`, `os/user/bin/sh`, [ADR-0033](0033-tobjc-userland.md)
 

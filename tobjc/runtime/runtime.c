@@ -367,6 +367,10 @@ id to_string_of_long(long n) {
     return new_string(buf);
 }
 
+id to_string_of_tribool(long t) {
+    return new_string(t > 0 ? "true" : t < 0 ? "false" : "unknown");
+}
+
 id to_interpolate(long n, ...) {
     struct TOString **parts = malloc((size_t)(n + 1) * sizeof(struct TOString *));
     if (parts == NULL)

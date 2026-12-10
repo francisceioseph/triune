@@ -1062,7 +1062,7 @@ fn strings_interpolate_values() {
     for (text, want) in [
         (
             "module M; func f(d: double) { \"\\(d)\".print(); }",
-            "a string describes an object, an integer, a `bool` or a C string, not a `double`",
+            "a string describes an object, an integer, a `bool`, a `tribool` or a C string, not a `double`",
         ),
         ("module M; func f() { \"\\(1 +)\".print(); }", "expected"),
         (
