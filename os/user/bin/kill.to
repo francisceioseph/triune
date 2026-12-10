@@ -1,0 +1,28 @@
+// kill: ends processes: kill [-SIGNAL] PID...
+module Kill;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    int signal = TOProcess.terminate();
+    long i = 1;
+    if (args.count() > 1 && args.at(1).hasPrefix("-")) {
+        signal = (int)args.at(1).substring(from: 1).longValue();
+        i = 2;
+    }
+    if (i == args.count()) {
+        TOFile.standardError().write("usage: kill [-SIGNAL] PID...\n");
+        return 2;
+    }
+    int status = 0;
+    for (; i < args.count(); i++) {
+        TOString pid = args.at(i);
+        if (!TOProcess.kill((int)pid.longValue(), signal: signal)) {
+            TOString why = TOError.last()?.description() ?? "error";
+            TOFile.standardError().write("kill: ".appending(pid).appending(": ").appending(why).appending("\n"));
+            status = 1;
+        }
+    }
+    return status;
+}

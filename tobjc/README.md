@@ -82,7 +82,7 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
    - the C library and `libtobjc`;
    - the program module of their selectors and extensions.
 
-The demos are [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) and [`os/user/bin/shapes.to`](../os/user/bin/shapes.to), which imports [`os/user/lib/to/Shapes.to`](../os/user/lib/to/Shapes.to). The utilities that milestone M6 moves to TObjC, such as [`os/user/bin/wc.to`](../os/user/bin/wc.to), import the system layer, [`os/user/lib/to/System.to`](../os/user/lib/to/System.to) ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)).
+The demos are [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) and [`os/user/bin/shapes.to`](../os/user/bin/shapes.to), which imports [`os/user/lib/to/Shapes.to`](../os/user/lib/to/Shapes.to). The utilities of `/bin`, which milestone M6 moved to TObjC, such as [`os/user/bin/wc.to`](../os/user/bin/wc.to), import the system layer, [`os/user/lib/to/System.to`](../os/user/lib/to/System.to) ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)).
 
 ## The runtime
 

@@ -69,13 +69,13 @@
 
 Proposed in [ADR-0033](../adr/0033-tobjc-userland.md). It starts after M5's ARC and Foundation.
 
-- [ ] Decisions: the classes of the system layer and their methods, in their own ADR
-- [ ] System layer in `os/user/lib/to/`: `TOFile`, `TODirectory`, `TOPath`, `TOProcess`, `TOError`
-- [ ] `wc` and `ls` in TObjC, with the same output as their C versions
-- [ ] The other utilities in TObjC, one at a time; [os/README.md](../../os/README.md) lists what stays in C and why
-- [ ] The sizes of the system disk's executables, measured; shared libraries decided if they are needed
+- [x] Decisions: the classes of the system layer and their methods, in their own ADR ([ADR-0036](../adr/0036-tobjc-system-layer.md), proposed)
+- [x] System layer in `os/user/lib/to/`: `TOFile`, `TODirectory`, `TOPath`, `TOProcess`, `TOError`, with `TOData` and `TOFileStatus` ([os/user/lib/to/System.to](../../os/user/lib/to/System.to))
+- [x] `wc` and `ls` in TObjC, with the same output as their C versions
+- [x] The other utilities in TObjC, one at a time; [os/README.md](../../os/README.md#the-programs) lists what stays in C and why
+- [x] The sizes of the system disk's executables, measured ([ADR-0036](../adr/0036-tobjc-system-layer.md#sizes-measured-after-m6d)); shared libraries are not needed for space yet
 
-**Demo:** the shell runs the system's utilities, written in TObjC, with the same session as M4's.
+**Demo:** the shell runs the system's utilities, written in TObjC, with the same session as M4's. Done: `the_m4_demo_boots_to_a_shell` replays M4's session unchanged on a system disk whose utilities are in TObjC.
 
 ## Beyond
 

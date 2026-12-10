@@ -38,9 +38,9 @@ The layer is one library module, [os/user/lib/to/System.to](../../os/user/lib/to
 | `TOFileStatus` | `class func of(_ path: TOString) -> TOFileStatus?`, the `stat` of a path; `readonly bool isDirectory`, `isDevice`; `readonly long links`, `size` |
 | `TODirectory` | `class func names(at:) -> TOArray<TOString>?`, every name in a directory, `.` and `..` included, in the directory's order; `class func make(_:) -> bool`, with mode 0755; `class func remove(_:) -> bool`, of an empty directory |
 | `TOPath` | `class func joining(_:_:) -> TOString`, two names with `/` between them; `class func current() -> TOString?`, the working directory |
-| `TOProcess` | `class func arguments(argc:argv:) -> TOArray<TOString>`; the process's id; signals; the system's names, from `uname` |
+| `TOProcess` | `class func arguments(argc:argv:) -> TOArray<TOString>`; `class func identifier() -> int`, the process's id; `class func kill(_ pid: int, signal: int) -> bool`; `class func terminate() -> int`, the signal `kill` sends by default; `class func systemNames() -> TOArray<TOString>?`, the system, node, release, version and machine that `uname` gives |
 
-- The methods of `TOFileStatus`, `TODirectory`, `TOPath` and `TOProcess`, past `arguments(argc:argv:)`, are written with the programs that first use them, in the steps below. This ADR is edited with them while it is *Proposed*.
+- The methods of `TOFileStatus`, `TODirectory`, `TOPath` and `TOProcess`, past `arguments(argc:argv:)`, were written with the programs that first use them, in the steps below.
 - `fork`, `exec` and `wait` are *Later*: no utility of M6 needs them, and `sh` stays in C.
 
 ### 2. Errors: `T?`, and `TOError.last()`
@@ -100,7 +100,7 @@ A number is written with `#(n).description()`, `TONumber`'s, so `TOString` needs
 
 - A program that moves MUST keep its output, exit status and error messages. Its C file is removed in the same commit.
 - **No utility uses `cimport`.** Only `System` and the Foundation reach C.
-- Three boot tests, `the_utilities_in_tobjc_behave_as_in_c`, `the_file_utilities_in_tobjc_behave_as_in_c` and `grep_and_rm_in_tobjc_behave_as_in_c`, each hold one session that runs moved utilities, with their errors. Their expected output was produced by the C versions.
+- Four boot tests, `the_utilities_in_tobjc_behave_as_in_c`, `the_file_utilities_in_tobjc_behave_as_in_c`, `grep_and_rm_in_tobjc_behave_as_in_c` and `the_process_utilities_in_tobjc_behave_as_in_c`, each hold one session that runs moved utilities, with their errors. Their expected output was produced by the C versions.
 
 ### 7. `tos` builds the libraries once
 
@@ -116,6 +116,32 @@ A number is written with `#(n).description()`, `TONumber`'s, so `TOString` needs
 | M6d | `kill`, `uname`, `hello`; the sizes of the system disk's programs |
 
 Each step is its own commit.
+
+### Sizes, measured after M6d
+
+Executables in octets, measured with `tos::program` on 2026-12-10: before M6, at commit `c4f39f6`, and after M6d.
+
+| Program | Before M6 | After M6d |
+|---------|-----------|-----------|
+| `cat` | 27 050 | 92 524 |
+| `cp` | 27 152 | 92 620 |
+| `echo` | 26 190 | 90 732 |
+| `grep` | 28 040 | 95 414 |
+| `hello` | 26 082 | 91 628 |
+| `kill` | 26 602 | 92 364 |
+| `ls` | 28 588 | 100 672 |
+| `mkdir` | 26 394 | 91 372 |
+| `pwd` | 25 904 | 90 460 |
+| `rm` | 26 736 | 92 300 |
+| `uname` | 26 194 | 91 484 |
+| `wc` | 29 170 | 103 142 |
+| `zoo` | 75 012 | 82 182 |
+| `shapes` | 66 760 | 73 984 |
+| `init`, `sh`, `fault`, `spin`, `true`, `false` | 163 640 together | unchanged |
+| **All programs** | **629 514** | **1 444 518** |
+
+- The programs take 30% of the system disk, of 2187 × 2187 = 4 782 969 octets, against 13% before M6. Space does not call for shared libraries yet.
+- A TObjC program that imports nothing, with an empty `main`, is 64 924 octets: the runtime and the Foundation. `System` and the utility's own code add about 26 000 to 39 000. Splitting `System` into one module per class would save less than a third of a utility, so it stays one module.
 
 ## Alternatives considered
 
@@ -141,8 +167,8 @@ Programs would link only the classes they import. But the classes depend on each
 
 ## Consequences
 
-- Every moved utility is larger: `wc` is 94 170 octets in TObjC, against 29 170 in C. The Foundation and `System` are linked whole into each program. Shared libraries remain a decision of their own ([ADR-0033](0033-tobjc-userland.md#size-measured)).
-- The Foundation's `TOString` grows, and so does every TObjC program, `zoo` included (80 166 octets).
+- Every moved utility is about 3.5 times larger: `wc` is 103 142 octets in TObjC, against 29 170 in C. The Foundation and `System` are linked whole into each program. Shared libraries remain a decision of their own ([ADR-0033](0033-tobjc-userland.md#size-measured)): the cost they would cut today is the time to load programs, not the space.
+- The Foundation grows, and so does every TObjC program, `zoo` included.
 - A program reads a file's octets through `octets()`, a C pointer: the one place where the utilities touch C values.
 - **Running a TObjC program takes longer, because the kernel loads more octets.** `exec` copies the executable one tryte at a time. In the debug tests, a TObjC utility of about 90 000 octets takes about 2 s to run from the shell, against 0.8 s for `true` in C; a C program padded to 154 000 octets takes 2.8 s, so the size, not the runtime's start, is the cost. The boot tests took 34 s before M6c and 52 s after it, with the new sessions run in parallel.
 - The C library stays, under the system layer, and `init` and `sh` still use it directly.

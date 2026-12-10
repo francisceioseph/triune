@@ -1,0 +1,19 @@
+// uname: names the system; -a names everything.
+module Uname;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    guard let names = TOProcess.systemNames() else {
+        TOString why = TOError.last()?.description() ?? "error";
+        TOFile.standardError().write("uname: ".appending(why).appending("\n"));
+        return 1;
+    }
+    TOString line = names.at(0);
+    if (args.count() > 1 && args.at(1).isEqual("-a")) {
+        line = names.joined(separator: " ");
+    }
+    TOFile.standardOutput().write(line.appending("\n"));
+    return 0;
+}

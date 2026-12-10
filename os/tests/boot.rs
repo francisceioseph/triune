@@ -447,3 +447,57 @@ fn grep_and_rm_in_tobjc_behave_as_in_c() {
          / $ exit\n"
     );
 }
+
+/// The `uname`, `kill` and `hello` written in Triune Objective-C: the expected
+/// output is that of their C versions.
+#[test]
+fn the_process_utilities_in_tobjc_behave_as_in_c() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/uname", "uname"),
+        ("/bin/kill", "kill"),
+        ("/bin/hello", "hello"),
+        ("/bin/spin", "spin"),
+    ]);
+    let input = "uname\n\
+                 uname -a\n\
+                 uname -x\n\
+                 hello one 'two three'\n\
+                 kill\n\
+                 kill 99\n\
+                 kill -9 99 98\n\
+                 spin &\n\
+                 kill 10\n\
+                 wait\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ uname\n\
+         Triune\n\
+         / $ uname -a\n\
+         Triune triune 0.4 M4 triune\n\
+         / $ uname -x\n\
+         Triune\n\
+         / $ hello one 'two three'\n\
+         hello from Triune OS, pid 6\n\
+         argv[0] = hello\n\
+         argv[1] = one\n\
+         argv[2] = two three\n\
+         / $ kill\n\
+         usage: kill [-SIGNAL] PID...\n\
+         / $ kill 99\n\
+         kill: 99: No such process\n\
+         / $ kill -9 99 98\n\
+         kill: 99: No such process\n\
+         kill: 98: No such process\n\
+         / $ spin &\n\
+         [10]\n\
+         / $ kill 10\n\
+         [10] done\n\
+         / $ wait\n\
+         / $ exit\n"
+    );
+}

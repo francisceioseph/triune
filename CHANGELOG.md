@@ -60,6 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M6a: the module `System` with `TOError`, `TOData`, `TOFile` and `TOProcess.arguments(argc:argv:)`; the Foundation's `TOString` gains `compare(_:)`, `hasPrefix(_:)`, `contains(_:)`, `octet(at:)`, `substring(from:)`, `substring(from:to:)`, `longValue()` and `padded(toWidth:)`. `wc` is written in TObjC, with the same output as in C. `tos` builds the libraries once per process. A boot test runs the moved utilities.
 - M6b: the module `System` gains `TOFileStatus`, `TODirectory.names(at:)` and `TOPath.joining(_:_:)`; the Foundation's `TOArray` gains `sorted()`. `ls` is written in TObjC, with the same output as in C.
 - M6c: the module `System` gains `TOFile.remove(_:)`, `TODirectory.make(_:)`, `TODirectory.remove(_:)` and `TOPath.current()`. `cat`, `cp`, `echo`, `grep`, `mkdir`, `rm` and `pwd` are written in TObjC, with the same output as in C; `grep` now tests lines longer than 511 octets whole. Two new boot tests run them.
+- M6d: `TOProcess` gains `identifier()`, `kill(_:signal:)`, `terminate()` and `systemNames()`. `kill`, `uname` and `hello` are written in TObjC, with the same output as in C, and a boot test runs them. Every utility of `/bin` is now in TObjC; `init`, `sh`, `fault`, `spin`, `true` and `false` stay in Tri-C, as `os/README.md` explains. ADR-0036 gives the sizes of the system disk's programs before and after M6. Milestone M6 is complete.
 
 ### Changed
 

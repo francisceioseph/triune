@@ -11,11 +11,26 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [kernel/](kernel/) | the kernel |
 | [user/lib/](user/lib/), [user/include/](user/include/) | the C library and its headers |
 | [user/lib/to/](user/lib/to/) | library modules of [Triune Objective-C](../tobjc/README.md), which programs import: `System`, the system layer ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)), and `Shapes` |
-| [user/bin/](user/bin/) | the programs: `init`, `sh` and the utilities, in Tri-C or, as milestone M6 moves them, in Triune Objective-C; the demos `zoo` and `shapes` |
+| [user/bin/](user/bin/) | the programs: `init` and `sh` in Tri-C, the utilities in Triune Objective-C, the demos `zoo` and `shapes` ([below](#the-programs)) |
 | [root/](root/) | files copied to the system disk, such as `/etc/motd` |
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
+
+## The programs
+
+Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), over the system layer `System` ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)). They keep the output, exit status and error messages of their C versions, which git's history holds.
+
+| Programs | Language | Why |
+|----------|----------|-----|
+| `cat`, `cp`, `echo`, `grep`, `hello`, `kill`, `ls`, `mkdir`, `pwd`, `rm`, `uname`, `wc` | TObjC | the utilities, which show the language |
+| `zoo`, `shapes` | TObjC | demos of the language |
+| `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
+| `sh` | Tri-C | the boot tests depend on it; it stays in C until the system layer has `fork`, `exec` and `wait` and is proven ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
+| `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
+| `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
+
+A TObjC utility is about 90 000 octets, against 26 000 in C, because the runtime and the Foundation are linked into each one.
 
 ## Running it
 

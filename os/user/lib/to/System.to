@@ -14,6 +14,8 @@ cimport "string.h";
 cimport "unistd.h";
 cimport "dirent.h";
 cimport "sys/stat.h";
+cimport "sys/utsname.h";
+cimport "signal.h";
 
 // The error of the last operation that failed, or 0.
 private int lastCode = 0;
@@ -382,5 +384,37 @@ public class TOProcess {
             out.add(TOString(cString: argv[i]));
         }
         return out;
+    }
+
+    // The process's id.
+    public class func identifier() -> int {
+        return getpid();
+    }
+
+    // Sends signal to the process pid; false on an error. Triune OS ends
+    // the process on any signal.
+    public class func kill(_ pid: int, signal: int) -> bool {
+        if (kill(pid, signal) < 0) {
+            return failed();
+        }
+        return true;
+    }
+
+    // The default signal of kill, which asks a process to end.
+    public class func terminate() -> int {
+        return SIGTERM;
+    }
+
+    // The system's names, as uname gives them: the system, the node, the
+    // release, the version and the machine; nil on an error.
+    public class func systemNames() -> TOArray<TOString>? {
+        struct utsname u;
+        if (uname(&u) < 0) {
+            failed();
+            return nil;
+        }
+        return [TOString(cString: u.sysname), TOString(cString: u.nodename),
+                TOString(cString: u.release), TOString(cString: u.version),
+                TOString(cString: u.machine)];
     }
 }
