@@ -2,16 +2,18 @@
 
 **Status:** Draft
 
-This chapter defines the **TRIUNE object**, the output of assembling one source file without fixing its addresses, and how a **linker** such as `tld` combines objects into a program image ([§9.5](09-platform.md#95-program-images)). It does not change the architecture. It also defines the **executable** that a linker writes for Triune OS (§12.6). The decisions are recorded in [ADR-0017](../docs/adr/0017-object-format.md), [ADR-0021](../docs/adr/0021-text-objects-and-fixed-layout.md) and [ADR-0027](../docs/adr/0027-executable-format.md).
+This chapter defines the **TRIUNE object**, the output of assembling one source file without fixing its addresses, and how a **linker** such as `tld` combines objects into a program image ([§9.5](09-platform.md#95-program-images)). It does not change the architecture. It also defines the **executable** that a linker writes for Triune OS (§12.6). The decisions are recorded in [ADR-0017](../docs/adr/0017-object-format.md), [ADR-0021](../docs/adr/0021-text-objects-and-fixed-layout.md), [ADR-0027](../docs/adr/0027-executable-format.md) and [ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md).
 
 ## 12.1 Contents of an object
 
 An object holds:
 
-- up to four **sections**, `.text`, `.rodata`, `.data` and `.bss`, each with a size in trytes, an alignment and, except `.bss`, its contents;
+- **sections**, each with a name, a size in trytes, an alignment and, except in `.bss`, its contents;
 - **symbols**: the labels it defines, local or global, and the external symbols it uses;
 - **relocations**: fields whose value depends on an address that is known only after linking;
 - optionally, an **entry point**.
+
+A section's name is its **kind**, one of `.text`, `.rodata`, `.data` and `.bss`, optionally followed by `.` and a **suffix** spelled like a label ([§10.2](10-assembly-language.md#102-tokens)): `.text` and `.text.main` are both sections of kind `.text`. The kind says what the old four names said: whether the section has contents, and where it is placed (§12.4). "In `.bss`" means in a section of kind `.bss`.
 
 A **section-relative address** is a section of the object and an offset in it. Every label of an object has one. An **absolute symbol**, defined by `.equ` ([§10.7](10-assembly-language.md#107-directives)), has a number instead.
 
@@ -37,7 +39,7 @@ A *target* is a symbol name, or a section name for an address in this object's o
 A reader MUST reject an object if:
 
 - the header is missing, or a line has an unknown keyword or the wrong number of values;
-- a section is named twice, or its name is not one of the four;
+- a section is named twice, or its name is not a kind, optionally followed by `.` and a suffix spelled like a label;
 - its alignment does not divide 24;
 - `t`, `w` or `z` lines appear before the first `section`, or in `.bss`;
 - a section's contents are longer than its size (shorter contents are padded with zeros);
@@ -74,13 +76,17 @@ A linker combines objects, given in order, into a program image.
 
 - `.text` starts at `0h1000` (= 19683), the start of RAM in the minimal environment ([§9.2](09-platform.md#92-memory-map)), unless the linker is given another **origin**. A kernel of the full platform, for example, is linked with origin `0h2000` (= 39366), the start of the kernel region ([§9.7](09-platform.md#97-memory-map-of-the-full-platform)). `.text` starts at the first multiple of its alignment at or after the origin.
 - Each later output section starts at the first multiple of 24 at or after the end of the previous one.
-- Within an output section, the objects' sections of that name follow in the order the objects were given. Each starts at the first multiple of its own alignment at or after the end of the previous one.
+- Within an output section, the objects' sections of that kind follow in the order the objects were given and, within an object, in file order. Each starts at the first multiple of its own alignment at or after the end of the previous one.
 
 **Symbols.** A global symbol MUST be defined by at most one object. Every `extern` symbol MUST be defined as global by some object. Local symbols are seen only by their own object.
 
 **Relocations.** The linker applies every relocation of every object (§12.3).
 
 **Entry point.** Exactly one object MUST have an entry point. It MUST be a multiple of 3.
+
+**Removing unused sections.** When asked, a linker MAY leave out every section that is not **reachable**, as if no object held it. The section that holds the entry point is reachable. A section is reachable if a reachable section has a relocation whose target is in it: a symbol it defines, or the section itself by name. An absolute target reaches nothing. The rules on symbols above apply to every object given, before any section is left out.
+
+> **Rationale.** A compiler that gives each function and each item of data its own section lets the linker leave out what a program never uses, without archives ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)). Checking symbols first keeps a program's errors the same whether or not it is collected.
 
 **Output.** The image's entry is the entry point. Its segments hold the contents of `.text`, `.rodata` and `.data`. `.bss` is not written: RAM starts as zeros ([§9.3](09-platform.md#93-reset-state)).
 
@@ -189,4 +195,3 @@ The header holds `text_base` 19 683, `text_size` 55, `data_base` 21 870, `data_s
 
 - A linker script, or an equivalent, to place a kernel at chosen addresses (milestone M3).
 - Symbols defined by the linker, such as the end of `.bss` for a heap.
-- Libraries: archives of objects from which the linker takes only what is used.

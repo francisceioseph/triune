@@ -11,7 +11,9 @@
 //! | choose the entry point and write the segments | [`link`] | §12.4, *Entry point*, *Output* |
 //!
 //! [`link_exec`] writes a TRIUNE executable for Triune OS instead (spec
-//! §12.6), with `.data` on a page of its own.
+//! §12.6), with `.data` on a page of its own. Before either, [`collect`]
+//! can leave out the sections the entry point cannot reach (spec §12.4,
+//! *Removing unused sections*).
 //!
 //! ```
 //! use tisa::object::Object;
@@ -24,12 +26,14 @@
 //! ```
 
 use core::fmt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tisa::exec::{Executable, PAGE};
 use tisa::image::{Image, Segment};
 use tisa::notation::Hept;
-use tisa::object::{Binding, Entry, MAX_ALIGN, Object, SectionName, SymbolValue, Target, apply};
+use tisa::object::{
+    Binding, Entry, MAX_ALIGN, Object, SectionKind, SectionName, SymbolValue, Target, apply,
+};
 use tisa::{Tryte, Word};
 
 /// Where `.text` starts by default: the first address of RAM, `0h1000`
@@ -135,8 +139,8 @@ fn place(inputs: &[Input], origin: i128, exec: bool) -> (Bases, Ends, i128) {
         data: origin,
         end: origin,
     };
-    for name in SectionName::ALL {
-        if name == SectionName::Data {
+    for kind in SectionKind::ALL {
+        if kind == SectionKind::Data {
             ends.text = last;
             if exec {
                 cursor = round_up(cursor, PAGE.into());
@@ -144,18 +148,18 @@ fn place(inputs: &[Input], origin: i128, exec: bool) -> (Bases, Ends, i128) {
             ends.data_base = cursor;
             last = cursor;
         }
-        if name != SectionName::Text {
+        if kind != SectionKind::Text {
             cursor = round_up(cursor, MAX_ALIGN.into());
         }
         for (input, base) in inputs.iter().zip(&mut bases) {
-            if let Some(s) = input.object.section(name) {
+            for s in input.object.sections.iter().filter(|s| s.name.kind == kind) {
                 let at = round_up(cursor, s.align.into());
-                base.insert(name, at);
+                base.insert(s.name.clone(), at);
                 cursor = at + s.size as i128;
                 last = cursor;
             }
         }
-        if name == SectionName::Data {
+        if kind == SectionKind::Data {
             ends.data = last;
         }
     }
@@ -164,10 +168,10 @@ fn place(inputs: &[Input], origin: i128, exec: bool) -> (Bases, Ends, i128) {
 }
 
 /// The address of a symbol defined by `input`, placed at `base`.
-fn address(value: SymbolValue, base: &HashMap<SectionName, i128>) -> i128 {
+fn address(value: &SymbolValue, base: &HashMap<SectionName, i128>) -> i128 {
     match value {
-        SymbolValue::Section(s, offset) => base[&s] + offset as i128,
-        SymbolValue::Abs(v) => v,
+        SymbolValue::Section(s, offset) => base[s] + *offset as i128,
+        SymbolValue::Abs(v) => *v,
     }
 }
 
@@ -184,7 +188,7 @@ pub fn globals(
             if sym.binding != Binding::Global {
                 continue;
             }
-            let addr = address(sym.value, &bases[i]);
+            let addr = address(&sym.value, &bases[i]);
             if let Some(&(_, first)) = table.get(&sym.name) {
                 errors.push(LinkError {
                     file: Some(input.name.clone()),
@@ -213,7 +217,7 @@ fn resolve(
         Target::Section(s) => Ok(bases[i][s]),
         Target::Symbol(name) => {
             if let Some(sym) = inputs[i].object.symbols.iter().find(|s| &s.name == name) {
-                return Ok(address(sym.value, &bases[i]));
+                return Ok(address(&sym.value, &bases[i]));
             }
             globals
                 .get(name)
@@ -221,6 +225,131 @@ fn resolve(
                 .ok_or_else(|| format!("undefined symbol {name:?}"))
         }
     }
+}
+
+/// The inputs without the sections that are not reachable from the entry
+/// point (spec §12.4, *Removing unused sections*), nor the symbols,
+/// relocations and external symbols that only those sections used.
+///
+/// The inputs come back whole when a rule on symbols or on the entry point
+/// is broken: [`link`] then reports it as it would without collection.
+#[must_use]
+pub fn collect(inputs: &[Input]) -> Vec<Input> {
+    let Some(keep) = reachable(inputs) else {
+        return inputs.to_vec();
+    };
+    inputs
+        .iter()
+        .zip(keep)
+        .map(|(input, keep)| {
+            let o = &input.object;
+            let kept = |name: &SectionName| keep.contains(name);
+            let relocs: Vec<_> = o
+                .relocs
+                .iter()
+                .filter(|r| kept(&r.section))
+                .cloned()
+                .collect();
+            let used = |name: &String| {
+                relocs
+                    .iter()
+                    .map(|r| &r.target)
+                    .chain(match &o.entry {
+                        Some(Entry::Target(t, _)) => Some(t),
+                        _ => None,
+                    })
+                    .any(|t| matches!(t, Target::Symbol(n) if n == name))
+            };
+            Input {
+                name: input.name.clone(),
+                object: Object {
+                    sections: o
+                        .sections
+                        .iter()
+                        .filter(|s| kept(&s.name))
+                        .cloned()
+                        .collect(),
+                    symbols: o
+                        .symbols
+                        .iter()
+                        .filter(|sym| match &sym.value {
+                            SymbolValue::Section(s, _) => kept(s),
+                            SymbolValue::Abs(_) => true,
+                        })
+                        .cloned()
+                        .collect(),
+                    externs: o.externs.iter().filter(|n| used(n)).cloned().collect(),
+                    relocs,
+                    entry: o.entry.clone(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// The sections of each input reachable from the entry point, or `None`
+/// if a global symbol is defined twice, an external one never, or there is
+/// not exactly one entry point given by a target.
+fn reachable(inputs: &[Input]) -> Option<Vec<HashSet<SectionName>>> {
+    // Where each global symbol is defined: its input and its section, if
+    // it has one.
+    let mut defined: HashMap<&str, (usize, Option<&SectionName>)> = HashMap::new();
+    for (i, input) in inputs.iter().enumerate() {
+        for sym in &input.object.symbols {
+            if sym.binding == Binding::Global {
+                let section = match &sym.value {
+                    SymbolValue::Section(s, _) => Some(s),
+                    SymbolValue::Abs(_) => None,
+                };
+                if defined.insert(&sym.name, (i, section)).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    let externs = inputs.iter().flat_map(|input| &input.object.externs);
+    if externs
+        .clone()
+        .any(|name| !defined.contains_key(name.as_str()))
+    {
+        return None;
+    }
+    // The section a target of input `i` lies in, if any.
+    let section_of = |i: usize, t: &Target| -> Option<(usize, SectionName)> {
+        match t {
+            Target::Section(s) => Some((i, s.clone())),
+            Target::Symbol(name) => {
+                let local = inputs[i].object.symbols.iter().find(|s| &s.name == name);
+                match local.map(|s| &s.value) {
+                    Some(SymbolValue::Section(s, _)) => Some((i, s.clone())),
+                    Some(SymbolValue::Abs(_)) => None,
+                    None => {
+                        let (j, s) = defined.get(name.as_str())?;
+                        s.map(|s| (*j, s.clone()))
+                    }
+                }
+            }
+        }
+    };
+    let mut with_entry = inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, input)| input.object.entry.as_ref().map(|e| (i, e)));
+    let root = match (with_entry.next(), with_entry.next()) {
+        (Some((i, Entry::Target(t, _))), None) => section_of(i, t)?,
+        _ => return None,
+    };
+    let mut keep: Vec<HashSet<SectionName>> = vec![HashSet::new(); inputs.len()];
+    let mut todo = vec![root];
+    while let Some((i, name)) = todo.pop() {
+        if !keep[i].insert(name.clone()) {
+            continue;
+        }
+        for r in inputs[i].object.relocs.iter().filter(|r| r.section == name) {
+            todo.extend(section_of(i, &r.target));
+        }
+    }
+    Some(keep)
 }
 
 /// Links objects into a program image (spec §12.4).
@@ -320,12 +449,12 @@ fn finish(inputs: &[Input], bases: Bases, end: i128) -> Result<Linked, Vec<LinkE
     for (i, input) in inputs.iter().enumerate() {
         let mut sections = HashMap::new();
         for s in &input.object.sections {
-            if s.name == SectionName::Bss {
+            if s.name.kind == SectionKind::Bss {
                 continue;
             }
             let mut data = s.data.clone();
             data.resize(s.size, Tryte::ZERO);
-            sections.insert(s.name, data);
+            sections.insert(s.name.clone(), data);
         }
         for r in &input.object.relocs {
             let Ok(target) = resolve(&r.target, i, inputs, &bases, &globals) else {
@@ -366,23 +495,28 @@ fn finish(inputs: &[Input], bases: Bases, end: i128) -> Result<Linked, Vec<LinkE
     let entry = entry.expect("no errors");
 
     let mut segments: Vec<Segment> = Vec::new();
-    for name in &SectionName::ALL[..3] {
+    for kind in &SectionKind::ALL[..3] {
         for (i, sections) in contents.iter_mut().enumerate() {
-            let Some(data) = sections.remove(name) else {
-                continue;
-            };
-            if data.is_empty() {
-                continue;
-            }
-            let start = bases[i][name];
-            match segments.last_mut() {
-                Some(s) if i128::from(s.start) + s.data.len() as i128 == start => {
-                    s.data.extend(data);
+            for name in inputs[i].object.sections.iter().map(|s| &s.name) {
+                if name.kind != *kind {
+                    continue;
                 }
-                _ => segments.push(Segment {
-                    start: Word::new(start).expect("checked against the address space"),
-                    data,
-                }),
+                let Some(data) = sections.remove(name) else {
+                    continue;
+                };
+                if data.is_empty() {
+                    continue;
+                }
+                let start = bases[i][name];
+                match segments.last_mut() {
+                    Some(s) if i128::from(s.start) + s.data.len() as i128 == start => {
+                        s.data.extend(data);
+                    }
+                    _ => segments.push(Segment {
+                        start: Word::new(start).expect("checked against the address space"),
+                        data,
+                    }),
+                }
             }
         }
     }
@@ -508,13 +642,13 @@ mod tests {
         );
         let b = input("b", "section .text 6 3\nsection .data 1 1");
         let (bases, end) = layout(&[a, b]);
-        assert_eq!(bases[0][&SectionName::Text], 19_683);
+        assert_eq!(bases[0][&SectionName::TEXT], 19_683);
         // 19 683 + 4 = 19 687, rounded up to a multiple of 3.
-        assert_eq!(bases[1][&SectionName::Text], 19_689);
+        assert_eq!(bases[1][&SectionName::TEXT], 19_689);
         // .data starts at the first multiple of 24 at or after 19 695.
-        assert_eq!(bases[0][&SectionName::Data], 19_704);
-        assert_eq!(bases[1][&SectionName::Data], 19_709);
-        assert_eq!(bases[0][&SectionName::Bss], 19_728);
+        assert_eq!(bases[0][&SectionName::DATA], 19_704);
+        assert_eq!(bases[1][&SectionName::DATA], 19_709);
+        assert_eq!(bases[0][&SectionName::BSS], 19_728);
         assert_eq!(end, 19_730);
     }
 
@@ -565,5 +699,96 @@ mod tests {
                 "no entry point: no object has .entry or _start"
             ]
         );
+    }
+
+    /// Two objects with sections of their own: `main` calls `f`, which
+    /// counts in `n`; `g` and its string are never used, and `table`, in
+    /// `.rodata.table`, reaches `h` only through a word.
+    const MAIN: &str = "section .text.main 6 3\nw 0h41 0h91\nsymbol _start local .text.main 0\n\
+        extern f\nextern table\nreloc .text.main 0 jal f 0\nreloc .text.main 3 word table 0\n\
+        entry .text.main 0";
+    const LIB: &str = "section .text.f 6 3\nw 0hB52 0h1042\nsymbol f global .text.f 0\n\
+        reloc .text.f 0 pcrel .bss.n 0\n\
+        section .text.g 3 3\nw 0h1042\nsymbol g global .text.g 0\nextern unused\n\
+        reloc .text.g 0 word unused 0\n\
+        section .text.h 3 3\nw 0h1042\nsymbol h local .text.h 0\n\
+        section .rodata.table 3 3\nsymbol table global .rodata.table 0\n\
+        reloc .rodata.table 0 word h 0\n\
+        section .rodata.s 4 1\nt 104 105 0 0\nsymbol s local .rodata.s 0\n\
+        section .bss.n 4 4\nsection .bss.m 4 4";
+    const UNUSED: &str = "section .text 3 3\nw 0h1042\nsymbol unused global .text 0";
+
+    fn kept(inputs: &[Input]) -> Vec<Vec<String>> {
+        inputs
+            .iter()
+            .map(|i| {
+                i.object
+                    .sections
+                    .iter()
+                    .map(|s| s.name.to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collection_keeps_what_the_entry_point_reaches() {
+        let inputs = [
+            input("main", MAIN),
+            input("lib", LIB),
+            input("unused", UNUSED),
+        ];
+        let collected = collect(&inputs);
+        assert_eq!(
+            kept(&collected),
+            [
+                vec![".text.main"],
+                vec![".text.f", ".text.h", ".rodata.table", ".bss.n"],
+                vec![]
+            ]
+        );
+        let lib = &collected[1].object;
+        let names: Vec<&str> = lib.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["f", "h", "table"]);
+        assert_eq!(lib.externs, Vec::<String>::new(), "only g used `unused`");
+        assert_eq!(lib.relocs.len(), 2);
+        // The kept sections are laid out as if the others were not there.
+        let (bases, _) = layout(&collected);
+        assert_eq!(bases[1][&SectionName::parse(".text.f").unwrap()], 19_689);
+        assert_eq!(bases[1][&SectionName::parse(".text.h").unwrap()], 19_695);
+        // .text ends at 19 698; .rodata.table runs from 19 704 to 19 707.
+        assert_eq!(link_exec(&collected, ORIGIN).unwrap().text.len(), 24);
+    }
+
+    #[test]
+    fn sections_of_a_kind_follow_in_file_order() {
+        let inputs = [
+            input("main", MAIN),
+            input("lib", LIB),
+            input("unused", UNUSED),
+        ];
+        let (bases, _) = layout(&inputs);
+        let at = |i: usize, name: &str| bases[i][&SectionName::parse(name).unwrap()];
+        assert_eq!(at(0, ".text.main"), 19_683);
+        assert_eq!(at(1, ".text.f"), 19_689);
+        assert_eq!(at(1, ".text.g"), 19_695);
+        assert_eq!(at(1, ".text.h"), 19_698);
+        assert_eq!(at(2, ".text"), 19_701);
+        // .rodata starts at the first multiple of 24 at or after 19 704.
+        assert_eq!(at(1, ".rodata.table"), 19_704);
+        assert_eq!(at(1, ".rodata.s"), 19_707);
+        assert_eq!(at(1, ".bss.n"), 19_728);
+        assert_eq!(at(1, ".bss.m"), 19_732);
+    }
+
+    #[test]
+    fn collection_leaves_errors_to_the_linker() {
+        // Without `unused`, g's extern is undefined: nothing is left out,
+        // and linking reports it as it would without collection.
+        let inputs = [input("main", MAIN), input("lib", LIB)];
+        let collected = collect(&inputs);
+        assert_eq!(kept(&collected), kept(&inputs));
+        let errors = link(&collected).unwrap_err();
+        assert_eq!(errors[0].to_string(), "lib: undefined symbol \"unused\"");
     }
 }

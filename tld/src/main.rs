@@ -10,7 +10,7 @@ use tisa::object::Object;
 use tld::{Input, link_at, link_exec};
 
 const USAGE: &str = "\
-Usage: tld [--exec] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+Usage: tld [--exec] [--gc-sections] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
 
 Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file,
 or with --exec into a TRIUNE executable for Triune OS (spec §12.6).
@@ -19,6 +19,8 @@ Sections are placed in the order the objects are given.
 Options:
   -x, --exec            write an executable: binary, with .data on a page
                         of its own after .rodata
+  --gc-sections         leave out the sections that the entry point cannot
+                        reach (spec §12.4)
   -o, --output <FILE>   write the result to FILE instead of standard output
   --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
                         example 0h2000 for a kernel of the full platform
@@ -36,12 +38,14 @@ struct Options {
     output: Option<String>,
     text: i128,
     exec: bool,
+    gc: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let (mut inputs, mut output) = (Vec::new(), None);
     let mut text = tld::ORIGIN;
     let mut exec = false;
+    let mut gc = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -53,6 +57,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
                 return Ok(None);
             }
             "-x" | "--exec" => exec = true,
+            "--gc-sections" => gc = true,
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "--text" => {
                 let value = args.next().ok_or("--text needs an address")?;
@@ -71,6 +76,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         output,
         text,
         exec,
+        gc,
     }))
 }
 
@@ -83,6 +89,9 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             name: path.clone(),
             object,
         });
+    }
+    if options.gc {
+        inputs = tld::collect(&inputs);
     }
     let report = |errors: Vec<tld::LinkError>| {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();

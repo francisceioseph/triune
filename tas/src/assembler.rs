@@ -30,8 +30,8 @@ use tisa::instruction::{
 };
 use tisa::notation::Hept;
 use tisa::object::{
-    Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionName, Symbol, SymbolValue,
-    Target,
+    Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionKind, SectionName, Symbol,
+    SymbolValue, Target,
 };
 use tisa::privileged::Csr;
 use tisa::ternary::{split, wrap};
@@ -180,7 +180,7 @@ struct Pending {
 }
 
 /// What a name stands for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Sym {
     /// A label: a section and an offset.
     Label(SectionName, i128),
@@ -743,6 +743,17 @@ struct SectionState {
     used: bool,
 }
 
+impl SectionState {
+    const fn new() -> Self {
+        Self {
+            lc: 0,
+            align: 1,
+            pending: Vec::new(),
+            used: false,
+        }
+    }
+}
+
 const fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
@@ -755,6 +766,8 @@ const fn lcm(a: u32, b: u32) -> u32 {
 struct Pass1 {
     current: SectionName,
     sections: HashMap<SectionName, SectionState>,
+    /// The sections, in the order they first appear.
+    order: Vec<SectionName>,
     symbols: HashMap<String, Sym>,
     globals: Vec<(String, usize)>,
     entry: Option<(Expr, usize)>,
@@ -765,6 +778,15 @@ impl Pass1 {
         self.sections
             .get_mut(&self.current)
             .expect("every section exists")
+    }
+
+    /// Continues in section `name`, which starts empty the first time.
+    fn switch(&mut self, name: SectionName) {
+        if !self.sections.contains_key(&name) {
+            self.sections.insert(name.clone(), SectionState::new());
+            self.order.push(name.clone());
+        }
+        self.current = name;
     }
 
     fn emit(&mut self, at: usize, content: Content, size: usize) {
@@ -783,7 +805,7 @@ impl Pass1 {
         if n == 0 {
             return;
         }
-        if self.current == SectionName::Bss {
+        if self.current.kind == SectionKind::Bss {
             let s = self.section();
             s.used = true;
             s.lc += n as i128;
@@ -800,8 +822,11 @@ impl Pass1 {
     }
 
     fn no_bss(&self, what: &str) -> Result<(), String> {
-        if self.current == SectionName::Bss {
-            Err(format!("{what} in .bss, which holds only space"))
+        if self.current.kind == SectionKind::Bss {
+            Err(format!(
+                "{what} in {}, which holds only space",
+                self.current
+            ))
         } else {
             Ok(())
         }
@@ -843,12 +868,22 @@ impl Pass1 {
             Expr::Symbol(s) if crate::syntax::is_label(&s) => Ok(s),
             _ => Err(o.wrong(i, "a name")),
         };
-        if let Some(section) = SectionName::parse(&name.to_ascii_lowercase()) {
+        if let Some(kind) = SectionKind::parse(&name.to_ascii_lowercase()) {
             o.arity("")?;
-            self.current = section;
+            self.switch(kind.into());
             return Ok(());
         }
         match name {
+            ".SECTION" => {
+                o.arity("v")?;
+                let section = match o.value(0)? {
+                    Expr::Symbol(s) => {
+                        SectionName::parse(&s).ok_or_else(|| format!("unknown section {s:?}"))?
+                    }
+                    _ => return Err(o.wrong(0, "a section name")),
+                };
+                self.switch(section);
+            }
             ".GLOBAL" | ".GLOBL" => {
                 if o.operands.is_empty() {
                     return Err(format!("{name} needs at least one name"));
@@ -961,7 +996,7 @@ impl Pass2<'_> {
         Ok(match expr {
             Expr::Number(n) => Value::Abs(*n),
             Expr::Symbol(name) => match self.symbols.get(name) {
-                Some(Sym::Label(s, offset)) => Value::Rel(Target::Section(*s), *offset),
+                Some(Sym::Label(s, offset)) => Value::Rel(Target::Section(s.clone()), *offset),
                 Some(Sym::Const(v)) => Value::Abs(*v),
                 None if self.image => return Err(format!("undefined label {name:?}")),
                 None => Value::Rel(Target::Symbol(name.clone()), 0),
@@ -1227,23 +1262,17 @@ fn at(lines: &[SourceLine], i: usize, message: String) -> Diagnostic {
 /// Pass 1: defines labels and constants and sizes every statement.
 fn pass1(lines: &[SourceLine], errors: &mut Vec<Diagnostic>) -> Pass1 {
     let mut p1 = Pass1 {
-        current: SectionName::Text,
-        sections: SectionName::ALL
-            .into_iter()
-            .map(|s| {
-                let state = SectionState {
-                    lc: 0,
-                    align: 1,
-                    pending: Vec::new(),
-                    used: false,
-                };
-                (s, state)
-            })
-            .collect(),
+        current: SectionName::TEXT,
+        sections: HashMap::new(),
+        order: Vec::new(),
         symbols: HashMap::new(),
         globals: Vec::new(),
         entry: None,
     };
+    for kind in SectionKind::ALL {
+        p1.switch(kind.into());
+    }
+    p1.switch(SectionName::TEXT);
     for (i, line) in lines.iter().enumerate() {
         let parsed = match parse_line(&line.text) {
             Ok(parsed) => parsed,
@@ -1253,7 +1282,7 @@ fn pass1(lines: &[SourceLine], errors: &mut Vec<Diagnostic>) -> Pass1 {
             }
         };
         for label in parsed.labels {
-            let section = p1.current;
+            let section = p1.current.clone();
             let s = p1.section();
             s.used = true;
             let sym = Sym::Label(section, s.lc);
@@ -1281,11 +1310,15 @@ fn pass2(
 ) -> (Object, Vec<Listed>) {
     let mut object = Object::default();
     let mut listed = Vec::new();
-    for name in SectionName::ALL {
-        let state = &p1.sections[&name];
+    // Each kind's sections together, in the order they first appear.
+    let names = SectionKind::ALL
+        .into_iter()
+        .flat_map(|kind| p1.order.iter().filter(move |n| n.kind == kind));
+    for name in names {
+        let state = &p1.sections[name];
         let p2 = Pass2 {
             symbols: &p1.symbols,
-            section: name,
+            section: name.clone(),
             image,
         };
         let mut contents = Vec::new();
@@ -1302,7 +1335,7 @@ fn pass2(
                 Ok((trytes, relocs, instruction)) => {
                     for (kind, target, addend, offset) in relocs {
                         object.relocs.push(Reloc {
-                            section: name,
+                            section: name.clone(),
                             offset: (p.offset as usize) + offset,
                             kind,
                             target,
@@ -1310,7 +1343,7 @@ fn pass2(
                         });
                     }
                     listed.push(Listed {
-                        section: name,
+                        section: name.clone(),
                         offset: p.offset,
                         len: trytes.len(),
                         line: lines[p.at].line,
@@ -1326,7 +1359,7 @@ fn pass2(
         }
         if state.used {
             object.sections.push(Section {
-                name,
+                name: name.clone(),
                 size: state.lc as usize,
                 align: state.align,
                 data: contents,
@@ -1359,9 +1392,9 @@ fn symbols(
     names.sort();
     for name in names {
         let global = globals.contains(name.as_str());
-        let value = match p1.symbols[name] {
-            Sym::Label(s, offset) => SymbolValue::Section(s, offset as usize),
-            Sym::Const(v) if global => SymbolValue::Abs(v),
+        let value = match &p1.symbols[name] {
+            Sym::Label(s, offset) => SymbolValue::Section(s.clone(), *offset as usize),
+            Sym::Const(v) if global => SymbolValue::Abs(*v),
             Sym::Const(_) => continue,
         };
         object.symbols.push(Symbol {
@@ -1376,7 +1409,7 @@ fn symbols(
     }
     let p2 = Pass2 {
         symbols: &p1.symbols,
-        section: SectionName::Text,
+        section: SectionName::TEXT,
         image,
     };
     object.entry = match &p1.entry {
@@ -1407,7 +1440,7 @@ fn symbols(
             }
         },
         None => match p1.symbols.get("_start") {
-            Some(Sym::Label(s, off)) => Some(Entry::Target(Target::Section(*s), *off)),
+            Some(Sym::Label(s, off)) => Some(Entry::Target(Target::Section(s.clone()), *off)),
             _ => None,
         },
     };
@@ -1538,7 +1571,7 @@ pub fn assemble_at(
     let mut items: Vec<Item> = t
         .listed
         .iter()
-        .filter(|l| l.len > 0 && l.section != SectionName::Bss)
+        .filter(|l| l.len > 0 && l.section.kind != SectionKind::Bss)
         .map(|l| {
             let start = linked.bases[0][&l.section] + l.offset;
             let trytes: Vec<Tryte> = (0..l.len).map(|i| memory[&(start + i as i128)]).collect();
@@ -1820,6 +1853,18 @@ table:  .o64 buffer";
         assert_eq!(
             errors(".bss\n_start: NOP"),
             ["line 2: an instruction in .bss, which holds only space"]
+        );
+        assert_eq!(
+            errors(".section .bss.n\n_start: NOP"),
+            ["line 2: an instruction in .bss.n, which holds only space"]
+        );
+        assert_eq!(
+            errors("_start: NOP\n.section .code.f"),
+            ["line 2: unknown section \".code.f\""]
+        );
+        assert_eq!(
+            errors("_start: NOP\n.section .text.9"),
+            ["line 2: unknown section \".text.9\""]
         );
         assert_eq!(
             errors("_start: .word _start + _start"),

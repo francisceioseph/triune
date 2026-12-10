@@ -19,9 +19,9 @@ pub const HEADER: &str = "TRIUNE-OBJECT 1";
 /// The largest alignment of a section: every alignment divides it (spec §12.2).
 pub const MAX_ALIGN: u32 = 24;
 
-/// One of the four sections (spec §12.1).
+/// The kind of a section, one of four (spec §12.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SectionName {
+pub enum SectionKind {
     /// Code.
     Text,
     /// Constant data.
@@ -32,8 +32,8 @@ pub enum SectionName {
     Bss,
 }
 
-impl SectionName {
-    /// Every section, in the order the linker places them (spec §12.4).
+impl SectionKind {
+    /// Every kind, in the order the linker places them (spec §12.4).
     pub const ALL: [Self; 4] = [Self::Text, Self::Rodata, Self::Data, Self::Bss];
 
     /// The name as written, with its dot.
@@ -47,17 +47,91 @@ impl SectionName {
         }
     }
 
-    /// The section a name denotes.
+    /// The kind a plain name denotes, such as `.text`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.as_str() == name)
     }
 }
 
-impl fmt::Display for SectionName {
+impl fmt::Display for SectionKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// The name of a section (spec §12.1): a kind, and a suffix that is empty
+/// or spelled like a label, as in `.text.main`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SectionName {
+    /// The kind.
+    pub kind: SectionKind,
+    /// The suffix, without its dot; empty for the plain name of the kind.
+    pub suffix: String,
+}
+
+impl SectionName {
+    /// `.text`.
+    pub const TEXT: Self = Self::plain(SectionKind::Text);
+    /// `.rodata`.
+    pub const RODATA: Self = Self::plain(SectionKind::Rodata);
+    /// `.data`.
+    pub const DATA: Self = Self::plain(SectionKind::Data);
+    /// `.bss`.
+    pub const BSS: Self = Self::plain(SectionKind::Bss);
+
+    /// The plain name of a kind, such as `.text`.
+    #[must_use]
+    pub const fn plain(kind: SectionKind) -> Self {
+        Self {
+            kind,
+            suffix: String::new(),
+        }
+    }
+
+    /// The section a name denotes: a kind, optionally followed by `.` and
+    /// a suffix spelled like a label.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let (kind, suffix) = match name.get(1..).and_then(|rest| rest.find('.')) {
+            Some(dot) => (&name[..=dot], &name[dot + 2..]),
+            None => (name, ""),
+        };
+        let kind = SectionKind::parse(kind)?;
+        if kind.as_str().len() < name.len() && !is_label(suffix) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            suffix: suffix.to_owned(),
+        })
+    }
+}
+
+impl From<SectionKind> for SectionName {
+    fn from(kind: SectionKind) -> Self {
+        Self::plain(kind)
+    }
+}
+
+impl fmt::Display for SectionName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind.as_str())?;
+        if !self.suffix.is_empty() {
+            write!(f, ".{}", self.suffix)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `s` is spelled like a label (spec §10.2): a letter or `_`,
+/// followed by letters, digits and `_`.
+fn is_label(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A section of an object.
@@ -83,7 +157,7 @@ pub enum Binding {
 }
 
 /// What a symbol stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SymbolValue {
     /// An offset in a section of the object.
     Section(SectionName, usize),
@@ -115,7 +189,7 @@ impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Symbol(name) => f.write_str(name),
-            Self::Section(s) => f.write_str(s.as_str()),
+            Self::Section(s) => write!(f, "{s}"),
         }
     }
 }
@@ -287,8 +361,8 @@ fn target(s: &str) -> Target {
 impl Object {
     /// The section with this name, if the object has it.
     #[must_use]
-    pub fn section(&self, name: SectionName) -> Option<&Section> {
-        self.sections.iter().find(|s| s.name == name)
+    pub fn section(&self, name: &SectionName) -> Option<&Section> {
+        self.sections.iter().find(|s| s.name == *name)
     }
 
     /// Parses the text of an object and checks it (spec §12.2).
@@ -340,7 +414,7 @@ impl Object {
             .sections
             .last_mut()
             .ok_or("data before the first section line")?;
-        if section.name == SectionName::Bss {
+        if section.name.kind == SectionKind::Bss {
             return Err("data in .bss".to_owned());
         }
         for value in &words[1..] {
@@ -373,7 +447,7 @@ impl Object {
             "section" => {
                 arity(4)?;
                 let name = section_name(words[1])?;
-                if self.section(name).is_some() {
+                if self.section(&name).is_some() {
                     return Err(format!("section {name} appears twice"));
                 }
                 let align = u32::try_from(num(words[3])?).unwrap_or(0);
@@ -456,7 +530,7 @@ impl Object {
                 ));
             }
         }
-        let in_section = |name: SectionName, offset: usize, len: usize| {
+        let in_section = |name: &SectionName, offset: usize, len: usize| {
             self.section(name)
                 .is_some_and(|s| offset.checked_add(len).is_some_and(|end| end <= s.size))
         };
@@ -465,9 +539,9 @@ impl Object {
             if !defined.insert(sym.name.as_str()) {
                 return Err(format!("symbol {:?} is defined twice", sym.name));
             }
-            if let SymbolValue::Section(name, offset) = sym.value {
+            if let SymbolValue::Section(name, offset) = &sym.value {
                 // A label may sit at the end of its section.
-                if !in_section(name, offset, 0) {
+                if !in_section(name, *offset, 0) {
                     return Err(format!("symbol {:?} lies outside {name}", sym.name));
                 }
             }
@@ -478,19 +552,19 @@ impl Object {
             }
         }
         let known = |t: &Target| match t {
-            Target::Section(s) => self.section(*s).is_some(),
+            Target::Section(s) => self.section(s).is_some(),
             Target::Symbol(name) => {
                 defined.contains(name.as_str()) || self.externs.iter().any(|e| e == name)
             }
         };
         for r in &self.relocs {
-            if !in_section(r.section, r.offset, r.kind.size()) {
+            if !in_section(&r.section, r.offset, r.kind.size()) {
                 return Err(format!(
                     "relocation at {} {} lies outside the section",
                     r.section, r.offset
                 ));
             }
-            if r.section == SectionName::Bss {
+            if r.section.kind == SectionKind::Bss {
                 return Err("relocation in .bss".to_owned());
             }
             if !known(&r.target) {
@@ -515,7 +589,7 @@ impl Object {
         }
         for s in &self.sections {
             writeln!(out, "section {} {} {}", s.name, s.size, s.align).unwrap();
-            if s.name == SectionName::Text {
+            if s.name.kind == SectionKind::Text {
                 write_code(&mut out, &s.data);
             } else {
                 write_trytes(&mut out, &s.data);
@@ -526,7 +600,7 @@ impl Object {
                 Binding::Local => "local",
                 Binding::Global => "global",
             };
-            match sym.value {
+            match &sym.value {
                 SymbolValue::Section(s, offset) => {
                     writeln!(out, "symbol {} {binding} {s} {offset}", sym.name).unwrap();
                 }
@@ -800,7 +874,7 @@ entry main 0
     fn parses_and_writes_back() {
         let o = Object::parse(SAMPLE).unwrap();
         assert_eq!(o.sections.len(), 3);
-        assert_eq!(o.section(SectionName::Data).unwrap().data.len(), 3);
+        assert_eq!(o.section(&SectionName::DATA).unwrap().data.len(), 3);
         assert_eq!(o.relocs[0].kind, RelocKind::PcRel);
         assert_eq!(o.relocs[1].target, Target::Symbol("print".into()));
         assert_eq!(Object::parse(&o.to_text("")).unwrap(), o);
@@ -837,6 +911,61 @@ entry main 0
         assert_eq!(
             bad("reloc .text 0", "reloc .text 3"),
             "relocation at .text 3 lies outside the section"
+        );
+    }
+
+    #[test]
+    fn sections_have_a_kind_and_a_suffix() {
+        let name = SectionName::parse(".text.main").unwrap();
+        assert_eq!(name.kind, SectionKind::Text);
+        assert_eq!(name.suffix, "main");
+        assert_eq!(name.to_string(), ".text.main");
+        assert_eq!(SectionName::parse(".bss"), Some(SectionName::BSS));
+        for bad in [
+            ".text.",
+            ".text.1x",
+            ".text.a.b",
+            ".code.f",
+            "text",
+            ".textf",
+        ] {
+            assert_eq!(SectionName::parse(bad), None, "{bad}");
+        }
+        let text = "TRIUNE-OBJECT 1
+section .text.f 3 3
+w 0h91
+section .text.g 6 3
+section .bss.counter 4 4
+symbol g global .text.g 0
+symbol counter local .bss.counter 0
+reloc .text.f 0 jal g 0
+reloc .text.g 0 pcrel counter 0
+entry .text.f 0
+";
+        let o = Object::parse(text).unwrap();
+        assert_eq!(o.sections.len(), 3);
+        assert_eq!(
+            o.relocs[1].target,
+            Target::Symbol("counter".into()),
+            "a label, not a section"
+        );
+        assert_eq!(Object::parse(&o.to_text("")).unwrap(), o);
+        let bad = |edit: &str, with: &str| {
+            Object::parse(&text.replace(edit, with))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            bad(".text.g 6 3", ".text.f 6 3"),
+            "line 4: section .text.f appears twice"
+        );
+        assert_eq!(
+            bad(".bss.counter 4 4", ".bss.9 4 4"),
+            "line 5: unknown section \".bss.9\""
+        );
+        assert_eq!(
+            bad("section .bss.counter 4 4", "section .bss.counter 4 4\nt 1"),
+            "line 6: data in .bss"
         );
     }
 

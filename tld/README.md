@@ -18,8 +18,9 @@ cargo run -p tvm -- prog.tim
 | `tld OBJECT.tob… -o FILE` | link into `FILE` |
 | `tld --text ADDRESS OBJECT.tob…` | start `.text` at `ADDRESS` instead of `0h1000` |
 | `tld --exec OBJECT.tob… -o FILE` | write an executable ([§12.6](../spec/12-objects-and-linking.md#126-executables)): binary tryte pairs, with `.data` on a page of its own |
+| `tld --gc-sections OBJECT.tob…` | leave out the sections the entry point cannot reach ([§12.4](../spec/12-objects-and-linking.md#124-linking)) |
 
-The objects' sections are placed in the order the objects are given ([§12.4](../spec/12-objects-and-linking.md#124-linking)). Errors are reported as `error: file: message`, all of them at once. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
+The objects' sections are placed by kind, in the order the objects are given and, within an object, in file order ([§12.4](../spec/12-objects-and-linking.md#124-linking)). Errors are reported as `error: file: message`, all of them at once. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
 
 ## Design
 
@@ -31,5 +32,6 @@ The object format itself, reading, writing and applying one relocation, lives in
 | `globals` | collects the global symbols and reports any defined twice |
 | `link` | applies the relocations, chooses the one entry point and writes the segments; `.bss` is not written, since RAM starts as zeros |
 | `layout_exec`, `link_exec` | the same for an executable: `.data` moves to the next page, and the result is a `tisa::exec::Executable`, which checks the rules of §12.6 |
+| `collect` | keeps only the sections reachable from the entry point through relocations, with their symbols and relocations ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)); if a symbol is undefined or defined twice it changes nothing, so `link` reports the error |
 
 TAS links a one-file program through the same `link` function, so an image assembled directly and one linked from objects are laid out by the same code. The tests check the layout rules, symbol resolution and the error messages; TAS's tests link and run its two-file example.

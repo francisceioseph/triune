@@ -134,8 +134,8 @@ fn symbols(inputs: &[tld::Input], bases: &tld::Bases) -> Symbols {
             if sym.name.starts_with("__B") {
                 continue; // the compiler's labels of basic blocks
             }
-            if let tisa::object::SymbolValue::Section(section, offset) = sym.value {
-                out.push((base[&section] + offset as i128, sym.name.clone()));
+            if let tisa::object::SymbolValue::Section(section, offset) = &sym.value {
+                out.push((base[section] + *offset as i128, sym.name.clone()));
             }
         }
     }

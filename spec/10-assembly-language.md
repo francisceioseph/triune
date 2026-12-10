@@ -33,13 +33,13 @@ Strings are sequences of octets: each character is written as its UTF-8 octets, 
 
 ## 10.3 Sections, labels and the location counter
 
-Output goes to one of four **sections**: `.text` for code, `.rodata` for constant data, `.data` for other data and `.bss` for data that starts as zeros. A file starts in `.text`; the directives of the same names switch to another section.
+Output goes to **sections** of four kinds: `.text` for code, `.rodata` for constant data, `.data` for other data and `.bss` for data that starts as zeros. A file starts in `.text`; the directives of the same names switch to another section. `.section` switches to a section named by its kind and a suffix, such as `.text.main` ([§12.1](12-objects-and-linking.md#121-contents-of-an-object)); a compiler can put each function in its own section, so that a linker can leave out the ones a program does not use ([§12.4](12-objects-and-linking.md#124-linking)).
 
 Each section has its own **location counter**, the offset of the next tryte the assembler emits into it. Every location counter starts at 0. Section addresses are fixed only by linking ([§12.4](12-objects-and-linking.md#124-linking)); a program assembled to an image is linked alone, so its `.text` starts at `0h1000` (= 19683), the first address of RAM in the minimal environment ([§9.2](09-platform.md#92-memory-map)).
 
 A label definition `name:` gives `name` the current section and the value of its location counter. Each label MUST be defined exactly once. A label may be used before it is defined. Labels are local to their file unless `.global` (§10.7) exports them.
 
-An instruction MUST start at an offset that is a multiple of 3; the assembler does not insert padding on its own. `.align` (§10.7) pads explicitly. `.bss` holds no instructions or data, only space.
+An instruction MUST start at an offset that is a multiple of 3; the assembler does not insert padding on its own. `.align` (§10.7) pads explicitly. A section of kind `.bss` holds no instructions or data, only space.
 
 A section's **alignment** is the least common multiple of 3, if it holds an instruction, and of every `.align` *n* in it. The linker places the section at a multiple of its alignment, so offsets that are multiples of *n* become addresses that are multiples of *n*.
 
@@ -135,6 +135,7 @@ In `CALL L` and `J L`, *L* is a target (§10.4). In the branch pseudo-instructio
 | Directive | Effect |
 |-----------|--------|
 | `.text`, `.rodata`, `.data`, `.bss` | Continue in that section (§10.3). |
+| `.section` *name* | Continue in section *name*: a kind, optionally followed by `.` and a suffix spelled like a label, such as `.text.main` (§10.3). `.section .text` is `.text`. |
 | `.global` *name*, … | Make each label or constant visible to other objects. `.globl` is a synonym. |
 | `.equ` *name*, *v* | Define the constant *name* with the absolute value *v*. |
 | `.org` *n* | Set the location counter of the current section to *n*, emitting zero trytes. *n* MUST NOT be below the location counter. |
