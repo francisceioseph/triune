@@ -200,3 +200,18 @@ fn defer_and_errors_leave_scopes_in_order() {
          0 objects alive\n"
     );
 }
+
+/// A string literal describes the values it holds (ADR-0038).
+#[test]
+fn strings_describe_their_values() {
+    let (stop, output) = run_to("interpolation");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "n = -42, true, C, Rex\n\
+         a point: (3, -4); nothing: nil\n\
+         nested: [2] and [1, 2]\n\
+         quotes \"Rex\" and \\(not this)\n\
+         0 objects alive\n"
+    );
+}

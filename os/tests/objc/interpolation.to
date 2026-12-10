@@ -1,0 +1,39 @@
+// interpolation: strings that describe values (ADR-0038), with every
+// description released.
+module Interpolation;
+
+cimport "stdio.h";
+
+class Point {
+    readonly long x;
+    readonly long y;
+
+    init(x: long, y: long) {
+        super.init();
+        _x = x;
+        _y = y;
+    }
+
+    func description() -> TOString {
+        return "(\(_x), \(_y))";
+    }
+}
+
+func show() {
+    long n = -42;
+    bool yes = true;
+    const char *c = c"C";
+    TOString name = "Rex";
+    TOString? none = nil;
+    TOArray<TONumber> list = [#1, #2];
+    "n = \(n), \(yes), \(c), \(name)".print();
+    "a point: \(Point(x: 3, y: -4)); nothing: \(none)".print();
+    "nested: \("[\(list.count())]") and \(list)".print();
+    "quotes \"\(name)\" and \\(not this)".print();
+}
+
+func main() -> int {
+    show();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

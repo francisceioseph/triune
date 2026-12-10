@@ -88,6 +88,16 @@ Decided in [ADR-0037](../adr/0037-tobjc-errors-and-defer.md).
 
 **Demo:** the utilities report their errors with `do`/`catch`, and the boot tests pass with the same text. Done.
 
+## M8: The shell in TObjC
+
+Proposed in [ADR-0038](../adr/0038-tobjc-string-interpolation.md).
+
+- [x] String interpolation, `"pid \(pid)"` ([os/tests/objc/interpolation.to](../../os/tests/objc/interpolation.to))
+- [ ] Processes in the system layer: `fork`, `exec`, `wait`, pipes and redirection
+- [ ] `sh` in TObjC, with the same output
+
+**Demo:** the boot tests pass with `sh` written in TObjC.
+
 ## Beyond
 
 - TObjC: closures, actors and `async`/`await`

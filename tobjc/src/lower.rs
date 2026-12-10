@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use crate::ast::{
     Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
-    Module, Protocol, Ref, Stmt, TryKind, VarDecl,
+    Module, Part, Protocol, Ref, Stmt, TryKind, VarDecl,
 };
 use crate::classes::{
     ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
@@ -2747,6 +2747,7 @@ impl Gen {
                     vb.ty,
                 )
             }
+            ExprKind::Interp(parts) => self.interpolation(parts)?,
             ExprKind::Try(kind, _) => match self.tried.take() {
                 Some(v) => v,
                 None => {
@@ -3235,6 +3236,77 @@ impl Gen {
         let mut v = Self::result(call, sel, sig.ret);
         v.throws = sig.throws;
         Ok(v)
+    }
+
+    /// `"a \(e) b"`: the runtime joins the text and the descriptions of
+    /// the expressions into a new string (ADR-0038).
+    fn interpolation(&mut self, parts: &[Part]) -> Result<Val> {
+        let mut args = Vec::new();
+        for p in parts {
+            match p {
+                Part::Text(t) => {
+                    let i = self.strings.len();
+                    self.strings.push(t.clone());
+                    args.push(format!("((id)&TO_str_{}_{i})", self.module));
+                }
+                Part::Expr(x) => {
+                    let v = self.expr(x)?;
+                    let d = self.describe(v, x.pos)?;
+                    args.push(self.hold(d).code);
+                }
+            }
+        }
+        Ok(Val::owned(
+            format!("to_interpolate({}, {})", args.len(), args.join(", ")),
+            Type::of("TOString"),
+        ))
+    }
+
+    /// A string that describes `v`, owned: an object's `description`, an
+    /// integer in decimal, a `bool` as `true` or `false`, a C string's
+    /// text (ADR-0038).
+    fn describe(&mut self, v: Val, pos: Pos) -> Result<Val> {
+        if v.ty.is_object() {
+            let v = self.hold(v);
+            let sel = self.sel("description");
+            return Ok(Val::owned(
+                format!("((id (*)(id, SEL))to_msgSend)({}, {sel})", v.code),
+                Type::of("TOString"),
+            ));
+        }
+        let c = v.ty.c();
+        let v = self.hold(v);
+        let words: Vec<&str> = c.split_whitespace().collect();
+        let integer = !c.contains('*')
+            && !words.is_empty()
+            && words.iter().all(|w| {
+                [
+                    "const", "volatile", "signed", "unsigned", "char", "short", "int", "long",
+                    "size_t", "ssize_t", "pid_t", "off_t", "__trit", "__tryte", "__tword", "trit",
+                    "tryte", "tword",
+                ]
+                .contains(w)
+            });
+        let code = if c == "_Bool" {
+            format!("to_string_of_cstring(({}) ? \"true\" : \"false\")", v.code)
+        } else if integer {
+            format!("to_string_of_long((long)({}))", v.code)
+        } else if c.matches('*').count() == 1 && words.contains(&"char") {
+            format!("to_string_of_cstring({})", v.code)
+        } else {
+            let name = if c.is_empty() {
+                "value whose type the compiler does not follow".to_owned()
+            } else {
+                format!("`{}`", v.ty.name())
+            };
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "a string describes an object, an integer, a `bool` or a C string, not a {name}: convert it"
+                ),
+            ));
+        };
+        Ok(Val::owned(code, Type::of("TOString")))
     }
 
     /// Counts a call of `what`, which may throw, in the `try` being

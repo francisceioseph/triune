@@ -271,7 +271,10 @@ window.resize(width: 800, height: 600)
   - Elements, keys and values MUST be objects that are not `nil`. Each literal makes a new, owned collection, which retains them.
   - `[a, b]` is a `TOArray<C>` when every element has the type `C`, and a `TOArray<id>` otherwise; `["k": v]` follows the same rule for its keys and its values. `[]` and `[:]` have no type arguments (§2.2).
   - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
-- **Later.** String interpolation, `"\(x)"`.
+- **M8.** ([ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md))
+  - `"pid \(pid): \(name)"` interpolates: `\(` starts an expression, which ends at the `)` that matches it, and the string holds its description. `\\(` is a backslash and `(`.
+  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; a `bool` as `true` or `false`; a C string by its text. A value of any other type MUST be converted first.
+  - A string that interpolates is a new, owned `TOString`, not an immortal one.
 
 ### 5.5 Ternary operators
 

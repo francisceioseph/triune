@@ -1046,6 +1046,37 @@ fn error_errors() {
 }
 
 #[test]
+fn strings_interpolate_values() {
+    let c = c_of(
+        "module M;
+         func f(n: long, s: TOString) -> TOString { return \"n = \\(n), s = \\(s)!\"; }",
+    )
+    .c;
+    for part in [
+        "to_interpolate(5, ((id)&TO_str_M_0), (TO_tmp_0 = to_string_of_long((long)(n))), ((id)&TO_str_M_1), (TO_tmp_1 = ((id (*)(id, SEL))to_msgSend)(s, TO_sel_description)), ((id)&TO_str_M_2))",
+        "4, \"n = \"}",
+        "6, \", s = \"}",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    for (text, want) in [
+        (
+            "module M; func f(d: double) { \"\\(d)\".print(); }",
+            "a string describes an object, an integer, a `bool` or a C string, not a `double`",
+        ),
+        ("module M; func f() { \"\\(1 +)\".print(); }", "expected"),
+        (
+            "module M; func f() { \"\\(1 2)\".print(); }",
+            "expected `)`",
+        ),
+        ("module M; func f() { \"\\(1\"; }", "unterminated"),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+}
+
+#[test]
 fn weak_and_unowned_references() {
     let out = c_of(
         "module M;

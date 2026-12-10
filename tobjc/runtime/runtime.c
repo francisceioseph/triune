@@ -349,3 +349,49 @@ id to_dictionary_literal(long n, ...) {
     va_end(ap);
     return dict;
 }
+
+/* A new string of the C string s, owned. */
+static id new_string(const char *s) {
+    id obj = ((id (*)(id, SEL))to_msgSend)((id)&TO_cls_Foundation_TOString, TO_sel_alloc);
+    obj = to_created(obj, &TO_cls_Foundation_TOString);
+    return ((id (*)(id, SEL, const char *))to_msgSend)(obj, TO_sel_initWithCString_, s);
+}
+
+id to_string_of_cstring(const char *s) {
+    return new_string(s != NULL ? s : "(null)");
+}
+
+id to_string_of_long(long n) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "%ld", n);
+    return new_string(buf);
+}
+
+id to_interpolate(long n, ...) {
+    struct TOString **parts = malloc((size_t)(n + 1) * sizeof(struct TOString *));
+    if (parts == NULL)
+        abort();
+    va_list ap;
+    va_start(ap, n);
+    long total = 0;
+    for (long i = 0; i < n; i++) {
+        parts[i] = va_arg(ap, struct TOString *);
+        total += parts[i] != NULL ? parts[i]->length : 3;
+    }
+    va_end(ap);
+    char *buf = malloc((size_t)total + 1);
+    if (buf == NULL)
+        abort();
+    long at = 0;
+    for (long i = 0; i < n; i++) {
+        const char *p = parts[i] != NULL ? parts[i]->chars : "nil";
+        long k = parts[i] != NULL ? parts[i]->length : 3;
+        memcpy(buf + at, p, (size_t)k);
+        at += k;
+    }
+    buf[at] = 0;
+    id s = new_string(buf);
+    free(buf);
+    free(parts);
+    return s;
+}

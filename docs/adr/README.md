@@ -47,3 +47,4 @@ Rules:
 | [0035](0035-tobjc-ternary-control-and-foundation.md) | Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic | Accepted |
 | [0036](0036-tobjc-system-layer.md) | Give TObjC programs a system layer of classes, report errors through `TOError.last()`, and move the utilities one group at a time | Accepted; section 2 superseded by ADR-0037 |
 | [0037](0037-tobjc-errors-and-defer.md) | Throw `TOError` objects through a slot of the runtime, mark each throwing call with `try` at the start of a statement, and run `defer` blocks on every exit | Accepted |
+| [0038](0038-tobjc-string-interpolation.md) | Interpolate values into string literals with `\( … )`, described by the runtime | Proposed |

@@ -143,8 +143,15 @@ extern struct TOClass TO_cls_Foundation_TOError, TO_meta_Foundation_TOError;
 id to_array_literal(long n, ...);
 id to_dictionary_literal(long n, ...);
 
+/* String interpolation (ADR-0038): new strings, owned by the caller. A
+   string of a C string, NULL giving "(null)"; of a number in decimal; and
+   of the n strings that follow joined, nil giving "nil". */
+id to_string_of_cstring(const char *s);
+id to_string_of_long(long n);
+id to_interpolate(long n, ...);
+
 /* The selectors libtobjc itself sends. */
 extern const char TO_sel_dealloc[], TO_sel_alloc[], TO_sel_init[], TO_sel_add_[], TO_sel_description[],
-    TO_sel_set_forKey_[];
+    TO_sel_set_forKey_[], TO_sel_initWithCString_[];
 
 #endif

@@ -7,7 +7,7 @@
 
 use crate::ast::{
     Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item,
-    Method, MethodKind, Module, Param, Protocol, Ref, Stmt, TryKind, Ty, VarDecl,
+    Method, MethodKind, Module, Param, Part, Protocol, Ref, Stmt, TryKind, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -1227,6 +1227,41 @@ impl Parser {
         Ok(None)
     }
 
+    /// The parts of a string literal that holds expressions, whose tokens
+    /// are placed where they stand in the literal at `pos` (ADR-0038).
+    fn interpolation(&self, pieces: &[crate::lex::Piece], pos: Pos) -> Result<ExprKind> {
+        use crate::lex::Piece;
+        let mut parts = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Text(t) => parts.push(Part::Text(format!("\"{t}\""))),
+                Piece::Expr(src, at) => {
+                    let mut toks = crate::lex::tokens(src).map_err(|d| {
+                        Diag::new(pos, format!("in an interpolated string: {}", d.message))
+                    })?;
+                    for t in &mut toks {
+                        if t.pos.line == 1 {
+                            t.pos.col += pos.col + u32::try_from(*at).unwrap_or(0) - 1;
+                        }
+                        t.pos.line += pos.line - 1;
+                    }
+                    let mut sub = Parser {
+                        toks,
+                        i: 0,
+                        classes: self.classes.clone(),
+                        interface: self.interface,
+                    };
+                    let e = sub.expr()?;
+                    if *sub.peek() != Kind::Eof {
+                        return sub.error("`)`");
+                    }
+                    parts.push(Part::Expr(e));
+                }
+            }
+        }
+        Ok(ExprKind::Interp(parts))
+    }
+
     fn primary(&mut self) -> Result<Expr> {
         let pos = self.pos();
         let kind = match self.peek().clone() {
@@ -1236,7 +1271,10 @@ impl Parser {
             }
             Kind::Str(s) => {
                 self.bump();
-                ExprKind::Str(s)
+                match crate::lex::pieces(&s) {
+                    Some(pieces) => self.interpolation(&pieces, pos)?,
+                    None => ExprKind::Str(s),
+                }
             }
             Kind::CStr(s) => {
                 self.bump();

@@ -323,6 +323,15 @@ pub struct Catch {
     pub pos: Pos,
 }
 
+/// A part of an interpolated string (ADR-0038).
+#[derive(Clone, Debug)]
+pub enum Part {
+    /// Text, as a string literal with its quotes.
+    Text(String),
+    /// An expression, which the string describes.
+    Expr(Expr),
+}
+
 /// How `try` marks a call that may throw (ADR-0037).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TryKind {
@@ -421,6 +430,9 @@ pub enum ExprKind {
     Dot(Box<Expr>, String),
     /// `e->name`.
     Arrow(Box<Expr>, String),
+    /// `"a \(e) b"`: a `TOString` made of text and the descriptions of
+    /// expressions (ADR-0038).
+    Interp(Vec<Part>),
     /// `try e`, `try? e` or `try! e`: a call that may throw (ADR-0037).
     Try(TryKind, Box<Expr>),
     /// `[r sel: a …]`: the receiver and the parts of the selector with

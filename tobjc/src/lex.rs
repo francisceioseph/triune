@@ -153,10 +153,15 @@ pub fn tokens(text: &str) -> Result<Vec<Token>, Diag> {
 }
 
 /// The index just after the literal that opens with `quote` at `start`.
+/// In a string, `\( … )` holds an expression, which may hold literals of
+/// its own (ADR-0038).
 fn quoted(chars: &[char], start: usize, quote: char) -> Option<usize> {
     let mut i = start + 1;
     while i < chars.len() {
         match chars[i] {
+            '\\' if quote == '"' && chars.get(i + 1) == Some(&'(') => {
+                i = interpolated(chars, i + 2)?;
+            }
             '\\' => i += 2,
             '\n' => return None,
             c if c == quote => return Some(i + 1),
@@ -164,6 +169,76 @@ fn quoted(chars: &[char], start: usize, quote: char) -> Option<usize> {
         }
     }
     None
+}
+
+/// The index just after the `)` that closes the expression of `\(` which
+/// starts at `start`.
+fn interpolated(chars: &[char], start: usize) -> Option<usize> {
+    let mut depth = 1;
+    let mut i = start;
+    while i < chars.len() {
+        match chars[i] {
+            '"' | '\'' => i = quoted(chars, i, chars[i])?,
+            '(' => {
+                depth += 1;
+                i += 1;
+            }
+            ')' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            '\n' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// A part of a string literal (ADR-0038).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// Text, as written, without quotes.
+    Text(String),
+    /// The source of an interpolated expression, and how many characters
+    /// into the literal it starts.
+    Expr(String, usize),
+}
+
+/// The parts of string literal `text`, written with its quotes; `None` if
+/// it holds no `\( … )`.
+#[must_use]
+pub fn pieces(text: &str) -> Option<Vec<Piece>> {
+    let chars: Vec<char> = text.chars().collect();
+    let inner = chars.len() - 1;
+    let mut out = Vec::new();
+    let mut lit = String::new();
+    let mut i = 1;
+    while i < inner {
+        if chars[i] == '\\' && chars.get(i + 1) == Some(&'(') {
+            let end = interpolated(&chars, i + 2)?;
+            out.push(Piece::Text(std::mem::take(&mut lit)));
+            out.push(Piece::Expr(chars[i + 2..end - 1].iter().collect(), i + 2));
+            i = end;
+        } else if chars[i] == '\\' {
+            lit.push(chars[i]);
+            if let Some(c) = chars.get(i + 1) {
+                lit.push(*c);
+            }
+            i += 2;
+        } else {
+            lit.push(chars[i]);
+            i += 1;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.push(Piece::Text(lit));
+    out.retain(|p| *p != Piece::Text(String::new()));
+    Some(out)
 }
 
 /// The number of octets of the string literal `text`, quotes included, once
@@ -232,6 +307,27 @@ mod tests {
             kinds("/* a /* b */ c */ d // e"),
             [Kind::Ident("d".into()), Kind::Eof]
         );
+    }
+
+    #[test]
+    fn strings_hold_expressions() {
+        assert_eq!(
+            kinds(r#""a \(f("b)")) c" x"#),
+            [
+                Kind::Str(r#""a \(f("b)")) c""#.into()),
+                Kind::Ident("x".into()),
+                Kind::Eof
+            ]
+        );
+        assert_eq!(
+            pieces(r#""n = \(n)\n""#),
+            Some(vec![
+                Piece::Text("n = ".into()),
+                Piece::Expr("n".into(), 7),
+                Piece::Text("\\n".into()),
+            ])
+        );
+        assert_eq!(pieces(r#""\\(n)""#), None);
     }
 
     #[test]
