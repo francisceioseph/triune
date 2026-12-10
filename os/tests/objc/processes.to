@@ -1,0 +1,67 @@
+// processes: the processes, pipes and redirection of the system layer
+// (ADR-0039), run on Triune OS.
+module Processes;
+
+import System;
+
+// Reports how a child ended.
+func show(_ st: TOProcessStatus, _ what: TOString) {
+    "\(what): exit \(st.exitStatus), signal \(st.signal)".print();
+}
+
+// A child writes into a pipe, and the parent reads it.
+func piped() throws {
+    TOPipe p = try TOPipe.open();
+    int pid = try TOProcess.fork();
+    if (pid == 0) {
+        p.reading.close();
+        try p.writing.move(to: 1);
+        try TOFile.standardOutput().write("through the pipe\n");
+        TOProcess.exit(3);
+    }
+    p.writing.close();
+    guard let line = try p.reading.readLine() else {
+        "nothing read".print();
+        return;
+    }
+    "parent read: \(line.substring(from: 0, to: line.length() - 1))".print();
+    TOProcessStatus st = try TOProcess.wait(for: pid);
+    show(st, "writer");
+}
+
+func main() -> int {
+    // The line before fork is written once, not again by the child.
+    try? TOFile.standardOutput().write("before fork\n");
+    do {
+        try piped();
+        int pid = try TOProcess.fork();
+        if (pid == 0) {
+            try TOProcess.kill(TOProcess.identifier(), signal: 9);
+        }
+        TOProcessStatus killed = try TOProcess.wait(for: pid);
+        show(killed, "killed");
+        pid = try TOProcess.fork();
+        if (pid == 0) {
+            do {
+                try TOProcess.execute(["nosuch", "x"]);
+            } catch let e as TOSystemError {
+                e.report(program: "child");
+                TOProcess.exit(127);
+            }
+        }
+        guard let st = TOProcess.waitAny() else {
+            "no child".print();
+            return 1;
+        }
+        show(st, "exec");
+        if (TOProcess.waitAny() == nil && TOProcess.finished() == nil) {
+            "no children left".print();
+        }
+        try TOPath.setCurrent("/bin");
+        TOString dir = try TOPath.current();
+        "now in \(dir)".print();
+    } catch let e {
+        e.report(program: "processes");
+    }
+    return 0;
+}

@@ -16,6 +16,7 @@ cimport "dirent.h";
 cimport "sys/stat.h";
 cimport "sys/utsname.h";
 cimport "signal.h";
+cimport "sys/wait.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -257,6 +258,22 @@ public class TOFile {
         }
     }
 
+    // Makes descriptor d refer to this file, as standard input (0) or
+    // output (1) do for a child before it runs a program, and closes the
+    // file's own descriptor (ADR-0039).
+    public func move(to d: int) throws {
+        if (fd == d) {
+            return;
+        }
+        if (dup2(fd, d) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+        if (closes) {
+            close(fd);
+        }
+        fd = -1;
+    }
+
     // Closes the file; a closed file reads and writes nothing.
     public func close() {
         if (closes && fd >= 0) {
@@ -274,6 +291,46 @@ public class TOFile {
     public class func remove(_ path: TOString) throws {
         if (unlink(path.cString()) < 0) {
             throw TOSystemError(code: errno, name: path);
+        }
+    }
+}
+
+// A pipe: what is written to one end is read from the other (ADR-0039).
+public class TOPipe {
+    public readonly TOFile reading;
+    public readonly TOFile writing;
+
+    init(reading r: TOFile, writing w: TOFile) {
+        super.init();
+        _reading = r;
+        _writing = w;
+    }
+
+    // A new pipe.
+    public class func open() throws -> TOPipe {
+        int fds[2];
+        if (pipe(fds) < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        return TOPipe(reading: TOFile(descriptor: fds[0], path: nil, closes: true),
+                      writing: TOFile(descriptor: fds[1], path: nil, closes: true));
+    }
+}
+
+// How a child process ended: by exit, with a status, or by a signal
+// (ADR-0039).
+public class TOProcessStatus {
+    public readonly int identifier;
+    public readonly int exitStatus;
+    public readonly int signal;
+
+    init(identifier pid: int, status: int) {
+        super.init();
+        _identifier = pid;
+        if (WIFSIGNALED(status)) {
+            _signal = WTERMSIG(status);
+        } else {
+            _exitStatus = WEXITSTATUS(status);
         }
     }
 }
@@ -345,6 +402,13 @@ public class TOPath {
         return a.appending("/").appending(b);
     }
 
+    // Makes path the working directory (ADR-0039).
+    public class func setCurrent(_ path: TOString) throws {
+        if (chdir(path.cString()) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
     // The working directory.
     public class func current() throws -> TOString {
         char buf[256];
@@ -379,6 +443,73 @@ public class TOProcess {
             int code = errno;
             throw TOSystemError(code: code, name: #(pid).description());
         }
+    }
+
+    // A copy of this process, which runs on from here: returns the
+    // child's id in the parent, and 0 in the child. Standard output is
+    // flushed first, so that the child does not write it again
+    // (ADR-0039).
+    public class func fork() throws -> int {
+        fflush(stdout);
+        int pid = fork();
+        if (pid < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        return pid;
+    }
+
+    // Replaces this process by the program arguments.at(0), found in
+    // /bin unless it holds a slash, with the arguments. Returns only by
+    // throwing, about the program's name.
+    public class func execute(_ arguments: TOArray<TOString>) throws {
+        long n = arguments.count();
+        char **argv = (char **)malloc((n + 1) * sizeof(char *));
+        if (!argv) {
+            abort();
+        }
+        for (long i = 0; i < n; i++) {
+            argv[i] = (char *)arguments.at(i).cString();
+        }
+        argv[n] = (char *)0;
+        execvp(argv[0], argv);
+        int code = errno;
+        free(argv);
+        throw TOSystemError(code: code, name: arguments.at(0));
+    }
+
+    // Ends this process with status, after flushing standard output.
+    public class func exit(_ status: int) {
+        exit(status);
+    }
+
+    // Waits for the child pid to end.
+    public class func wait(for pid: int) throws -> TOProcessStatus {
+        int status = 0;
+        int got = waitpid(pid, &status, 0);
+        if (got < 0) {
+            throw TOSystemError(code: errno, name: #(pid).description());
+        }
+        return TOProcessStatus(identifier: got, status: status);
+    }
+
+    // Waits for any child to end; nil when there is none left.
+    public class func waitAny() -> TOProcessStatus? {
+        int status = 0;
+        int got = wait(&status);
+        if (got <= 0) {
+            return nil;
+        }
+        return TOProcessStatus(identifier: got, status: status);
+    }
+
+    // A child that has ended, without waiting; nil when none has.
+    public class func finished() -> TOProcessStatus? {
+        int status = 0;
+        int got = waitpid(-1, &status, WNOHANG);
+        if (got <= 0) {
+            return nil;
+        }
+        return TOProcessStatus(identifier: got, status: status);
     }
 
     // The default signal of kill, which asks a process to end.

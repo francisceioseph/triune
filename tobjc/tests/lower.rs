@@ -1077,6 +1077,14 @@ fn strings_interpolate_values() {
 }
 
 #[test]
+fn parentheses_may_start_with_a_message_to_a_class() {
+    c_of(
+        "module M; class A { init() { super.init(); } class func n() -> long { return 1; } }
+          func f() -> long { if (A.n() == 1 && (A().hash() != 0)) { return (A.n()); } return 0; }",
+    );
+}
+
+#[test]
 fn weak_and_unowned_references() {
     let out = c_of(
         "module M;

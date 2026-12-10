@@ -215,3 +215,21 @@ fn strings_describe_their_values() {
          0 objects alive\n"
     );
 }
+
+/// The system layer forks, waits, pipes and redirects (ADR-0039).
+#[test]
+fn processes_fork_pipe_and_wait() {
+    let (stop, output) = run_to("processes");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "before fork\n\
+         parent read: through the pipe\n\
+         writer: exit 3, signal 0\n\
+         killed: exit 0, signal 9\n\
+         child: nosuch: No such file or directory\n\
+         exec: exit 127, signal 0\n\
+         no children left\n\
+         now in /bin\n"
+    );
+}

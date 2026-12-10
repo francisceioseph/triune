@@ -1083,6 +1083,13 @@ impl Parser {
     /// After `(`: a type keyword, a class name, or an identifier with stars
     /// before the `)`.
     fn type_in_parens(&self) -> bool {
+        // `(C.m() …)` and `(C(…) …)` send to a class: not a cast.
+        if let Kind::Ident(w) = self.peek_at(1)
+            && self.is_class(w)
+            && matches!(self.peek_at(2), Kind::Punct("." | "("))
+        {
+            return false;
+        }
         if self.is_type_word_at(1) {
             return true;
         }
