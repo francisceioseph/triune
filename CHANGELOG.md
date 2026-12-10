@@ -43,11 +43,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Triune OS ([os/](os/README.md)): a monolithic kernel in Tri-C with processes, `fork`, `execve`, `wait4`, a round-robin scheduler on the timer, page tables with the kernel in every address space, a console with a line discipline, pipes, and a file system of words in the style of MINIX and Unix v6 on the disk; a C library, `init`, a shell and core utilities; `tos`, the crate that builds them and the disk image with its `mkfs`. ADR-0028 (kernel and system interface, with Linux's system call numbers) and ADR-0029 (file system). `os/interface.md` is the OS's normative interface and `os/posix.md` its coverage of POSIX. Spec §11.7: a pointer casts to and from `__tword`. The M4 demo: Triune OS boots to a shell prompt.
 - TVM: a TLB (spec §8.10 note), and checks of interrupts with bit masks: with the faster arithmetic of tisa, Triune OS runs about five times faster than without them.
 - ADR-0030 (proposed): Triune Objective-C as milestone M5, compiled to Tri-C for Triune OS programs, starting from a small core; `bool` is C's `_Bool` and selectors follow Swift's rule. ADR-0031 (proposed): the TObjC runtime ABI. `tobjc/language.md`: the language definition, marking the phase of each feature.
+- `tobjc`, the crate of Triune Objective-C, with its runtime `libtobjc`: `to_msgSend` and `to_msgSendSuper` as trampolines in TAS, lookup with a cache per class, reference counts, and the Foundation classes `TOObject` and `TOString`. `tos::objc_c_program` links C programs with it; tests run them on Triune OS.
 
 ### Changed
 
 - Spec chapters 3, 5, 7 and 10 for chapter 8: chapter 3 closes the questions of page size and atomics and makes the sign split of addresses a kernel convention; chapter 5 assigns class 8 to atomic accesses; chapter 7 adds `satp`, `SUM`, `MXR`, the page-fault codes and delegable `medeleg` trits 14 to 16.
 - Spec chapter 9: the minimal environment runs its program in mode M, services only `ECALL` from M, and delivers every other trap through `xtvec`, stopping as before while `xtvec` is 0. Chapters 2, 5 and 10 point to chapter 7. Roadmap: the interrupt controller and the block device move to M4.
+- Triune OS C library: `malloc` aligns the start of the heap to 24, as spec §11.6 requires; a `__tword` stored in allocated memory could fault before.
 - README: the zero register is `r0`, as in chapter 2, not `x0`.
 - `AGENTS.md`: a *Build and test* section replaces *When code arrives*.
 - The `TRIUNE-IMAGE 1` parser moves from `tvm` to `tisa::image`, which can also write images; `tvm::image` keeps the loader.

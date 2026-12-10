@@ -213,7 +213,7 @@ window.resize(width: 800, height: 600)
   - `r.m()` sends `m`.
 - **A property:**
   - `r.p`, without parentheses, sends the getter `p`;
-  - `r.p = v` sends the setter `setP:` with `v`, and gives `v`.
+  - `r.p = v` sends the setter `setP:` with `v`. It is a statement: it gives no value.
 - A `.` after an expression whose type is not an object type is C's member access.
 - **The receiver:**
   - an object;

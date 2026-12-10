@@ -23,12 +23,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tobjc"
+version = "0.1.0"
+dependencies = [
+ "tricc",
+]
+
+[[package]]
 name = "tos"
 version = "0.1.0"
 dependencies = [
  "tas",
  "tisa",
  "tld",
+ "tobjc",
  "tricc",
  "tvm",
 ]

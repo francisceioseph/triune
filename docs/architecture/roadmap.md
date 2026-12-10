@@ -57,7 +57,7 @@
 ## M5: Triune Objective-C
 
 - [x] Decisions: the language, its compiler and the scope of the first version ([ADR-0030](../adr/0030-triune-objective-c.md)); the runtime ABI ([ADR-0031](../adr/0031-tobjc-runtime-abi.md)); the language definition ([tobjc/language.md](../../tobjc/language.md))
-- [ ] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C
+- [x] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C ([tobjc/README.md](../../tobjc/README.md))
 - [ ] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings
 - [ ] Types: nullability, protocols, extensions, modules and `.toi` interfaces
 - [ ] ARC: retain and release inserted by the compiler, `autoreleasepool`, `weak`, `unowned`

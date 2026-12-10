@@ -14,6 +14,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [root/](root/) | files copied to the system disk, such as `/etc/motd` |
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
+| [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
 ## Running it
 

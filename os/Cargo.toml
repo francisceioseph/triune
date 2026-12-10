@@ -13,6 +13,7 @@ tisa.workspace = true
 tas.workspace = true
 tld.workspace = true
 tricc = { path = "../tricc" }
+tobjc = { path = "../tobjc" }
 
 [dev-dependencies]
 tvm = { path = "../tvm" }

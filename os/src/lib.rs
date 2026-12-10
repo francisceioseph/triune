@@ -7,6 +7,7 @@
 //! | [`firmware`] | the firmware, `firmware/firmware.s` |
 //! | [`kernel`] | the kernel image, from `os/kernel/`, linked at `0h2000` |
 //! | [`program`] | one program of `os/user/bin/`, with the C library of `os/user/lib/`, as an executable linked at `0h3000000` |
+//! | [`objc_c_program`] | a C program that uses `libtobjc`, the runtime of Triune Objective-C (ADR-0031) |
 //! | [`system_disk`] | the disk image: every program in `/bin`, `/dev/console`, and the files of `os/root/` |
 //! | [`mkfs::Fs`] | any file system image |
 //!
@@ -43,9 +44,14 @@ fn read(path: &Path) -> Result<String, Vec<String>> {
 
 /// Compiles a C file or assembles a TAS file into an object.
 fn object(path: &Path, include: &[PathBuf]) -> Result<tld::Input, Vec<String>> {
-    let name = path.display().to_string();
-    let text = read(path)?;
-    let asm = if path.extension().is_some_and(|e| e == "c") {
+    object_from(&path.display().to_string(), &read(path)?, include)
+}
+
+/// Compiles C text, or assembles TAS text, named `name`, into an object.
+fn object_from(name: &str, text: &str, include: &[PathBuf]) -> Result<tld::Input, Vec<String>> {
+    let name = name.to_owned();
+    let text = text.to_owned();
+    let asm = if Path::new(&name).extension().is_some_and(|e| e == "c") {
         let options = Options {
             include_dirs: include.to_vec(),
         };
@@ -170,6 +176,49 @@ fn library() -> Result<Vec<tld::Input>, Vec<String>> {
     }
     inputs.push(runtime()?);
     Ok(inputs)
+}
+
+/// The include directories of Triune Objective-C code: the C library's and `libtobjc`'s.
+fn objc_include() -> Vec<PathBuf> {
+    vec![os_dir().join("user/include"), tobjc::runtime_dir()]
+}
+
+/// The objects of `libtobjc` (ADR-0031).
+fn objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
+    let include = objc_include();
+    tobjc::RUNTIME
+        .iter()
+        .map(|f| object(&tobjc::runtime_dir().join(f), &include))
+        .collect()
+}
+
+/// The program module that defines `selectors` (ADR-0031).
+fn program_module<'a>(
+    selectors: impl IntoIterator<Item = &'a str>,
+) -> Result<tld::Input, Vec<String>> {
+    let text = tobjc::program_module(selectors).map_err(|e| vec![e.to_string()])?;
+    object_from("<program module>.c", &text, &objc_include())
+}
+
+/// A C program at `path` that uses `libtobjc`, as an executable: the C
+/// library, `libtobjc` and a program module for the selectors the program
+/// names. Used to test the runtime with C written in the form `tobjc`
+/// emits.
+///
+/// # Errors
+///
+/// Returns the compiler's, assembler's or linker's messages.
+pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
+    let text = read(path)?;
+    let selectors = tobjc::selectors_in_c(&text);
+    let mut inputs = library()?;
+    inputs.insert(
+        1,
+        object_from(&path.display().to_string(), &text, &objc_include())?,
+    );
+    inputs.extend(objc_library()?);
+    inputs.push(program_module(selectors.iter().map(String::as_str))?);
+    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
 }
 
 /// The names of the programs in `os/user/bin`.

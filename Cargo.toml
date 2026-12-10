@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tisa", "tvm", "tas", "tld", "tref", "tricc", "os"]
+members = ["tisa", "tvm", "tas", "tld", "tref", "tricc", "tobjc", "os"]
 
 [workspace.package]
 version = "0.1.0"
@@ -47,6 +47,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.tvm]
+opt-level = 2
+
+[profile.dev.package.tobjc]
 opt-level = 2
 
 [profile.release]

@@ -1,0 +1,167 @@
+/* foundation.c: the Foundation classes of libtobjc, TOObject and TOString
+   (tobjc/language.md §8).
+
+   Written by hand in the form tobjc emits for a class (ADR-0031): one C
+   function per method, whose first parameters are the receiver and the
+   selector; a table of methods per class and per metaclass; and the class
+   and metaclass as static structures, complete at link time. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tobjc.h>
+
+extern const char TO_sel_alloc[], TO_sel_init[], TO_sel_retain[], TO_sel_release[];
+extern const char TO_sel_class[], TO_sel_respondsTo_[], TO_sel_description[];
+extern const char TO_sel_initWithCString_[], TO_sel_length[], TO_sel_cString[];
+extern const char TO_sel_print[];
+
+/* ---- TOObject ---- */
+
+static id TO_cimp_Foundation_TOObject_alloc(Class self, SEL _cmd) {
+    return to_alloc(self);
+}
+
+static id TO_imp_Foundation_TOObject_init(id self, SEL _cmd) {
+    return self;
+}
+
+static id TO_imp_Foundation_TOObject_retain(id self, SEL _cmd) {
+    return to_retain(self);
+}
+
+static void TO_imp_Foundation_TOObject_release(id self, SEL _cmd) {
+    to_release(self);
+}
+
+static void TO_imp_Foundation_TOObject_dealloc(id self, SEL _cmd) {
+    free(self);
+}
+
+static Class TO_imp_Foundation_TOObject_class(id self, SEL _cmd) {
+    return self->isa;
+}
+
+static _Bool TO_imp_Foundation_TOObject_respondsTo_(id self, SEL _cmd, SEL sel) {
+    return to_responds(self, sel);
+}
+
+/* A new string with the name of the receiver's class, which the caller
+   releases. */
+static struct TOString *TO_imp_Foundation_TOObject_description(id self, SEL _cmd) {
+    struct TOString *s = (struct TOString *)to_alloc(&TO_cls_Foundation_TOString);
+    const char *name = self->isa->name;
+    s->length = (long)strlen(name);
+    char *chars = malloc((size_t)s->length + 1);
+    memcpy(chars, name, (size_t)s->length + 1);
+    s->chars = chars;
+    return s;
+}
+
+static const struct TOMethod TO_methods_Foundation_TOObject[] = {
+    {TO_sel_init, (IMP)TO_imp_Foundation_TOObject_init},
+    {TO_sel_retain, (IMP)TO_imp_Foundation_TOObject_retain},
+    {TO_sel_release, (IMP)TO_imp_Foundation_TOObject_release},
+    {TO_sel_dealloc, (IMP)TO_imp_Foundation_TOObject_dealloc},
+    {TO_sel_class, (IMP)TO_imp_Foundation_TOObject_class},
+    {TO_sel_respondsTo_, (IMP)TO_imp_Foundation_TOObject_respondsTo_},
+    {TO_sel_description, (IMP)TO_imp_Foundation_TOObject_description},
+};
+
+static const struct TOMethod TO_cmethods_Foundation_TOObject[] = {
+    {TO_sel_alloc, (IMP)TO_cimp_Foundation_TOObject_alloc},
+};
+
+/* The root metaclass is its own class, and its superclass is the root
+   class, so that classes answer the root's instance methods. */
+struct TOClass TO_meta_Foundation_TOObject = {
+    &TO_meta_Foundation_TOObject,
+    -0t1,
+    &TO_cls_Foundation_TOObject,
+    "TOObject",
+    sizeof(struct TOClass),
+    1,
+    TO_cmethods_Foundation_TOObject,
+    NULL,
+    NULL,
+    0,
+};
+
+struct TOClass TO_cls_Foundation_TOObject = {
+    &TO_meta_Foundation_TOObject,
+    -0t1,
+    NULL,
+    "TOObject",
+    sizeof(struct TOObject),
+    7,
+    TO_methods_Foundation_TOObject,
+    NULL,
+    NULL,
+    0,
+};
+
+/* ---- TOString ---- */
+
+/* Keeps a copy of the C string s. */
+static struct TOString *TO_imp_Foundation_TOString_initWithCString_(struct TOString *self, SEL _cmd,
+                                                                    const char *s) {
+    self->length = (long)strlen(s);
+    char *chars = malloc((size_t)self->length + 1);
+    memcpy(chars, s, (size_t)self->length + 1);
+    self->chars = chars;
+    return self;
+}
+
+static long TO_imp_Foundation_TOString_length(struct TOString *self, SEL _cmd) {
+    return self->length;
+}
+
+static const char *TO_imp_Foundation_TOString_cString(struct TOString *self, SEL _cmd) {
+    return self->chars;
+}
+
+static void TO_imp_Foundation_TOString_print(struct TOString *self, SEL _cmd) {
+    fwrite(self->chars, 1, (size_t)self->length, stdout);
+    putchar('\n');
+}
+
+static void TO_imp_Foundation_TOString_dealloc(struct TOString *self, SEL _cmd) {
+    free((void *)self->chars);
+    struct TOSuper super;
+    super.receiver = (id)self;
+    super.cls = TO_cls_Foundation_TOString.superclass;
+    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(&super, TO_sel_dealloc);
+}
+
+static const struct TOMethod TO_methods_Foundation_TOString[] = {
+    {TO_sel_initWithCString_, (IMP)TO_imp_Foundation_TOString_initWithCString_},
+    {TO_sel_length, (IMP)TO_imp_Foundation_TOString_length},
+    {TO_sel_cString, (IMP)TO_imp_Foundation_TOString_cString},
+    {TO_sel_print, (IMP)TO_imp_Foundation_TOString_print},
+    {TO_sel_dealloc, (IMP)TO_imp_Foundation_TOString_dealloc},
+};
+
+struct TOClass TO_meta_Foundation_TOString = {
+    &TO_meta_Foundation_TOObject,
+    -0t1,
+    &TO_meta_Foundation_TOObject,
+    "TOString",
+    sizeof(struct TOClass),
+    0,
+    NULL,
+    NULL,
+    NULL,
+    0,
+};
+
+struct TOClass TO_cls_Foundation_TOString = {
+    &TO_meta_Foundation_TOString,
+    -0t1,
+    &TO_cls_Foundation_TOObject,
+    "TOString",
+    sizeof(struct TOString),
+    5,
+    TO_methods_Foundation_TOString,
+    NULL,
+    NULL,
+    0,
+};

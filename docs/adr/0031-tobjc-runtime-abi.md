@@ -103,7 +103,7 @@ struct TOSuper {
 3. It reloads the registers, frees the frame and jumps to the implementation with `JALR r0`.
 4. The implementation finds `sp`, `ra` and its arguments, stack arguments included, as the caller left them, and returns straight to the caller.
 
-**`to_msgSendSuper`** does the same with `IMP to_lookup_super(struct TOSuper *super, SEL sel)`, then puts `super->receiver` in `a0` before the jump.
+**`to_msgSendSuper`** does the same with `IMP to_lookup_super(struct TOSuper *super, SEL sel)`, then puts `super->receiver` in `a0` before the jump. The generated C fills a local `struct TOSuper` with `to_super(&s, receiver, cls)`, which returns `&s`, so that the send stays one expression.
 
 **An implementation** is a C function whose first two parameters are the receiver and the selector:
 

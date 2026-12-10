@@ -41,6 +41,10 @@ void *malloc(size_t n) {
         link = &b->next;
     }
     size_t grow = size < GROW ? GROW : size;
+    /* The heap starts where bss ends: align it to 24 (spec §11.6). */
+    long misfit = (long)sbrk(0) % 24;
+    if (misfit != 0 && sbrk(24 - misfit) == (char *)-1)
+        return NULL;
     char *p = sbrk((long)grow);
     if (p == (char *)-1)
         return NULL;
