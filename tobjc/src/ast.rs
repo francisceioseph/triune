@@ -46,6 +46,8 @@ pub enum Item {
 pub struct Ty {
     /// The words before the stars, such as `unsigned long` or `Animal`.
     pub words: Vec<String>,
+    /// The type arguments, as in `TOArray<TOString>` (ADR-0035).
+    pub args: Vec<Ty>,
     /// The number of `*`.
     pub stars: usize,
     /// `T?`: an object type that may hold `nil` (§2.2).
@@ -83,6 +85,9 @@ impl Ref {
 pub struct Class {
     /// The class's name.
     pub name: String,
+    /// Its type parameters, as in `TOArray<Element>`: only the
+    /// Foundation's collections have them (ADR-0035).
+    pub params: Vec<String>,
     /// The superclass named after the colon: the first name, if it is not
     /// a protocol, which the parser cannot tell.
     pub superclass: Option<String>,

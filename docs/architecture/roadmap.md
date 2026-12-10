@@ -61,9 +61,9 @@
 - [x] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings ([os/user/bin/zoo.to](../../os/user/bin/zoo.to) runs from the shell)
 - [x] Types: nullability, protocols, extensions, modules and `.toi` interfaces ([ADR-0032](../adr/0032-tobjc-modules-and-types.md); [os/user/bin/shapes.to](../../os/user/bin/shapes.to) imports [os/user/lib/to/Shapes.to](../../os/user/lib/to/Shapes.to))
 - [x] ARC: retain and release inserted by the compiler, owned results, `weak`, `unowned` ([ADR-0034](../adr/0034-tobjc-arc.md), proposed; [os/user/bin/zoo.to](../../os/user/bin/zoo.to) ends with no object alive)
-- [ ] Ternary control flow (`branch`, `<=>`, `tribool`), literals, the Foundation classes in TObjC, and generic collections ([ADR-0035](../adr/0035-tobjc-ternary-control-and-foundation.md), proposed)
+- [x] Ternary control flow (`branch`, `<=>`, `tribool`), literals, the Foundation classes in TObjC, and generic collections ([ADR-0035](../adr/0035-tobjc-ternary-control-and-foundation.md), proposed; [os/user/bin/zoo.to](../../os/user/bin/zoo.to) keeps its animals in a `TOArray<Animal>`)
 
-**Demo:** an object-oriented TObjC program, compiled through Tri-C, run from Triune OS's shell.
+**Demo:** an object-oriented TObjC program, compiled through Tri-C, run from Triune OS's shell. Done: `zoo` and `shapes` run from the shell, and the boot test checks their output.
 
 ## M6: Userland in TObjC
 

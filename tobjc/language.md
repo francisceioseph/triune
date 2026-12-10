@@ -82,7 +82,13 @@ There is no floating point, as in Tri-C.
   - `a ?? b` gives `a` if it is not `nil`, otherwise `b`, which is evaluated only then. `a` MUST be an object. The type is `b`'s.
   - `guard let x = e else { … }` binds `x` of type `T` from `e` of type `T?`, for the rest of the block, or runs the `else` block. That block MUST end with `return`, `break`, `continue`, `goto`, `abort()` or `exit()`.
   - `C(args)` is never `nil`: the program aborts if memory runs out.
-- **F5.** Generic classes such as `TOArray<Element>` take type arguments. They are checked at compile time and erased to `id` in the generated C.
+- **F5.** The collections are generic ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#4-generics-for-the-collections-only)): `TOArray<Element>` and `TODictionary<Key, Value>`.
+  - A type argument is written after the class name: `TOArray<Animal>`, `TODictionary<TOString, TONumber>`, `TOArray<TOArray<TOString>>`. It MUST be an object type without `?`, and a class MUST get as many as it has parameters.
+  - Only the module `Foundation` declares type parameters, as in `class TOArray<Element>`. In any other module they are an error: generic classes of other modules are *Later*.
+  - In a message, the receiver's type arguments take the place of the parameters: `at(_:)` of a `TOArray<Animal>` gives an `Animal`, and its `add(_:)` takes one. Without type arguments, as in `TOArray`, each parameter is `id`.
+  - Storing is invariant in the arguments: a `TOArray<Dog>` is not a `TOArray<Animal>`. `id`, and a missing argument, match any argument, so a `TOArray` and a `TOArray<Animal>` may be stored into each other.
+  - Inside the class, a parameter such as `Element` is an object that may receive any message, as an `id`.
+  - The arguments are checked at compile time and erased: every element is an `id` in the generated C.
 
 ## 3. Declarations at the top level
 
@@ -262,6 +268,7 @@ window.resize(width: 800, height: 600)
   - `[a, b]` is a new `TOArray` of the objects `a` and `b`; `[]` is an empty one.
   - `["k": v]` is a new `TODictionary` that maps `"k"` to `v`; `[:]` is an empty one.
   - Elements, keys and values MUST be objects that are not `nil`. Each literal makes a new, owned collection, which retains them.
+  - `[a, b]` is a `TOArray<C>` when every element has the type `C`, and a `TOArray<id>` otherwise; `["k": v]` follows the same rule for its keys and its values. `[]` and `[:]` have no type arguments (§2.2).
   - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
 - **Later.** String interpolation, `"\(x)"`.
 
@@ -373,10 +380,10 @@ A program MUST NOT:
 | Class or extension | Methods |
 |--------------------|---------|
 | `TOObject` | `isEqual(_ other: id) -> bool`, by identity; `hash() -> long`, by address |
-| `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray` |
+| `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray<TOString>` |
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
-| `TOArray` | `count() -> long`; `at(_ i: long) -> id`, which aborts outside the array; `add(_ x: id)`; `removeLast()`; `contains(_ x: id) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]` |
-| `TODictionary` | `set(_ value: id, forKey key: id)`; `object(forKey key: id) -> id?`; `count() -> long`; `keys() -> TOArray` |
+| `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]` |
+| `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> long`; `keys() -> TOArray<Key>` |
 
 - Arrays and dictionaries are mutable. They retain what they hold and release it when they are freed.
 - A dictionary finds keys by `hash` and `isEqual:`, so two strings with the same octets are the same key.

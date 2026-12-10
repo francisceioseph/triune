@@ -20,7 +20,7 @@ use crate::classes::{
 use crate::diag::{Diag, Pos};
 use crate::interface;
 use crate::lex::literal_len;
-use crate::selector_symbol;
+use crate::{FOUNDATION, selector_symbol};
 
 type Result<T> = std::result::Result<T, Diag>;
 
@@ -538,6 +538,15 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
             ),
         ));
     }
+    if !c.params.is_empty() && module != FOUNDATION {
+        return Err(Diag::new(
+            c.pos,
+            format!(
+                "class `{}` declares type parameters: only the Foundation's collections are generic for now; generic classes in other modules come later (ADR-0035)",
+                c.name
+            ),
+        ));
+    }
     let superclass = c.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
     let known = if iface {
         classes.get(&superclass)
@@ -562,15 +571,22 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
         ivars: Vec::new(),
         visible: true,
         protocols: c.protocols.clone(),
+        params: c.params.clone(),
     };
     let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
     // The class is known before its fields' types are read, so that a
     // field may hold an instance of its own class.
     classes.add(info);
     let mut types = Vec::new();
+    classes.scope.clone_from(&c.params);
     for f in &c.fields {
-        types.push(classes.resolve_in(&f.ty, iface)?);
+        let t = classes.resolve_in(&f.ty, iface);
+        if t.is_err() {
+            classes.scope.clear();
+        }
+        types.push(t?);
     }
+    classes.scope.clear();
     let info = classes.get_mut(&c.name).expect("added");
     for (f, ty) in c.fields.iter().zip(types) {
         check_reference(f.reference, &ty, &f.name, f.pos)?;
@@ -658,17 +674,16 @@ fn add_methods(
     extension: bool,
 ) -> Result<()> {
     let mut seen = BTreeSet::new();
+    let scope = classes
+        .get(class)
+        .map(|c| c.params.clone())
+        .unwrap_or_default();
     for m in methods {
         let sel = method_selector(m);
-        let mut params = Vec::new();
-        for p in &m.params {
-            params.push(classes.resolve_in(&p.ty, iface)?);
-        }
-        let ret = match (&m.ret, m.kind) {
-            (_, MethodKind::Init) => Type::Obj(Some(class.to_owned())),
-            (Some(t), _) => classes.resolve_in(t, iface)?,
-            (None, _) => Type::Void,
-        };
+        classes.scope.clone_from(&scope);
+        let types = method_types(classes, class, m, iface);
+        classes.scope.clear();
+        let (params, ret) = types?;
         if sel == "dealloc" && (m.kind != MethodKind::Instance || !params.is_empty()) {
             return Err(Diag::new(
                 m.pos,
@@ -746,6 +761,34 @@ fn leaves(body: &[Stmt]) -> bool {
             ..
         })) => matches!(&f.kind, ExprKind::Ident(n) if n == "abort" || n == "exit"),
         _ => false,
+    }
+}
+
+/// The types of the parameters and result of method `m` of `class`.
+fn method_types(
+    classes: &Classes,
+    class: &str,
+    m: &Method,
+    iface: bool,
+) -> Result<(Vec<Type>, Type)> {
+    let mut params = Vec::new();
+    for p in &m.params {
+        params.push(classes.resolve_in(&p.ty, iface)?);
+    }
+    let ret = match (&m.ret, m.kind) {
+        (_, MethodKind::Init) => Type::of(class),
+        (Some(t), _) => classes.resolve_in(t, iface)?,
+        (None, _) => Type::Void,
+    };
+    Ok((params, ret))
+}
+
+/// The type argument that a collection literal infers from its elements'
+/// types: their class if they all have the same, else `id` (ADR-0035).
+fn common(types: &[Type]) -> Type {
+    match types.first() {
+        Some(t @ Type::Obj(Some(_), _)) if types.iter().all(|u| u == t) => t.clone(),
+        _ => Type::id(),
     }
 }
 
@@ -1059,6 +1102,7 @@ impl Gen {
     }
 
     fn func(&mut self, f: &Func) -> Result<(String, String)> {
+        self.classes.scope.clear();
         self.f = FnCtx {
             scopes: vec![HashMap::new()],
             ..FnCtx::default()
@@ -1209,6 +1253,8 @@ impl Gen {
             if class_method { "c" } else { "" },
             mangled(&sel)
         );
+        // The class's type parameters may be named in the body.
+        self.classes.scope.clone_from(&info.params);
         self.f = FnCtx {
             class: Some(info.name.clone()),
             kind: Some(m.kind),
@@ -2030,11 +2076,11 @@ impl Gen {
                 self.strings.push(s.clone());
                 Val::new(
                     format!("((id)&TO_str_{}_{i})", self.module),
-                    Type::Obj(Some("TOString".into())),
+                    Type::of("TOString"),
                 )
             }
             ExprKind::CStr(s) => Val::new(s.clone(), Type::C("const char *".into())),
-            ExprKind::Nil => Val::new("((id)0)", Type::Obj(None).nullable()),
+            ExprKind::Nil => Val::new("((id)0)", Type::id().nullable()),
             ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
             ExprKind::Unknown => Val::new("0", Type::Tribool),
             ExprKind::Boxed(x) => {
@@ -2044,24 +2090,42 @@ impl Gen {
             ExprKind::ArrayLit(items) => {
                 self.foundation_class("TOArray", e.pos)?;
                 let mut parts = vec![items.len().to_string()];
+                let mut types = Vec::new();
                 for x in items {
-                    parts.push(self.element(x)?);
+                    let (code, ty) = self.element(x)?;
+                    parts.push(code);
+                    types.push(ty);
                 }
+                let args = if items.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![common(&types)]
+                };
                 Val::owned(
                     format!("to_array_literal({})", parts.join(", ")),
-                    Type::Obj(Some("TOArray".into())),
+                    Type::Obj(Some("TOArray".into()), args),
                 )
             }
             ExprKind::DictLit(pairs) => {
                 self.foundation_class("TODictionary", e.pos)?;
                 let mut parts = vec![pairs.len().to_string()];
+                let (mut keys, mut values) = (Vec::new(), Vec::new());
                 for (k, v) in pairs {
-                    parts.push(self.element(k)?);
-                    parts.push(self.element(v)?);
+                    let (code, ty) = self.element(k)?;
+                    parts.push(code);
+                    keys.push(ty);
+                    let (code, ty) = self.element(v)?;
+                    parts.push(code);
+                    values.push(ty);
                 }
+                let args = if pairs.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![common(&keys), common(&values)]
+                };
                 Val::owned(
                     format!("to_dictionary_literal({})", parts.join(", ")),
-                    Type::Obj(Some("TODictionary".into())),
+                    Type::Obj(Some("TODictionary".into()), args),
                 )
             }
             ExprKind::Unary("~~~", x) => {
@@ -2071,7 +2135,17 @@ impl Gen {
             }
             ExprKind::SelfRef => match (&self.f.kind, &self.f.class) {
                 (Some(MethodKind::Class), Some(_)) => Val::new("((id)self)", Type::Class),
-                (Some(_), Some(c)) => Val::new("((id)self)", Type::Obj(Some(c.clone()))),
+                (Some(_), Some(c)) => {
+                    // Inside a generic class, `self` has its parameters as
+                    // arguments (ADR-0035).
+                    let params = self.classes.get(c).map(|i| i.params.clone());
+                    let args = params
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(Type::Param)
+                        .collect();
+                    Val::new("((id)self)", Type::Obj(Some(c.clone()), args))
+                }
                 _ => return Err(Diag::new(e.pos, "`self` outside a method")),
             },
             ExprKind::Super => {
@@ -2205,7 +2279,7 @@ impl Gen {
 
     /// An element, key or value of a collection literal: an object that is
     /// not nil, borrowed, since the collection retains it.
-    fn element(&mut self, x: &Expr) -> Result<String> {
+    fn element(&mut self, x: &Expr) -> Result<(String, Type)> {
         let v = self.value(x)?;
         if !v.ty.is_object() {
             return Err(Diag::new(
@@ -2216,10 +2290,10 @@ impl Gen {
                 ),
             ));
         }
-        if let Some(why) = self.classes.mismatch(&Type::Obj(None), &v.ty) {
+        if let Some(why) = self.classes.mismatch(&Type::id(), &v.ty) {
             return Err(Diag::new(x.pos, why));
         }
-        Ok(v.code)
+        Ok((v.code, v.ty))
     }
 
     /// `v` converted to `target`: a `bool` becomes a `tribool`, `true` 1
@@ -2433,7 +2507,11 @@ impl Gen {
         args: &[Expr],
         pos: Pos,
     ) -> Result<Val> {
-        let Some(sig) = self.classes.instance_method(&class.name, init_sel).cloned() else {
+        let Some(sig) = self
+            .classes
+            .instance_method(&class.name, init_sel)
+            .map(|s| s.substitute(&[], &[]))
+        else {
             return Err(Diag::new(
                 pos,
                 format!("`{}` has no initializer `{init_sel}`", class.name),
@@ -2447,7 +2525,7 @@ impl Gen {
         let call = self.emit_send("to_msgSend", "id", &alloc, init_sel, &sig, args, pos)?;
         Ok(Val::owned(
             format!("to_created({call}, &{})", class.cls_symbol()),
-            Type::Obj(Some(class.name.clone())),
+            Type::of(&class.name),
         ))
     }
 
@@ -2481,7 +2559,7 @@ impl Gen {
             } else {
                 (self.classes.instance_method(&sup, sel), info.cls_symbol())
             };
-            let Some(sig) = sig.cloned() else {
+            let Some(sig) = sig.map(|s| s.substitute(&[], &[])) else {
                 return Err(not_found(&format!("`super` of `{class}`")));
             };
             if self.f.dealloc && sel == "dealloc" {
@@ -2508,17 +2586,20 @@ impl Gen {
         let (code, sig) = match &recv.kind {
             ExprKind::Ident(n) if self.class_named(n).is_some() => {
                 let c = self.class_named(n).expect("checked");
-                let Some(sig) = self.classes.class_method(&c.name, sel).cloned() else {
+                let Some(sig) = self.classes.class_method(&c.name, sel) else {
                     return Err(not_found(&format!("class `{}`", c.name)));
                 };
-                (format!("((id)&{})", c.cls_symbol()), sig)
+                (
+                    format!("((id)&{})", c.cls_symbol()),
+                    sig.substitute(&[], &[]),
+                )
             }
             ExprKind::SelfRef if self.f.kind == Some(MethodKind::Class) => {
                 let c = self.f.class.clone().expect("in a class");
-                let Some(sig) = self.classes.class_method(&c, sel).cloned() else {
+                let Some(sig) = self.classes.class_method(&c, sel) else {
                     return Err(not_found(&format!("class `{c}`")));
                 };
-                ("((id)self)".to_owned(), sig)
+                ("((id)self)".to_owned(), sig.substitute(&[], &[]))
             }
             _ => {
                 let Val { code, ty: t, .. } = self.value(recv)?;
@@ -2532,11 +2613,18 @@ impl Gen {
                     ));
                 }
                 let mut sig = match t.nonnull() {
-                    Type::Obj(Some(c)) => match self.classes.instance_method(c, sel) {
-                        Some(s) => s.clone(),
+                    Type::Obj(Some(c), args) => match self.classes.instance_method(c, sel) {
+                        // The receiver's type arguments take the place of
+                        // the class's parameters (ADR-0035).
+                        Some(s) => {
+                            let params = &self.classes.get(c).expect("known").params;
+                            s.substitute(params, args)
+                        }
                         None => return Err(not_found(&format!("`{c}`"))),
                     },
-                    Type::Obj(None) => {
+                    // A type parameter is an `id` that the class does not
+                    // know more about.
+                    Type::Obj(None, _) | Type::Param(_) => {
                         Self::unique(&self.classes.any_instance_method(sel), sel, pos)?
                     }
                     Type::Class => Self::unique(&self.classes.any_class_method(sel), sel, pos)?,
@@ -2564,6 +2652,10 @@ impl Gen {
                         ));
                     }
                 };
+                // Without type arguments, a parameter is `id`.
+                if !matches!(t.nonnull(), Type::Obj(Some(_), _)) {
+                    sig = sig.substitute(&[], &[]);
+                }
                 // A message to a value that may be nil may give nil.
                 if t.is_nullable() || optional {
                     sig.ret = sig.ret.nullable();

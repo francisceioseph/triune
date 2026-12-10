@@ -49,6 +49,8 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **The Foundation is written in TObjC** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#2-the-foundation-written-in-tobjc)). [`runtime/Foundation.to`](runtime/Foundation.to) declares `TONumber`, `TOArray`, `TODictionary` and extensions of `TOObject` and `TOString`. `tobjc::foundation()` compiles it once; every other module reads its interface as if it imported it, and `tos` links its C into `libtobjc`. Literals call `to_array_literal` and `to_dictionary_literal` of the runtime, and `#e` creates a `TONumber`.
 
+**The collections are generic, and erased** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#4-generics-for-the-collections-only)). `Type::Obj` carries the type arguments, as in `TOArray<Animal>`, and `Type::Param` a parameter such as `Element` inside the class. A message substitutes the receiver's arguments into the method's signature; everything is `id` in C, so the generated code does not change.
+
 **Every object is an `id` in the C**, `self` included. A class's own instance variables are a structure, `struct M_C_ivars`, which the runtime places in an instance after its superclass's. A method reaches them at the class's `ivar_base`: `((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name`. So a library module can change its classes' instance variables without breaking the subclasses that other modules declare ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 
 **A message is lowered from the receiver's static type.**

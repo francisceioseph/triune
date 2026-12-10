@@ -904,8 +904,11 @@ fn the_foundation_is_written_in_tobjc() {
     let f = tobjc::foundation();
     for part in [
         "public class TONumber {\n    public readonly long longValue;\n    public init(long value: long);",
-        "public class TOArray {",
-        "    public func set(_ value: id, forKey key: id);",
+        "public class TOArray<Element> {",
+        "    public func at(_ i: long) -> Element;",
+        "public class TODictionary<Key, Value> {",
+        "    public func set(_ value: Value, forKey key: Key);",
+        "    public func components(separatedBy sep: TOString) -> TOArray<TOString>;",
         "public extension TOString {",
     ] {
         assert!(
@@ -961,6 +964,72 @@ fn literals_make_numbers_and_collections() {
         ),
     ] {
         let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+}
+
+#[test]
+fn collections_are_generic() {
+    const PET: &str = "module M;
+        class Pet {
+            readonly long legs;
+            init(legs: long) { super.init(); _legs = legs; }
+        }
+        ";
+    let c = c_of(&format!(
+        "{PET}
+        func f(p: Pet) -> long {{
+            TOArray<Pet> pets = [p, p];
+            pets.add(p);
+            Pet first = pets.at(0);
+            TODictionary<TOString, Pet> byName = [\"Rex\": p];
+            Pet? rex = byName.object(forKey: \"Rex\");
+            TOArray<TOString> words = \"a b\".components(separatedBy: \" \");
+            TOArray<TOArray<TOString>> nested = [words];
+            TOArray raw = pets;
+            TOArray<Pet> back = raw;
+            TOArray<Pet> mixed = [p, \"x\"];
+            id any = raw.at(0);
+            return first.legs + words.count() + nested.count() + back.count();
+        }}"
+    ))
+    .c;
+    // Erased: an element is an `id` in C.
+    assert!(
+        c.contains("id first = ((id (*)(id, SEL, long))to_msgSend)(pets, TO_sel_at_, 0);"),
+        "{c}"
+    );
+    for (text, want) in [
+        (
+            "func f(p: Pet) { TOArray<Pet> a = []; a.add(\"x\"); }",
+            "a value of type `TOString` is given where a `Pet` is expected",
+        ),
+        (
+            "func f(p: Pet) { TOArray<TOString> a = [p]; }",
+            "a value of type `TOArray<Pet>` is given where a `TOArray<TOString>` is expected",
+        ),
+        (
+            "func f(a: TOArray<Pet>) { TOArray<TOObject> b = a; }",
+            "a value of type `TOArray<Pet>` is given where a `TOArray<TOObject>` is expected",
+        ),
+        (
+            "func f(a: TOArray<Pet>) { TOString s = a.at(0); }",
+            "a value of type `Pet` is given where a `TOString` is expected",
+        ),
+        (
+            "func f(a: TODictionary<TOString, Pet>) { Pet p = a.object(forKey: \"k\"); }",
+            "may be nil",
+        ),
+        (
+            "func f(a: TOArray<Pet, Pet>) { }",
+            "takes 1 type argument, not 2",
+        ),
+        ("func f(a: TOString<Pet>) { }", "is not generic"),
+        ("func f(a: TOArray<long>) { }", "an object type without `?`"),
+        ("func f(a: TOArray<Pet?>) { }", "an object type without `?`"),
+        ("class Box<T> { }", "come later"),
+    ] {
+        let e = error_of(&format!("{PET}{text}"));
         assert!(e.contains(want), "{text}\ngave: {e}");
     }
 }

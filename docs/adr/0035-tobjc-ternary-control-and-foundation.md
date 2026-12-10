@@ -102,6 +102,10 @@ case 1: …
 - Assignment is invariant in the arguments, and `id` matches any of them.
 - `[a, b]` is `TOArray<C>` when every element is of class `C`, and `TOArray<id>` otherwise. Dictionary literals follow the same rule for keys and values.
 - Interfaces (`.toi`) print and read type arguments.
+- A type argument is an object type without `?`, and a class gets as many as it has parameters, or none.
+- Inside the class, a parameter receives messages as an `id` does.
+- A subclass of a collection has no parameters: the methods it inherits take and give `id`.
+- `>>` closes two lists of arguments, as in `TOArray<TOArray<TOString>>`.
 
 ### Phases
 

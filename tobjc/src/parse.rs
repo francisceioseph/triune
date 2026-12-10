@@ -160,6 +160,16 @@ impl Parser {
         }
     }
 
+    /// The `>` that closes type arguments or parameters; the first half of
+    /// a `>>`, as in `TOArray<TOArray<TOString>>`.
+    fn close_angle(&mut self) -> Result<()> {
+        if self.is_punct(">>") {
+            self.toks[self.i].kind = Kind::Punct(">");
+            return Ok(());
+        }
+        self.expect_punct(">")
+    }
+
     fn eat_word(&mut self, w: &str) -> bool {
         if self.is_word(w) {
             self.bump();
@@ -343,11 +353,22 @@ impl Parser {
         let pos = self.pos();
         self.bump();
         let name = self.ident()?;
+        let mut params = Vec::new();
+        if self.eat_punct("<") {
+            loop {
+                params.push(self.ident()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.close_angle()?;
+        }
         let mut protocols = self.names_after_colon()?;
         let superclass = (!protocols.is_empty()).then(|| protocols.remove(0));
         self.expect_punct("{")?;
         let mut c = Class {
             name,
+            params,
             superclass,
             protocols,
             fields: Vec::new(),
@@ -581,6 +602,17 @@ impl Parser {
         if words.is_empty() {
             return self.error("a type");
         }
+        // `TOArray<TOString>`: type arguments after a single name.
+        let mut args = Vec::new();
+        if words.len() == 1 && !TYPE_WORDS.contains(&words[0].as_str()) && self.eat_punct("<") {
+            loop {
+                args.push(self.ty()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.close_angle()?;
+        }
         let mut stars = 0;
         while self.eat_punct("*") {
             stars += 1;
@@ -589,6 +621,7 @@ impl Parser {
         let optional = self.eat_punct("?");
         Ok(Ty {
             words,
+            args,
             stars,
             optional,
             pos,

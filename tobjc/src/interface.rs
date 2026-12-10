@@ -51,6 +51,9 @@ pub fn write(m: &Module) -> String {
         match item {
             Item::Class(c) if c.public => {
                 let _ = write!(out, "\npublic class {}", c.name);
+                if !c.params.is_empty() {
+                    let _ = write!(out, "<{}>", c.params.join(", "));
+                }
                 let names: Vec<&str> = c
                     .superclass
                     .iter()
@@ -167,6 +170,12 @@ fn methods(out: &mut String, list: &[Method]) {
 
 fn ty(t: &Ty) -> String {
     let mut s = t.words.join(" ");
+    if !t.args.is_empty() {
+        let args: Vec<String> = t.args.iter().map(ty).collect();
+        s.push('<');
+        s.push_str(&args.join(", "));
+        s.push('>');
+    }
     if t.stars > 0 {
         s.push(' ');
         s.push_str(&"*".repeat(t.stars));

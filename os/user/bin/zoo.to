@@ -135,12 +135,18 @@ func main() -> int {
         compare(rex, kiwi);
         compare(snail, kiwi);
 
-        // The Foundation's collections, written with literals.
-        TOArray animals = [rex, kiwi, snail];
+        // The Foundation's collections, written with literals; their type
+        // arguments say what they hold.
+        TOArray<Animal> animals = [rex, kiwi, snail];
         printf(c"the zoo: %s\n", animals.joined(separator: ", ").cString());
-        TODictionary legs = ["Rex": #(rex.legs), "Kiwi": #(kiwi.legs)];
-        printf(c"Kiwi has %s legs\n", (legs.object(forKey: "Kiwi") ?? #0).description().cString());
-        TOArray parts = "lion,tiger,bear".components(separatedBy: ",");
+        long feet = 0;
+        for (long i = 0; i < animals.count(); i++) {
+            feet += animals.at(i).legs;
+        }
+        printf(c"the zoo walks on %ld legs\n", feet);
+        TODictionary<TOString, TONumber> legs = ["Rex": #(rex.legs), "Kiwi": #(kiwi.legs)];
+        printf(c"Kiwi has %ld legs\n", (legs.object(forKey: "Kiwi") ?? #0).longValue);
+        TOArray<TOString> parts = "lion,tiger,bear".components(separatedBy: ",");
         printf(c"%ld more to come: %s\n", parts.count(), parts.description().cString());
 
         Animal? nobody = nil;

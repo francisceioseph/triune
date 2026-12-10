@@ -11,8 +11,12 @@ use crate::diag::Diag;
 pub enum Type {
     /// No value.
     Void,
-    /// An object: of a class, or any (`id`) for `None`.
-    Obj(Option<String>),
+    /// An object: of a class, or any (`id`) for `None`; with the type
+    /// arguments of a generic class, none meaning `id` for each (ADR-0035).
+    Obj(Option<String>, Vec<Type>),
+    /// A type parameter of the class whose methods are being read, such as
+    /// `Element`: an `id` in C (ADR-0035).
+    Param(String),
     /// A class, `Class`.
     Class,
     /// An object of a class that adopts a protocol (§4.4).
@@ -32,7 +36,7 @@ impl Type {
     pub fn c(&self) -> String {
         match self {
             Type::Void => "void".into(),
-            Type::Obj(_) | Type::Proto(_) => "id".into(),
+            Type::Obj(..) | Type::Proto(_) | Type::Param(_) => "id".into(),
             Type::Class => "Class".into(),
             Type::Nullable(t) => t.c(),
             Type::Tribool => "__trit".into(),
@@ -45,7 +49,7 @@ impl Type {
     #[must_use]
     pub fn is_object(&self) -> bool {
         match self {
-            Type::Obj(_) | Type::Class | Type::Proto(_) => true,
+            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) => true,
             Type::Nullable(t) => t.is_object(),
             _ => false,
         }
@@ -71,8 +75,13 @@ impl Type {
     pub fn name(&self) -> String {
         match self {
             Type::Void => "void".into(),
-            Type::Obj(None) => "id".into(),
-            Type::Obj(Some(c)) | Type::Proto(c) => c.clone(),
+            Type::Obj(None, _) => "id".into(),
+            Type::Obj(Some(c), args) if args.is_empty() => c.clone(),
+            Type::Obj(Some(c), args) => {
+                let args: Vec<String> = args.iter().map(Type::name).collect();
+                format!("{c}<{}>", args.join(", "))
+            }
+            Type::Proto(c) | Type::Param(c) => c.clone(),
             Type::Class => "Class".into(),
             Type::Nullable(t) => format!("{}?", t.name()),
             Type::Tribool => "tribool".into(),
@@ -86,8 +95,42 @@ impl Type {
     #[must_use]
     pub fn nullable(self) -> Type {
         match self {
-            Type::Obj(_) | Type::Class | Type::Proto(_) => Type::Nullable(Box::new(self)),
+            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) => {
+                Type::Nullable(Box::new(self))
+            }
             t => t,
+        }
+    }
+
+    /// `id`.
+    #[must_use]
+    pub fn id() -> Type {
+        Type::Obj(None, Vec::new())
+    }
+
+    /// An object of class `name`, without type arguments.
+    #[must_use]
+    pub fn of(name: &str) -> Type {
+        Type::Obj(Some(name.to_owned()), Vec::new())
+    }
+
+    /// The type with each parameter of `params` replaced by the argument at
+    /// its place in `args`, or by `id` if there is none (ADR-0035).
+    #[must_use]
+    pub fn substitute(&self, params: &[String], args: &[Type]) -> Type {
+        match self {
+            Type::Param(p) => params
+                .iter()
+                .position(|q| q == p)
+                .and_then(|i| args.get(i))
+                .cloned()
+                .unwrap_or_else(Type::id),
+            Type::Obj(c, a) => Type::Obj(
+                c.clone(),
+                a.iter().map(|t| t.substitute(params, args)).collect(),
+            ),
+            Type::Nullable(t) => t.substitute(params, args).nullable(),
+            t => t.clone(),
         }
     }
 }
@@ -109,6 +152,20 @@ impl Sig {
         let mut params = vec![receiver.to_owned(), "SEL".to_owned()];
         params.extend(self.params.iter().map(Type::c));
         format!("{} (*)({})", self.ret.c(), params.join(", "))
+    }
+
+    /// The signature with the parameters `params` replaced by `args`, and
+    /// any other parameter by `id` (ADR-0035).
+    #[must_use]
+    pub fn substitute(&self, params: &[String], args: &[Type]) -> Sig {
+        Sig {
+            params: self
+                .params
+                .iter()
+                .map(|t| t.substitute(params, args))
+                .collect(),
+            ret: self.ret.substitute(params, args),
+        }
     }
 
     /// Whether two methods have the same types in C.
@@ -157,6 +214,8 @@ pub struct ClassInfo {
     pub visible: bool,
     /// The protocols it adopts, its own and its extensions'.
     pub protocols: Vec<String>,
+    /// Its type parameters, as `Element` in `TOArray<Element>` (ADR-0035).
+    pub params: Vec<String>,
 }
 
 /// A protocol the compiler knows (ADR-0032).
@@ -199,6 +258,9 @@ pub const ROOT: &str = "TOObject";
 pub struct Classes {
     list: Vec<ClassInfo>,
     protocols: Vec<ProtocolInfo>,
+    /// The type parameters that a type may name here: those of the class
+    /// whose fields or methods are being read (ADR-0035).
+    pub scope: Vec<String>,
 }
 
 impl Default for Classes {
@@ -211,7 +273,7 @@ impl Classes {
     /// The classes of `libtobjc` (§8).
     #[must_use]
     pub fn foundation() -> Self {
-        let obj = |c: Option<&str>| Type::Obj(c.map(str::to_owned));
+        let obj = |c: Option<&str>| Type::Obj(c.map(str::to_owned), Vec::new());
         let maybe = |c: Option<&str>| obj(c).nullable();
         let c = |s: &str| Type::C(s.to_owned());
         let sig = |params: Vec<Type>, ret: Type| Sig { params, ret };
@@ -233,6 +295,7 @@ impl Classes {
             ivars: Vec::new(),
             visible: true,
             protocols: Vec::new(),
+            params: Vec::new(),
         };
         let string = ClassInfo {
             name: "TOString".into(),
@@ -252,10 +315,12 @@ impl Classes {
             ivars: Vec::new(),
             visible: true,
             protocols: Vec::new(),
+            params: Vec::new(),
         };
         Classes {
             list: vec![object, string],
             protocols: Vec::new(),
+            scope: Vec::new(),
         }
     }
 
@@ -362,9 +427,21 @@ impl Classes {
             ));
         }
         let fits = match (to.nonnull(), from.nonnull()) {
-            (Type::Obj(None), _) | (_, Type::Obj(None)) | (Type::Class, Type::Class) => true,
-            (Type::Obj(Some(c)), Type::Obj(Some(d))) => self.chain(d).iter().any(|x| x.name == *c),
-            (Type::Proto(p), Type::Obj(Some(d))) => self.adopts(d, p),
+            (Type::Obj(None, _), _) | (_, Type::Obj(None, _)) | (Type::Class, Type::Class) => true,
+            (Type::Param(p), Type::Param(q)) => p == q,
+            (Type::Obj(Some(c), wanted), Type::Obj(Some(d), given)) if c == d => {
+                // Invariant in the arguments; `id`, or none, matches any.
+                let id = Type::id();
+                (0..wanted.len().max(given.len())).all(|i| {
+                    let want = wanted.get(i).unwrap_or(&id);
+                    let give = given.get(i).unwrap_or(&id);
+                    want == give || *want == id || *give == id
+                })
+            }
+            (Type::Obj(Some(c), _), Type::Obj(Some(d), _)) => {
+                self.chain(d).iter().any(|x| x.name == *c)
+            }
+            (Type::Proto(p), Type::Obj(Some(d), _)) => self.adopts(d, p),
             (Type::Proto(p), Type::Proto(q)) => self.protocol_chain(q).iter().any(|x| x.name == *p),
             _ => false,
         };
@@ -456,10 +533,11 @@ impl Classes {
         let words: Vec<&str> = ty.words.iter().map(String::as_str).collect();
         if let [name] = words.as_slice() {
             let named = match *name {
-                "id" => Some(Type::Obj(None)),
+                n if self.scope.iter().any(|p| p == n) => Some(Type::Param(n.to_owned())),
+                "id" => Some(Type::id()),
                 "Class" => Some(Type::Class),
                 n if self.get(n).is_some_and(|c| any || c.visible) => {
-                    Some(Type::Obj(Some(n.to_owned())))
+                    Some(Type::Obj(Some(n.to_owned()), self.arguments(ty, n, any)?))
                 }
                 n if let Some(p) = self.protocol(n).filter(|p| any || p.visible) => {
                     Some(Type::Proto(p.name.clone()))
@@ -482,6 +560,12 @@ impl Classes {
                 _ => None,
             };
             if let Some(t) = named {
+                if !ty.args.is_empty() && !matches!(t, Type::Obj(Some(_), _)) {
+                    return Err(Diag::new(
+                        ty.pos,
+                        format!("`{name}` takes no type arguments"),
+                    ));
+                }
                 // `id *` is storage for objects, which a program manages
                 // itself, as the Foundation's collections do.
                 if *name == "id" && ty.stars > 0 && !ty.optional {
@@ -500,6 +584,12 @@ impl Classes {
             return Err(Diag::new(
                 ty.pos,
                 "only an object type may be optional, with `?`",
+            ));
+        }
+        if !ty.args.is_empty() {
+            return Err(Diag::new(
+                ty.pos,
+                "only a generic class takes type arguments",
             ));
         }
         if words == ["void"] && ty.stars == 0 {
@@ -523,6 +613,48 @@ impl Classes {
             text.push(&stars);
         }
         Ok(Type::C(text.join(" ")))
+    }
+}
+
+impl Classes {
+    /// The type arguments of `ty`, which names the class `class`: as many
+    /// as it has parameters, each an object type without `?` (ADR-0035).
+    fn arguments(&self, ty: &Ty, class: &str, any: bool) -> Result<Vec<Type>, Diag> {
+        if ty.args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let params = self.get(class).map_or(0, |c| c.params.len());
+        if params == 0 {
+            return Err(Diag::new(
+                ty.pos,
+                format!("class `{class}` is not generic: it takes no type arguments"),
+            ));
+        }
+        if ty.args.len() != params {
+            return Err(Diag::new(
+                ty.pos,
+                format!(
+                    "class `{class}` takes {params} type argument{}, not {}",
+                    if params == 1 { "" } else { "s" },
+                    ty.args.len()
+                ),
+            ));
+        }
+        let mut out = Vec::new();
+        for a in &ty.args {
+            let t = self.resolve_in(a, any)?;
+            if !t.is_object() || t.is_nullable() || t == Type::Class {
+                return Err(Diag::new(
+                    a.pos,
+                    format!(
+                        "a type argument is an object type without `?`, not `{}`",
+                        t.name()
+                    ),
+                ));
+            }
+            out.push(t);
+        }
+        Ok(out)
     }
 }
 
