@@ -20,8 +20,10 @@
 #define S_IFREG 33261             /* 0100755 */
 #define S_IFCHR 8630              /* 0020666 */
 #define S_IFIFO 4480              /* 0010600 */
+#define DIRENT_TRYTES_K 27        /* a directory entry: ".." is the second */
 
 static char path[MAXPATH];
+static char path2[MAXPATH];   /* the second path of renameat and linkat */
 
 /* The file of descriptor arg n, or NULL. */
 static struct file *argfd(word n, word *pfd) {
@@ -52,6 +54,17 @@ static word argpath(word d, word n) {
     if (d >= 0 && arg(d) != AT_FDCWD && path[0] != '/')
         return -EINVAL;
     if (path[0] == 0)
+        return -ENOENT;
+    return 0;
+}
+
+/* Copies the second path, of arg n, checking the dirfd of arg d. */
+static word argpath2(word d, word n) {
+    if (fetchstr(arg(n), path2, MAXPATH) < 0)
+        return -EFAULT;
+    if (arg(d) != AT_FDCWD && path2[0] != '/')
+        return -EINVAL;
+    if (path2[0] == 0)
         return -ENOENT;
     return 0;
 }
@@ -272,6 +285,174 @@ word sys_unlinkat(void) {
     iupdate(ip);
     iput(ip);
     return 0;
+}
+
+/* Whether name is "." or "..". */
+static word isdots(const char *name) {
+    return (word)(strncmp_k(name, ".", DIRSIZ) == 0 || strncmp_k(name, "..", DIRSIZ) == 0);
+}
+
+/* Whether directory dp is the directory of inode number inum or lies
+   inside it. */
+static word inside(struct inode *dp, word inum) {
+    struct inode *cur = idup(dp);
+    for (;;) {
+        if (cur->inum == inum) {
+            iput(cur);
+            return 1;
+        }
+        struct inode *up = dirlookup(cur, "..", NULL);
+        if (up == NULL || up->inum == cur->inum) {
+            if (up != NULL)
+                iput(up);
+            iput(cur);
+            return 0;
+        }
+        iput(cur);
+        cur = up;
+        ilock(cur);
+    }
+}
+
+/* Checks that ip may replace the existing target, and releases the
+   target's link: returns 0, or −errno. dp is the target's directory. */
+static word replace(struct inode *dp, struct inode *ip, struct inode *target) {
+    if (ip->type == T_DIR && target->type != T_DIR)
+        return -ENOTDIR;
+    if (ip->type != T_DIR && target->type == T_DIR)
+        return -EISDIR;
+    if (target->type == T_DIR) {
+        if (!isdirempty(target))
+            return -ENOTEMPTY;
+        dp->nlink--;
+        iupdate(dp);
+    }
+    target->nlink--;
+    iupdate(target);
+    return 0;
+}
+
+/* renameat(olddirfd, old, newdirfd, new): moves the entry old to new,
+   replacing a file, or an empty directory, that new names. */
+word sys_renameat(void) {
+    word r = argpath(0, 1);
+    if (r == 0)
+        r = argpath2(2, 3);
+    if (r < 0)
+        return r;
+    char oname[DIRSIZ + 1], nname[DIRSIZ + 1];
+    struct inode *odp = nameiparent(path, oname);
+    if (odp == NULL)
+        return -ENOENT;
+    word ooff;
+    struct inode *ip = isdots(oname) ? NULL : dirlookup(odp, oname, &ooff);
+    if (ip == NULL) {
+        word dots = isdots(oname);
+        iput(odp);
+        if (dots)
+            return -EINVAL;
+        return -ENOENT;
+    }
+    ilock(ip);
+    struct inode *ndp = nameiparent(path2, nname);
+    word err = 0;
+    if (ndp == NULL)
+        err = -ENOENT;
+    else if (isdots(nname))
+        err = -EINVAL;
+    else if (ip->type == T_DIR && inside(ndp, ip->inum))
+        err = -EINVAL;
+    word noff = 0;
+    struct inode *target = NULL;
+    if (err == 0) {
+        target = dirlookup(ndp, nname, &noff);
+        if (target != NULL)
+            ilock(target);
+    }
+    if (err == 0 && target != NULL && target->inum != ip->inum)
+        err = replace(ndp, ip, target);
+    if (err == 0 && (target == NULL || target->inum != ip->inum)) {
+        if (target != NULL)
+            err = dirset(ndp, noff, nname, ip->inum);
+        else
+            err = dirlink(ndp, nname, ip->inum);
+        if (err == 0) {
+            dirset(odp, ooff, "", 0);
+            if (ip->type == T_DIR && odp->inum != ndp->inum) {
+                dirset(ip, DIRENT_TRYTES_K, "..", ndp->inum);
+                odp->nlink--;
+                iupdate(odp);
+                ndp->nlink++;
+                iupdate(ndp);
+            }
+        }
+    }
+    if (target != NULL)
+        iput(target);
+    if (ndp != NULL)
+        iput(ndp);
+    iput(ip);
+    iput(odp);
+    return err;
+}
+
+/* linkat(olddirfd, old, newdirfd, new, flags): a new name for the file
+   old. Directories cannot be linked. */
+word sys_linkat(void) {
+    word r = argpath(0, 1);
+    if (r == 0)
+        r = argpath2(2, 3);
+    if (r < 0)
+        return r;
+    struct inode *ip = namei(path);
+    if (ip == NULL)
+        return -ENOENT;
+    if (ip->type == T_DIR) {
+        iput(ip);
+        return -EPERM;
+    }
+    char name[DIRSIZ + 1];
+    struct inode *dp = nameiparent(path2, name);
+    word err = 0;
+    if (dp == NULL)
+        err = -ENOENT;
+    else if (isdots(name))
+        err = -EEXIST;
+    else
+        err = dirlink(dp, name, ip->inum);
+    if (err == 0) {
+        ip->nlink++;
+        iupdate(ip);
+    }
+    if (dp != NULL)
+        iput(dp);
+    iput(ip);
+    return err;
+}
+
+/* faccessat(dirfd, path, mode): files have no permissions, so every
+   process may do anything with a file that exists. */
+word sys_faccessat(void) {
+    word r = argpath(0, 1);
+    if (r < 0)
+        return r;
+    if (arg(2) < 0 || arg(2) > 7)
+        return -EINVAL;
+    struct inode *ip = namei(path);
+    if (ip == NULL)
+        return -ENOENT;
+    iput(ip);
+    return 0;
+}
+
+/* ftruncate(fd, length): a file open for writing. */
+word sys_ftruncate(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != FD_INODE || f->ip->type != T_FILE || !f->writable)
+        return -EINVAL;
+    return itruncate(f->ip, arg(1));
 }
 
 /* Makes cwd the normal form of cwd joined with rel: no ".", "..", or

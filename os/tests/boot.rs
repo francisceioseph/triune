@@ -125,7 +125,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         cat\ncp\necho\nenv\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nshapes\nspin\ntrue\nuname\nwc\nzoo\n\
+         [\ncat\ncp\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -542,5 +542,103 @@ fn programs_receive_an_environment() {
          / $ env X=1 nothing\n\
          env: nothing: No such file or directory\n\
          / $ exit\n"
+    );
+}
+
+/// The file utilities of milestone M10 (ADR-0042).
+#[test]
+fn files_move_link_and_sort() {
+    let names = [
+        "init", "sh", "echo", "cat", "ls", "mkdir", "mv", "ln", "touch", "head", "tail", "sort",
+        "uniq", "tee", "test",
+    ];
+    let paths: Vec<String> = names.iter().map(|n| format!("/bin/{n}")).collect();
+    let mut programs: Vec<(&str, &str)> = paths.iter().map(String::as_str).zip(names).collect();
+    programs.push(("/bin/[", "test"));
+    let disk = disk(&programs);
+    let input = "mkdir /w\n\
+                 cd /w\n\
+                 echo 3 > n\n\
+                 echo 10 >> n\n\
+                 echo 2 >> n\n\
+                 mv n m\n\
+                 ln m l\n\
+                 touch t\n\
+                 ls -l\n\
+                 ln m l\n\
+                 mkdir d\n\
+                 mv d d/e\n\
+                 mv m l d\n\
+                 ls d\n\
+                 sort d/m\n\
+                 sort -rn d/m\n\
+                 cat d/m d/l | sort -n | uniq -c\n\
+                 head -n 2 d/m\n\
+                 tail -n 1 d/m\n\
+                 head -n 1 d/m d/l\n\
+                 echo hi | tee a b\n\
+                 cat b\n\
+                 [ 1 -lt 2\n\
+                 test -d /w -a ! -f /w\n\
+                 test 1 -eq x\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(2), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ mkdir /w\n\
+         / $ cd /w\n\
+         /w $ echo 3 > n\n\
+         /w $ echo 10 >> n\n\
+         /w $ echo 2 >> n\n\
+         /w $ mv n m\n\
+         /w $ ln m l\n\
+         /w $ touch t\n\
+         /w $ ls -l\n\
+         -   2        7 l\n\
+         -   2        7 m\n\
+         -   1        0 t\n\
+         /w $ ln m l\n\
+         ln: l: File exists\n\
+         /w $ mkdir d\n\
+         /w $ mv d d/e\n\
+         mv: d: Invalid argument\n\
+         /w $ mv m l d\n\
+         /w $ ls d\n\
+         l\n\
+         m\n\
+         /w $ sort d/m\n\
+         10\n\
+         2\n\
+         3\n\
+         /w $ sort -rn d/m\n\
+         10\n\
+         3\n\
+         2\n\
+         /w $ cat d/m d/l | sort -n | uniq -c\n\
+         \x20     2 2\n\
+         \x20     2 3\n\
+         \x20     2 10\n\
+         /w $ head -n 2 d/m\n\
+         3\n\
+         10\n\
+         /w $ tail -n 1 d/m\n\
+         2\n\
+         /w $ head -n 1 d/m d/l\n\
+         ==> d/m <==\n\
+         3\n\
+         \n\
+         ==> d/l <==\n\
+         3\n\
+         /w $ echo hi | tee a b\n\
+         hi\n\
+         /w $ cat b\n\
+         hi\n\
+         /w $ [ 1 -lt 2\n\
+         [: missing ']'\n\
+         /w $ test -d /w -a ! -f /w\n\
+         /w $ test 1 -eq x\n\
+         test: x: integer expected\n\
+         /w $ exit\n"
     );
 }

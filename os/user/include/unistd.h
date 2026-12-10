@@ -27,6 +27,14 @@ int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 int unlink(const char *path);
 int rmdir(const char *path);
+int link(const char *old, const char *new);
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+int access(const char *path, int mode);
+int ftruncate(int fd, off_t length);
+int truncate(const char *path, off_t length);
 void *sbrk(long inc);
 int brk(void *addr);
 int isatty(int fd);

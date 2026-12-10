@@ -1,0 +1,48 @@
+// tail: writes the last lines of a file, or of standard input; -n N
+// chooses how many, 10 by default (ADR-0042).
+module Tail;
+
+import System;
+
+// Writes the last n lines of f.
+func tail(_ f: TOFile, _ n: long) throws {
+    TOArray<TOString> lines = TOArray();
+    for (;;) {
+        guard let line = try f.readLine() else {
+            break;
+        }
+        lines.add(line);
+    }
+    TOFile out = TOFile.standardOutput();
+    long first = lines.count() > n ? lines.count() - n : 0;
+    for (long i = first; i < lines.count(); i++) {
+        try out.write(lines.at(i));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    long n = 10;
+    long i = 1;
+    if (i + 1 < args.count() && args.at(i).isEqual("-n")) {
+        n = args.at(i + 1).longValue();
+        i += 2;
+    }
+    if (args.count() - i > 1 || (i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1)) {
+        try? TOFile.standardError().write("usage: tail [-n N] [FILE]\n");
+        return 2;
+    }
+    do {
+        if (i == args.count()) {
+            try tail(TOFile.standardInput(), n);
+        } else {
+            TOFile f = try TOFile.reading(args.at(i));
+            try tail(f, n);
+            f.close();
+        }
+    } catch let e {
+        e.report(program: "tail");
+        return 1;
+    }
+    return 0;
+}

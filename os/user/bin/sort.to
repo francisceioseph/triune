@@ -1,0 +1,84 @@
+// sort: writes the lines of files, or of standard input, in order: by
+// their octets, or with -n by the number they begin with; -r reverses the
+// order (ADR-0042).
+module Sort;
+
+import System;
+
+private bool numeric = false;
+
+// A line and the key it is sorted by.
+class Line {
+    readonly TOString text;
+    readonly long number;
+
+    init(text: TOString) {
+        super.init();
+        _text = text;
+        _number = text.longValue();
+    }
+
+    // By the number with -n, then by the octets, so that the order is
+    // the same whatever the order of the input.
+    func compare(_ other: Line) -> trit {
+        if (numeric && _number != other.number) {
+            return _number <=> other.number;
+        }
+        return _text.compare(other.text);
+    }
+}
+
+// Adds the lines of f to lines, each ending with a new line.
+func gather(_ f: TOFile, _ lines: TOArray<Line>) throws {
+    for (;;) {
+        guard let line = try f.readLine() else {
+            return;
+        }
+        TOString text = line;
+        if (text.octet(at: text.length() - 1) != '\n') {
+            text = text.appending("\n");
+        }
+        lines.add(Line(text: text));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    bool reverse = false;
+    long i = 1;
+    for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
+        TOString flag = args.at(i);
+        for (long k = 1; k < flag.length(); k++) {
+            int c = flag.octet(at: k);
+            if (c == 'r') {
+                reverse = true;
+            } else if (c == 'n') {
+                numeric = true;
+            } else {
+                try? TOFile.standardError().write("usage: sort [-rn] [FILE...]\n");
+                return 2;
+            }
+        }
+    }
+    TOArray<Line> lines = TOArray();
+    do {
+        if (i == args.count()) {
+            try gather(TOFile.standardInput(), lines);
+        }
+        for (; i < args.count(); i++) {
+            TOFile f = try TOFile.reading(args.at(i));
+            try gather(f, lines);
+            f.close();
+        }
+        TOArray<Line> sorted = lines.sorted();
+        TOFile out = TOFile.standardOutput();
+        long n = sorted.count();
+        for (long k = 0; k < n; k++) {
+            try out.write(sorted.at(reverse ? n - 1 - k : k).text);
+        }
+    } catch let e {
+        e.report(program: "sort");
+        return 2;
+    }
+    return 0;
+}

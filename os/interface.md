@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) and [ADR-0041](../docs/adr/0041-environment.md) (the environment).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) and [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -54,6 +54,10 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
+| 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
+| 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
+| 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; zeros fill what it grows by |
+| 48 | `faccessat` | dirfd, path, mode | 0 if the path exists: there are no permissions; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
 | 56 | `openat` | dirfd, path, flags | a descriptor; see §3 |
 | 57 | `close` | fd | 0 |

@@ -161,6 +161,33 @@ int rmdir(const char *path) {
     return (int)ret(__syscall(35, -100, (word)path, AT_REMOVEDIR, 0, 0));
 }
 
+int rename(const char *old, const char *new) {
+    return (int)ret(__syscall(38, -100, (word)old, -100, (word)new, 0));
+}
+
+int link(const char *old, const char *new) {
+    return (int)ret(__syscall(37, -100, (word)old, -100, (word)new, 0));
+}
+
+int access(const char *path, int mode) {
+    return (int)ret(__syscall(48, -100, (word)path, (word)mode, 0, 0));
+}
+
+int ftruncate(int fd, off_t length) {
+    return (int)ret(__syscall(46, (word)fd, (word)length, 0, 0, 0));
+}
+
+int truncate(const char *path, off_t length) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r = ftruncate(fd, length);
+    int err = errno;
+    close(fd);
+    errno = err;
+    return r;
+}
+
 int fstat(int fd, struct stat *st) {
     return (int)ret(__syscall(80, (word)fd, (word)st, 0, 0, 0));
 }
@@ -210,4 +237,13 @@ void *sbrk(long inc) {
     if (brk((void *)(old + (word)inc)) < 0)
         return (void *)-1;
     return (void *)old;
+}
+
+/* remove: unlink for a file, rmdir for a directory. */
+int remove(const char *path) {
+    if (unlink(path) == 0)
+        return 0;
+    if (errno != EISDIR)
+        return -1;
+    return rmdir(path);
 }

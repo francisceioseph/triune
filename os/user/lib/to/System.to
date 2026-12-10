@@ -302,6 +302,35 @@ public class TOFile {
             throw TOSystemError(code: errno, name: path);
         }
     }
+
+    // Moves the file or directory at path to target, replacing a file, or
+    // an empty directory, there (ADR-0042). An error names path.
+    public class func rename(_ path: TOString, to target: TOString) throws {
+        if (rename(path.cString(), target.cString()) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
+    // Gives the file at path a second name, target. An error names target
+    // when it exists, else path.
+    public class func link(_ path: TOString, to target: TOString) throws {
+        if (link(path.cString(), target.cString()) < 0) {
+            int code = errno;
+            throw TOSystemError(code: code, name: code == EEXIST ? target : path);
+        }
+    }
+
+    // Whether a file or directory exists at path.
+    public class func exists(_ path: TOString) -> bool {
+        return access(path.cString(), F_OK) == 0;
+    }
+
+    // Makes the file at path size octets long, cutting it or adding zeros.
+    public class func truncate(_ path: TOString, size: long) throws {
+        if (truncate(path.cString(), size) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
 }
 
 // A pipe: what is written to one end is read from the other (ADR-0039).

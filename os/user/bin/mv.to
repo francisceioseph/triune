@@ -1,0 +1,38 @@
+// mv: moves files. With two names it renames FROM to TO; when the last
+// name is a directory, it moves each file into it (ADR-0042).
+module Mv;
+
+import System;
+
+// The last element of path.
+func base(_ path: TOString) -> TOString {
+    TOArray<TOString> parts = path.components(separatedBy: "/");
+    return parts.at(parts.count() - 1);
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() < 3) {
+        try? TOFile.standardError().write("usage: mv FROM TO, or mv FILE... DIRECTORY\n");
+        return 2;
+    }
+    TOString last = args.at(args.count() - 1);
+    TOFileStatus? st = try? TOFileStatus.of(last);
+    bool into = st?.isDirectory;
+    if (!into && args.count() > 3) {
+        try? TOFile.standardError().write("mv: ".appending(last).appending(": Not a directory\n"));
+        return 1;
+    }
+    int status = 0;
+    for (long i = 1; i < args.count() - 1; i++) {
+        TOString from = args.at(i);
+        TOString to = into ? TOPath.joining(last, base(from)) : last;
+        do {
+            try TOFile.rename(from, to: to);
+        } catch let e {
+            e.report(program: "mv");
+            status = 1;
+        }
+    }
+    return status;
+}

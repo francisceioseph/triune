@@ -26,6 +26,10 @@ word sys_getppid(void);
 word sys_brk(void);
 word sys_clone(void);
 word sys_execve(void);
+word sys_renameat(void);
+word sys_linkat(void);
+word sys_faccessat(void);
+word sys_ftruncate(void);
 word sys_wait4(void);
 
 /* Argument n, in 0 … 4. */
@@ -59,6 +63,10 @@ void syscall(void) {
     case 24: r = sys_dup3(); break;
     case 34: r = sys_mkdirat(); break;
     case 35: r = sys_unlinkat(); break;
+    case 37: r = sys_linkat(); break;
+    case 38: r = sys_renameat(); break;
+    case 46: r = sys_ftruncate(); break;
+    case 48: r = sys_faccessat(); break;
     case 49: r = sys_chdir(); break;
     case 56: r = sys_openat(); break;
     case 57: r = sys_close(); break;

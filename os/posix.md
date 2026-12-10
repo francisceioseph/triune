@@ -19,7 +19,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 |------|-------------|---------|---------|
 | Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid` | | `vfork`, `posix_spawn`, process groups, sessions, `nice` |
 | Signals | `kill` | Any signal ends the process | handlers, `sigaction`, masks, `alarm`, `pause`, job control |
-| Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat` | `open` with a directory descriptor other than `AT_FDCWD` is refused | `link`, `rename`, `symlink`, `fcntl`, `ftruncate`, `access`, `chmod`, `umask`, `select`, `poll` |
+| Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat`, `rename`, `link`, `access`, `ftruncate`, `truncate`, `remove` | `open` with a directory descriptor other than `AT_FDCWD` is refused; `access` only tells whether a file exists | `symlink`, `fcntl`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
 | Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks | `mmap`, `munmap`, `mprotect` |
 | Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
@@ -43,8 +43,8 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Utility | Options |
 |---------|---------|
 | `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, quotes, `cd`, `exit`, `wait`; no variables, globbing or control flow |
-| `cat`, `cp`, `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `kill` (`-N`), `ls` (`-a`, `-l`), `mkdir`, `pwd`, `rm` (`-d`), `true`, `false`, `uname` (`-a`), `wc` (`-l`, `-w`, `-c`) | as listed |
+| `cat`, `cp`, `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`), `ln` (hard links), `ls` (`-a`, `-l`), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch` (creates only), `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`) | as listed |
 
 ## Tests
 
-`cargo test -p tos` boots the system on TVM and checks, through the shell, processes, files and directories, pipes, redirections, preemption, `kill`, faults, files that outlive a boot, and the error values of common mistakes ([os/tests/boot.rs](tests/boot.rs)). A conformance suite measured against POSIX itself is future work.
+`cargo test -p tos` boots the system on TVM and checks, through the shell, processes, files and directories, pipes, redirections, preemption, `kill`, faults, files that outlive a boot, and the error values of common mistakes ([os/tests/boot.rs](tests/boot.rs)). [os/tests/posix.rs](tests/posix.rs) checks the calls of milestone M10 from C programs. A conformance suite measured against POSIX itself is future work.

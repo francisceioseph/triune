@@ -462,8 +462,9 @@ fn build_objc_program(path: &Path) -> Result<Executable, Vec<String>> {
     tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
-/// The system disk: every program in `/bin`, `/dev/console`, an empty
-/// `/tmp`, and the files of `os/root/` at the same paths.
+/// The system disk: every program in `/bin`, `/bin/[` as a second name of
+/// `/bin/test`, `/dev/console`, an empty `/tmp`, and the files of
+/// `os/root/` at the same paths.
 ///
 /// # Errors
 ///
@@ -482,6 +483,7 @@ pub fn system_disk() -> Result<Vec<u8>, Vec<String>> {
         fs.add_file(&format!("/bin/{name}"), &exec.to_octets())
             .map_err(err)?;
     }
+    fs.add_link("/bin/[", "/bin/test").map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
     fs.image().map_err(err)
 }

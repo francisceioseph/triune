@@ -232,6 +232,8 @@ void iput(struct inode *ip);
 void iupdate(struct inode *ip);
 struct inode *ialloc(word type);
 void itrunc(struct inode *ip);
+word itruncate(struct inode *ip, word size);
+word dirset(struct inode *dp, word off, const char *name, word inum);
 word readi(struct inode *ip, word user, word dst, word off, word n);
 word writei(struct inode *ip, word user, word src, word off, word n);
 struct inode *dirlookup(struct inode *dp, const char *name, word *poff);

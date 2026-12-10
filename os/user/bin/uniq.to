@@ -1,0 +1,70 @@
+// uniq: writes the lines of a file, or of standard input, leaving out each
+// line that repeats the one before it; -c writes before each line how many
+// times it came (ADR-0042).
+module Uniq;
+
+import System;
+
+private bool counting = false;
+
+// Writes line, which came count times.
+func emit(_ out: TOFile, _ line: TOString, _ count: long) throws {
+    if (counting) {
+        try out.write(#(count).description().padded(toWidth: 7).appending(" ").appending(line));
+    } else {
+        try out.write(line);
+    }
+}
+
+func uniq(_ f: TOFile) throws {
+    TOFile out = TOFile.standardOutput();
+    TOString? last = nil;
+    long count = 0;
+    for (;;) {
+        guard let line = try f.readLine() else {
+            break;
+        }
+        guard let previous = last else {
+            last = line;
+            count = 1;
+            continue;
+        }
+        if (line.isEqual(previous)) {
+            count++;
+        } else {
+            try emit(out, previous, count);
+            last = line;
+            count = 1;
+        }
+    }
+    guard let previous = last else {
+        return;
+    }
+    try emit(out, previous, count);
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    long i = 1;
+    if (i < args.count() && args.at(i).isEqual("-c")) {
+        counting = true;
+        i++;
+    }
+    if (args.count() - i > 1 || (i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1)) {
+        try? TOFile.standardError().write("usage: uniq [-c] [FILE]\n");
+        return 2;
+    }
+    do {
+        if (i == args.count()) {
+            try uniq(TOFile.standardInput());
+        } else {
+            TOFile f = try TOFile.reading(args.at(i));
+            try uniq(f);
+            f.close();
+        }
+    } catch let e {
+        e.report(program: "uniq");
+        return 1;
+    }
+    return 0;
+}

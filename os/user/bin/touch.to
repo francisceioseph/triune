@@ -1,0 +1,23 @@
+// touch: creates each file that does not exist, empty (ADR-0042).
+module Touch;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() < 2) {
+        try? TOFile.standardError().write("usage: touch FILE...\n");
+        return 2;
+    }
+    int status = 0;
+    for (long i = 1; i < args.count(); i++) {
+        do {
+            TOFile f = try TOFile.appending(args.at(i));
+            f.close();
+        } catch let e {
+            e.report(program: "touch");
+            status = 1;
+        }
+    }
+    return status;
+}

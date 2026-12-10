@@ -208,6 +208,31 @@ impl Fs {
         Ok(inum)
     }
 
+    /// Gives the file `target` a second name, `path`: a hard link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` exists, or `target` is missing or a
+    /// directory.
+    pub fn add_link(&mut self, path: &str, target: &str) -> Result<usize, FsError> {
+        let (tdir, tname) = self.parent(target)?;
+        let inum = *self
+            .inode(tdir)
+            .entries
+            .get(tname)
+            .ok_or_else(|| FsError::Path(target.to_owned()))?;
+        if self.inode(inum).kind == Kind::Dir {
+            return Err(FsError::Path(target.to_owned()));
+        }
+        let (dir, name) = self.parent(path)?;
+        if self.inode(dir).entries.contains_key(name) {
+            return Err(FsError::Path(path.to_owned()));
+        }
+        self.link(dir, name, inum);
+        self.inode(inum).nlink += 1;
+        Ok(inum)
+    }
+
     /// Adds a device file with the given major number.
     ///
     /// # Errors
@@ -360,6 +385,17 @@ mod tests {
             tryte_at(&image, root_block * BLOCK + 2 * 27 + 3),
             i16::from(b'e')
         );
+    }
+
+    #[test]
+    fn a_link_is_a_second_name_of_one_inode() {
+        let mut fs = Fs::new(100, 80);
+        let inum = fs.add_file("/bin/test", b"x").unwrap();
+        assert_eq!(fs.add_link("/bin/[", "/bin/test"), Ok(inum));
+        assert_eq!(fs.inode(inum).nlink, 2);
+        assert!(fs.add_link("/bin/[", "/bin/test").is_err());
+        assert!(fs.add_link("/x", "/bin").is_err());
+        assert!(fs.add_link("/x", "/missing").is_err());
     }
 
     #[test]

@@ -1,0 +1,211 @@
+// test: evaluates an expression and exits with 0 if it is true, 1 if it is
+// false and 2 if it is wrong (ADR-0042). Called as "[", its last argument
+// MUST be "]".
+//
+//   expression := and ("-o" and)*
+//   and        := not ("-a" not)*
+//   not        := "!" not | primary
+//   primary    := "(" expression ")" | UNARY word | word BINARY word | word
+//
+// UNARY is -e, -f, -d or -s, of a file, or -z or -n, of a string. BINARY
+// is = or != of strings, or -eq, -ne, -lt, -le, -gt or -ge of integers. A
+// word alone is true when it is not empty.
+module Test;
+
+import System;
+
+class Parser {
+    readonly TOArray<TOString> words;
+    private long pos;
+    // What went wrong, or nil.
+    TOString? problem;
+
+    init(words: TOArray<TOString>) {
+        super.init();
+        _words = words;
+    }
+
+    func atEnd() -> bool {
+        return pos >= _words.count();
+    }
+
+    // Whether the next word is w.
+    func next(is w: TOString) -> bool {
+        return pos < _words.count() && _words.at(pos).isEqual(w);
+    }
+
+    // Takes the next word; records a problem at the end.
+    func take() -> TOString {
+        if (pos >= _words.count()) {
+            if (!self.problem) {
+                self.problem = "argument expected";
+            }
+            return "";
+        }
+        pos++;
+        return _words.at(pos - 1);
+    }
+
+    func expression() -> bool {
+        bool v = self.conjunction();
+        while (self.next(is: "-o")) {
+            pos++;
+            bool w = self.conjunction();
+            v = v || w;
+        }
+        return v;
+    }
+
+    func conjunction() -> bool {
+        bool v = self.negation();
+        while (self.next(is: "-a")) {
+            pos++;
+            bool w = self.negation();
+            v = v && w;
+        }
+        return v;
+    }
+
+    func negation() -> bool {
+        if (self.next(is: "!") && pos + 1 < _words.count()) {
+            pos++;
+            return !self.negation();
+        }
+        return self.primary();
+    }
+
+    func primary() -> bool {
+        if (self.next(is: "(")) {
+            pos++;
+            bool v = self.expression();
+            if (!self.next(is: ")")) {
+                if (!self.problem) {
+                    self.problem = "')' expected";
+                }
+                return false;
+            }
+            pos++;
+            return v;
+        }
+        TOString first = self.take();
+        if (pos < _words.count() && isUnary(first)) {
+            return self.unary(first, self.take());
+        }
+        if (pos + 1 < _words.count() || (pos + 1 == _words.count() && isBinary(_words.at(pos)))) {
+            if (isBinary(_words.at(pos))) {
+                TOString op = self.take();
+                return self.binary(first, op, self.take());
+            }
+        }
+        return first.length() > 0;
+    }
+
+    func unary(_ op: TOString, _ arg: TOString) -> bool {
+        if (op.isEqual("-z")) {
+            return arg.length() == 0;
+        }
+        if (op.isEqual("-n")) {
+            return arg.length() > 0;
+        }
+        guard let st = try? TOFileStatus.of(arg) else {
+            return false;
+        }
+        if (op.isEqual("-f")) {
+            return !st.isDirectory && !st.isDevice;
+        }
+        if (op.isEqual("-d")) {
+            return st.isDirectory;
+        }
+        if (op.isEqual("-s")) {
+            return st.size > 0;
+        }
+        return true;
+    }
+
+    // The integer that s spells, or a problem.
+    func integer(_ s: TOString) -> long {
+        long i = 0;
+        if (s.length() > 1 && s.octet(at: 0) == '-') {
+            i = 1;
+        }
+        bool good = s.length() > i;
+        for (; i < s.length(); i++) {
+            int c = s.octet(at: i);
+            if (c < '0' || c > '9') {
+                good = false;
+            }
+        }
+        if (!good && !self.problem) {
+            self.problem = s.appending(": integer expected");
+        }
+        return s.longValue();
+    }
+
+    func binary(_ a: TOString, _ op: TOString, _ b: TOString) -> bool {
+        if (op.isEqual("=")) {
+            return a.isEqual(b);
+        }
+        if (op.isEqual("!=")) {
+            return !a.isEqual(b);
+        }
+        long x = self.integer(a);
+        long y = self.integer(b);
+        if (op.isEqual("-eq")) {
+            return x == y;
+        }
+        if (op.isEqual("-ne")) {
+            return x != y;
+        }
+        if (op.isEqual("-lt")) {
+            return x < y;
+        }
+        if (op.isEqual("-le")) {
+            return x <= y;
+        }
+        if (op.isEqual("-gt")) {
+            return x > y;
+        }
+        return x >= y;
+    }
+}
+
+func isUnary(_ w: TOString) -> bool {
+    return w.isEqual("-e") || w.isEqual("-f") || w.isEqual("-d") || w.isEqual("-s")
+        || w.isEqual("-z") || w.isEqual("-n");
+}
+
+func isBinary(_ w: TOString) -> bool {
+    return w.isEqual("=") || w.isEqual("!=") || w.isEqual("-eq") || w.isEqual("-ne")
+        || w.isEqual("-lt") || w.isEqual("-le") || w.isEqual("-gt") || w.isEqual("-ge");
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOArray<TOString> parts = args.at(0).components(separatedBy: "/");
+    bool bracket = parts.at(parts.count() - 1).isEqual("[");
+    TOArray<TOString> words = TOArray();
+    long end = args.count();
+    if (bracket) {
+        if (end < 2 || !args.at(end - 1).isEqual("]")) {
+            try? TOFile.standardError().write("[: missing ']'\n");
+            return 2;
+        }
+        end--;
+    }
+    for (long i = 1; i < end; i++) {
+        words.add(args.at(i));
+    }
+    if (words.count() == 0) {
+        return 1;
+    }
+    Parser p = Parser(words: words);
+    bool v = p.expression();
+    if (!p.problem && !p.atEnd()) {
+        p.problem = p.take().appending(": unexpected");
+    }
+    guard let problem = p.problem else {
+        return v ? 0 : 1;
+    }
+    try? TOFile.standardError().write("test: ".appending(problem).appending("\n"));
+    return 2;
+}

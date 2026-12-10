@@ -11,6 +11,8 @@ extern FILE *stdout;
 extern FILE *stderr;
 FILE *fopen(const char *path, const char *mode);
 int fclose(FILE *f);
+int rename(const char *old, const char *new);
+int remove(const char *path);
 int fflush(FILE *f);
 int fgetc(FILE *f);
 int getc(FILE *f);

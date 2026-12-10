@@ -1,0 +1,52 @@
+// tee: copies standard input to standard output and to each file; -a
+// appends to the files instead of replacing them (ADR-0042).
+module Tee;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    bool append = false;
+    long i = 1;
+    if (i < args.count() && args.at(i).isEqual("-a")) {
+        append = true;
+        i++;
+    }
+    int status = 0;
+    TOArray<TOFile> files = TOArray();
+    for (; i < args.count(); i++) {
+        do {
+            if (append) {
+                TOFile f = try TOFile.appending(args.at(i));
+                files.add(f);
+            } else {
+                TOFile f = try TOFile.writing(args.at(i));
+                files.add(f);
+            }
+        } catch let e {
+            e.report(program: "tee");
+            status = 1;
+        }
+    }
+    TOFile input = TOFile.standardInput();
+    TOFile out = TOFile.standardOutput();
+    do {
+        for (;;) {
+            TOData d = try input.read(max: 512);
+            if (d.count() == 0) {
+                break;
+            }
+            try out.write(data: d);
+            for (long k = 0; k < files.count(); k++) {
+                try files.at(k).write(data: d);
+            }
+        }
+    } catch let e {
+        e.report(program: "tee");
+        return 1;
+    }
+    for (long k = 0; k < files.count(); k++) {
+        files.at(k).close();
+    }
+    return status;
+}

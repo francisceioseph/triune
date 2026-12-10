@@ -193,26 +193,66 @@ static word bmap(struct inode *ip, word bn) {
     return addr;
 }
 
-void itrunc(struct inode *ip) {
-    for (word i = 0; i < NDIRECT; i++) {
+/* Frees the blocks of ip from block n on: with n = 0, all of them. */
+static void ifree_from(struct inode *ip, word n) {
+    for (word i = n; i < NDIRECT; i++) {
         if (ip->addrs[i] != 0) {
             bfree(ip->addrs[i]);
             ip->addrs[i] = 0;
         }
     }
     if (ip->addrs[NDIRECT] != 0) {
+        word first = n > NDIRECT ? n - NDIRECT : 0;
         struct buf *b = bread(ip->addrs[NDIRECT]);
         word *a = (word *)b->data;
-        for (word i = 0; i < NINDIRECT; i++) {
-            if (a[i] != 0)
+        word changed = 0;
+        for (word i = first; i < NINDIRECT; i++) {
+            if (a[i] != 0) {
                 bfree(a[i]);
+                a[i] = 0;
+                changed = 1;
+            }
         }
+        if (changed && first > 0)
+            bwrite(b);
         brelse(b);
-        bfree(ip->addrs[NDIRECT]);
-        ip->addrs[NDIRECT] = 0;
+        if (first == 0) {
+            bfree(ip->addrs[NDIRECT]);
+            ip->addrs[NDIRECT] = 0;
+        }
     }
+}
+
+void itrunc(struct inode *ip) {
+    ifree_from(ip, 0);
     ip->size = 0;
     iupdate(ip);
+}
+
+/* Makes the file ip size trytes long: frees the blocks past the end, or
+   adds zeros. Returns 0, or −errno. */
+word itruncate(struct inode *ip, word size) {
+    if (size < 0)
+        return -EINVAL;
+    if (size > MAXFILE * PAGE)
+        return -EFBIG;
+    if (size <= ip->size) {
+        ifree_from(ip, (size + PAGE - 1) / PAGE);
+        ip->size = size;
+        iupdate(ip);
+        return 0;
+    }
+    tryte zero[243];
+    memset_t(zero, 0, 243);
+    while (ip->size < size) {
+        word m = size - ip->size;
+        if (m > 243)
+            m = 243;
+        word r = writei(ip, 0, (word)zero, ip->size, m);
+        if (r < 0)
+            return r;
+    }
+    return 0;
 }
 
 /* Reads n trytes from offset off to dst, an address in the current
@@ -333,6 +373,18 @@ word dirlink(struct inode *dp, const char *name, word inum) {
         if (de.inum == 0)
             break;
     }
+    strncpy_k(de.name, name, DIRSIZ);
+    de.inum = inum;
+    if (writei(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES)
+        return -ENOSPC;
+    return 0;
+}
+
+/* Writes the entry (name, inum) at offset off of directory dp, over the
+   one there. Returns 0, or −errno. */
+word dirset(struct inode *dp, word off, const char *name, word inum) {
+    struct dirent_k de;
+    memset_t((tryte *)&de, 0, DIRENT_TRYTES);
     strncpy_k(de.name, name, DIRSIZ);
     de.inum = inum;
     if (writei(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES)
