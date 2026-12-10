@@ -142,6 +142,8 @@ pub struct Sig {
     pub params: Vec<Type>,
     /// The result.
     pub ret: Type,
+    /// Whether it may throw an error (ADR-0037).
+    pub throws: bool,
 }
 
 impl Sig {
@@ -165,6 +167,7 @@ impl Sig {
                 .map(|t| t.substitute(params, args))
                 .collect(),
             ret: self.ret.substitute(params, args),
+            throws: self.throws,
         }
     }
 
@@ -276,7 +279,11 @@ impl Classes {
         let obj = |c: Option<&str>| Type::Obj(c.map(str::to_owned), Vec::new());
         let maybe = |c: Option<&str>| obj(c).nullable();
         let c = |s: &str| Type::C(s.to_owned());
-        let sig = |params: Vec<Type>, ret: Type| Sig { params, ret };
+        let sig = |params: Vec<Type>, ret: Type| Sig {
+            params,
+            ret,
+            throws: false,
+        };
         let object = ClassInfo {
             name: ROOT.into(),
             module: "Foundation".into(),

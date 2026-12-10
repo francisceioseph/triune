@@ -6,8 +6,8 @@
 //! a name (`size_t n`) or by stars and a name (`FILE *f =`).
 
 use crate::ast::{
-    Arg, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item, Method,
-    MethodKind, Module, Param, Protocol, Ref, Stmt, Ty, VarDecl,
+    Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item,
+    Method, MethodKind, Module, Param, Protocol, Ref, Stmt, TryKind, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -267,12 +267,13 @@ impl Parser {
                 let pos = self.pos();
                 self.bump();
                 let name = self.ident()?;
-                let (params, ret) = self.signature()?;
+                let (params, throws, ret) = self.signature()?;
                 let (body, _) = self.method_body(Body::Required)?;
                 m.items.push(Item::Func(Func {
                     name,
                     params,
                     ret,
+                    throws,
                     body,
                     private,
                     public,
@@ -490,9 +491,15 @@ impl Parser {
         } else {
             return Ok(None);
         };
-        let (params, ret) = self.signature()?;
+        let (params, throws, ret) = self.signature()?;
         if kind == MethodKind::Init && ret.is_some() {
             return Err(Diag::new(pos, "an initializer has no result type"));
+        }
+        if kind == MethodKind::Init && throws {
+            return Err(Diag::new(
+                pos,
+                "an initializer cannot throw yet (ADR-0037): throw from a `class func` that creates the object",
+            ));
         }
         let (body, source) = self.method_body(need)?;
         Ok(Some(Method {
@@ -500,6 +507,7 @@ impl Parser {
             base,
             params,
             ret,
+            throws,
             body,
             source,
             optional: false,
@@ -508,8 +516,8 @@ impl Parser {
         }))
     }
 
-    /// `( params ) [-> T]`.
-    fn signature(&mut self) -> Result<(Vec<Param>, Option<Ty>)> {
+    /// `( params ) [throws] [-> T]`.
+    fn signature(&mut self) -> Result<(Vec<Param>, bool, Option<Ty>)> {
         self.expect_punct("(")?;
         let mut params = Vec::new();
         if !self.eat_punct(")") {
@@ -530,12 +538,13 @@ impl Parser {
                 self.expect_punct(",")?;
             }
         }
+        let throws = self.eat_word("throws");
         let ret = if self.eat_punct("->") {
             Some(self.ty()?)
         } else {
             None
         };
-        Ok((params, ret))
+        Ok((params, throws, ret))
     }
 
     // ---- types and declarations ----
@@ -744,6 +753,30 @@ impl Parser {
         Ok(Stmt::Branch(e, cases, pos))
     }
 
+    /// The clauses of `do`/`catch`, after the body of `do` (ADR-0037).
+    fn catches(&mut self, body: Vec<Stmt>, pos: Pos) -> Result<Stmt> {
+        let mut clauses = Vec::new();
+        while self.is_word("catch") {
+            let at = self.pos();
+            self.bump();
+            let (mut name, mut class) = (None, None);
+            if self.eat_word("let") {
+                name = Some(self.ident()?);
+                if self.eat_word("as") {
+                    class = Some(self.ident()?);
+                }
+            }
+            let body = self.block()?;
+            clauses.push(Catch {
+                name,
+                class,
+                body,
+                pos: at,
+            });
+        }
+        Ok(Stmt::DoCatch(body, clauses, pos))
+    }
+
     fn body(&mut self) -> Result<Box<Stmt>> {
         if self.is_punct("{") {
             Ok(Box::new(Stmt::Block(self.block()?)))
@@ -782,8 +815,14 @@ impl Parser {
                 "do" => {
                     self.bump();
                     let body = self.body()?;
+                    if self.is_word("catch") {
+                        let Stmt::Block(body) = *body else {
+                            return self.error("`while`");
+                        };
+                        return self.catches(body, pos);
+                    }
                     if !self.eat_word("while") {
-                        return self.error("`while`");
+                        return self.error("`while` or `catch`");
                     }
                     let cond = self.expr()?;
                     self.expect_punct(";")?;
@@ -862,6 +901,12 @@ impl Parser {
                     self.expect_punct(";")?;
                     return Ok(Stmt::Goto(l));
                 }
+                "throw" => {
+                    self.bump();
+                    let e = self.expr()?;
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Throw(e, pos));
+                }
                 "defer" if matches!(self.peek_at(1), Kind::Punct("{")) => {
                     self.bump();
                     return Ok(Stmt::Defer(self.block()?, pos));
@@ -886,13 +931,14 @@ impl Parser {
                 return Ok(Stmt::Label(w, Box::new(self.stmt()?)));
             }
         }
-        if self.is_reference_start() {
+        // `try f(x);` is not a declaration of `f` of type `try`.
+        if !self.is_word("try") && self.is_reference_start() {
             let reference = self.reference();
             let mut d = self.var_decl()?;
             d.reference = reference;
             return Ok(Stmt::Decl(d));
         }
-        if self.is_type_start() {
+        if !self.is_word("try") && self.is_type_start() {
             return Ok(Stmt::Decl(self.var_decl()?));
         }
         let e = self.expr()?;
@@ -907,6 +953,23 @@ impl Parser {
     }
 
     fn assign(&mut self) -> Result<Expr> {
+        // `try` covers everything to its right (ADR-0037).
+        if self.is_word("try") {
+            let pos = self.pos();
+            self.bump();
+            let kind = if self.eat_punct("?") {
+                TryKind::Optional
+            } else if self.eat_punct("!") {
+                TryKind::Force
+            } else {
+                TryKind::Plain
+            };
+            let e = self.assign()?;
+            return Ok(Expr {
+                kind: ExprKind::Try(kind, Box::new(e)),
+                pos,
+            });
+        }
         let lhs = self.cond()?;
         if let Kind::Punct(p) = *self.peek()
             && ASSIGN.contains(&p)
@@ -972,6 +1035,11 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr> {
+        // A `try` inside an expression is read, so that the lowering can
+        // say where it belongs.
+        if self.is_word("try") {
+            return self.assign();
+        }
         let pos = self.pos();
         if let Kind::Punct(p) = *self.peek()
             && ["-", "+", "!", "~", "~~~", "*", "&", "++", "--"].contains(&p)

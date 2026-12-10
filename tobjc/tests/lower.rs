@@ -819,6 +819,224 @@ fn defer_errors() {
     c_of("module M; func f() { defer { while (1) { break; } } }");
 }
 
+const ERRORS: &str = "
+module M;
+cimport \"stdio.h\";
+class Missing : TOError {
+    init() { super.init(message: \"missing\"); }
+}
+func find(n: long) throws -> TOString {
+    if (n < 0) {
+        throw Missing();
+    }
+    return \"found\";
+}
+func count(n: long) throws -> long {
+    id a = TOObject();
+    defer { printf(c\"left\\n\"); }
+    TOString s = try find(n);
+    return s.length();
+}
+func twice(n: long) throws {
+    long k = try count(n);
+    k = try count(k);
+    try count(n);
+}
+func main() -> int {
+    do {
+        TOString s = try find(-1);
+        s.print();
+    } catch let e as Missing {
+        e.message().print();
+    } catch let e {
+        e.report(program: \"m\");
+    }
+    TOString? maybe = try? find(1);
+    TOString sure = try! find(1);
+    return 0;
+}
+";
+
+#[test]
+fn errors_travel_in_a_slot() {
+    let out = c_of(ERRORS);
+    let c = &out.c;
+    for part in [
+        // throw fills the slot, and the function returns zero.
+        "        to_throw(to_created(",
+        "&TO_cls_M_Missing));\n        return 0;\n",
+        // A try keeps the result until the slot is tested; an error leaves
+        // through the defers and releases, and the variable is declared
+        // after the test.
+        "    TO_tmp_0 = find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_clear(&a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
+        // Scalars wait in values of their own type; a void function returns.
+        "    long TO_val_0;\n",
+        "    TO_val_1 = count(k);\n    if (to_error)\n    {\n        return;\n    }\n    (k = TO_val_1);\n",
+        // In a do, an error goes to the catch clauses, tried in order.
+        "            goto TO_catch_0;\n",
+        "    goto TO_done_0;\nTO_catch_0:\n    {\n        id TO_err = to_caught();\n        if (to_is_kind(TO_err, &TO_cls_M_Missing))\n        {\n            id e = TO_err;\n",
+        "            to_clear(&e);\n        }\n        else\n        {\n            id e = TO_err;\n",
+        // try? drops the error, try! ends the program.
+        "    if (to_error)\n        to_release(to_caught());\n    id maybe = TO_tmp_2;\n",
+        "    if (to_error)\n        to_fatal_error();\n",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("errors.c", c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{c}");
+    }
+}
+
+#[test]
+fn an_error_not_caught_goes_on() {
+    let c = c_of(
+        "module M;
+         class Late : TOError { init() { super.init(message: \"late\"); } }
+         func f() throws { throw Late(); }
+         func g() throws {
+             do { try f(); } catch let e as Late { e.message().print(); }
+         }",
+    )
+    .c;
+    let part =
+        "        else\n        {\n            to_throw(TO_err);\n            return;\n        }\n";
+    assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+}
+
+#[test]
+fn throws_is_part_of_the_interface() {
+    let lib = "module Lib;
+               public func risky() throws -> long { return 1; }
+               public class Box {
+                   public init() { super.init(); }
+                   public func open() throws {}
+               }
+               public protocol Opener { func open() throws; }";
+    let toi = c_of(lib).interface;
+    for part in [
+        "public func risky() throws -> long;",
+        "    public func open() throws;",
+        "    func open() throws;",
+    ] {
+        assert!(toi.contains(part), "missing {part} in:\n{toi}");
+    }
+    let e = with_libs(
+        &[lib],
+        "module Main; import Lib; func f() -> long { return risky(); }",
+    )
+    .unwrap_err();
+    assert!(e.contains("`risky` may throw"), "{e}");
+    let e = with_libs(
+        &[lib],
+        "module Main; import Lib; func f() { Box b = Box(); b.open(); }",
+    )
+    .unwrap_err();
+    assert!(e.contains("`open` may throw"), "{e}");
+    with_libs(
+        &[lib],
+        "module Main; import Lib; func f() throws -> long { Box b = Box(); try b.open(); return try risky(); }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn error_errors() {
+    let head = "module M; class Bad : TOError { init() { super.init(message: \"bad\"); } }
+                func f() throws -> long { return 1; }
+                func o() throws -> TOString { return \"o\"; } ";
+    for (body, want) in [
+        (
+            "func g() -> long { return f(); }",
+            "`f` may throw: mark the call with `try`",
+        ),
+        (
+            "func g() throws -> long { return 1 + try f(); }",
+            "`try` must begin a statement",
+        ),
+        (
+            "func g() throws { long a = 1, b = try f(); }",
+            "`try` must begin a statement",
+        ),
+        ("func g() { try f(); }", "this error is not caught"),
+        ("func g() { throw Bad(); }", "this error is not caught"),
+        (
+            "func g() throws { throw TOObject(); }",
+            "`throw` takes a `TOError`",
+        ),
+        (
+            "func g() throws { TOError? e = nil; throw e; }",
+            "may be nil",
+        ),
+        (
+            "func g() throws -> long { return try 1; }",
+            "nothing in this `try` throws",
+        ),
+        (
+            "func g() throws -> long { return try o().length(); }",
+            "only the outermost call",
+        ),
+        (
+            "func g() throws { TOString s = try o().appending(try o()); }",
+            "must begin a statement",
+        ),
+        (
+            "func g() throws { defer { try f(); } }",
+            "an error cannot leave the body of `defer`",
+        ),
+        (
+            "func g() { do { try f(); } catch let e as Bad { } }",
+            "this error is not caught",
+        ),
+        (
+            "func g() { do { try f(); } catch { } catch let e { } }",
+            "never reached",
+        ),
+        (
+            "func g() { do { try f(); } catch let e as TOString { } }",
+            "is not an error",
+        ),
+        (
+            "func g() { long n = try? f(); }",
+            "`try?` gives nil on an error",
+        ),
+        (
+            "func main() throws -> int { return 0; }",
+            "`main` cannot throw yet",
+        ),
+        (
+            "class C { init() throws { super.init(); } }",
+            "an initializer cannot throw yet",
+        ),
+        (
+            "class A { init() { super.init(); } func run() throws {} }
+             class B : A { func run() {} }",
+            "`run` overrides a method of another type",
+        ),
+        (
+            "protocol P { func run() throws; }
+             class C : P { init() { super.init(); } func run() {} }",
+            "implements `run` of `P` with another type",
+        ),
+        (
+            "class A { init() { super.init(); } func run() throws {} }
+             class B { init() { super.init(); } func run() {} }
+             func g(x: id) { x.run(); }",
+            "classes declare `run` with different types",
+        ),
+    ] {
+        let text = format!("{head}{body}");
+        let e = error_of(&text);
+        assert!(e.contains(want), "{body}\ngave: {e}");
+    }
+    // A defer may hold a whole do/catch, and try? and try!.
+    c_of(&format!(
+        "{head}func g() {{ defer {{ do {{ try f(); }} catch {{ }} TOString? s = try? o(); TOString t = try! o(); }} }}"
+    ));
+}
+
 #[test]
 fn weak_and_unowned_references() {
     let out = c_of(

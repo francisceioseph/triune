@@ -83,7 +83,7 @@ Proposed in [ADR-0037](../adr/0037-tobjc-errors-and-defer.md).
 
 - [ ] Decisions: what is thrown, how the error travels in the C, where `try` is written ([ADR-0037](../adr/0037-tobjc-errors-and-defer.md))
 - [x] `defer`, run on every exit of its scope ([os/tests/objc/errors.to](../../os/tests/objc/errors.to))
-- [ ] `throws`, `throw`, `try`, `try?`, `try!` and `do`/`catch`, with `TOError` in the Foundation
+- [x] `throws`, `throw`, `try`, `try?`, `try!` and `do`/`catch`, with `TOError` in the Foundation ([os/tests/objc/errors.to](../../os/tests/objc/errors.to))
 - [ ] The system layer throws `TOSystemError`, and the utilities catch it, with the same output
 
 **Demo:** the utilities report their errors with `do`/`catch`, and the boot tests pass with the same text.

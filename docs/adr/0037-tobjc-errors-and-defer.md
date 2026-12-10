@@ -95,6 +95,7 @@ The error travels in one variable of the runtime, as Swift's travels in a regist
 | `to_throw(id owned)` | stores the error in `to_error` |
 | `id to_caught(void)` | returns `to_error`, owned, and sets it to 0 |
 | `_Bool to_is_kind(id obj, Class cls)` | whether `obj` is an instance of `cls` or of a subclass |
+| `void to_fatal_error(void)` | writes `fatal error: ` and the description of the error in `to_error` to standard error, and aborts: what `try!` calls |
 
 - A function that throws stores its error and returns the zero of its result type. Signatures, `to_msgSend` and the ABI of [ADR-0031](0031-tobjc-runtime-abi.md) do not change.
 - After the call of a `try`, the result goes into a temporary, and the slot is tested:
@@ -108,7 +109,9 @@ The error travels in one variable of the runtime, as Swift's travels in a regist
   x = TO_tmp_0;
   ```
 
-  The target of the statement is written after the test, so a failed call leaves it as it was.
+  The target of the statement is written after the test, so a failed call leaves it as it was. An object waits in a temporary `TO_tmp_<n>`, a scalar in `TO_val_<n>`, of its own C type.
+- `try?` tests the slot and releases the error, `to_release(to_caught())`; the result is already zero. `try!` calls `to_fatal_error()`.
+- A `do` becomes its body, a jump past the clauses, `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `id TO_err = to_caught()` is tested with `to_is_kind` by each clause in order. An error that no clause takes is thrown again with `to_throw(TO_err)`, and goes where an error at the `do` would go.
 - The jump to a `catch` leaves its scopes the way `break` does, running their exits first. It is the compiler's own `goto`, so the rule of [ADR-0034](0034-tobjc-arc.md) against `goto` does not apply to it.
 - When processes have threads, `to_error` becomes a variable of each thread, as the reference counts change to atomic instructions ([ADR-0030](0030-triune-objective-c.md#reference-counts)).
 
@@ -130,6 +133,8 @@ This section replaces section 2 of [ADR-0036](0036-tobjc-system-layer.md#2-error
 | M7c | `TOSystemError` and the system layer's operations that throw; the utilities rewritten with them |
 
 Each step is its own commit.
+
+In M7b, `System` keeps `TOError.last()`, now in an extension of the Foundation's `TOError`, and it returns a `TOSystemError` that holds only the code. The utilities keep their output until M7c rewrites them.
 
 ## Alternatives considered
 
@@ -160,6 +165,6 @@ Tri-C has neither, and a jump across frames would skip the releases that ARC ins
 - Every `try` costs a load and a branch after the call, and every function that throws a store before it returns.
 - The C repeats a `defer` body at each exit of its scope: a long body with many exits makes the C longer.
 - A chain of throwing calls takes one statement per call.
-- `TOError` in the Foundation makes every TObjC program a little larger.
+- `TOError` in the Foundation and the runtime's functions make every TObjC program about 3 200 octets larger. Measured with `tos::program` on 2026-12-10, before and after M7b: a program with an empty `main` goes from 64 924 to 68 084 octets, `wc` from 103 142 to 106 360, `zoo` from 82 182 to 85 336.
 - The slot must become a variable of each thread when threads arrive.
 - `sh` can move to TObjC once the system layer has `fork`, `exec` and `wait` ([ADR-0033](0033-tobjc-userland.md#migrating)).

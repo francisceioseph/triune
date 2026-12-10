@@ -288,6 +288,38 @@ id to_created(id obj, Class cls) {
     return obj;
 }
 
+id to_error = NULL;
+
+void to_throw(id err) {
+    to_release(to_error);
+    to_error = err;
+}
+
+id to_caught(void) {
+    id err = to_error;
+    to_error = NULL;
+    return err;
+}
+
+_Bool to_is_kind(id obj, Class cls) {
+    if (obj == NULL)
+        return 0;
+    for (Class c = obj->isa; c != NULL; c = c->superclass)
+        if (c == cls)
+            return 1;
+    return 0;
+}
+
+void to_fatal_error(void) {
+    id err = to_caught();
+    struct TOString *d = ((struct TOString *(*)(id, SEL))to_msgSend)(err, TO_sel_description);
+    fflush(stdout);
+    say("fatal error: ");
+    write(2, d->chars, (size_t)d->length);
+    say("\n");
+    abort();
+}
+
 /* A new, empty instance of cls, owned. */
 static id create(Class cls) {
     id obj = ((id (*)(id, SEL))to_msgSend)((id)cls, TO_sel_alloc);

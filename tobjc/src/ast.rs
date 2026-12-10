@@ -175,6 +175,8 @@ pub struct Method {
     pub params: Vec<Param>,
     /// The result type, `None` for none.
     pub ret: Option<Ty>,
+    /// `throws`: it may throw an error (ADR-0037).
+    pub throws: bool,
     /// The body; empty in an interface and in a protocol.
     pub body: Vec<Stmt>,
     /// The body's source, its tokens separated by spaces, for interfaces,
@@ -208,6 +210,8 @@ pub struct Func {
     pub params: Vec<Param>,
     /// The result type.
     pub ret: Option<Ty>,
+    /// `throws`: it may throw an error (ADR-0037).
+    pub throws: bool,
     /// The body.
     pub body: Vec<Stmt>,
     /// `private`: local to the file.
@@ -297,8 +301,49 @@ pub enum Stmt {
     Guard(String, Expr, Vec<Stmt>, Pos),
     /// `defer { … }`, at a position (ADR-0037).
     Defer(Vec<Stmt>, Pos),
+    /// `throw e;`, at a position (ADR-0037).
+    Throw(Expr, Pos),
+    /// `do { … } catch …`, at a position (ADR-0037).
+    DoCatch(Vec<Stmt>, Vec<Catch>, Pos),
     /// `;`.
     Empty,
+}
+
+/// A clause of `do`/`catch`: `catch let e as C { … }`, `catch let e { … }`
+/// or `catch { … }` (ADR-0037).
+#[derive(Clone, Debug)]
+pub struct Catch {
+    /// The name bound to the error, `None` for none.
+    pub name: Option<String>,
+    /// The class after `as`, `None` for any error.
+    pub class: Option<String>,
+    /// The body.
+    pub body: Vec<Stmt>,
+    /// Where `catch` is.
+    pub pos: Pos,
+}
+
+/// How `try` marks a call that may throw (ADR-0037).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TryKind {
+    /// `try`: an error propagates.
+    Plain,
+    /// `try?`: an error gives `nil`.
+    Optional,
+    /// `try!`: an error ends the program.
+    Force,
+}
+
+impl TryKind {
+    /// The keyword as written.
+    #[must_use]
+    pub fn keyword(self) -> &'static str {
+        match self {
+            TryKind::Plain => "try",
+            TryKind::Optional => "try?",
+            TryKind::Force => "try!",
+        }
+    }
 }
 
 /// An argument of a call, with its label.
@@ -376,6 +421,8 @@ pub enum ExprKind {
     Dot(Box<Expr>, String),
     /// `e->name`.
     Arrow(Box<Expr>, String),
+    /// `try e`, `try? e` or `try! e`: a call that may throw (ADR-0037).
+    Try(TryKind, Box<Expr>),
     /// `[r sel: a …]`: the receiver and the parts of the selector with
     /// their arguments; one part without an argument for a unary selector.
     Message(Box<Expr>, Vec<(String, Option<Expr>)>),

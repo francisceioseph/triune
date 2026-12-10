@@ -7,12 +7,12 @@
 //! `to_msgSend` cast to the method's type, found from the receiver's
 //! static type.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arg, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
-    Module, Protocol, Ref, Stmt, VarDecl,
+    Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
+    Module, Protocol, Ref, Stmt, TryKind, VarDecl,
 };
 use crate::classes::{
     ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
@@ -76,6 +76,8 @@ struct Imported {
     globals: HashMap<String, Type>,
     /// The parameters' types of their visible functions.
     funcs: HashMap<String, Vec<Type>>,
+    /// Their visible functions that throw (ADR-0037).
+    throwing: HashSet<String>,
     /// The C declarations of those functions and variables.
     externs: String,
     /// Their `cimport` headers, in order, each once.
@@ -96,6 +98,7 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
         mut classes,
         mut globals,
         mut funcs,
+        mut throwing,
         externs,
         mut cimports,
     } = import(m, interfaces)?;
@@ -174,6 +177,9 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
                     .as_ref()
                     .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
                 globals.insert(f.name.clone(), ret);
+                if f.throws {
+                    throwing.insert(f.name.clone());
+                }
                 let mut types = Vec::new();
                 for p in &f.params {
                     types.push(classes.resolve(&p.ty)?);
@@ -199,6 +205,8 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
         bracket: false,
         optional_send: false,
         funcs,
+        throwing,
+        tried: None,
         f: FnCtx::default(),
     };
     let mut out = g.module(&m, &cimports, &externs)?;
@@ -287,6 +295,9 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
                         types.push(t);
                     }
                     out.funcs.insert(f.name.clone(), types);
+                    if f.throws {
+                        out.throwing.insert(f.name.clone());
+                    }
                     if params.is_empty() {
                         params.push("void".into());
                     }
@@ -362,7 +373,17 @@ fn protocol_methods(classes: &mut Classes, p: &Protocol, iface: bool) -> Result<
         };
         let sel = method_selector(m);
         if methods
-            .insert(sel.clone(), (Sig { params, ret }, m.optional))
+            .insert(
+                sel.clone(),
+                (
+                    Sig {
+                        params,
+                        ret,
+                        throws: m.throws,
+                    },
+                    m.optional,
+                ),
+            )
             .is_some()
         {
             return Err(Diag::new(
@@ -425,7 +446,7 @@ fn conform(classes: &mut Classes, m: &mut Module) -> Result<()> {
             for p in classes.protocol_chain(name) {
                 for (sel, (sig, optional)) in &p.methods {
                     match classes.instance_method(&class, sel) {
-                        Some(have) if !have.same_c(sig) => {
+                        Some(have) if !have.same_c(sig) || have.throws != sig.throws => {
                             return Err(Diag::new(
                                 pos,
                                 format!(
@@ -648,6 +669,7 @@ fn add_accessors(info: &mut ClassInfo, f: &crate::ast::Field, ty: Type) {
         Sig {
             params: vec![],
             ret: ty.clone(),
+            throws: false,
         },
     );
     if !f.readonly {
@@ -656,6 +678,7 @@ fn add_accessors(info: &mut ClassInfo, f: &crate::ast::Field, ty: Type) {
             Sig {
                 params: vec![ty],
                 ret: Type::Void,
+                throws: false,
             },
         );
     }
@@ -693,14 +716,18 @@ fn add_methods(
         if extension && sel == "dealloc" {
             return Err(Diag::new(m.pos, "an extension cannot declare `dealloc`"));
         }
-        let sig = Sig { params, ret };
+        let sig = Sig {
+            params,
+            ret,
+            throws: m.throws,
+        };
         let inherited = if m.kind == MethodKind::Class {
             classes.class_method(inherited_from, &sel)
         } else {
             classes.instance_method(inherited_from, &sel)
         };
         if let Some(old) = inherited
-            && !old.same_c(&sig)
+            && (!old.same_c(&sig) || old.throws != sig.throws)
             && m.kind != MethodKind::Init
         {
             let what = if extension { "replaces" } else { "overrides" };
@@ -754,13 +781,52 @@ fn ivar_path(c: &ClassInfo, name: &str) -> String {
 /// must.
 fn leaves(body: &[Stmt]) -> bool {
     match body.last() {
-        Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_)) => true,
+        Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Throw(..)) => {
+            true
+        }
         Some(Stmt::Block(b)) => leaves(b),
         Some(Stmt::Expr(Expr {
             kind: ExprKind::Call(f, _),
             ..
         })) => matches!(&f.kind, ExprKind::Ident(n) if n == "abort" || n == "exit"),
         _ => false,
+    }
+}
+
+/// An error for a result that a function which throws cannot give: on an
+/// error it returns zero, which a structure has no literal of.
+fn check_throwing_result(ret: &Type, pos: Pos) -> Result<()> {
+    if let Type::C(c) = ret
+        && c.starts_with("struct")
+        && !c.contains('*')
+    {
+        return Err(Diag::new(
+            pos,
+            "a function that throws gives no structure: return a pointer or an object",
+        ));
+    }
+    Ok(())
+}
+
+/// The `try` at the head of statement `s`, where one may stand: the value
+/// of a declaration of one variable, of an assignment, of `return` or of
+/// `guard let` (ADR-0037). `try e;` alone is handled apart.
+fn leading_try(s: &Stmt) -> Option<(TryKind, &Expr, Pos)> {
+    let e = match s {
+        Stmt::Expr(Expr {
+            kind: ExprKind::Binary("=", _, rhs),
+            ..
+        }) => rhs,
+        Stmt::Decl(d) if d.vars.len() == 1 => match &d.vars[0].init {
+            Some(Init::Expr(e)) => e,
+            _ => return None,
+        },
+        Stmt::Return(Some(e), _) | Stmt::Guard(_, e, _, _) => e,
+        _ => return None,
+    };
+    match &e.kind {
+        ExprKind::Try(kind, inner) => Some((*kind, inner, e.pos)),
+        _ => None,
     }
 }
 
@@ -836,6 +902,8 @@ struct Val {
     code: String,
     ty: Type,
     owned: bool,
+    /// Whether it is the result of a call that may throw (ADR-0037).
+    throws: bool,
 }
 
 impl Val {
@@ -845,6 +913,7 @@ impl Val {
             code: code.into(),
             ty,
             owned: false,
+            throws: false,
         }
     }
 
@@ -854,6 +923,7 @@ impl Val {
             code: code.into(),
             ty,
             owned: true,
+            throws: false,
         }
     }
 }
@@ -871,6 +941,9 @@ enum FrameKind {
     Branch(Pos),
     /// The body of the `defer` at a position, which cannot be left.
     Defer(Pos),
+    /// The body of the `do`/`catch` numbered `n`, whose errors go to
+    /// `TO_catch_<n>` (ADR-0037).
+    Do(usize),
 }
 
 /// What leaving a scope must do, for something declared in it.
@@ -960,6 +1033,17 @@ struct FnCtx {
     goto: bool,
     /// Whether it has a strong local variable or a `defer`.
     strong: bool,
+    /// Whether it may throw (ADR-0037).
+    throws: bool,
+    /// Whether the call of a `try` is being lowered.
+    in_try: bool,
+    /// How many calls that may throw that `try` has.
+    try_calls: usize,
+    /// The C types of the results of `try`, kept in `TO_val_<n>` while
+    /// the error is tested.
+    vals: Vec<String>,
+    /// How many `do`/`catch` it has.
+    dos: usize,
 }
 
 impl FnCtx {
@@ -981,6 +1065,9 @@ impl FnCtx {
         }
         if let Some(t) = &self.ret_var {
             let _ = writeln!(out, "    {t} TO_ret;");
+        }
+        for (i, t) in self.vals.iter().enumerate() {
+            let _ = writeln!(out, "    {t} TO_val_{i};");
         }
         out
     }
@@ -1025,6 +1112,11 @@ struct Gen {
     optional_send: bool,
     /// The parameters' types of the functions, by name.
     funcs: HashMap<String, Vec<Type>>,
+    /// The functions that throw (ADR-0037).
+    throwing: HashSet<String>,
+    /// The result of the `try` that begins the statement being lowered,
+    /// once its error is tested (ADR-0037).
+    tried: Option<Val>,
     f: FnCtx,
 }
 
@@ -1162,6 +1254,16 @@ impl Gen {
         };
         let storage = if f.private { "static " } else { "" };
         let proto = format!("{storage}{} {}({params})", ret.c(), f.name);
+        if f.throws && f.name == "main" {
+            return Err(Diag::new(
+                f.pos,
+                "`main` cannot throw yet (ADR-0037): catch its errors with `do`/`catch`",
+            ));
+        }
+        if f.throws {
+            check_throwing_result(&ret, f.pos)?;
+        }
+        self.f.throws = f.throws;
         self.f.ret = Some(ret);
         let body = self.stmts(&f.body, 1)?;
         self.check_goto(f.pos)?;
@@ -1304,8 +1406,12 @@ impl Gen {
             dealloc: sel == "dealloc",
             scopes: vec![HashMap::new()],
             ret: (m.kind != MethodKind::Init).then(|| sig.ret.clone()),
+            throws: sig.throws,
             ..FnCtx::default()
         };
+        if sig.throws {
+            check_throwing_result(&sig.ret, m.pos)?;
+        }
         let receiver = if class_method {
             "Class self".to_owned()
         } else {
@@ -1549,10 +1655,28 @@ impl Gen {
     // ---- statements ----
 
     fn stmts(&mut self, stmts: &[Stmt], depth: usize) -> Result<String> {
-        self.f.scopes.push(HashMap::new());
+        self.stmts_bound(stmts, depth, None)
+    }
+
+    /// Statements in a scope of their own which begins with `bind`, a
+    /// strong local and its type, released when the scope is left.
+    fn stmts_bound(
+        &mut self,
+        stmts: &[Stmt],
+        depth: usize,
+        bind: Option<(&str, Type)>,
+    ) -> Result<String> {
+        let mut scope = HashMap::new();
+        let mut exits = Vec::new();
+        if let Some((name, t)) = bind {
+            scope.insert(name.to_owned(), (t, Ref::Strong));
+            exits.push(Exit::Release(format!("to_clear(&{name})")));
+            self.f.strong = true;
+        }
+        self.f.scopes.push(scope);
         self.f.frames.push(Frame {
             kind: FrameKind::Block,
-            exits: Vec::new(),
+            exits,
         });
         let mut out = String::new();
         for s in stmts {
@@ -1568,7 +1692,7 @@ impl Gen {
         let frame = self.f.frames.pop().expect("pushed");
         if !matches!(
             stmts.last(),
-            Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_))
+            Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Throw(..))
         ) {
             let ind = "    ".repeat(depth);
             out.push_str(&emit_exits(&frame.exits, &ind));
@@ -1589,6 +1713,26 @@ impl Gen {
     }
 
     fn stmt(&mut self, s: &Stmt, depth: usize) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        if let Stmt::Expr(Expr {
+            kind: ExprKind::Try(kind, inner),
+            pos,
+        }) = s
+        {
+            let text = self.tried(*kind, inner, *pos, depth, true)?;
+            return Ok(format!("{text}{}", self.flush(&ind)));
+        }
+        if let Some((kind, inner, pos)) = leading_try(s) {
+            let text = self.tried(kind, inner, pos, depth, false)?;
+            let rest = self.plain_stmt(s, depth);
+            self.tried = None;
+            return Ok(text + &rest?);
+        }
+        self.plain_stmt(s, depth)
+    }
+
+    /// A statement whose `try`, if it begins with one, is lowered.
+    fn plain_stmt(&mut self, s: &Stmt, depth: usize) -> Result<String> {
         let ind = "    ".repeat(depth);
         Ok(match s {
             Stmt::Expr(e) => {
@@ -1649,6 +1793,8 @@ impl Gen {
                 format!("{l}:\n{}", self.stmt(s, depth)?)
             }
             Stmt::Defer(body, pos) => self.defer_stmt(body, *pos)?,
+            Stmt::Throw(e, pos) => self.throw_stmt(e, *pos, depth)?,
+            Stmt::DoCatch(body, clauses, pos) => self.do_catch(body, clauses, *pos, depth)?,
             Stmt::Block(_) => self.sub(s, depth)?,
             Stmt::Empty => format!("{ind};\n"),
             Stmt::Guard(name, e, body, pos) => {
@@ -1679,6 +1825,275 @@ impl Gen {
             }
             Stmt::Return(e, pos) => self.return_stmt(e.as_ref(), *pos, depth)?,
         })
+    }
+
+    /// The C that takes an error where it goes from here: through the
+    /// exits of the scopes it leaves, to the `catch` of the innermost
+    /// `do`, or out of the function, which returns zero (ADR-0037).
+    fn propagate(&self, ind: &str, pos: Pos) -> Result<String> {
+        let mut target = None;
+        for f in self.f.frames.iter().rev() {
+            match f.kind {
+                FrameKind::Defer(_) => {
+                    return Err(Diag::new(
+                        pos,
+                        "an error cannot leave the body of `defer`: use `try?`, or catch it there with `do`/`catch`",
+                    ));
+                }
+                FrameKind::Do(n) => {
+                    target = Some(n);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let leave = self.f.leaving(ind, |k| matches!(k, FrameKind::Do(_)));
+        match target {
+            Some(n) => Ok(format!("{leave}{ind}goto TO_catch_{n};\n")),
+            None if self.f.throws => {
+                let zero = match &self.f.ret {
+                    Some(Type::Void) | None => "",
+                    Some(_) => " 0",
+                };
+                Ok(format!("{leave}{ind}return{zero};\n"))
+            }
+            None if self.f.kind == Some(MethodKind::Init) => Err(Diag::new(
+                pos,
+                "an initializer cannot throw yet (ADR-0037): catch the error here with `do`/`catch`",
+            )),
+            None => Err(Diag::new(
+                pos,
+                "this error is not caught: catch it with `do`/`catch`, or declare the function `throws`",
+            )),
+        }
+    }
+
+    /// The temporaries of the statement released, as statements, without
+    /// forgetting them: the code that goes on still releases them.
+    fn flush_kept(&self, ind: &str) -> String {
+        let mut out = String::new();
+        for i in &self.f.pending {
+            let _ = writeln!(out, "{ind}to_clear(&TO_tmp_{i});");
+        }
+        out
+    }
+
+    /// The `try` that begins a statement: its call, kept in a temporary,
+    /// then the test of the error (ADR-0037). The statement then takes the
+    /// result from [`Gen::tried`]; `discard` drops it, for `try e;`.
+    fn tried(
+        &mut self,
+        kind: TryKind,
+        inner: &Expr,
+        pos: Pos,
+        depth: usize,
+        discard: bool,
+    ) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let word = kind.keyword();
+        self.f.in_try = true;
+        self.f.try_calls = 0;
+        let v = self.expr(inner);
+        self.f.in_try = false;
+        let v = v?;
+        if self.f.try_calls == 0 {
+            return Err(Diag::new(
+                pos,
+                format!("nothing in this `{word}` throws: remove `{word}`"),
+            ));
+        }
+        if self.f.try_calls > 1 || !v.throws {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "only the outermost call of a `{word}` may throw: split it into two statements"
+                ),
+            ));
+        }
+        let mut out = String::new();
+        let mut val = None;
+        if discard || v.ty == Type::Void {
+            let _ = writeln!(out, "{ind}{};", Self::discard(v));
+        } else if counted(&v.ty) {
+            let i = self.temp();
+            let _ = writeln!(out, "{ind}TO_tmp_{i} = {};", v.code);
+            val = Some(Val {
+                code: format!("TO_tmp_{i}"),
+                ..v
+            });
+        } else {
+            let c = v.ty.c();
+            if c.is_empty() {
+                return Err(Diag::new(
+                    inner.pos,
+                    "the result of this call has a type that the compiler does not follow: cast it",
+                ));
+            }
+            let i = self.f.vals.len();
+            self.f.vals.push(c);
+            let _ = writeln!(out, "{ind}TO_val_{i} = {};", v.code);
+            val = Some(Val::new(format!("TO_val_{i}"), v.ty));
+        }
+        let inner_ind = format!("{ind}    ");
+        match kind {
+            TryKind::Plain => {
+                let clears = self.flush_kept(&inner_ind);
+                let jump = self.propagate(&inner_ind, pos)?;
+                let _ = write!(out, "{ind}if (to_error)\n{ind}{{\n{clears}{jump}{ind}}}\n");
+            }
+            TryKind::Optional => {
+                if let Some(v) = &mut val {
+                    if !v.ty.is_object() {
+                        return Err(Diag::new(
+                            pos,
+                            "`try?` gives nil on an error, so its call must give an object",
+                        ));
+                    }
+                    v.ty = v.ty.clone().nullable();
+                }
+                let _ = write!(
+                    out,
+                    "{ind}if (to_error)\n{inner_ind}to_release(to_caught());\n"
+                );
+            }
+            TryKind::Force => {
+                let _ = write!(out, "{ind}if (to_error)\n{inner_ind}to_fatal_error();\n");
+            }
+        }
+        if let Some(v) = &mut val {
+            v.throws = false;
+        }
+        self.tried = val;
+        Ok(out)
+    }
+
+    /// `throw e;`: the error goes into the runtime's slot, and then where
+    /// an error goes (ADR-0037).
+    fn throw_stmt(&mut self, e: &Expr, pos: Pos, depth: usize) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let v = self.expr(e)?;
+        if v.ty.is_nullable() {
+            return Err(Diag::new(
+                e.pos,
+                format!(
+                    "this `{}` may be nil: bind it with `guard let` before throwing it",
+                    v.ty.name()
+                ),
+            ));
+        }
+        if !self.is_error(&v.ty) {
+            return Err(Diag::new(
+                e.pos,
+                format!(
+                    "`throw` takes a `TOError` or an instance of a subclass, not a `{}`",
+                    v.ty.name()
+                ),
+            ));
+        }
+        let t = v.ty.clone();
+        let code = Self::owning(v, &t);
+        let clears = self.flush(&ind);
+        let jump = self.propagate(&ind, pos)?;
+        Ok(format!("{ind}to_throw({code});\n{clears}{jump}"))
+    }
+
+    /// Whether values of type `t` are errors: of class `TOError` or a
+    /// subclass.
+    fn is_error(&self, t: &Type) -> bool {
+        match t.nonnull() {
+            Type::Obj(Some(c), _) => self.classes.chain(c).iter().any(|x| x.name == "TOError"),
+            _ => false,
+        }
+    }
+
+    /// `do { … } catch …`: an error in the body goes to `TO_catch_<n>`,
+    /// where the clauses are tried in order; one that none catches goes on
+    /// (ADR-0037).
+    fn do_catch(
+        &mut self,
+        body: &[Stmt],
+        clauses: &[Catch],
+        pos: Pos,
+        depth: usize,
+    ) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let inner = format!("{ind}    ");
+        let n = self.f.dos;
+        self.f.dos += 1;
+        self.f.frames.push(Frame {
+            kind: FrameKind::Do(n),
+            exits: Vec::new(),
+        });
+        let body_c = self.stmts(body, depth + 1);
+        self.f.frames.pop();
+        let body_c = body_c?;
+        let mut out = format!(
+            "{ind}{{\n{body_c}{ind}}}\n{ind}goto TO_done_{n};\nTO_catch_{n}:\n{ind}{{\n{inner}id TO_err = to_caught();\n"
+        );
+        let mut all = false;
+        for (i, c) in clauses.iter().enumerate() {
+            if all {
+                return Err(Diag::new(
+                    c.pos,
+                    "this `catch` is never reached: an earlier one catches every error",
+                ));
+            }
+            let class = self.catch_class(c)?;
+            all |= class.is_none();
+            let kind_test = class
+                .as_ref()
+                .map(|info| format!("to_is_kind(TO_err, &{})", info.cls_symbol()));
+            match (kind_test, i) {
+                (Some(t), 0) => {
+                    let _ = writeln!(out, "{inner}if ({t})");
+                }
+                (Some(t), _) => {
+                    let _ = writeln!(out, "{inner}else if ({t})");
+                }
+                (None, 0) => {}
+                (None, _) => {
+                    let _ = writeln!(out, "{inner}else");
+                }
+            }
+            let t = Type::of(class.as_ref().map_or("TOError", |info| info.name.as_str()));
+            let deeper = format!("{inner}    ");
+            let (head, bind) = match &c.name {
+                Some(name) => (
+                    format!("{deeper}{} {name} = TO_err;\n", t.c()),
+                    Some((name.as_str(), t)),
+                ),
+                None => (format!("{deeper}to_release(TO_err);\n"), None),
+            };
+            let text = self.stmts_bound(&c.body, depth + 2, bind)?;
+            let _ = write!(out, "{inner}{{\n{head}{text}{inner}}}\n");
+        }
+        if !all {
+            let deeper = format!("{inner}    ");
+            let jump = self.propagate(&deeper, pos)?;
+            let _ = write!(
+                out,
+                "{inner}else\n{inner}{{\n{deeper}to_throw(TO_err);\n{jump}{inner}}}\n"
+            );
+        }
+        let _ = write!(out, "{ind}}}\nTO_done_{n}:\n{ind};\n");
+        Ok(out)
+    }
+
+    /// The class that clause `c` takes, `None` for any error.
+    fn catch_class(&self, c: &Catch) -> Result<Option<ClassInfo>> {
+        let Some(name) = &c.class else {
+            return Ok(None);
+        };
+        let Some(info) = self.classes.visible(name).cloned() else {
+            return Err(Diag::new(c.pos, format!("unknown class `{name}`")));
+        };
+        if !self.is_error(&Type::of(name)) {
+            return Err(Diag::new(
+                c.pos,
+                format!("`{name}` is not an error: a `catch` takes `TOError` or a subclass"),
+            ));
+        }
+        Ok(Some(info))
     }
 
     /// `continue`, which releases the locals of the scopes it leaves.
@@ -1712,7 +2127,8 @@ impl Gen {
     /// `break`, which releases the locals of the scopes it leaves; it may
     /// not leave a case of `branch`.
     fn break_stmt(&self, ind: &str) -> Result<String> {
-        if let Some(pos) = self.leaves_defer(|k| k != FrameKind::Block) {
+        let stop = |k: FrameKind| !matches!(k, FrameKind::Block | FrameKind::Do(_));
+        if let Some(pos) = self.leaves_defer(stop) {
             return Err(Diag::new(pos, "`break` cannot leave the body of `defer`"));
         }
         if let Some(FrameKind::Branch(pos)) = self
@@ -1721,17 +2137,14 @@ impl Gen {
             .iter()
             .rev()
             .map(|f| f.kind)
-            .find(|k| *k != FrameKind::Block)
+            .find(|k| stop(*k))
         {
             return Err(Diag::new(
                 pos,
                 "each case of this `branch` ends by itself: remove its `break`",
             ));
         }
-        Ok(format!(
-            "{}{ind}break;\n",
-            self.f.leaving(ind, |k| k != FrameKind::Block)
-        ))
+        Ok(format!("{}{ind}break;\n", self.f.leaving(ind, stop)))
     }
 
     /// The value of a case of `branch` on a `tribool` or a `trit`, or
@@ -2322,6 +2735,18 @@ impl Gen {
                     vb.ty,
                 )
             }
+            ExprKind::Try(kind, _) => match self.tried.take() {
+                Some(v) => v,
+                None => {
+                    return Err(Diag::new(
+                        e.pos,
+                        format!(
+                            "`{}` must begin a statement: `try e;`, `T x = try e;`, `x = try e;`, `return try e;` or `guard let x = try e` (ADR-0037)",
+                            kind.keyword()
+                        ),
+                    ));
+                }
+            },
             ExprKind::Selector(sel) => Val::new(self.sel(sel), Type::C("SEL".into())),
             ExprKind::OptDot(x, name) => {
                 self.optional_send = true;
@@ -2336,6 +2761,7 @@ impl Gen {
                     code: format!("(({}){})", t.c(), v.code),
                     ty: t,
                     owned: v.owned,
+                    throws: false,
                 }
             }
             ExprKind::SizeofTy(ty) => {
@@ -2604,11 +3030,20 @@ impl Gen {
             unknown()
         };
         let code = format!("{}({})", vf.code, parts.join(", "));
-        Ok(if params.is_some() && counted(&t) {
+        let throws = match &f.kind {
+            ExprKind::Ident(n) if self.local(n).is_none() && self.throwing.contains(n) => {
+                self.mark_throwing(n, pos)?;
+                true
+            }
+            _ => false,
+        };
+        let mut v = if params.is_some() && counted(&t) {
             Val::owned(code, t)
         } else {
             Val::new(code, t)
-        })
+        };
+        v.throws = throws;
+        Ok(v)
     }
 
     /// `C(…)`: `alloc`, then the initializer `init_sel`. The new object is
@@ -2684,6 +3119,9 @@ impl Gen {
             Self::counting(sel, pos)?;
             self.f.uses_super = true;
             let r = format!("to_super(&TO_super, (id)self, {holder}.superclass)");
+            if sig.throws {
+                self.mark_throwing(sel, pos)?;
+            }
             let call = self.emit_send(
                 "to_msgSendSuper",
                 "struct TOSuper *",
@@ -2693,7 +3131,9 @@ impl Gen {
                 args,
                 pos,
             )?;
-            return Ok(Self::result(call, sel, sig.ret));
+            let mut v = Self::result(call, sel, sig.ret);
+            v.throws = sig.throws;
+            return Ok(v);
         }
         Self::counting(sel, pos)?;
         let (code, sig) = match &recv.kind {
@@ -2776,8 +3216,26 @@ impl Gen {
                 (code, sig)
             }
         };
+        if sig.throws {
+            self.mark_throwing(sel, pos)?;
+        }
         let call = self.emit_send("to_msgSend", "id", &code, sel, &sig, args, pos)?;
-        Ok(Self::result(call, sel, sig.ret))
+        let mut v = Self::result(call, sel, sig.ret);
+        v.throws = sig.throws;
+        Ok(v)
+    }
+
+    /// Counts a call of `what`, which may throw, in the `try` being
+    /// lowered; an error outside one (ADR-0037).
+    fn mark_throwing(&mut self, what: &str, pos: Pos) -> Result<()> {
+        if !self.f.in_try {
+            return Err(Diag::new(
+                pos,
+                format!("`{what}` may throw: mark the call with `try`, `try?` or `try!`"),
+            ));
+        }
+        self.f.try_calls += 1;
+        Ok(())
     }
 
     /// An error for the messages that ARC sends itself (ADR-0034).
@@ -2800,7 +3258,10 @@ impl Gen {
         let Some(first) = sigs.first() else {
             return Err(Diag::new(pos, format!("no class declares `{sel}`")));
         };
-        if sigs.iter().any(|s| !s.same_c(first)) {
+        if sigs
+            .iter()
+            .any(|s| !s.same_c(first) || s.throws != first.throws)
+        {
             return Err(Diag::new(
                 pos,
                 format!(

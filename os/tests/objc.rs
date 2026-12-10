@@ -156,9 +156,10 @@ fn the_demos_run_from_the_shell() {
 }
 
 /// `defer` runs on every way out of a scope, last first, between the
-/// releases of the scope's objects (ADR-0037).
+/// releases of the scope's objects; errors propagate through the scopes
+/// they leave to the `catch` that takes their class (ADR-0037).
 #[test]
-fn defer_runs_when_a_scope_is_left() {
+fn defer_and_errors_leave_scopes_in_order() {
     let (stop, output) = run_to("errors");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
@@ -178,6 +179,24 @@ fn defer_runs_when_a_scope_is_left() {
          step 0\n\
          step 1\n\
          step 2\n\
+         loaded 4\n\
+         leave load\n\
+         free load\n\
+         got 4\n\
+         leave load\n\
+         free load\n\
+         missing nope\n\
+         errors: nope: not found\n\
+         leave load\n\
+         free load\n\
+         other: empty name\n\
+         outer caught it\n\
+         free arg\n\
+         refused\n\
+         free none\n\
+         try? gave nil\n\
+         try? gave a note\n\
+         free back\n\
          0 objects alive\n"
     );
 }

@@ -27,27 +27,26 @@ func failed() -> bool {
     return false;
 }
 
-// An error of the system: an errno value and its message.
-public class TOError {
+// An error of the system: an errno value, and its message as strerror
+// gives it: "No such file or directory" (ADR-0037).
+public class TOSystemError : TOError {
     public readonly int code;
 
     public init(code: int) {
-        super.init();
+        super.init(message: TOString(cString: strerror(code)));
         _code = code;
     }
+}
 
+// Until the operations below throw (ADR-0037, step c).
+public extension TOError {
     // The error of the last operation of this layer that failed, or nil
     // if none has.
     public class func last() -> TOError? {
         if (lastCode == 0) {
             return nil;
         }
-        return TOError(code: lastCode);
-    }
-
-    // The message, as strerror gives it: "No such file or directory".
-    public func description() -> TOString {
-        return TOString(cString: strerror(_code));
+        return TOSystemError(code: lastCode);
     }
 }
 

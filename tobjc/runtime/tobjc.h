@@ -108,6 +108,18 @@ id to_weak_load(id *slot);
 Class to_class_of(id obj);
 _Bool to_responds(id obj, SEL sel);
 
+/* Errors (ADR-0037). to_error holds the error being thrown, owned, or
+   nil; a call that may throw is followed by a test of it. to_throw puts
+   err, owned, into it. to_caught takes the error out of it, owned, and
+   leaves nil. to_is_kind tells whether obj is an instance of cls or of a
+   subclass. to_fatal_error writes "fatal error: " and the description of
+   the error in to_error to stderr, and aborts: try! calls it. */
+extern id to_error;
+void to_throw(id err);
+id to_caught(void);
+_Bool to_is_kind(id obj, Class cls);
+void to_fatal_error(void);
+
 /* Returns obj, an object of class cls just created; aborts if it is nil,
    since `C(args)` never gives nil (TObjC phase F3). */
 id to_created(id obj, Class cls);
@@ -123,6 +135,7 @@ extern struct TOClass TO_cls_Foundation_TOString, TO_meta_Foundation_TOString;
 extern struct TOClass TO_cls_Foundation_TONumber, TO_meta_Foundation_TONumber;
 extern struct TOClass TO_cls_Foundation_TOArray, TO_meta_Foundation_TOArray;
 extern struct TOClass TO_cls_Foundation_TODictionary, TO_meta_Foundation_TODictionary;
+extern struct TOClass TO_cls_Foundation_TOError, TO_meta_Foundation_TOError;
 
 /* Collection literals (ADR-0035): a new TOArray of the n objects that
    follow, and a new TODictionary of the n pairs of key and value that
@@ -131,7 +144,7 @@ id to_array_literal(long n, ...);
 id to_dictionary_literal(long n, ...);
 
 /* The selectors libtobjc itself sends. */
-extern const char TO_sel_dealloc[], TO_sel_alloc[], TO_sel_init[], TO_sel_add_[],
+extern const char TO_sel_dealloc[], TO_sel_alloc[], TO_sel_init[], TO_sel_add_[], TO_sel_description[],
     TO_sel_set_forKey_[];
 
 #endif

@@ -90,7 +90,7 @@ pub fn write(m: &Module) -> String {
                         "    {optional}func {}({}){};",
                         m.base,
                         params(&m.params),
-                        ret(m.ret.as_ref())
+                        ret(m.throws, m.ret.as_ref())
                     );
                 }
                 out.push_str("}\n");
@@ -106,7 +106,7 @@ pub fn write(m: &Module) -> String {
                         "    func {}({}){} {}",
                         m.base,
                         params(&m.params),
-                        ret(m.ret.as_ref()),
+                        ret(m.throws, m.ret.as_ref()),
                         m.source
                     );
                 }
@@ -127,7 +127,7 @@ pub fn write(m: &Module) -> String {
                     "\npublic func {}({}){};",
                     f.name,
                     params(&f.params),
-                    ret(f.ret.as_ref())
+                    ret(f.throws, f.ret.as_ref())
                 );
             }
             Item::Var(d) if d.public => {
@@ -163,7 +163,7 @@ fn methods(out: &mut String, list: &[Method]) {
             out,
             "    public {head}({}){};",
             params(&m.params),
-            ret(m.ret.as_ref())
+            ret(m.throws, m.ret.as_ref())
         );
     }
 }
@@ -186,8 +186,13 @@ fn ty(t: &Ty) -> String {
     s
 }
 
-fn ret(t: Option<&Ty>) -> String {
-    t.map_or_else(String::new, |t| format!(" -> {}", ty(t)))
+/// What follows the parameters: `throws`, and the result type.
+fn ret(throws: bool, t: Option<&Ty>) -> String {
+    let throws = if throws { " throws" } else { "" };
+    format!(
+        "{throws}{}",
+        t.map_or_else(String::new, |t| format!(" -> {}", ty(t)))
+    )
 }
 
 fn params(list: &[Param]) -> String {

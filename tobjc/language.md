@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation). It stays a Draft while errors and closures are to come; [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`) is proposed.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation). It stays a Draft while closures are to come and [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`) is proposed.
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -326,12 +326,40 @@ Note a = Note("a");
 defer { printf(c"done\n"); }
 ```
 
-- The block runs at the end of the scope, and when `return`, `break` or `continue` leaves it.
+- The block runs at the end of the scope, and when `return`, `break`, `continue` or a thrown error leaves it.
 - The blocks of a scope run last first, interleaved with the releases of its strong locals (§7). A block sees the locals declared before it.
 - The block MUST NOT be left: `return`, and `break` or `continue` that would leave it, MUST NOT be written inside it, nor `goto` or a label. A loop inside it may `break` and `continue`.
 - A `defer` MUST NOT be written directly in the body of a `switch`, and a function with a `defer` MUST NOT use `goto`.
+- An error MUST NOT leave the block: a `try` or `throw` inside it MUST be caught by a `do` inside it. `try?` and `try!` are allowed.
 
-**Later.** `throws`, `try` and `do`/`catch`, planned for M7 in [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md).
+**M7.** Errors are objects of class `TOError` or a subclass (§8), thrown and caught ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)):
+
+```
+func look(_ name: TOString) throws -> long {
+    if (name.length() == 0) {
+        throw TOError(message: "empty name");
+    }
+    return name.length();
+}
+
+do {
+    long n = try look(name);
+} catch let e as Missing {
+    e.report(program: "look");
+} catch let e {
+    e.message().print();
+}
+```
+
+- `throws`, after the parameters and before `->`, marks a function, a method or a method of a protocol that may throw. It is part of the method's type: an override, the implementation of a protocol's method, and every class that answers a selector sent to `id`, MUST agree on it. Interfaces carry it.
+- An initializer and `main` MUST NOT be declared `throws`.
+- `throw e;` throws `e`, which MUST be of class `TOError` or a subclass, and not optional.
+- A call of something that may throw MUST be marked with `try`, `try?` or `try!`, and the mark MUST begin one of these statements: `try e;`, a declaration of one variable `T x = try e;`, an assignment `x = try e;`, `return try e;`, or `guard let x = try e else { … }`.
+- In the expression after the mark, only the outermost call may throw; its receiver and arguments MUST NOT. The call runs before anything else in the statement, and the statement's target is written only if it does not throw.
+- After `try`, an error leaves the scopes between the call and the innermost `do` that holds it, running their exits, and goes to that `do`'s clauses; outside a `do`, it leaves the function, which MUST be declared `throws`. The function then returns zero.
+- `try?` gives `nil` on an error, and drops the error; its call MUST give an object, unless the statement is `try? e;`. `try!` writes `fatal error: ` and the error's description to standard error on an error, and aborts.
+- The clauses of `do` are tried in order: `catch let e as C` takes an error of class `C` or a subclass, and binds it as a `C`; `catch let e` takes any error, and `catch` any without a name. A clause after one that takes any error MUST NOT be written. An error that no clause takes goes on as from a `try` at the `do`.
+- An error with nowhere to go is a compile-time error: a `try` or `throw` outside a `do` that takes it, in a function not declared `throws`.
 
 ## 7. Memory
 
@@ -397,6 +425,7 @@ A program MUST NOT:
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
 | `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:` |
 | `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> long`; `keys() -> TOArray<Key>` |
+| `TOError` | **M7** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)): `init(message: TOString)`; `message() -> TOString`; `description()`, the message, which subclasses extend; `report(program: TOString)`, which flushes standard output and writes `program: description` and a newline to standard error |
 
 - Arrays and dictionaries are mutable. They retain what they hold and release it when they are freed.
 - A dictionary finds keys by `hash` and `isEqual:`, so two strings with the same octets are the same key.

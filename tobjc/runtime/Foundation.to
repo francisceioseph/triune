@@ -11,6 +11,7 @@ module Foundation;
 cimport "stdio.h";
 cimport "stdlib.h";
 cimport "string.h";
+cimport "unistd.h";
 
 // A copy of the n octets at p, as a string.
 private func piece(p: const char *, n: long) -> TOString {
@@ -406,5 +407,34 @@ public class TODictionary<Key, Value> {
         }
         free(keyTable);
         free(valueTable);
+    }
+}
+
+// An error, which `throw` throws and `catch` catches (ADR-0037): a
+// message, which subclasses may describe further.
+public class TOError {
+    private TOString text;
+
+    public init(message: TOString) {
+        super.init();
+        text = message;
+    }
+
+    // What went wrong: "No such file or directory".
+    public func message() -> TOString {
+        return text;
+    }
+
+    // The message, and what a subclass adds to it.
+    public func description() -> TOString {
+        return self.message();
+    }
+
+    // Writes "program: description" and a newline to the standard error,
+    // after what the standard output holds.
+    public func report(program: TOString) {
+        TOString line = program.appending(": ").appending(self.description()).appending("\n");
+        fflush(stdout);
+        write(2, line.cString(), line.length());
     }
 }

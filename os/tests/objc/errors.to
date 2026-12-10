@@ -1,5 +1,6 @@
-// errors: the order in which `defer` runs (ADR-0037), with the objects of
-// each scope released and none left alive at the end.
+// errors: the order in which `defer` runs, and errors thrown, propagated
+// and caught (ADR-0037), with the objects of each scope released and none
+// left alive at the end.
 module Errors;
 
 cimport "stdio.h";
@@ -33,6 +34,75 @@ func early(_ n: long) -> long {
     return 0;
 }
 
+// An error about a name.
+class Missing : TOError {
+    readonly TOString name;
+
+    init(name: TOString) {
+        super.init(message: "not found");
+        _name = name;
+    }
+
+    func description() -> TOString {
+        return _name.appending(": ").appending(self.message());
+    }
+}
+
+// The length of name; "nope" is missing, and "" a plain error.
+func look(_ name: TOString) throws -> long {
+    if (name.length() == 0) {
+        throw TOError(message: "empty name");
+    }
+    if (name.isEqual("nope")) {
+        throw Missing(name: name);
+    }
+    return name.length();
+}
+
+// look, two levels down: an error leaves through the defer and the note.
+func load(_ name: TOString) throws -> long {
+    Note n = Note("load");
+    defer { printf(c"leave load\n"); }
+    long k = try look(name);
+    printf(c"loaded %ld\n", k);
+    return k;
+}
+
+// Gives back its note, or throws after taking it.
+func pass(_ n: Note, _ fail: bool) throws -> Note {
+    if (fail) {
+        throw TOError(message: "refused");
+    }
+    return n;
+}
+
+// Tries each kind of name, and reports what it catches.
+func attempt(_ name: TOString) {
+    do {
+        long k = try load(name);
+        printf(c"got %ld\n", k);
+    } catch let e as Missing {
+        printf(c"missing %s\n", e.name.cString());
+        e.report(program: "errors");
+    } catch let e {
+        printf(c"other: %s\n", e.description().cString());
+    }
+}
+
+// An error that the inner do does not catch goes to the outer one.
+func nested() {
+    do {
+        do {
+            try look("");
+        } catch let e as Missing {
+            printf(c"inner caught it\n");
+        }
+        printf(c"not here\n");
+    } catch {
+        printf(c"outer caught it\n");
+    }
+}
+
 func main() -> int {
     printf(c"early(1) = %ld\n", early(1));
     printf(c"early(0) = %ld\n", early(0));
@@ -46,6 +116,27 @@ func main() -> int {
         }
         printf(c"body %ld\n", i);
     }
+    attempt("four");
+    attempt("nope");
+    attempt("");
+    nested();
+    // An argument is released when its call throws.
+    do {
+        Note kept = try pass(Note("arg"), true);
+        printf(c"not here\n");
+    } catch let e {
+        printf(c"%s\n", e.message().cString());
+    }
+    // try? gives nil on an error, and the result otherwise.
+    Note? none = try? pass(Note("none"), true);
+    if (none == nil) {
+        printf(c"try? gave nil\n");
+    }
+    Note? back = try? pass(Note("back"), false);
+    if (back != nil) {
+        printf(c"try? gave a note\n");
+    }
+    back = nil;
     printf(c"%ld objects alive\n", to_live_objects());
     return 0;
 }
