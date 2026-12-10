@@ -1,6 +1,6 @@
 # ADR-0036: Give TObjC programs a system layer of classes, report errors through `TOError.last()`, and move the utilities one group at a time
 
-- **Status:** Accepted
+- **Status:** Accepted; section 2 superseded by [ADR-0037](0037-tobjc-errors-and-defer.md#7-the-system-layer)
 - **Date:** 2026-12-10
 - **Affects:** `os/user/lib/to/`, `os/user/bin/`, `tobjc/runtime/Foundation.to`, `tos`, the roadmap
 

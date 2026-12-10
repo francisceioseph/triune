@@ -64,6 +64,19 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 3. When the receiver is an `id`, the method is looked for in every class the compiler knows, and it must have one type.
 
+**Errors travel in a slot of the runtime** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#6-lowering-a-slot-of-the-runtime)). `throw e` is `to_throw(e)` and a return of zero. A `try` begins a statement: its call goes into a temporary, and `to_error` is tested before the statement goes on. On an error, the C releases the statement's temporaries, runs the exits of the scopes it leaves, `defer` bodies included, and jumps to the clauses of the innermost `do`, or returns zero:
+
+```c
+TO_tmp_1 = ((id (*)(id, SEL, id))to_msgSend)(((id)&TO_cls_System_TOFile), TO_sel_reading_, name);
+if (to_error)
+{
+    goto TO_catch_0;
+}
+id f = TO_tmp_1;
+```
+
+A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_caught()` takes the error and `to_is_kind` chooses the `catch`.
+
 **Each method and function starts with a comment naming the line of the module** it comes from, `/* zoo.to:16 */`, since Tri-C has no `#line`.
 
 **Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists only its public properties. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
@@ -114,5 +127,6 @@ Selectors are unique strings. Every module refers to them as `TO_sel_…` symbol
 - 64-bit results and stack arguments through the trampoline;
 - `respondsTo:` and `description`;
 - reference counts and `dealloc`;
+- `defer`, and errors thrown, propagated and caught ([`errors.to`](../os/tests/objc/errors.to), in TObjC);
 - immortal literals;
 - the abort on an unknown selector.

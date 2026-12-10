@@ -19,7 +19,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 
 ## The programs
 
-Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), over the system layer `System` ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)). They keep the output, exit status and error messages of their C versions, which git's history holds.
+Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), over the system layer `System` ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)). They keep the output, exit status and error messages of their C versions, which git's history holds. Since milestone M7 the system layer throws a `TOSystemError`, and each utility catches it with `do`/`catch` and writes it with `report(program:)` ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#7-the-system-layer)).
 
 | Programs | Language | Why |
 |----------|----------|-----|

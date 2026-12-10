@@ -12,15 +12,15 @@ func main(argc: int, argv: char **) -> int {
         i = 2;
     }
     if (i == args.count()) {
-        TOFile.standardError().write("usage: kill [-SIGNAL] PID...\n");
+        try? TOFile.standardError().write("usage: kill [-SIGNAL] PID...\n");
         return 2;
     }
     int status = 0;
     for (; i < args.count(); i++) {
-        TOString pid = args.at(i);
-        if (!TOProcess.kill((int)pid.longValue(), signal: signal)) {
-            TOString why = TOError.last()?.description() ?? "error";
-            TOFile.standardError().write("kill: ".appending(pid).appending(": ").appending(why).appending("\n"));
+        do {
+            try TOProcess.kill((int)args.at(i).longValue(), signal: signal);
+        } catch let e {
+            e.report(program: "kill");
             status = 1;
         }
     }

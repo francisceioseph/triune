@@ -2,8 +2,8 @@
 //
 // Classes over the C library and the system calls, so that the utilities
 // of /bin, written in TObjC, read files, write output and report errors
-// without calling C themselves. An operation that fails returns `nil` or
-// `false`, and TOError.last() says why, as errno does in C.
+// without calling C themselves. An operation that fails throws a
+// TOSystemError, which says why and about what (ADR-0037).
 module System;
 
 cimport "errno.h";
@@ -17,36 +17,25 @@ cimport "sys/stat.h";
 cimport "sys/utsname.h";
 cimport "signal.h";
 
-// The error of the last operation that failed, or 0.
-private int lastCode = 0;
-
-// Records errno as the last error; returns false, for the callers that
-// fail with it.
-func failed() -> bool {
-    lastCode = errno;
-    return false;
-}
-
-// An error of the system: an errno value, and its message as strerror
-// gives it: "No such file or directory" (ADR-0037).
+// An error of the system: an errno value, its message as strerror gives
+// it, "No such file or directory", and the name it is about, such as a
+// path or a process id (ADR-0037).
 public class TOSystemError : TOError {
     public readonly int code;
+    public readonly TOString? name;
 
-    public init(code: int) {
+    public init(code: int, name: TOString?) {
         super.init(message: TOString(cString: strerror(code)));
         _code = code;
+        _name = name;
     }
-}
 
-// Until the operations below throw (ADR-0037, step c).
-public extension TOError {
-    // The error of the last operation of this layer that failed, or nil
-    // if none has.
-    public class func last() -> TOError? {
-        if (lastCode == 0) {
-            return nil;
+    // "name: message", or the message alone.
+    public func description() -> TOString {
+        guard let n = _name else {
+            return self.message();
         }
-        return TOSystemError(code: lastCode);
+        return n.appending(": ").appending(self.message());
     }
 }
 
@@ -119,55 +108,57 @@ public class TOData {
 // and the output is flushed when the program exits.
 public class TOFile {
     private int fd;
+    private TOString? path;
     private bool closes;
     private char *buffer;
     private long start;
     private long end;
 
-    init(descriptor d: int, closes c: bool) {
+    // The file open as d, opened from path p; its errors name p.
+    init(descriptor d: int, path p: TOString?, closes c: bool) {
         super.init();
         fd = d;
+        path = p;
         closes = c;
     }
 
     // Opens path for reading.
-    public class func reading(_ path: TOString) -> TOFile? {
-        return TOFile.open(path, flags: O_RDONLY);
+    public class func reading(_ path: TOString) throws -> TOFile {
+        return try TOFile.open(path, flags: O_RDONLY);
     }
 
     // Opens path for writing: creates it, or empties it.
-    public class func writing(_ path: TOString) -> TOFile? {
-        return TOFile.open(path, flags: O_WRONLY | O_CREAT | O_TRUNC);
+    public class func writing(_ path: TOString) throws -> TOFile {
+        return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_TRUNC);
     }
 
     // Opens path for writing at its end: creates it if it is missing.
-    public class func appending(_ path: TOString) -> TOFile? {
-        return TOFile.open(path, flags: O_WRONLY | O_CREAT | O_APPEND);
+    public class func appending(_ path: TOString) throws -> TOFile {
+        return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_APPEND);
     }
 
-    class func open(_ path: TOString, flags: int) -> TOFile? {
+    class func open(_ path: TOString, flags: int) throws -> TOFile {
         int fd = open(path.cString(), flags);
         if (fd < 0) {
-            failed();
-            return nil;
+            throw TOSystemError(code: errno, name: path);
         }
-        return TOFile(descriptor: fd, closes: true);
+        return TOFile(descriptor: fd, path: path, closes: true);
     }
 
     public class func standardInput() -> TOFile {
-        return TOFile(descriptor: 0, closes: false);
+        return TOFile(descriptor: 0, path: nil, closes: false);
     }
 
     public class func standardOutput() -> TOFile {
-        return TOFile(descriptor: 1, closes: false);
+        return TOFile(descriptor: 1, path: nil, closes: false);
     }
 
     public class func standardError() -> TOFile {
-        return TOFile(descriptor: 2, closes: false);
+        return TOFile(descriptor: 2, path: nil, closes: false);
     }
 
-    // At most max octets: empty at the end of the file, nil on an error.
-    public func read(max: long) -> TOData? {
+    // At most max octets: empty at the end of the file.
+    public func read(max: long) throws -> TOData {
         TOData out = TOData();
         if (start < end) {
             long n = end - start < max ? end - start : max;
@@ -184,9 +175,9 @@ public class TOFile {
         }
         long n = read(fd, chunk, max);
         if (n < 0) {
+            int code = errno;
             free(chunk);
-            failed();
-            return nil;
+            throw TOSystemError(code: code, name: path);
         }
         out.append(octets: chunk, count: n);
         free(chunk);
@@ -194,8 +185,8 @@ public class TOFile {
     }
 
     // The next line, with its new line if it has one; nil at the end of
-    // the file or on an error.
-    public func readLine() -> TOString? {
+    // the file.
+    public func readLine() throws -> TOString? {
         TOData line = TOData();
         for (;;) {
             if (start == end) {
@@ -210,8 +201,7 @@ public class TOFile {
                 }
                 long n = read(fd, buffer, 512);
                 if (n < 0) {
-                    failed();
-                    return nil;
+                    throw TOSystemError(code: errno, name: path);
                 }
                 if (n == 0) {
                     if (line.count() == 0) {
@@ -236,36 +226,35 @@ public class TOFile {
         }
     }
 
-    // Writes all of d; false on an error.
-    public func write(data d: TOData) -> bool {
-        return self.write(octets: (const char *)d.octets(), count: d.count());
+    // Writes all of d.
+    public func write(data d: TOData) throws {
+        try self.write(octets: (const char *)d.octets(), count: d.count());
     }
 
-    // Writes the octets of s; false on an error.
-    public func write(_ s: TOString) -> bool {
-        return self.write(octets: s.cString(), count: s.length());
+    // Writes the octets of s.
+    public func write(_ s: TOString) throws {
+        try self.write(octets: s.cString(), count: s.length());
     }
 
-    func write(octets p: const char *, count n: long) -> bool {
+    func write(octets p: const char *, count n: long) throws {
         if (fd == 1 || fd == 2) {
             FILE *f = fd == 1 ? stdout : stderr;
             if (fd == 2) {
                 fflush(stdout);
             }
             if ((long)fwrite(p, 1, n, f) != n) {
-                return failed();
+                throw TOSystemError(code: errno, name: path);
             }
-            return true;
+            return;
         }
         long done = 0;
         while (done < n) {
             long k = write(fd, p + done, n - done);
             if (k <= 0) {
-                return failed();
+                throw TOSystemError(code: errno, name: path);
             }
             done = done + k;
         }
-        return true;
     }
 
     // Closes the file; a closed file reads and writes nothing.
@@ -281,13 +270,11 @@ public class TOFile {
         free(buffer);
     }
 
-    // Removes the file at path, which is not a directory; false on an
-    // error.
-    public class func remove(_ path: TOString) -> bool {
+    // Removes the file at path, which is not a directory.
+    public class func remove(_ path: TOString) throws {
         if (unlink(path.cString()) < 0) {
-            return failed();
+            throw TOSystemError(code: errno, name: path);
         }
-        return true;
     }
 }
 
@@ -306,12 +293,11 @@ public class TOFileStatus {
         _size = size;
     }
 
-    // The status of path, or nil if it cannot be read.
-    public class func of(_ path: TOString) -> TOFileStatus? {
+    // The status of path.
+    public class func of(_ path: TOString) throws -> TOFileStatus {
         struct stat st;
         if (stat(path.cString(), &st) < 0) {
-            failed();
-            return nil;
+            throw TOSystemError(code: errno, name: path);
         }
         return TOFileStatus(directory: S_ISDIR(st.st_mode), device: S_ISCHR(st.st_mode),
                             links: st.st_nlink, size: st.st_size);
@@ -321,12 +307,11 @@ public class TOFileStatus {
 // Directories of the file system.
 public class TODirectory {
     // The names in the directory at path, "." and ".." included, in the
-    // directory's order; nil if it cannot be read.
-    public class func names(at path: TOString) -> TOArray<TOString>? {
+    // directory's order.
+    public class func names(at path: TOString) throws -> TOArray<TOString> {
         DIR *d = opendir(path.cString());
         if (!d) {
-            failed();
-            return nil;
+            throw TOSystemError(code: errno, name: path);
         }
         TOArray<TOString> out = TOArray();
         struct dirent *e = readdir(d);
@@ -338,20 +323,18 @@ public class TODirectory {
         return out;
     }
 
-    // Makes a directory at path; false on an error.
-    public class func make(_ path: TOString) -> bool {
+    // Makes a directory at path.
+    public class func make(_ path: TOString) throws {
         if (mkdir(path.cString(), 0755) < 0) {
-            return failed();
+            throw TOSystemError(code: errno, name: path);
         }
-        return true;
     }
 
-    // Removes the empty directory at path; false on an error.
-    public class func remove(_ path: TOString) -> bool {
+    // Removes the empty directory at path.
+    public class func remove(_ path: TOString) throws {
         if (rmdir(path.cString()) < 0) {
-            return failed();
+            throw TOSystemError(code: errno, name: path);
         }
-        return true;
     }
 }
 
@@ -362,12 +345,11 @@ public class TOPath {
         return a.appending("/").appending(b);
     }
 
-    // The working directory, or nil if it cannot be read.
-    public class func current() -> TOString? {
+    // The working directory.
+    public class func current() throws -> TOString {
         char buf[256];
         if (!getcwd(buf, sizeof buf)) {
-            failed();
-            return nil;
+            throw TOSystemError(code: errno, name: nil);
         }
         return TOString(cString: buf);
     }
@@ -390,13 +372,13 @@ public class TOProcess {
         return getpid();
     }
 
-    // Sends signal to the process pid; false on an error. Triune OS ends
-    // the process on any signal.
-    public class func kill(_ pid: int, signal: int) -> bool {
+    // Sends signal to the process pid, which an error names. Triune OS
+    // ends the process on any signal.
+    public class func kill(_ pid: int, signal: int) throws {
         if (kill(pid, signal) < 0) {
-            return failed();
+            int code = errno;
+            throw TOSystemError(code: code, name: #(pid).description());
         }
-        return true;
     }
 
     // The default signal of kill, which asks a process to end.
@@ -405,12 +387,11 @@ public class TOProcess {
     }
 
     // The system's names, as uname gives them: the system, the node, the
-    // release, the version and the machine; nil on an error.
-    public class func systemNames() -> TOArray<TOString>? {
+    // release, the version and the machine.
+    public class func systemNames() throws -> TOArray<TOString> {
         struct utsname u;
         if (uname(&u) < 0) {
-            failed();
-            return nil;
+            throw TOSystemError(code: errno, name: nil);
         }
         return [TOString(cString: u.sysname), TOString(cString: u.nodename),
                 TOString(cString: u.release), TOString(cString: u.version),

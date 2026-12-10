@@ -22,6 +22,6 @@ func main(argc: int, argv: char **) -> int {
     if (newline) {
         line = line.appending("\n");
     }
-    TOFile.standardOutput().write(line);
+    try? TOFile.standardOutput().write(line);
     return 0;
 }

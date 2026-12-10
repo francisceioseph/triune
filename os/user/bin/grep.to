@@ -9,17 +9,17 @@ private bool counting = false;
 
 // The lines of f that hold s, or do not with -v, written unless counting;
 // returns how many there are.
-func scan(_ f: TOFile, _ s: TOString) -> long {
+func scan(_ f: TOFile, _ s: TOString) throws -> long {
     TOFile out = TOFile.standardOutput();
     long found = 0;
     for (;;) {
-        guard let line = f.readLine() else {
+        guard let line = try f.readLine() else {
             break;
         }
         if (line.contains(s) != invert) {
             found++;
             if (!counting) {
-                out.write(line);
+                try out.write(line);
             }
         }
     }
@@ -40,28 +40,28 @@ func main(argc: int, argv: char **) -> int {
         }
     }
     if (i == args.count()) {
-        TOFile.standardError().write("usage: grep [-v] [-c] STRING [FILE...]\n");
+        try? TOFile.standardError().write("usage: grep [-v] [-c] STRING [FILE...]\n");
         return 2;
     }
     TOString s = args.at(i);
     i++;
     long found = 0;
-    if (i == args.count()) {
-        found = scan(TOFile.standardInput(), s);
-    } else {
+    do {
+        if (i == args.count()) {
+            found = try scan(TOFile.standardInput(), s);
+        }
         for (; i < args.count(); i++) {
-            TOString name = args.at(i);
-            guard let f = TOFile.reading(name) else {
-                TOString why = TOError.last()?.description() ?? "error";
-                TOFile.standardError().write("grep: ".appending(name).appending(": ").appending(why).appending("\n"));
-                return 2;
-            }
-            found += scan(f, s);
+            TOFile f = try TOFile.reading(args.at(i));
+            long n = try scan(f, s);
+            found += n;
             f.close();
         }
-    }
-    if (counting) {
-        TOFile.standardOutput().write(#(found).description().appending("\n"));
+        if (counting) {
+            try TOFile.standardOutput().write(#(found).description().appending("\n"));
+        }
+    } catch let e {
+        e.report(program: "grep");
+        return 2;
     }
     return found > 0 ? 0 : 1;
 }

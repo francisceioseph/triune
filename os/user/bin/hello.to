@@ -6,9 +6,9 @@ import System;
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     TOFile out = TOFile.standardOutput();
-    out.write("hello from Triune OS, pid ".appending(#(TOProcess.identifier()).description()).appending("\n"));
+    try? out.write("hello from Triune OS, pid ".appending(#(TOProcess.identifier()).description()).appending("\n"));
     for (long i = 0; i < args.count(); i++) {
-        out.write("argv[".appending(#(i).description()).appending("] = ").appending(args.at(i)).appending("\n"));
+        try? out.write("argv[".appending(#(i).description()).appending("] = ").appending(args.at(i)).appending("\n"));
     }
     return 0;
 }

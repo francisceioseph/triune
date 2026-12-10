@@ -4,11 +4,12 @@ module Pwd;
 import System;
 
 func main(argc: int, argv: char **) -> int {
-    guard let dir = TOPath.current() else {
-        TOString why = TOError.last()?.description() ?? "error";
-        TOFile.standardError().write("pwd: ".appending(why).appending("\n"));
+    do {
+        TOString dir = try TOPath.current();
+        try TOFile.standardOutput().write(dir.appending("\n"));
+    } catch let e {
+        e.report(program: "pwd");
         return 1;
     }
-    TOFile.standardOutput().write(dir.appending("\n"));
     return 0;
 }

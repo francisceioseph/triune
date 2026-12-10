@@ -65,22 +65,23 @@ func counts(_ c: Counter) -> TOString {
 // status.
 func count(_ file: TOFile, _ name: TOString?, _ total: Counter) -> int {
     Counter c = Counter();
-    for (;;) {
-        guard let d = file.read(max: 512) else {
-            TOString why = TOError.last()?.description() ?? "error";
-            TOFile.standardError().write("wc: ".appending(name ?? "-").appending(": ").appending(why).appending("\n"));
-            return 1;
+    do {
+        for (;;) {
+            TOData d = try file.read(max: 512);
+            if (d.count() == 0) {
+                break;
+            }
+            c.count(d);
         }
-        if (d.count() == 0) {
-            break;
-        }
-        c.count(d);
+    } catch let e {
+        try? TOFile.standardError().write("wc: ".appending(name ?? "-").appending(": ").appending(e.message()).appending("\n"));
+        return 1;
     }
     TOString line = counts(c);
     if (name != nil) {
         line = line.appending(" ").appending(name ?? "");
     }
-    TOFile.standardOutput().write(line.appending("\n"));
+    try? TOFile.standardOutput().write(line.appending("\n"));
     total.add(c);
     return 0;
 }
@@ -103,7 +104,7 @@ func main(argc: int, argv: char **) -> int {
             } else if (f == 'c') {
                 showOctets = true;
             } else {
-                err.write("wc: unknown option -".appending(flags.substring(from: i, to: i + 1)).appending("\n"));
+                try? err.write("wc: unknown option -".appending(flags.substring(from: i, to: i + 1)).appending("\n"));
                 return 2;
             }
         }
@@ -116,15 +117,16 @@ func main(argc: int, argv: char **) -> int {
     int status = 0;
     for (long i = first; i < args.count(); i++) {
         TOString name = args.at(i);
-        guard let file = TOFile.reading(name) else {
-            err.write("wc: ".appending(name).appending(": ").appending(TOError.last()?.description() ?? "error").appending("\n"));
+        do {
+            TOFile file = try TOFile.reading(name);
+            status |= count(file, name, total);
+        } catch let e {
+            e.report(program: "wc");
             status = 1;
-            continue;
         }
-        status |= count(file, name, total);
     }
     if (args.count() - first > 1) {
-        TOFile.standardOutput().write(counts(total).appending(" total\n"));
+        try? TOFile.standardOutput().write(counts(total).appending(" total\n"));
     }
     return status;
 }

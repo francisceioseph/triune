@@ -97,4 +97,4 @@ The system would show TObjC in two toy programs, and the language would never me
 - Phases F4 and F5 become prerequisites of M6. F5's Foundation is designed with the utilities in mind: strings that split and join, arrays, dictionaries.
 - Each TObjC program is larger than its C version, until shared libraries are decided. After M6, a utility is about 65 000 octets larger: the runtime, the Foundation and the system layer ([ADR-0036](0036-tobjc-system-layer.md#sizes-measured-after-m6d)).
 - Changes to `tobjc/language.md` cost more as more programs use it. The language should reach *Stable* before `sh` moves.
-- The errors of the system layer are reported by `TOError.last()` until `throws` exists. They change when `throws` arrives.
+- The errors of the system layer are reported by `TOError.last()` until `throws` exists. They change when `throws` arrives: [ADR-0037](0037-tobjc-errors-and-defer.md#7-the-system-layer) makes the layer throw.

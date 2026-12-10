@@ -1,6 +1,6 @@
 # ADR-0037: Throw `TOError` objects through a slot of the runtime, mark each throwing call with `try` at the start of a statement, and run `defer` blocks on every exit
 
-- **Status:** Proposed; to be accepted once M7c has used it
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `tobjc/` (language definition, compiler, runtime, Foundation), `os/user/lib/to/System.to`, `os/user/bin/*.to`, [ADR-0036](0036-tobjc-system-layer.md)
 
@@ -123,8 +123,10 @@ This section replaces section 2 of [ADR-0036](0036-tobjc-system-layer.md#2-error
 
 - `TOSystemError`, a subclass of `TOError` in `System`, holds `readonly int code`, an errno value, and `readonly TOString? name`, what the error is about: a path, a process id. Its `message()` is `strerror`'s; its `description()` is `name: message`, or the message alone.
 - Every operation of the layer that failed with `nil` or `false` throws instead: `TOFile.reading`, `writing` and `appending` return `TOFile`; `read(max:)` returns `TOData`, empty at the end of the file; `readLine()` returns `TOString?`, `nil` at the end; `write` and the operations without a result return nothing.
+- A `TOFile` keeps the path it was opened from, so that the errors of its reads and writes name it. The standard files have none, nor do `TOPath.current()` and `TOProcess.systemNames()`. `TOProcess.kill` names the process id.
+- Writing to standard output or standard error throws too. A program that ignores those errors, as C programs do, writes `try? out.write(s);`.
 - `TOError.last()` is removed.
-- The utilities catch errors in `main` and report them with `report(program:)`. Their output, exit status and error messages stay those of [ADR-0036](0036-tobjc-system-layer.md#6-what-moves-and-what-stays-in-c).
+- The utilities catch errors in `main` and report them with `report(program:)`. Their output, exit status and error messages stay those of [ADR-0036](0036-tobjc-system-layer.md#6-what-moves-and-what-stays-in-c), with two exceptions on read errors, which no test reaches: `cp` reports one, where it stopped without a message, and `grep` reports one and exits with 2, where it took it for the end of the file. `cat` and `wc` keep naming standard input as before, by writing their message with `e.message()`.
 
 ### Steps
 
@@ -136,7 +138,7 @@ This section replaces section 2 of [ADR-0036](0036-tobjc-system-layer.md#2-error
 
 Each step is its own commit.
 
-In M7b, `System` keeps `TOError.last()`, now in an extension of the Foundation's `TOError`, and it returns a `TOSystemError` that holds only the code. The utilities keep their output until M7c rewrites them.
+In M7b, `System` kept `TOError.last()`, in an extension of the Foundation's `TOError`, returning a `TOSystemError` that held only the code, so that the utilities kept working until M7c rewrote them. M7c removed it.
 
 ## Alternatives considered
 
@@ -167,6 +169,6 @@ Tri-C has neither, and a jump across frames would skip the releases that ARC ins
 - Every `try` costs a load and a branch after the call, and every function that throws a store before it returns.
 - The C repeats a `defer` body at each exit of its scope: a long body with many exits makes the C longer.
 - A chain of throwing calls takes one statement per call.
-- `TOError` in the Foundation and the runtime's functions make every TObjC program about 3 200 octets larger. Measured with `tos::program` on 2026-12-10, before and after M7b: a program with an empty `main` goes from 64 924 to 68 084 octets, `wc` from 103 142 to 106 360, `zoo` from 82 182 to 85 336.
+- Programs grow, measured with `tos::program` on 2026-12-10. `TOError` in the Foundation and the runtime's functions add about 3 200 octets to every TObjC program: after M7b, one with an empty `main` goes from 64 924 to 68 084 octets, and `zoo` from 82 182 to 85 336. With the system layer's tests of the slot, each utility grows by 6 000 to 7 800 octets from M6d to M7c: `echo` from 90 732 to 98 482, `wc` from 103 142 to 109 558. All programs of the system disk go from 1 444 518 octets to 1 534 478, 32% of the disk.
 - The slot must become a variable of each thread when threads arrive.
 - `sh` can move to TObjC once the system layer has `fork`, `exec` and `wait` ([ADR-0033](0033-tobjc-userland.md#migrating)).

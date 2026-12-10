@@ -12,17 +12,26 @@ func main(argc: int, argv: char **) -> int {
         i = 2;
     }
     if (i == args.count()) {
-        TOFile.standardError().write("usage: rm [-d] FILE...\n");
+        try? TOFile.standardError().write("usage: rm [-d] FILE...\n");
         return 2;
     }
     int status = 0;
     for (; i < args.count(); i++) {
         TOString name = args.at(i);
-        bool isDirectory = dirs && TOFileStatus.of(name)?.isDirectory;
-        bool done = isDirectory ? TODirectory.remove(name) : TOFile.remove(name);
-        if (!done) {
-            TOString why = TOError.last()?.description() ?? "error";
-            TOFile.standardError().write("rm: ".appending(name).appending(": ").appending(why).appending("\n"));
+        // With -d, a path that cannot be read is removed as a file, which
+        // says why.
+        TOFileStatus? st = nil;
+        if (dirs) {
+            st = try? TOFileStatus.of(name);
+        }
+        do {
+            if (dirs && st?.isDirectory) {
+                try TODirectory.remove(name);
+            } else {
+                try TOFile.remove(name);
+            }
+        } catch let e {
+            e.report(program: "rm");
             status = 1;
         }
     }

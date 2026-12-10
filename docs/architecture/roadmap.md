@@ -79,14 +79,14 @@ Decided in [ADR-0033](../adr/0033-tobjc-userland.md). It starts after M5's ARC a
 
 ## M7: Errors in TObjC
 
-Proposed in [ADR-0037](../adr/0037-tobjc-errors-and-defer.md).
+Decided in [ADR-0037](../adr/0037-tobjc-errors-and-defer.md).
 
-- [ ] Decisions: what is thrown, how the error travels in the C, where `try` is written ([ADR-0037](../adr/0037-tobjc-errors-and-defer.md))
+- [x] Decisions: what is thrown, how the error travels in the C, where `try` is written ([ADR-0037](../adr/0037-tobjc-errors-and-defer.md))
 - [x] `defer`, run on every exit of its scope ([os/tests/objc/errors.to](../../os/tests/objc/errors.to))
 - [x] `throws`, `throw`, `try`, `try?`, `try!` and `do`/`catch`, with `TOError` in the Foundation ([os/tests/objc/errors.to](../../os/tests/objc/errors.to))
-- [ ] The system layer throws `TOSystemError`, and the utilities catch it, with the same output
+- [x] The system layer throws `TOSystemError`, and the utilities catch it, with the same output ([os/user/lib/to/System.to](../../os/user/lib/to/System.to))
 
-**Demo:** the utilities report their errors with `do`/`catch`, and the boot tests pass with the same text.
+**Demo:** the utilities report their errors with `do`/`catch`, and the boot tests pass with the same text. Done.
 
 ## Beyond
 

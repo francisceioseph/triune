@@ -3,25 +3,28 @@ module Cat;
 
 import System;
 
-// Writes "cat: what: the last error" to standard error.
-func complain(_ what: TOString) {
-    TOString why = TOError.last()?.description() ?? "error";
-    TOFile.standardError().write("cat: ".appending(what).appending(": ").appending(why).appending("\n"));
+// Writes "cat: what: the error's message" to standard error.
+func complain(_ what: TOString, _ e: TOError) {
+    try? TOFile.standardError().write("cat: ".appending(what).appending(": ").appending(e.message()).appending("\n"));
 }
 
-// Copies f to standard output; returns the exit status.
+// Copies f, called name, to standard output; returns the exit status.
 func copy(_ f: TOFile, _ name: TOString) -> int {
     TOFile out = TOFile.standardOutput();
     for (;;) {
-        guard let d = f.read(max: 512) else {
-            complain(name);
-            return 1;
-        }
-        if (d.count() == 0) {
-            return 0;
-        }
-        if (!out.write(data: d)) {
-            complain("write");
+        do {
+            TOData d = try f.read(max: 512);
+            if (d.count() == 0) {
+                return 0;
+            }
+            do {
+                try out.write(data: d);
+            } catch let e {
+                complain("write", e);
+                return 1;
+            }
+        } catch let e {
+            complain(name, e);
             return 1;
         }
     }
@@ -35,13 +38,14 @@ func main(argc: int, argv: char **) -> int {
     int status = 0;
     for (long i = 1; i < args.count(); i++) {
         TOString name = args.at(i);
-        guard let f = TOFile.reading(name) else {
-            complain(name);
+        do {
+            TOFile f = try TOFile.reading(name);
+            status |= copy(f, name);
+            f.close();
+        } catch let e {
+            e.report(program: "cat");
             status = 1;
-            continue;
         }
-        status |= copy(f, name);
-        f.close();
     }
     return status;
 }
