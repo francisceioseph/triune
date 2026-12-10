@@ -49,5 +49,7 @@
 ## Consequences
 
 - With a background job and another command on the same line, `a & b`, the `[pid]` line of `a` now comes before the output of `b`, since `fork` flushes it. No test writes such a line.
-- `sh` grows from about 34 000 octets in Tri-C to the size of a TObjC utility, and the boot test that pipes `/bin/sh` through `wc` moves three times as many octets.
+- `sh` grows from 33 876 octets in Tri-C to 136 596 in TObjC, measured with `tos::program` on 2026-12-10. Each `fork` copies the larger image, and the session `ls /bin | wc -l` runs 10.8 million instructions instead of 7.8 million.
+- The boot test that pipes `/bin/sh` through `wc` moves four times as many octets. The kernel's pipes copied one tryte at a time, with a walk of the page table for each: that session ran 188 million instructions. They now copy a run of trytes at a time, up to the end of the ring, and it runs 52 million; the boot tests take 33 s instead of 76 s.
+- `sh` drops no word of a command, where the C version kept the first 63.
 - A prompt for a working directory longer than 127 octets shows the directory, where the C `sh` showed `?`.

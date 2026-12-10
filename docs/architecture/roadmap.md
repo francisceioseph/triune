@@ -94,9 +94,9 @@ Proposed in [ADR-0038](../adr/0038-tobjc-string-interpolation.md) and [ADR-0039]
 
 - [x] String interpolation, `"pid \(pid)"` ([os/tests/objc/interpolation.to](../../os/tests/objc/interpolation.to))
 - [x] Processes in the system layer: `fork`, `exec`, `wait`, pipes and redirection ([os/tests/objc/processes.to](../../os/tests/objc/processes.to))
-- [ ] `sh` in TObjC, with the same output
+- [x] `sh` in TObjC, with the same output ([os/user/bin/sh.to](../../os/user/bin/sh.to))
 
-**Demo:** the boot tests pass with `sh` written in TObjC.
+**Demo:** the boot tests pass with `sh` written in TObjC. Done.
 
 ## Beyond
 

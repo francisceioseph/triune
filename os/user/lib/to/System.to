@@ -274,6 +274,15 @@ public class TOFile {
         fd = -1;
     }
 
+    // Writes out what the C library holds for standard output or error.
+    public func flush() {
+        if (fd == 1) {
+            fflush(stdout);
+        } else if (fd == 2) {
+            fflush(stderr);
+        }
+    }
+
     // Closes the file; a closed file reads and writes nothing.
     public func close() {
         if (closes && fd >= 0) {

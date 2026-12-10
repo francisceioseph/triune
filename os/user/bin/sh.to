@@ -1,0 +1,358 @@
+// sh: the shell of Triune OS (ADR-0039).
+//
+// It reads commands from standard input, one line at a time, and runs
+// them. A line is a list of pipelines separated by ';', each optionally
+// ending with '&'. A pipeline is commands joined by '|'. A command is
+// words, quoted with '...' or "..." if they hold blanks, and the
+// redirections '< file', '> file' and '>> file'. The built-ins are cd, exit
+// and wait. At the end of input it exits with the status of the last
+// command.
+module Shell;
+
+cimport "errno.h";
+import System;
+
+// The status of the last command, which exit gives without an argument.
+private int lastStatus = 0;
+
+// The most commands in a pipeline.
+private long maxCommands = 8;
+
+// The kinds of token.
+private int wordToken = 1;
+private int pipeToken = 2;
+private int inToken = 3;
+private int outToken = 4;
+private int appendToken = 5;
+private int backgroundToken = 6;
+private int semicolonToken = 7;
+private int endToken = 8;
+
+// A command of a pipeline: its words and redirections.
+class Command {
+    readonly TOArray<TOString> words;
+    TOString? input;
+    TOString? output;
+    bool append;
+
+    init() {
+        super.init();
+        _words = TOArray();
+    }
+}
+
+// The tokens of a line.
+class Tokens {
+    private TOString text;
+    private long at;
+    readonly TOString word;
+
+    init(_ line: TOString) {
+        super.init();
+        text = line;
+        _word = "";
+    }
+
+    // The octet at i, or 0 past the end of the line.
+    func peek(_ i: long) -> int {
+        if (i >= text.length()) {
+            return 0;
+        }
+        return text.octet(at: i);
+    }
+
+    // Whether c ends a word.
+    func ends(_ c: int) -> bool {
+        return c == 0 || c == ' ' || c == '\t' || c == '\n' || c == '|' || c == '<' || c == '>' || c == '&' || c == ';';
+    }
+
+    // The kind of the next token; a word, unquoted, is in word.
+    func next() -> int {
+        while (self.peek(at) == ' ' || self.peek(at) == '\t') {
+            at++;
+        }
+        int c = self.peek(at);
+        if (c == 0 || c == '\n' || c == '#') {
+            return endToken;
+        }
+        if (c == '|') {
+            at++;
+            return pipeToken;
+        }
+        if (c == '<') {
+            at++;
+            return inToken;
+        }
+        if (c == '>') {
+            at++;
+            if (self.peek(at) == '>') {
+                at++;
+                return appendToken;
+            }
+            return outToken;
+        }
+        if (c == '&') {
+            at++;
+            return backgroundToken;
+        }
+        if (c == ';') {
+            at++;
+            return semicolonToken;
+        }
+        TOString w = "";
+        while (!self.ends(self.peek(at))) {
+            int q = self.peek(at);
+            if (q == '\'' || q == '"') {
+                at++;
+                long from = at;
+                while (self.peek(at) != 0 && self.peek(at) != q) {
+                    at++;
+                }
+                w = w.appending(text.substring(from: from, to: at));
+                if (self.peek(at) == q) {
+                    at++;
+                }
+            } else {
+                long from = at;
+                while (!self.ends(self.peek(at)) && self.peek(at) != '\'' && self.peek(at) != '"') {
+                    at++;
+                }
+                w = w.appending(text.substring(from: from, to: at));
+            }
+        }
+        _word = w;
+        return wordToken;
+    }
+}
+
+// Writes s to standard error.
+func say(_ s: TOString) {
+    try? TOFile.standardError().write(s);
+}
+
+// Records how a child ended, and says so if a signal killed it.
+func report(_ st: TOProcessStatus) {
+    if (st.signal == 0) {
+        lastStatus = st.exitStatus;
+        return;
+    }
+    if (st.signal == 11) {
+        say("sh: process \(st.identifier): segmentation fault\n");
+    } else {
+        say("sh: process \(st.identifier): killed by signal \(st.signal)\n");
+    }
+    lastStatus = 128 + st.signal;
+}
+
+// Makes f, if there is one, the descriptor d.
+func attach(_ f: TOFile?, _ d: int) {
+    guard let file = f else {
+        return;
+    }
+    try? file.move(to: d);
+}
+
+// Closes f, if there is one.
+func shut(_ f: TOFile?) {
+    guard let file = f else {
+        return;
+    }
+    file.close();
+}
+
+// Opens path for output: at its end with >>, else emptied.
+func opening(_ path: TOString, _ append: bool) throws -> TOFile {
+    if (append) {
+        return try TOFile.appending(path);
+    }
+    return try TOFile.writing(path);
+}
+
+// Runs command c in a child: its redirections, then its program.
+func child(_ c: Command) {
+    do {
+        if (c.input != nil) {
+            TOFile f = try TOFile.reading(c.input ?? "");
+            try f.move(to: 0);
+        }
+        if (c.output != nil) {
+            TOFile f = try opening(c.output ?? "", c.append);
+            try f.move(to: 1);
+        }
+    } catch let e {
+        e.report(program: "sh");
+        TOProcess.exit(1);
+    }
+    do {
+        try TOProcess.execute(c.words);
+    } catch let e as TOSystemError {
+        if (e.code == ENOENT) {
+            say("sh: \(c.words.at(0)): command not found\n");
+        } else {
+            e.report(program: "sh");
+        }
+    } catch let e {
+        e.report(program: "sh");
+    }
+    TOProcess.exit(127);
+}
+
+// Runs c if it is a built-in; returns whether it was one.
+func builtin(_ c: Command) -> bool {
+    TOString name = c.words.at(0);
+    if (name.isEqual("cd")) {
+        TOString dir = c.words.count() > 1 ? c.words.at(1) : "/";
+        do {
+            try TOPath.setCurrent(dir);
+            lastStatus = 0;
+        } catch let e {
+            e.report(program: "sh: cd");
+            lastStatus = 1;
+        }
+        return true;
+    }
+    if (name.isEqual("exit")) {
+        TOProcess.exit(c.words.count() > 1 ? (int)c.words.at(1).longValue() : lastStatus);
+    }
+    if (name.isEqual("wait")) {
+        for (;;) {
+            guard let st = TOProcess.waitAny() else {
+                break;
+            }
+            report(st);
+        }
+        lastStatus = 0;
+        return true;
+    }
+    return false;
+}
+
+// Runs a pipeline; waits for it unless it runs in the background.
+func run(_ cmds: TOArray<Command>, _ background: bool) {
+    long n = cmds.count();
+    if (n == 1 && !background && builtin(cmds.at(0))) {
+        return;
+    }
+    int pids[8];
+    TOFile? input = nil;
+    for (long i = 0; i < n; i++) {
+        TOFile? readEnd = nil;
+        TOFile? writeEnd = nil;
+        if (i + 1 < n) {
+            do {
+                TOPipe p = try TOPipe.open();
+                readEnd = p.reading;
+                writeEnd = p.writing;
+            } catch let e {
+                e.report(program: "sh: pipe");
+                return;
+            }
+        }
+        int pid = 0;
+        do {
+            pid = try TOProcess.fork();
+        } catch let e {
+            e.report(program: "sh: fork");
+            return;
+        }
+        if (pid == 0) {
+            attach(input, 0);
+            attach(writeEnd, 1);
+            shut(readEnd);
+            child(cmds.at(i));
+        }
+        pids[i] = pid;
+        shut(input);
+        shut(writeEnd);
+        input = readEnd;
+    }
+    if (background) {
+        int last = pids[n - 1];
+        try? TOFile.standardOutput().write("[\(last)]\n");
+        return;
+    }
+    for (long i = 0; i < n; i++) {
+        guard let st = try? TOProcess.wait(for: pids[i]) else {
+            continue;
+        }
+        if (i == n - 1) {
+            report(st);
+        }
+    }
+}
+
+// Parses and runs one line, a pipeline at a time.
+func execute(_ line: TOString) {
+    Tokens t = Tokens(line);
+    TOArray<Command> cmds = TOArray();
+    Command c = Command();
+    for (;;) {
+        int k = t.next();
+        if (k == wordToken) {
+            c.words.add(t.word);
+            continue;
+        }
+        if (k == inToken || k == outToken || k == appendToken) {
+            if (t.next() != wordToken) {
+                say("sh: syntax error: a file name must follow < or >\n");
+                lastStatus = 2;
+                return;
+            }
+            if (k == inToken) {
+                c.input = t.word;
+            } else {
+                c.output = t.word;
+                c.append = k == appendToken;
+            }
+            continue;
+        }
+        // The end of a command: |, &, ; or the end of the line.
+        if (c.words.count() == 0) {
+            if (k == endToken && cmds.count() == 0) {
+                return;
+            }
+            if (k == semicolonToken && cmds.count() == 0) {
+                continue;
+            }
+            say("sh: syntax error: a command is missing\n");
+            lastStatus = 2;
+            return;
+        }
+        cmds.add(c);
+        if (k == pipeToken) {
+            if (cmds.count() == maxCommands) {
+                say("sh: too many commands in a pipeline\n");
+                return;
+            }
+            c = Command();
+            continue;
+        }
+        run(cmds, k == backgroundToken);
+        if (k == endToken) {
+            return;
+        }
+        cmds = TOArray();
+        c = Command();
+    }
+}
+
+func main() -> int {
+    TOFile input = TOFile.standardInput();
+    TOFile out = TOFile.standardOutput();
+    for (;;) {
+        TOString? cwd = try? TOPath.current();
+        try? out.write("\(cwd ?? "?") $ ");
+        out.flush();
+        guard let line = try? input.readLine() else {
+            try? out.write("\n");
+            return lastStatus;
+        }
+        execute(line);
+        for (;;) {
+            guard let st = TOProcess.finished() else {
+                break;
+            }
+            try? out.write("[\(st.identifier)] done\n");
+        }
+    }
+}

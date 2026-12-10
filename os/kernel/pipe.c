@@ -61,14 +61,26 @@ word pipewrite(struct pipe *pi, word src, word n) {
             sleep(&pi->nwrite);
             continue;
         }
-        tryte t;
-        if (copyin(p->root, &t, src + done, 1) < 0)
+        /* A run of trytes into the ring, up to its end or the room left. */
+        word at = pi->nwrite % PIPESIZE;
+        word m = n - done;
+        if (m > PIPESIZE - at)
+            m = PIPESIZE - at;
+        if (m > pi->nread + PIPESIZE - pi->nwrite)
+            m = pi->nread + PIPESIZE - pi->nwrite;
+        if (copyin(p->root, &pi->data[at], src + done, m) < 0)
             return done > 0 ? done : -EFAULT;
-        if (t < 0 || t > 255)
-            return done > 0 ? done : -EINVAL;
-        pi->data[pi->nwrite % PIPESIZE] = t;
-        pi->nwrite++;
-        done++;
+        for (word k = 0; k < m; k++) {
+            tryte t = pi->data[at + k];
+            if (t < 0 || t > 255) {
+                pi->nwrite = pi->nwrite + k;
+                done = done + k;
+                wakeup(&pi->nread);
+                return done > 0 ? done : -EINVAL;
+            }
+        }
+        pi->nwrite = pi->nwrite + m;
+        done = done + m;
     }
     wakeup(&pi->nread);
     return done;
@@ -83,11 +95,17 @@ word piperead(struct pipe *pi, word dst, word n) {
     }
     word done = 0;
     while (done < n && pi->nread != pi->nwrite) {
-        tryte t = pi->data[pi->nread % PIPESIZE];
-        if (copyout(p->root, dst + done, &t, 1) < 0)
+        /* A run of trytes out of the ring, up to its end or what it holds. */
+        word at = pi->nread % PIPESIZE;
+        word m = n - done;
+        if (m > PIPESIZE - at)
+            m = PIPESIZE - at;
+        if (m > pi->nwrite - pi->nread)
+            m = pi->nwrite - pi->nread;
+        if (copyout(p->root, dst + done, &pi->data[at], m) < 0)
             return done > 0 ? done : -EFAULT;
-        pi->nread++;
-        done++;
+        pi->nread = pi->nread + m;
+        done = done + m;
     }
     wakeup(&pi->nwrite);
     return done;
