@@ -4,9 +4,25 @@
 #include "kernel.h"
 
 void memmove_t(tryte *dst, const tryte *src, word n) {
-    if (dst < src) {
-        for (word i = 0; i < n; i++)
-            dst[i] = src[i];
+    if (dst < src || dst >= src + n) {
+        /* Forward. When both addresses are as far from a word boundary,
+           most of it moves a word, three trytes, at a time. */
+        tryte *end = dst + n;
+        if (((word)dst - (word)src) % 3 == 0) {
+            while (dst < end && (word)dst % 3 != 0) {
+                *dst++ = *src++;
+                n--;
+            }
+            word *wd = (word *)dst;
+            const word *ws = (const word *)src;
+            word *wend = wd + n / 3;
+            while (wd < wend)
+                *wd++ = *ws++;
+            dst = (tryte *)wd;
+            src = (const tryte *)ws;
+        }
+        while (dst < end)
+            *dst++ = *src++;
     } else {
         for (word i = n - 1; i >= 0; i--)
             dst[i] = src[i];

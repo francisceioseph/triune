@@ -7,7 +7,7 @@
 #include "kernel.h"
 
 #define HEADER_OCTETS 48
-#define CHUNK 486                 /* octets read at a time: 243 trytes */
+#define CHUNK (2 * PAGE)          /* octets read at a time: a page of trytes */
 #define EACCES 13
 
 static tryte octets[CHUNK];
@@ -24,7 +24,12 @@ static word pair(tryte lo, tryte hi) {
 }
 
 /* Copies n trytes of the file, starting at octet off, to user address va
-   of the address space root. Returns 0, or −ENOEXEC. */
+   of the address space root. Returns 0, or −ENOEXEC.
+
+   This loop runs for every tryte of every program the shell starts, so it
+   works a run of trytes at a time, each run inside one page: one walk of
+   the page table and one division for each run, and the pair of octets
+   decoded inline, as pair() does. */
 static word load(struct inode *ip, word root, word va, word off, word n) {
     while (n > 0) {
         word m = n;
@@ -32,21 +37,33 @@ static word load(struct inode *ip, word root, word va, word off, word n) {
             m = CHUNK / 2;
         if (readi(ip, 0, (word)octets, off, 2 * m) != 2 * m)
             return -ENOEXEC;
-        word page = -1;
-        tryte *dst = NULL;
-        for (word i = 0; i < m; i++) {
-            word t = pair(octets[2 * i], octets[2 * i + 1]);
-            if (t == 10000)
+        const tryte *src = octets;
+        word left = m;
+        word a = va;
+        while (left > 0) {
+            word in_page = a % PAGE;
+            word pa = walkaddr(root, a - in_page);
+            if (pa == 0)
                 return -ENOEXEC;
-            word a = va + i;
-            if (a / PAGE != page) {
-                page = a / PAGE;
-                word pa = walkaddr(root, page * PAGE);
-                if (pa == 0)
-                    return -ENOEXEC;
-                dst = (tryte *)(pa - page * PAGE);
+            word k = PAGE - in_page;
+            if (k > left)
+                k = left;
+            tryte *dst = (tryte *)(pa + in_page);
+            tryte *end = dst + k;
+            while (dst < end) {
+                /* Two's complement in 16 bits: 0…9841 stand for
+                   themselves, 55695…65535 for −9841…−1. */
+                word v = (word)src[0] + 256 * (word)src[1];
+                if (v > 9841) {
+                    if (v < 55695)
+                        return -ENOEXEC;
+                    v = v - 65536;
+                }
+                *dst++ = (tryte)v;
+                src = src + 2;
             }
-            dst[a] = (tryte)t;
+            a = a + k;
+            left = left - k;
         }
         va = va + m;
         off = off + 2 * m;

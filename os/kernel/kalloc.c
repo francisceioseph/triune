@@ -31,9 +31,19 @@ word kalloc(void) {
         return 0;
     freelist = *(word *)pa;
     nfree--;
+    /* 729 words, nine at a time. */
     word *w = (word *)pa;
-    for (word i = 0; i < 729; i++)
-        w[i] = 0;
+    for (word *end = w + 729; w < end; w = w + 9) {
+        w[0] = 0;
+        w[1] = 0;
+        w[2] = 0;
+        w[3] = 0;
+        w[4] = 0;
+        w[5] = 0;
+        w[6] = 0;
+        w[7] = 0;
+        w[8] = 0;
+    }
     return pa;
 }
 

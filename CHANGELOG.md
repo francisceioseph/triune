@@ -61,6 +61,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M6b: the module `System` gains `TOFileStatus`, `TODirectory.names(at:)` and `TOPath.joining(_:_:)`; the Foundation's `TOArray` gains `sorted()`. `ls` is written in TObjC, with the same output as in C.
 - M6c: the module `System` gains `TOFile.remove(_:)`, `TODirectory.make(_:)`, `TODirectory.remove(_:)` and `TOPath.current()`. `cat`, `cp`, `echo`, `grep`, `mkdir`, `rm` and `pwd` are written in TObjC, with the same output as in C; `grep` now tests lines longer than 511 octets whole. Two new boot tests run them.
 - M6d: `TOProcess` gains `identifier()`, `kill(_:signal:)`, `terminate()` and `systemNames()`. `kill`, `uname` and `hello` are written in TObjC, with the same output as in C, and a boot test runs them. Every utility of `/bin` is now in TObjC; `init`, `sh`, `fault`, `spin`, `true` and `false` stay in Tri-C, as `os/README.md` explains. ADR-0036 gives the sizes of the system disk's programs before and after M6. Milestone M6 is complete.
+- Kernel: `exec` loads a program a run of trytes at a time, inside one page, and `memmove_t` and `kalloc` move and clear words; the session `ls /bin | wc -l` runs 54% fewer instructions, and the boot tests take 25 s instead of 52 s.
 
 ### Changed
 
