@@ -9,11 +9,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arg, Class, Declarator, Expr, ExprKind, Func, Init, Item, Method, MethodKind, Module, Stmt,
-    VarDecl,
+    Arg, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
+    Module, Stmt, VarDecl,
 };
 use crate::classes::{ClassInfo, Classes, Ivar, ROOT, Sig, Type, capitalized, selector};
 use crate::diag::{Diag, Pos};
+use crate::interface;
 use crate::lex::literal_len;
 use crate::selector_symbol;
 
@@ -26,6 +27,24 @@ pub struct Output {
     pub c: String,
     /// Every selector the module sends or implements.
     pub selectors: BTreeSet<String>,
+    /// The module's interface, the text of its `.toi` (ADR-0032).
+    pub interface: String,
+    /// The modules it imports directly.
+    pub imports: Vec<String>,
+    /// Its extensions of classes of other modules, which the program
+    /// module lists (ADR-0032).
+    pub extensions: Vec<ExtensionRef>,
+}
+
+/// An extension that a module defines, for the program module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionRef {
+    /// Its symbol, `TO_ext_<M>_<C>` or `TO_cext_<M>_<C>`.
+    pub symbol: String,
+    /// The symbol of the class or metaclass it extends.
+    pub class: String,
+    /// The selectors it gives.
+    pub selectors: Vec<String>,
 }
 
 /// A value whose C type the compiler does not follow.
@@ -49,15 +68,105 @@ fn mangled(sel: &str) -> String {
 /// # Errors
 ///
 /// Returns the first error.
-pub fn lower(m: &Module, file: &str) -> Result<Output> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "the interfaces, then the module's classes, extensions and globals, in order"
+)]
+pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
     let mut classes = Classes::foundation();
-    for item in &m.items {
-        if let Item::Class(c) = item {
-            let info = class_info(&classes, &m.name, c)?;
-            classes.add(info);
+    let mut globals: HashMap<String, Type> = HashMap::new();
+    let mut externs = String::new();
+    let mut cimports: Vec<String> = Vec::new();
+    for im in interfaces {
+        let import = m.imports.iter().find(|i| i.module == im.name);
+        let visible = |name: &str| {
+            import.is_some_and(|i| i.names.as_ref().is_none_or(|n| n.iter().any(|x| x == name)))
+        };
+        for h in &im.cimports {
+            if !cimports.contains(h) {
+                cimports.push(h.clone());
+            }
+        }
+        for item in &im.items {
+            match item {
+                Item::Class(c) => {
+                    let mut info = class_info(&classes, &im.name, c, true)?;
+                    info.visible = visible(&c.name);
+                    let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+                    classes.add(info);
+                    add_methods(&mut classes, &c.name, &sup, &c.methods, true, false)?;
+                }
+                Item::Extension(e) => {
+                    add_methods(&mut classes, &e.class, &e.class, &e.methods, true, true)?;
+                }
+                Item::Func(f) if visible(&f.name) => {
+                    let ret = f
+                        .ret
+                        .as_ref()
+                        .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
+                    let mut params = Vec::new();
+                    for p in &f.params {
+                        params.push(classes.resolve(&p.ty)?.c());
+                    }
+                    if params.is_empty() {
+                        params.push("void".into());
+                    }
+                    let _ = writeln!(externs, "{} {}({});", ret.c(), f.name, params.join(", "));
+                    globals.insert(f.name.clone(), ret);
+                }
+                Item::Var(d) => {
+                    let base = classes.resolve_in(&d.ty, true)?;
+                    for v in d.vars.iter().filter(|v| visible(&v.name)) {
+                        globals.insert(v.name.clone(), declared_type(&base, v)?);
+                        let _ = writeln!(
+                            externs,
+                            "extern {} {}{}{};",
+                            base.c(),
+                            "*".repeat(v.stars),
+                            v.name,
+                            "[]".repeat(v.dims.len())
+                        );
+                    }
+                }
+                Item::Func(_) => {}
+            }
         }
     }
-    let mut globals: HashMap<String, Type> = HashMap::new();
+    for i in &m.imports {
+        let Some(im) = interfaces.iter().find(|x| x.name == i.module) else {
+            continue;
+        };
+        for name in i.names.iter().flatten() {
+            if !im
+                .items
+                .iter()
+                .any(|item| item_name(item) == Some(name.as_str()))
+            {
+                return Err(Diag::new(
+                    i.pos,
+                    format!("module `{}` has no public `{name}`", i.module),
+                ));
+            }
+        }
+    }
+
+    let m = &merge_extensions(m);
+    for item in &m.items {
+        if let Item::Class(c) = item {
+            let info = class_info(&classes, &m.name, c, false)?;
+            let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+            classes.add(info);
+            add_methods(&mut classes, &c.name, &sup, &c.methods, false, false)?;
+        }
+    }
+    for item in &m.items {
+        if let Item::Extension(e) = item {
+            if classes.visible(&e.class).is_none() {
+                return Err(Diag::new(e.pos, format!("unknown class `{}`", e.class)));
+            }
+            add_methods(&mut classes, &e.class, &e.class, &e.methods, false, true)?;
+        }
+    }
     for item in &m.items {
         match item {
             Item::Var(d) => {
@@ -73,7 +182,12 @@ pub fn lower(m: &Module, file: &str) -> Result<Output> {
                     .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
                 globals.insert(f.name.clone(), ret);
             }
-            Item::Class(_) => {}
+            Item::Class(_) | Item::Extension(_) => {}
+        }
+    }
+    for h in &m.cimports {
+        if !cimports.contains(h) {
+            cimports.push(h.clone());
         }
     }
     let mut g = Gen {
@@ -83,21 +197,95 @@ pub fn lower(m: &Module, file: &str) -> Result<Output> {
         globals,
         selectors: BTreeSet::new(),
         strings: Vec::new(),
+        extensions: Vec::new(),
         f: FnCtx::default(),
     };
-    g.module(m)
+    let mut out = g.module(m, &cimports, &externs)?;
+    out.interface = interface::write(m);
+    out.imports = m.imports.iter().map(|i| i.module.clone()).collect();
+    Ok(out)
 }
 
-/// What the compiler knows of class `c` before lowering its methods.
-fn class_info(classes: &Classes, module: &str, c: &Class) -> Result<ClassInfo> {
-    if classes.get(&c.name).is_some() {
+/// The name a top-level declaration makes public, for `import M { … }`.
+fn item_name(item: &Item) -> Option<&str> {
+    match item {
+        Item::Class(c) => Some(&c.name),
+        Item::Func(f) => Some(&f.name),
+        Item::Var(d) => d.vars.first().map(|v| v.name.as_str()),
+        Item::Extension(_) => None,
+    }
+}
+
+/// Module `m` with the extensions of its own classes merged into them, and
+/// the extensions of each other class merged into one, where the first is.
+fn merge_extensions(m: &Module) -> Module {
+    let own: Vec<&str> = m
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Class(c) => Some(c.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out = Module {
+        items: Vec::new(),
+        ..m.clone()
+    };
+    let mut added: HashMap<String, Vec<Method>> = HashMap::new();
+    for item in &m.items {
+        if let Item::Extension(e) = item
+            && own.contains(&e.class.as_str())
+        {
+            added
+                .entry(e.class.clone())
+                .or_default()
+                .extend(e.methods.iter().cloned());
+        }
+    }
+    for item in &m.items {
+        match item {
+            Item::Class(c) => {
+                let mut c = c.clone();
+                c.methods.extend(added.remove(&c.name).unwrap_or_default());
+                out.items.push(Item::Class(c));
+            }
+            Item::Extension(e) if own.contains(&e.class.as_str()) => {}
+            Item::Extension(e) => {
+                let first = out.items.iter_mut().find_map(|i| match i {
+                    Item::Extension(x) if x.class == e.class => Some(x),
+                    _ => None,
+                });
+                match first {
+                    Some(x) => x.methods.extend(e.methods.iter().cloned()),
+                    None => out.items.push(item.clone()),
+                }
+            }
+            _ => out.items.push(item.clone()),
+        }
+    }
+    out
+}
+
+/// What the compiler knows of class `c` of `module` before its methods:
+/// its instance variables and accessors. In an interface (`iface`), only
+/// public properties have accessors that other modules may name.
+fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result<ClassInfo> {
+    if let Some(other) = classes.get(&c.name) {
         return Err(Diag::new(
             c.pos,
-            format!("class `{}` is declared twice", c.name),
+            format!(
+                "class `{}` is declared twice, in modules `{}` and `{module}`",
+                c.name, other.module
+            ),
         ));
     }
     let superclass = c.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
-    if classes.get(&superclass).is_none() {
+    let known = if iface {
+        classes.get(&superclass)
+    } else {
+        classes.visible(&superclass)
+    };
+    if known.is_none() {
         return Err(Diag::new(
             c.pos,
             format!(
@@ -108,14 +296,15 @@ fn class_info(classes: &Classes, module: &str, c: &Class) -> Result<ClassInfo> {
     let mut info = ClassInfo {
         name: c.name.clone(),
         module: module.to_owned(),
-        superclass: Some(superclass.clone()),
+        superclass: Some(superclass),
         struct_name: format!("struct {module}_{}", c.name),
         methods: std::collections::BTreeMap::new(),
         class_methods: std::collections::BTreeMap::new(),
         ivars: Vec::new(),
+        visible: true,
     };
     for f in &c.fields {
-        let ty = classes.resolve(&f.ty)?;
+        let ty = classes.resolve_in(&f.ty, iface)?;
         if f.private {
             info.ivars.push(Ivar {
                 name: f.name.clone(),
@@ -127,6 +316,9 @@ fn class_info(classes: &Classes, module: &str, c: &Class) -> Result<ClassInfo> {
             name: format!("_{}", f.name),
             ty: ty.clone(),
         });
+        if iface && !f.public {
+            continue;
+        }
         info.methods.insert(
             f.name.clone(),
             Sig {
@@ -144,15 +336,31 @@ fn class_info(classes: &Classes, module: &str, c: &Class) -> Result<ClassInfo> {
             );
         }
     }
-    for m in &c.methods {
+    Ok(info)
+}
+
+/// Adds `methods` to class `class`, checking each against the method of
+/// the same selector that `inherited_from` and its superclasses have: the
+/// superclass for a class's own methods, the class itself for an extension
+/// (`extension`), whose methods replace the class's.
+fn add_methods(
+    classes: &mut Classes,
+    class: &str,
+    inherited_from: &str,
+    methods: &[Method],
+    iface: bool,
+    extension: bool,
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for m in methods {
         let sel = method_selector(m);
         let mut params = Vec::new();
         for p in &m.params {
-            params.push(classes.resolve(&p.ty)?);
+            params.push(classes.resolve_in(&p.ty, iface)?);
         }
         let ret = match (&m.ret, m.kind) {
-            (_, MethodKind::Init) => Type::Obj(Some(c.name.clone())),
-            (Some(t), _) => classes.resolve(t)?,
+            (_, MethodKind::Init) => Type::Obj(Some(class.to_owned())),
+            (Some(t), _) => classes.resolve_in(t, iface)?,
             (None, _) => Type::Void,
         };
         if sel == "dealloc" && (m.kind != MethodKind::Instance || !params.is_empty()) {
@@ -161,35 +369,40 @@ fn class_info(classes: &Classes, module: &str, c: &Class) -> Result<ClassInfo> {
                 "`dealloc` is an instance method without parameters",
             ));
         }
+        if extension && sel == "dealloc" {
+            return Err(Diag::new(m.pos, "an extension cannot declare `dealloc`"));
+        }
         let sig = Sig { params, ret };
-        let (table, inherited) = if m.kind == MethodKind::Class {
-            (
-                &mut info.class_methods,
-                classes.class_method(&superclass, &sel),
-            )
+        let inherited = if m.kind == MethodKind::Class {
+            classes.class_method(inherited_from, &sel)
         } else {
-            (
-                &mut info.methods,
-                classes.instance_method(&superclass, &sel),
-            )
+            classes.instance_method(inherited_from, &sel)
         };
         if let Some(old) = inherited
             && !old.same_c(&sig)
             && m.kind != MethodKind::Init
         {
+            let what = if extension { "replaces" } else { "overrides" };
             return Err(Diag::new(
                 m.pos,
-                format!("`{sel}` overrides a method of another type"),
+                format!("`{sel}` {what} a method of another type"),
             ));
         }
-        if table.insert(sel.clone(), sig).is_some() {
+        let info = classes.get_mut(class).expect("added before its methods");
+        let table = if m.kind == MethodKind::Class {
+            &mut info.class_methods
+        } else {
+            &mut info.methods
+        };
+        let again = !seen.insert((m.kind == MethodKind::Class, sel.clone()));
+        if again || table.insert(sel.clone(), sig).is_some() && !extension {
             return Err(Diag::new(
                 m.pos,
-                format!("`{sel}` is declared twice in `{}`", c.name),
+                format!("`{sel}` is declared twice in `{class}`"),
             ));
         }
     }
-    Ok(info)
+    Ok(())
 }
 
 /// The type of declarator `v` of a declaration of type `base`.
@@ -229,11 +442,13 @@ struct Gen {
     selectors: BTreeSet<String>,
     /// String literals as written, numbered by position.
     strings: Vec<String>,
+    /// The extensions of other modules' classes, as written.
+    extensions: Vec<ExtensionRef>,
     f: FnCtx,
 }
 
 impl Gen {
-    fn module(&mut self, m: &Module) -> Result<Output> {
+    fn module(&mut self, m: &Module, cimports: &[String], externs: &str) -> Result<Output> {
         let mut code = String::new();
         let mut protos = String::new();
         let mut globals = String::new();
@@ -251,6 +466,7 @@ impl Gen {
                     code.push_str(&body);
                 }
                 Item::Class(c) => code.push_str(&self.class(c)?),
+                Item::Extension(e) => code.push_str(&self.extension(e)?),
             }
         }
 
@@ -258,7 +474,7 @@ impl Gen {
             "/* Generated by tobjc from {}: module {} (ADR-0031). */\n#include <tobjc.h>\n",
             self.file, self.module
         );
-        for h in &m.cimports {
+        for h in cimports {
             let _ = writeln!(out, "#include <{}>", &h[1..h.len() - 1]);
         }
         out.push('\n');
@@ -266,13 +482,12 @@ impl Gen {
             let _ = writeln!(out, "extern const char {}[];", selector_symbol(sel));
         }
         out.push('\n');
-        let own: Vec<&ClassInfo> = m
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Class(c) => self.classes.get(&c.name),
-                _ => None,
-            })
+        // Every class but the Foundation's, which tobjc.h declares: the
+        // imported ones first, each after its superclass.
+        let own: Vec<&ClassInfo> = self
+            .classes
+            .all()
+            .filter(|c| c.module != "Foundation")
             .collect();
         for c in &own {
             let _ = writeln!(
@@ -298,6 +513,7 @@ impl Gen {
             out.push_str("};\n");
         }
         out.push('\n');
+        out.push_str(externs);
         for (i, s) in self.strings.iter().enumerate() {
             let _ = writeln!(
                 out,
@@ -312,6 +528,9 @@ impl Gen {
         Ok(Output {
             c: out,
             selectors: std::mem::take(&mut self.selectors),
+            interface: String::new(),
+            imports: Vec::new(),
+            extensions: std::mem::take(&mut self.extensions),
         })
     }
 
@@ -359,10 +578,6 @@ impl Gen {
         ))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "accessors, methods and tables in order"
-    )]
     fn class(&mut self, c: &Class) -> Result<String> {
         let info = self.classes.get(&c.name).expect("added").clone();
         let prefix = format!("{}_{}", self.module, c.name);
@@ -394,63 +609,9 @@ impl Gen {
         }
 
         for m in &c.methods {
-            let sel = method_selector(m);
-            let class_method = m.kind == MethodKind::Class;
-            let sig = if class_method {
-                info.class_methods[&sel].clone()
-            } else {
-                info.methods[&sel].clone()
-            };
-            let name = format!(
-                "TO_{}imp_{prefix}_{}",
-                if class_method { "c" } else { "" },
-                mangled(&sel)
-            );
-            self.f = FnCtx {
-                class: Some(c.name.clone()),
-                kind: Some(m.kind),
-                dealloc: sel == "dealloc",
-                scopes: vec![HashMap::new()],
-                uses_super: false,
-            };
-            let receiver = if class_method {
-                "Class self".to_owned()
-            } else {
-                format!("{} *self", info.struct_name)
-            };
-            let mut params = vec![receiver, "SEL _cmd".to_owned()];
-            params.extend(self.params(&m.params)?);
-            let ret = if m.kind == MethodKind::Init {
-                "id".to_owned()
-            } else {
-                sig.ret.c()
-            };
-            let mut body = self.stmts(&m.body, 1)?;
-            if m.kind == MethodKind::Init {
-                body.push_str("    return (id)self;\n");
-            }
-            if self.f.dealloc {
-                self.f.uses_super = true;
-                let _ = write!(
-                    body,
-                    "TO_dealloc_end:\n    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(to_super(&TO_super, (id)self, {}.superclass), {});\n",
-                    info.cls_symbol(),
-                    self.sel("dealloc")
-                );
-            }
-            let head = if self.f.uses_super {
-                "    struct TOSuper TO_super;\n"
-            } else {
-                ""
-            };
-            let _ = write!(
-                out,
-                "\n{}static {ret} {name}({}) {{\n{head}{body}}}\n",
-                self.line(m.pos),
-                params.join(", ")
-            );
-            self.sel(&sel);
-            if class_method {
+            let (sel, name, text) = self.method(&info, &prefix, m)?;
+            out.push_str(&text);
+            if m.kind == MethodKind::Class {
                 ctable.push((sel, name));
             } else {
                 table.push((sel, name));
@@ -482,6 +643,113 @@ impl Gen {
             info.struct_name,
             table.len()
         );
+        Ok(out)
+    }
+
+    /// Method `m` of class `info`, with symbols prefixed by `prefix`:
+    /// its selector, its symbol and its C.
+    fn method(
+        &mut self,
+        info: &ClassInfo,
+        prefix: &str,
+        m: &Method,
+    ) -> Result<(String, String, String)> {
+        let sel = method_selector(m);
+        let class_method = m.kind == MethodKind::Class;
+        let sig = if class_method {
+            info.class_methods[&sel].clone()
+        } else {
+            info.methods[&sel].clone()
+        };
+        let name = format!(
+            "TO_{}imp_{prefix}_{}",
+            if class_method { "c" } else { "" },
+            mangled(&sel)
+        );
+        self.f = FnCtx {
+            class: Some(info.name.clone()),
+            kind: Some(m.kind),
+            dealloc: sel == "dealloc",
+            scopes: vec![HashMap::new()],
+            uses_super: false,
+        };
+        let receiver = if class_method {
+            "Class self".to_owned()
+        } else {
+            format!("{} *self", info.struct_name)
+        };
+        let mut params = vec![receiver, "SEL _cmd".to_owned()];
+        params.extend(self.params(&m.params)?);
+        let ret = if m.kind == MethodKind::Init {
+            "id".to_owned()
+        } else {
+            sig.ret.c()
+        };
+        let mut body = self.stmts(&m.body, 1)?;
+        if m.kind == MethodKind::Init {
+            body.push_str("    return (id)self;\n");
+        }
+        if self.f.dealloc {
+            self.f.uses_super = true;
+            let _ = write!(
+                body,
+                "TO_dealloc_end:\n    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(to_super(&TO_super, (id)self, {}.superclass), {});\n",
+                info.cls_symbol(),
+                self.sel("dealloc")
+            );
+        }
+        let head = if self.f.uses_super {
+            "    struct TOSuper TO_super;\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "\n{}static {ret} {name}({}) {{\n{head}{body}}}\n",
+            self.line(m.pos),
+            params.join(", ")
+        );
+        self.sel(&sel);
+        Ok((sel, name, text))
+    }
+
+    /// An extension of a class of another module (ADR-0032): its methods,
+    /// and a `struct TOExtension` for the instance methods and one for the
+    /// class methods, which the program module lists.
+    fn extension(&mut self, e: &Extension) -> Result<String> {
+        let info = self.classes.get(&e.class).expect("checked").clone();
+        let prefix = format!("{}_{}", self.module, e.class);
+        let mut out = String::new();
+        let mut table: Vec<(String, String)> = Vec::new();
+        let mut ctable: Vec<(String, String)> = Vec::new();
+        for m in &e.methods {
+            let (sel, name, text) = self.method(&info, &prefix, m)?;
+            out.push_str(&text);
+            if m.kind == MethodKind::Class {
+                ctable.push((sel, name));
+            } else {
+                table.push((sel, name));
+            }
+        }
+        for (rows, kind, holder) in [
+            (table, "", info.cls_symbol()),
+            (ctable, "c", info.meta_symbol()),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            let list = self.method_table(&mut out, &format!("TO_{kind}xmethods_{prefix}"), &rows);
+            let symbol = format!("TO_{kind}ext_{prefix}");
+            let _ = write!(
+                out,
+                "\nstruct TOExtension {symbol} = {{&{holder}, {}, {list}, NULL}};\n",
+                rows.len()
+            );
+            self.extensions.push(ExtensionRef {
+                symbol,
+                class: holder,
+                selectors: rows.into_iter().map(|(s, _)| s).collect(),
+            });
+        }
         Ok(out)
     }
 
@@ -668,6 +936,10 @@ impl Gen {
         }
         let class = self.f.class.as_deref()?;
         for (depth, c) in self.classes.chain(class).into_iter().enumerate() {
+            // Another module's instance variables are not named here.
+            if c.module != self.module {
+                continue;
+            }
             if let Some(v) = c.ivars.iter().find(|v| v.name == name) {
                 return Some((
                     format!("self->{}{name}", "super.".repeat(depth)),
@@ -683,7 +955,7 @@ impl Gen {
         if self.local(name).is_some() || self.globals.contains_key(name) {
             return None;
         }
-        self.classes.get(name).cloned()
+        self.classes.visible(name).cloned()
     }
 
     /// Whether `e` is something messages are sent to. Finding its type

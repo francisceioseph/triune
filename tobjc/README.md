@@ -1,6 +1,6 @@
 # tobjc
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) and [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md).
 
 `tobjc` compiles Triune Objective-C (TObjC) to Tri-C, which `tricc` compiles. This crate also holds `libtobjc`, the runtime that every TObjC program is linked with. The language is defined in [language.md](language.md).
 
@@ -17,11 +17,12 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 ## The compiler
 
-`tobjc` reads a module in four passes:
+`tobjc` reads a module in five passes:
 
 | Module | Pass |
 |--------|------|
 | [src/lex.rs](src/lex.rs) | tokens; literals keep their source text, which the C repeats |
+| [src/interface.rs](src/interface.rs) | reads the interfaces of the modules it imports, and writes the module's own |
 | [src/parse.rs](src/parse.rs) | the syntax tree of [src/ast.rs](src/ast.rs) |
 | [src/classes.rs](src/classes.rs) | the classes the compiler knows, their methods' types, and the rule that names selectors |
 | [src/lower.rs](src/lower.rs) | checks the module and writes the C |
@@ -48,7 +49,21 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **Each method and function starts with a comment naming the line of the module** it comes from, `/* zoo.to:16 */`, since Tri-C has no `#line`.
 
-`tobjc FILE.to -o FILE.c` writes the C. [`tos`](../os/README.md) builds each `os/user/bin/NAME.to` as the program `/bin/NAME`. It compiles the module, links it with the C library and `libtobjc`, and adds the program module of its selectors. [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) is the demo.
+**Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists all its instance variables, so that a subclass in another module can lay its own out after them. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
+
+**An extension of another module's class** becomes a `struct TOExtension`. The compiler reports it to the driver, the program module lists it, and the runtime attaches it on its first miss.
+
+`tobjc FILE.to -o FILE.c -i FILE.toi -I DIR` writes the C and the interface, and reads imported interfaces from the module's directory and `DIR`.
+
+[`tos`](../os/README.md) builds the programs:
+
+1. It compiles each library module `os/user/lib/to/M.to` after those it imports.
+2. It builds each `os/user/bin/NAME.to` as the program `/bin/NAME`, linking it with:
+   - the library modules it imports, directly or not;
+   - the C library and `libtobjc`;
+   - the program module of their selectors and extensions.
+
+The demos are [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) and [`os/user/bin/shapes.to`](../os/user/bin/shapes.to), which imports [`os/user/lib/to/Shapes.to`](../os/user/lib/to/Shapes.to).
 
 ## The runtime
 

@@ -1,0 +1,42 @@
+// Shapes: a library module of Triune Objective-C (milestone M5, phase F3).
+//
+// Programs import it with `import Shapes;`. What it marks `public` goes
+// into its interface, Shapes.toi: the class Shape, its initializer and two
+// of its methods, the counter shapesMade, and an extension of TOString.
+module Shapes;
+
+cimport "stdio.h";
+
+public long shapesMade = 0;
+
+public class Shape {
+    public readonly TOString name;
+    private long serial;
+
+    public init(name: TOString) {
+        super.init();
+        _name = name;
+        shapesMade++;
+        serial = shapesMade;
+    }
+
+    public func area() -> long {
+        return 0;
+    }
+
+    public func describe() {
+        printf(c"%s #%ld: area %ld", _name.cString(), serial, self.area());
+        self.unit().print();
+    }
+
+    // Internal: other modules cannot send it.
+    func unit() -> TOString {
+        return " units";
+    }
+}
+
+public extension TOString {
+    public func shout() {
+        printf(c"%s!\n", self.cString());
+    }
+}

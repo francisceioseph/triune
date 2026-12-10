@@ -38,11 +38,11 @@ func main() -> int {
 ";
 
 fn c_of(text: &str) -> tobjc::Output {
-    tobjc::compile("t.to", text).unwrap_or_else(|e| panic!("{e}"))
+    tobjc::compile("t.to", text, &tobjc::no_imports).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn error_of(text: &str) -> String {
-    match tobjc::compile("t.to", text) {
+    match tobjc::compile("t.to", text, &tobjc::no_imports) {
         Ok(out) => panic!("compiled:\n{}", out.c),
         Err(e) => e,
     }
@@ -179,4 +179,206 @@ fn init_returns_self_and_dealloc_reaches_super() {
         c.contains("    {\n        goto TO_dealloc_end;\n    }\n"),
         "{c}"
     );
+}
+
+const SHAPES: &str = "module Shapes;
+cimport \"stdio.h\";
+public long made = 0;
+public class Shape {
+    public readonly TOString name;
+    private long serial;
+    long hidden;
+    public init(name: TOString) { super.init(); _name = name; }
+    public func area() -> long { return 0; }
+    public class func unit(_ scale: long, of kind: id) -> TOString { return \"u\"; }
+    func secret() -> long { return serial; }
+}
+class Internal { }
+public extension TOString {
+    public func shout() { printf(c\"%s!\\n\", self.cString()); }
+}
+public func twice(x: long) -> long { return 2 * x; }
+";
+
+/// Compiles `text` with the interfaces of the modules of `libs`, each
+/// compiled first.
+fn with_libs(libs: &[&str], text: &str) -> Result<tobjc::Output, String> {
+    let mut map = std::collections::HashMap::new();
+    for lib in libs {
+        let out = {
+            let loader = tobjc::interface::from_map(&map);
+            tobjc::compile("lib.to", lib, &loader).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let name = out.interface[7..out.interface.find(';').unwrap()].to_owned();
+        map.insert(name, out.interface);
+    }
+    let loader = tobjc::interface::from_map(&map);
+    tobjc::compile("t.to", text, &loader)
+}
+
+#[test]
+fn an_interface_holds_what_is_public() {
+    let toi = c_of(SHAPES).interface;
+    assert_eq!(
+        toi,
+        "module Shapes;
+cimport \"stdio.h\";
+
+public long made;
+
+public class Shape {
+    public readonly TOString name;
+    private long serial;
+    internal long hidden;
+    public init(name: TOString);
+    public func area() -> long;
+    public class func unit(_ scale: long, of kind: id) -> TOString;
+}
+
+public extension TOString {
+    public func shout();
+}
+
+public func twice(x: long) -> long;
+"
+    );
+    let tokens = tobjc::lex::tokens(&toi).unwrap();
+    let again = tobjc::parse::parse_interface(tokens, &["TOObject", "TOString"]).unwrap();
+    assert_eq!(
+        tobjc::interface::write(&again),
+        toi,
+        "an interface reads back"
+    );
+}
+
+#[test]
+fn an_imported_class_is_subclassed_and_extended() {
+    let out = with_libs(
+        &[SHAPES],
+        "module Main; import Shapes;
+         class Square : Shape {
+             private long edge;
+             init(side: long) { super.init(name: \"sq\"); edge = side; }
+             func area() -> long { return edge * edge; }
+         }
+         extension Shape { func area() -> long { return 1; } class func zero() -> long { return 0; } }
+         func main() -> int {
+             Square s = Square(side: 2);
+             \"x\".shout();
+             return (int)(s.area() + twice(0) + made + Shape.zero() + Shape.unit(1, of: nil).length());
+         }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    for part in [
+        "#include <stdio.h>",
+        "struct Shapes_Shape {\n    struct TOObject super;\n    id _name;\n    long serial;\n    long _hidden;\n};",
+        "struct Main_Square {\n    struct Shapes_Shape super;\n    long edge;\n};",
+        "extern long made;",
+        "long twice(long);",
+        "static long TO_imp_Main_Shape_area(struct Shapes_Shape *self, SEL _cmd)",
+        "struct TOExtension TO_ext_Main_Shape = {&TO_cls_Shapes_Shape, 1, TO_xmethods_Main_Shape, NULL};",
+        "struct TOExtension TO_cext_Main_Shape = {&TO_meta_Shapes_Shape, 1, TO_cxmethods_Main_Shape, NULL};",
+    ] {
+        assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
+    }
+    assert_eq!(out.imports, ["Shapes"]);
+    let symbols: Vec<&str> = out.extensions.iter().map(|e| e.symbol.as_str()).collect();
+    assert_eq!(symbols, ["TO_ext_Main_Shape", "TO_cext_Main_Shape"]);
+    // The C library's headers are those of Triune OS.
+    let libc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../os/user/include");
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), libc],
+    };
+    if let Err(e) = tricc::compile("main.c", &out.c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{}", out.c);
+    }
+}
+
+#[test]
+fn an_extension_of_an_own_class_joins_its_table() {
+    let c = c_of("module M; class A { func f() {} } extension A { func g() {} }").c;
+    assert!(c.contains("{TO_sel_g, (IMP)TO_imp_M_A_g},"), "{c}");
+    assert!(!c.contains("TOExtension"), "{c}");
+}
+
+#[test]
+fn imports_are_checked() {
+    let cases = [
+        (
+            "module Main; import Shapes; func f() { Shape s = Shape(name: \"a\"); s.secret(); }",
+            "`Shape` does not respond to `secret`",
+        ),
+        (
+            "module Main; import Shapes; func f() { Shape s = Shape(name: \"a\"); s.hidden; }",
+            "`Shape` does not respond to `hidden`",
+        ),
+        (
+            "module Main; import Shapes { Circle };",
+            "t.to:1:14: error: module `Shapes` has no public `Circle`",
+        ),
+        (
+            "module Main; import Shapes { twice }; func f() { Shape s = nil; }",
+            "class `Shape` of module `Shapes` is not imported here",
+        ),
+        ("module Main; import Shapes; class Internal { }", ""),
+        (
+            "module Main; import Shapes; class Shape { }",
+            "class `Shape` is declared twice, in modules `Shapes` and `Main`",
+        ),
+        (
+            "module Main; import Nowhere;",
+            "t.to:1:14: error: cannot import `Nowhere`: no interface",
+        ),
+        (
+            "module Main; import Shapes; extension Shape { func area() -> id { return nil; } }",
+            "`area` replaces a method of another type",
+        ),
+        (
+            "module Main; extension Nobody { }",
+            "unknown class `Nobody`",
+        ),
+        (
+            "module Main; extension TOString { long n; }",
+            "an extension adds methods only",
+        ),
+        (
+            "module Main; extension TOString { func dealloc() {} }",
+            "an extension cannot declare `dealloc`",
+        ),
+    ];
+    for (text, want) in cases {
+        match with_libs(&[SHAPES], text) {
+            Ok(out) if want.is_empty() => assert!(out.c.contains("TO_cls_Main_Internal")),
+            Ok(out) => panic!("for {text}: compiled\n{}", out.c),
+            Err(e) => assert!(
+                !want.is_empty() && e.contains(want),
+                "for {text}\nwant: {want}\ngot:  {e}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn modules_cannot_import_each_other() {
+    let mut map = std::collections::HashMap::new();
+    map.insert("B".to_owned(), "module B;\nimport C;\n".to_owned());
+    map.insert("C".to_owned(), "module C;\nimport B;\n".to_owned());
+    let e = tobjc::compile(
+        "a.to",
+        "module A; import B;",
+        &tobjc::interface::from_map(&map),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        "C.toi:2:1: error: modules import each other: A → B → C → B"
+    );
+    map.insert("C".to_owned(), "module C;\nimport A;\n".to_owned());
+    let e = tobjc::compile(
+        "a.to",
+        "module A; import B;",
+        &tobjc::interface::from_map(&map),
+    )
+    .unwrap_err();
+    assert!(e.contains("A → B → C → A"), "{e}");
 }

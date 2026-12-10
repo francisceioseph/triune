@@ -1,0 +1,46 @@
+// shapes: a program in two modules (milestone M5, phase F3).
+//
+// It imports the library module Shapes, subclasses its class Shape, gives
+// Shape a method of its own and replaces another with an extension, and
+// uses the extension of TOString that Shapes declares.
+module Drawing;
+
+cimport "stdio.h";
+import Shapes;
+
+class Square : Shape {
+    private long edge;
+
+    init(side: long) {
+        super.init(name: "square");
+        edge = side;
+    }
+
+    func area() -> long {
+        return edge * edge;
+    }
+}
+
+extension Shape {
+    // Replaces Shape's own area, but not Square's.
+    func area() -> long {
+        return 1;
+    }
+
+    func doubled() -> long {
+        return 2 * self.area();
+    }
+}
+
+func main() -> int {
+    Shape dot = Shape(name: "dot");
+    Square square = Square(side: 3);
+    dot.describe();
+    square.describe();
+    printf(c"doubled: %ld %ld\n", dot.doubled(), square.doubled());
+    printf(c"%ld shapes\n", shapesMade);
+    "hello".shout();
+    square.release();
+    dot.release();
+    return 0;
+}

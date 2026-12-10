@@ -9,8 +9,21 @@ pub struct Module {
     pub name: String,
     /// The headers of `cimport`, as written with their quotes.
     pub cimports: Vec<String>,
+    /// The modules of `import`, in order.
+    pub imports: Vec<Import>,
     /// The declarations, in order.
     pub items: Vec<Item>,
+}
+
+/// `import M;` or `import M { A, B };` (§1).
+#[derive(Clone, Debug)]
+pub struct Import {
+    /// The module.
+    pub module: String,
+    /// The names imported, `None` for all the public ones.
+    pub names: Option<Vec<String>>,
+    /// Where `import` is.
+    pub pos: Pos,
 }
 
 /// A declaration at the top level.
@@ -18,6 +31,8 @@ pub struct Module {
 pub enum Item {
     /// A class.
     Class(Class),
+    /// An extension of a class (§4.4).
+    Extension(Extension),
     /// A function.
     Func(Func),
     /// A variable.
@@ -46,7 +61,22 @@ pub struct Class {
     pub fields: Vec<Field>,
     /// Methods, in order.
     pub methods: Vec<Method>,
+    /// `public`: in the module's interface.
+    pub public: bool,
     /// Where `class` is.
+    pub pos: Pos,
+}
+
+/// An extension: methods added to a class (§4.4).
+#[derive(Clone, Debug)]
+pub struct Extension {
+    /// The class extended.
+    pub class: String,
+    /// The methods added.
+    pub methods: Vec<Method>,
+    /// `public`: in the module's interface.
+    pub public: bool,
+    /// Where `extension` is.
     pub pos: Pos,
 }
 
@@ -61,6 +91,8 @@ pub struct Field {
     pub readonly: bool,
     /// `private`: a field without accessors.
     pub private: bool,
+    /// `public`: its accessors are in the module's interface.
+    pub public: bool,
     /// Where it is declared.
     pub pos: Pos,
 }
@@ -87,8 +119,10 @@ pub struct Method {
     pub params: Vec<Param>,
     /// The result type, `None` for none.
     pub ret: Option<Ty>,
-    /// The body.
+    /// The body; empty in an interface.
     pub body: Vec<Stmt>,
+    /// `public`: in the module's interface.
+    pub public: bool,
     /// Where the method starts.
     pub pos: Pos,
 }
@@ -117,6 +151,8 @@ pub struct Func {
     pub body: Vec<Stmt>,
     /// `private`: local to the file.
     pub private: bool,
+    /// `public`: in the module's interface.
+    pub public: bool,
     /// Where it starts.
     pub pos: Pos,
 }
@@ -130,6 +166,8 @@ pub struct VarDecl {
     pub vars: Vec<Declarator>,
     /// `private` at the top level.
     pub private: bool,
+    /// `public` at the top level: in the module's interface.
+    pub public: bool,
 }
 
 /// One variable of a declaration.

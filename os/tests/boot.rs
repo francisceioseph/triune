@@ -125,7 +125,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         cat\ncp\necho\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nspin\ntrue\nuname\nwc\nzoo\n\
+         cat\ncp\necho\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nshapes\nspin\ntrue\nuname\nwc\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\

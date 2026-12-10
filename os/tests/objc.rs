@@ -75,9 +75,10 @@ fn a_message_nobody_answers_aborts() {
     assert_eq!(stop, Stop::Exit(134), "128 + SIGABRT, passed on by init");
 }
 
-/// The M5 demo so far: `zoo`, in Triune Objective-C, run from the shell.
+/// The M5 demos so far, in Triune Objective-C, run from the shell: `zoo`,
+/// and `shapes`, which imports the library module `Shapes`.
 #[test]
-fn the_zoo_runs_from_the_shell() {
+fn the_demos_run_from_the_shell() {
     let image = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
@@ -86,7 +87,7 @@ fn the_zoo_runs_from_the_shell() {
         config,
         &firmware,
         Some(&kernel),
-        &b"zoo\nzoo | wc -l\n"[..],
+        &b"zoo\nzoo | wc -l\nshapes\n"[..],
         Vec::new(),
     )
     .expect("boots");
@@ -111,6 +112,12 @@ fn the_zoo_runs_from_the_shell() {
          Gary leaves the zoo\n\
          0 animals\n\
          / $ zoo | wc -l\n     12\n\
+         / $ shapes\n\
+         dot #1: area 1 units\n\
+         square #2: area 9 units\n\
+         doubled: 2 18\n\
+         2 shapes\n\
+         hello!\n\
          / $ \n"
     );
 }

@@ -6,8 +6,8 @@
 //! a name (`size_t n`) or by stars and a name (`FILE *f =`).
 
 use crate::ast::{
-    Arg, Class, Declarator, Expr, ExprKind, Field, Func, Init, Item, Method, MethodKind, Module,
-    Param, Stmt, Ty, VarDecl,
+    Arg, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item, Method,
+    MethodKind, Module, Param, Stmt, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -47,6 +47,37 @@ const ASSIGN: &[&str] = &[
 ///
 /// Returns the first syntax error.
 pub fn parse(tokens: Vec<Token>, classes: &[&str]) -> Result<Module> {
+    parse_as(tokens, classes, false)
+}
+
+/// Parses an interface, `.toi` (ADR-0032): a module whose methods and
+/// functions are declared with `;` in place of a body.
+///
+/// # Errors
+///
+/// Returns the first syntax error.
+pub fn parse_interface(tokens: Vec<Token>, classes: &[&str]) -> Result<Module> {
+    parse_as(tokens, classes, true)
+}
+
+/// The modules that `tokens` import, with where each `import` is, found
+/// before parsing so that their classes are known to the parser.
+#[must_use]
+pub fn imports(tokens: &[Token]) -> Vec<(String, Pos)> {
+    let mut out = Vec::new();
+    for (i, w) in tokens.windows(2).enumerate() {
+        let starts = i == 0 || matches!(tokens[i - 1].kind, Kind::Punct(";" | "}"));
+        if starts
+            && w[0].kind == Kind::Ident("import".into())
+            && let Kind::Ident(name) = &w[1].kind
+        {
+            out.push((name.clone(), w[0].pos));
+        }
+    }
+    out
+}
+
+fn parse_as(tokens: Vec<Token>, classes: &[&str], interface: bool) -> Result<Module> {
     let mut known: Vec<String> = classes.iter().map(|s| (*s).to_owned()).collect();
     for w in tokens.windows(2) {
         if w[0].kind == Kind::Ident("class".into())
@@ -60,6 +91,7 @@ pub fn parse(tokens: Vec<Token>, classes: &[&str]) -> Result<Module> {
         toks: tokens,
         i: 0,
         classes: known,
+        interface,
     };
     p.module()
 }
@@ -73,6 +105,8 @@ struct Parser {
     toks: Vec<Token>,
     i: usize,
     classes: Vec<String>,
+    /// Whether this is an interface, whose methods have no bodies.
+    interface: bool,
 }
 
 impl Parser {
@@ -172,40 +206,88 @@ impl Parser {
                 m.cimports.push(h);
                 continue;
             }
-            let mut private = false;
-            loop {
-                if self.eat_word("public") || self.eat_word("internal") {
-                } else if self.eat_word("private") {
-                    private = true;
+            if self.is_word("import") {
+                let pos = self.pos();
+                self.bump();
+                let module = self.ident()?;
+                let names = if self.eat_punct("{") {
+                    let mut names = Vec::new();
+                    loop {
+                        names.push(self.ident()?);
+                        if self.eat_punct("}") {
+                            break;
+                        }
+                        self.expect_punct(",")?;
+                    }
+                    Some(names)
                 } else {
-                    break;
-                }
+                    None
+                };
+                self.expect_punct(";")?;
+                m.imports.push(Import { module, names, pos });
+                continue;
             }
+            let (public, private) = self.visibility();
             if self.is_word("class") {
-                m.items.push(Item::Class(self.class()?));
+                let mut c = self.class()?;
+                c.public = public;
+                m.items.push(Item::Class(c));
+            } else if self.is_word("extension") {
+                let mut e = self.extension()?;
+                e.public = public;
+                m.items.push(Item::Extension(e));
             } else if self.is_word("func") {
                 let pos = self.pos();
                 self.bump();
                 let name = self.ident()?;
                 let (params, ret) = self.signature()?;
-                let body = self.block()?;
+                let body = self.body_or_semicolon()?;
                 m.items.push(Item::Func(Func {
                     name,
                     params,
                     ret,
                     body,
                     private,
+                    public,
                     pos,
                 }));
             } else if self.is_type_start() {
                 let mut d = self.var_decl()?;
                 d.private = private;
+                d.public = public;
                 m.items.push(Item::Var(d));
             } else {
-                return self.error("a class, a function or a variable");
+                return self.error("a class, an extension, a function or a variable");
             }
         }
         Ok(m)
+    }
+
+    /// `public`, `internal` and `private`, in any order: whether the
+    /// declaration is public, and whether it is private.
+    fn visibility(&mut self) -> (bool, bool) {
+        let (mut public, mut private) = (false, false);
+        loop {
+            if self.eat_word("public") {
+                public = true;
+            } else if self.eat_word("internal") {
+                public = false;
+            } else if self.eat_word("private") {
+                private = true;
+            } else {
+                return (public, private);
+            }
+        }
+    }
+
+    /// A body, or `;` in an interface.
+    fn body_or_semicolon(&mut self) -> Result<Vec<Stmt>> {
+        if self.interface {
+            self.expect_punct(";")?;
+            Ok(Vec::new())
+        } else {
+            self.block()
+        }
     }
 
     fn class(&mut self) -> Result<Class> {
@@ -223,56 +305,24 @@ impl Parser {
             superclass,
             fields: Vec::new(),
             methods: Vec::new(),
+            public: false,
             pos,
         };
         while !self.eat_punct("}") {
-            let (mut readonly, mut private) = (false, false);
-            loop {
-                if self.eat_word("public") || self.eat_word("internal") {
-                } else if self.eat_word("private") {
-                    private = true;
-                } else if self.eat_word("readonly") {
-                    readonly = true;
-                } else {
-                    break;
-                }
+            if *self.peek() == Kind::Eof {
+                return self.error("`}`");
             }
-            let pos = self.pos();
-            if self.eat_word("init") {
-                let (params, ret) = self.signature()?;
-                if ret.is_some() {
-                    return Err(Diag::new(pos, "an initializer has no result type"));
-                }
-                let body = self.block()?;
-                c.methods.push(Method {
-                    kind: MethodKind::Init,
-                    base: "init".into(),
-                    params,
-                    ret: None,
-                    body,
-                    pos,
-                });
-            } else if self.is_word("class") || self.is_word("func") {
-                let kind = if self.eat_word("class") {
-                    MethodKind::Class
-                } else {
-                    MethodKind::Instance
-                };
-                if !self.eat_word("func") {
-                    return self.error("`func`");
-                }
-                let base = self.ident()?;
-                let (params, ret) = self.signature()?;
-                let body = self.block()?;
-                c.methods.push(Method {
-                    kind,
-                    base,
-                    params,
-                    ret,
-                    body,
-                    pos,
-                });
+            let (mut public, mut private) = self.visibility();
+            let readonly = self.eat_word("readonly");
+            if readonly {
+                let (p, q) = self.visibility();
+                public |= p;
+                private |= q;
+            }
+            if let Some(m) = self.method(public)? {
+                c.methods.push(m);
             } else {
+                let pos = self.pos();
                 let ty = self.ty()?;
                 let name = self.ident()?;
                 self.expect_punct(";")?;
@@ -281,11 +331,76 @@ impl Parser {
                     name,
                     readonly,
                     private,
+                    public,
                     pos,
                 });
             }
         }
         Ok(c)
+    }
+
+    /// `extension C { methods }` (§4.4).
+    fn extension(&mut self) -> Result<Extension> {
+        let pos = self.pos();
+        self.bump();
+        let class = self.ident()?;
+        self.expect_punct("{")?;
+        let mut e = Extension {
+            class,
+            methods: Vec::new(),
+            public: false,
+            pos,
+        };
+        while !self.eat_punct("}") {
+            if *self.peek() == Kind::Eof {
+                return self.error("`}`");
+            }
+            let (public, _) = self.visibility();
+            match self.method(public)? {
+                Some(m) => e.methods.push(m),
+                None => {
+                    return Err(Diag::new(
+                        self.pos(),
+                        "an extension adds methods only, not properties or fields",
+                    ));
+                }
+            }
+        }
+        Ok(e)
+    }
+
+    /// A method or an initializer, or `None` if none starts here.
+    fn method(&mut self, public: bool) -> Result<Option<Method>> {
+        let pos = self.pos();
+        let (kind, base) = if self.eat_word("init") {
+            (MethodKind::Init, "init".to_owned())
+        } else if self.is_word("class") || self.is_word("func") {
+            let kind = if self.eat_word("class") {
+                MethodKind::Class
+            } else {
+                MethodKind::Instance
+            };
+            if !self.eat_word("func") {
+                return self.error("`func`");
+            }
+            (kind, self.ident()?)
+        } else {
+            return Ok(None);
+        };
+        let (params, ret) = self.signature()?;
+        if kind == MethodKind::Init && ret.is_some() {
+            return Err(Diag::new(pos, "an initializer has no result type"));
+        }
+        let body = self.body_or_semicolon()?;
+        Ok(Some(Method {
+            kind,
+            base,
+            params,
+            ret,
+            body,
+            public,
+            pos,
+        }))
     }
 
     /// `( params ) [-> T]`.
@@ -423,6 +538,7 @@ impl Parser {
             ty,
             vars,
             private: false,
+            public: false,
         })
     }
 

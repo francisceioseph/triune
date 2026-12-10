@@ -97,6 +97,9 @@ pub struct ClassInfo {
     pub class_methods: BTreeMap<String, Sig>,
     /// The class's own instance variables, in order.
     pub ivars: Vec<Ivar>,
+    /// Whether its name can be written here: false for a class of a module
+    /// imported only by another, or left out of `import M { … }`.
+    pub visible: bool,
 }
 
 impl ClassInfo {
@@ -151,6 +154,7 @@ impl Classes {
             ]),
             class_methods: BTreeMap::from([("alloc".into(), sig(vec![], obj(None)))]),
             ivars: Vec::new(),
+            visible: true,
         };
         let string = ClassInfo {
             name: "TOString".into(),
@@ -168,6 +172,7 @@ impl Classes {
             ]),
             class_methods: BTreeMap::new(),
             ivars: Vec::new(),
+            visible: true,
         };
         Classes {
             list: vec![object, string],
@@ -188,6 +193,17 @@ impl Classes {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&ClassInfo> {
         self.list.iter().find(|c| c.name == name)
+    }
+
+    /// The class named `name`, if its name can be written here.
+    #[must_use]
+    pub fn visible(&self, name: &str) -> Option<&ClassInfo> {
+        self.get(name).filter(|c| c.visible)
+    }
+
+    /// Every class, in the order they were added.
+    pub fn all(&self) -> impl Iterator<Item = &ClassInfo> {
+        self.list.iter()
     }
 
     /// The class named `name`, to change.
@@ -255,12 +271,31 @@ impl Classes {
     /// Returns an error for a class name followed by `*`: a class type is
     /// already a reference.
     pub fn resolve(&self, ty: &Ty) -> Result<Type, Diag> {
+        self.resolve_in(ty, false)
+    }
+
+    /// The type that `ty` names; with `any`, a class need not be visible,
+    /// as in an interface, which names the classes of the modules it
+    /// imports.
+    ///
+    /// # Errors
+    ///
+    /// As [`Classes::resolve`].
+    pub fn resolve_in(&self, ty: &Ty, any: bool) -> Result<Type, Diag> {
         let words: Vec<&str> = ty.words.iter().map(String::as_str).collect();
         if let [name] = words.as_slice() {
             let named = match *name {
                 "id" => Some(Type::Obj(None)),
                 "Class" => Some(Type::Class),
-                n if self.get(n).is_some() => Some(Type::Obj(Some(n.to_owned()))),
+                n if self.get(n).is_some_and(|c| any || c.visible) => {
+                    Some(Type::Obj(Some(n.to_owned())))
+                }
+                n if let Some(c) = self.get(n) => {
+                    return Err(Diag::new(
+                        ty.pos,
+                        format!("class `{n}` of module `{}` is not imported here", c.module),
+                    ));
+                }
                 _ => None,
             };
             if let Some(t) = named {

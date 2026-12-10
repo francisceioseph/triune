@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope) and [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types).
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -32,8 +32,13 @@ module Zoo;
 ```
 
 - `cimport "stdio.h";` makes the declarations of a C header visible. It becomes an `#include` in the generated C, so the header's functions, types and macros are used as in C.
-- **F3.** `import M;` makes the public declarations of module `M` visible, through its interface file `M.toi`, which `tobjc` writes when it compiles `M`.
-- **F3.** `import M { A, B };` imports only `A` and `B`.
+- **F3.** `import M;` makes the public declarations of module `M` visible ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)):
+  - They are read from `M`'s interface file, `M.toi`, which `tobjc` writes when it compiles `M`.
+  - The classes of the modules that `M` imports are known, for their layout and types, but their names cannot be written unless they are imported too.
+  - `M`'s extensions apply.
+- **F3.** `import M { A, B };` makes only `A` and `B` visible. Each MUST be a public declaration of `M`.
+- Modules MUST NOT import each other, directly or not.
+- A class name MUST be unique among a program's modules.
 
 ## 2. Types
 
@@ -171,17 +176,22 @@ protocol Named {
 class Dog : Animal, Named { … }
 ```
 
-- `extension C { … }` adds methods to an existing class, from any module. An extension method replaces a method of the same selector ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#lookup)).
+- `extension C { … }` adds methods and class methods to an existing class, from any module ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#3-extensions)):
+  - It MUST NOT add properties or fields, nor declare `dealloc`.
+  - An extension method replaces a method of the same selector, of the class or of a superclass, for the class and the subclasses that do not override it ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#lookup)). Its parameter and result types MUST be the same.
+  - Two extensions in one program MUST NOT give a class the same selector.
 - `extension P { … }` gives a protocol's methods default implementations.
 - `extension C : P { … }` makes an existing class conform to `P`.
 
 ### 4.5 Visibility
 
-**F3.**
+**F3.** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#2-visibility))
 
-- `public` declarations go into the module's `.toi` interface.
-- Others are `internal` to the module, or `private` to the file.
-- **F2** accepts `public` and ignores it.
+- `public` before a class, an extension, a function, a variable, a method, an initializer or a property puts it in the module's interface.
+- Other declarations are `internal`: only their own module can name them. A module is one file, so `internal` is also private to the file.
+- `private` keeps its meaning of §3 and §4.2.
+- A property that is not public has no accessors outside its module.
+- A method cannot name the instance variables of a class of another module, even inherited ones. It uses their accessors.
 
 ## 5. Expressions
 

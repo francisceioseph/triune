@@ -45,6 +45,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0030 (proposed): Triune Objective-C as milestone M5, compiled to Tri-C for Triune OS programs, starting from a small core; `bool` is C's `_Bool` and selectors follow Swift's rule. ADR-0031 (proposed): the TObjC runtime ABI. `tobjc/language.md`: the language definition, marking the phase of each feature.
 - `tobjc`, the crate of Triune Objective-C, with its runtime `libtobjc`: `to_msgSend` and `to_msgSendSuper` as trampolines in TAS, lookup with a cache per class, reference counts, and the Foundation classes `TOObject` and `TOString`. `tos::objc_c_program` links C programs with it; tests run them on Triune OS.
 - `tobjc`, the compiler of Triune Objective-C to Tri-C, phase F2 of M5: modules, classes with properties, initializers, instance and class methods, `super`, messages in both spellings, string literals and manual reference counts. `tos` builds `os/user/bin/NAME.to` as `/bin/NAME`; `zoo`, the demo, runs from the shell.
+- ADR-0032 (proposed): TObjC modules share text interfaces (`.toi`), and extensions, protocols and non-null types are checked at compile time. `tobjc`, phase F3a of M5: `import`, interfaces, `public` and `internal`, and extensions, of classes of the same or another module. `tos` compiles the library modules of `os/user/lib/to/` and links programs with those they import; `shapes`, a demo in two modules, runs from the shell.
 
 ### Changed
 

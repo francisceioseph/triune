@@ -41,3 +41,4 @@ Rules:
 | [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Accepted |
 | [0030](0030-triune-objective-c.md) | Add Triune Objective-C, compiled to Tri-C, as milestone M5, starting from a small core | Accepted |
 | [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Proposed |
+| [0032](0032-tobjc-modules-and-types.md) | Share TObjC modules through text interfaces, and add extensions, protocols and non-null types at compile time | Proposed |

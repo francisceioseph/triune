@@ -14,6 +14,7 @@
 pub mod ast;
 pub mod classes;
 pub mod diag;
+pub mod interface;
 pub mod lex;
 pub mod lower;
 pub mod parse;
@@ -22,20 +23,54 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-pub use lower::Output;
+pub use interface::Loader;
+pub use lower::{ExtensionRef, Output};
 
-/// Compiles module `text`, read from `file`, to Tri-C.
+/// Compiles module `text`, read from `file`, to Tri-C. `loader` gives the
+/// interface (`.toi`) of each module it imports, directly or not.
 ///
 /// # Errors
 ///
 /// Returns the first error, as `file:line:col: error: message`.
-pub fn compile(file: &str, text: &str) -> Result<Output, String> {
+pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, String> {
     let render = |d: diag::Diag| d.render(file);
     let tokens = lex::tokens(text).map_err(render)?;
-    let classes = classes::Classes::foundation();
-    let names: Vec<&str> = classes.names().collect();
-    let module = parse::parse(tokens, &names).map_err(render)?;
-    lower::lower(&module, file).map_err(render)
+    let foundation = classes::Classes::foundation();
+    let names: Vec<&str> = foundation.names().collect();
+    let name = match (tokens.first(), tokens.get(1)) {
+        (
+            Some(t),
+            Some(lex::Token {
+                kind: lex::Kind::Ident(n),
+                ..
+            }),
+        ) if t.kind == lex::Kind::Ident("module".into()) => n.clone(),
+        _ => String::new(),
+    };
+    let interfaces = interface::load(&name, file, &tokens, &names, loader)?;
+    let mut visible: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+    let module_imports = parse::imports(&tokens);
+    for m in &interfaces {
+        if module_imports.iter().any(|(n, _)| *n == m.name) {
+            for item in &m.items {
+                if let ast::Item::Class(c) = item {
+                    visible.push(c.name.clone());
+                }
+            }
+        }
+    }
+    let visible: Vec<&str> = visible.iter().map(String::as_str).collect();
+    let module = parse::parse(tokens, &visible).map_err(render)?;
+    lower::lower(&module, file, &interfaces).map_err(render)
+}
+
+/// A loader for a module that imports nothing.
+///
+/// # Errors
+///
+/// Always: there is no interface to give.
+pub fn no_imports(name: &str) -> Result<String, String> {
+    Err(format!("no interface of `{name}` is available"))
 }
 
 /// The directory of the runtime's sources: `tobjc.h`, the header of the
@@ -113,16 +148,69 @@ impl std::fmt::Display for SelectorClash {
     }
 }
 
+/// Why a program's modules cannot be linked together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgramError {
+    /// Two selectors have the same C name.
+    Selectors(SelectorClash),
+    /// Two extensions give a class the same method.
+    Extensions {
+        /// The class.
+        class: String,
+        /// The selector.
+        selector: String,
+        /// The two extensions' symbols.
+        symbols: (String, String),
+    },
+}
+
+impl std::fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProgramError::Selectors(c) => c.fmt(f),
+            ProgramError::Extensions {
+                class,
+                selector,
+                symbols: (a, b),
+            } => write!(
+                f,
+                "extensions `{a}` and `{b}` both give `{class}` the method `{selector}`"
+            ),
+        }
+    }
+}
+
+impl From<SelectorClash> for ProgramError {
+    fn from(c: SelectorClash) -> Self {
+        ProgramError::Selectors(c)
+    }
+}
+
 /// The program module (ADR-0031): the C text that defines, once, every
 /// selector of `selectors` and of [`RUNTIME_SELECTORS`], and the program's
-/// list of extensions, which is empty until extensions exist.
+/// list of `extensions` (ADR-0032).
 ///
 /// # Errors
 ///
-/// Returns the first two selectors whose C names clash.
+/// Returns the first two selectors whose C names clash, or the first two
+/// extensions that give a class the same method.
 pub fn program_module<'a>(
     selectors: impl IntoIterator<Item = &'a str>,
-) -> Result<String, SelectorClash> {
+    extensions: &[ExtensionRef],
+) -> Result<String, ProgramError> {
+    let mut given: std::collections::BTreeMap<(&str, &str), &str> =
+        std::collections::BTreeMap::new();
+    for e in extensions {
+        for sel in &e.selectors {
+            if let Some(other) = given.insert((&e.class, sel), &e.symbol) {
+                return Err(ProgramError::Extensions {
+                    class: e.class.clone(),
+                    selector: sel.clone(),
+                    symbols: (other.to_owned(), e.symbol.clone()),
+                });
+            }
+        }
+    }
     let all: BTreeSet<&str> = selectors
         .into_iter()
         .chain(RUNTIME_SELECTORS.iter().copied())
@@ -130,7 +218,7 @@ pub fn program_module<'a>(
     let mut by_symbol: std::collections::BTreeMap<String, &str> = std::collections::BTreeMap::new();
     for sel in &all {
         if let Some(other) = by_symbol.insert(selector_symbol(sel), sel) {
-            return Err(SelectorClash(other.to_owned(), (*sel).to_owned()));
+            return Err(SelectorClash(other.to_owned(), (*sel).to_owned()).into());
         }
     }
     let mut out = String::from(
@@ -139,7 +227,15 @@ pub fn program_module<'a>(
     for (symbol, sel) in &by_symbol {
         let _ = writeln!(out, "const char {symbol}[] = \"{sel}\";");
     }
-    out.push_str("\nstruct TOExtension *TO_extensions[] = {NULL};\n");
+    out.push('\n');
+    for e in extensions {
+        let _ = writeln!(out, "extern struct TOExtension {};", e.symbol);
+    }
+    out.push_str("struct TOExtension *TO_extensions[] = {");
+    for e in extensions {
+        let _ = write!(out, "&{}, ", e.symbol);
+    }
+    out.push_str("NULL};\n");
     Ok(out)
 }
 
@@ -156,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_program_module_defines_each_selector_once() {
-        let text = program_module(["speak", "init", "speak"]).unwrap();
+        let text = program_module(["speak", "init", "speak"], &[]).unwrap();
         assert_eq!(text.matches("TO_sel_speak[]").count(), 1);
         assert_eq!(text.matches("TO_sel_init[]").count(), 1);
         assert!(text.contains("const char TO_sel_respondsTo_[] = \"respondsTo:\";"));
@@ -164,7 +260,21 @@ mod tests {
 
     #[test]
     fn selectors_that_mangle_alike_are_an_error() {
-        let err = program_module(["a_:", "a:_"]).unwrap_err();
+        let err = program_module(["a_:", "a:_"], &[]).unwrap_err();
         assert_eq!(err.to_string().matches("TO_sel_a__").count(), 1);
+    }
+
+    #[test]
+    fn two_extensions_cannot_give_a_class_the_same_method() {
+        let ext = |symbol: &str| ExtensionRef {
+            symbol: symbol.into(),
+            class: "TO_cls_Foundation_TOString".into(),
+            selectors: vec!["shout".into()],
+        };
+        let text = program_module([], &[ext("TO_ext_A_TOString")]).unwrap();
+        assert!(text.contains("struct TOExtension *TO_extensions[] = {&TO_ext_A_TOString, NULL};"));
+        let err =
+            program_module([], &[ext("TO_ext_A_TOString"), ext("TO_ext_B_TOString")]).unwrap_err();
+        assert!(err.to_string().contains("both give"), "{err}");
     }
 }
