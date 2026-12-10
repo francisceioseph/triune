@@ -35,9 +35,9 @@ The layer is one library module, [os/user/lib/to/System.to](../../os/user/lib/to
 | `TOError` | `class func last() -> TOError?`; `readonly int code`, an errno value; `description()`, the message `strerror` gives |
 | `TOData` | octets, any of them zero: `count()`, `octet(at:) -> int`, `octets() -> const unsigned char *`, `append(_:)`, `init(string:)`, `string()` |
 | `TOFile` | `class func reading(_:)`, `writing(_:)`, `appending(_:) -> TOFile?`; `standardInput()`, `standardOutput()`, `standardError()`; `read(max:) -> TOData?`; `readLine() -> TOString?`; `write(_ s: TOString) -> bool`; `write(data:) -> bool`; `close()` |
-| `TOFileStatus` | the `stat` of a path: whether it is a directory or a device, its links, its size |
-| `TODirectory` | the names in a directory; making and removing directories |
-| `TOPath` | joining path names; the working directory |
+| `TOFileStatus` | `class func of(_ path: TOString) -> TOFileStatus?`, the `stat` of a path; `readonly bool isDirectory`, `isDevice`; `readonly long links`, `size` |
+| `TODirectory` | `class func names(at:) -> TOArray<TOString>?`, every name in a directory, `.` and `..` included, in the directory's order; making and removing directories |
+| `TOPath` | `class func joining(_:_:) -> TOString`, two names with `/` between them; the working directory |
 | `TOProcess` | `class func arguments(argc:argv:) -> TOArray<TOString>`; the process's id; signals; the system's names, from `uname` |
 
 - The methods of `TOFileStatus`, `TODirectory`, `TOPath` and `TOProcess`, past `arguments(argc:argv:)`, are written with the programs that first use them, in the steps below. This ADR is edited with them while it is *Proposed*.
@@ -85,6 +85,8 @@ The utilities format without `printf`, with methods that this ADR adds to the Fo
 | `longValue() -> long` | the decimal integer the string begins with, as `atol` |
 
 A number is written with `#(n).description()`, `TONumber`'s, so `TOString` needs no initializer from a `long`.
+
+`TOArray` gains `sorted() -> TOArray<Element>`, a sorted copy, for `ls`. It sorts by inserting each element in turn, comparing by `compare:`, which every element MUST answer with a `trit`. Equal elements keep their order.
 
 ### 6. What moves, and what stays in C
 

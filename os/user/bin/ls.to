@@ -1,0 +1,87 @@
+// ls: lists directories, sorted by name. -a shows names that begin with
+// '.'; -l shows the type, links and size of each.
+module Ls;
+
+import System;
+
+private bool all = false;
+private bool longForm = false;
+
+// Writes a message for path and the last error to standard error.
+func complain(_ path: TOString) {
+    TOString why = TOError.last()?.description() ?? "error";
+    TOFile.standardError().write("ls: ".appending(path).appending(": ").appending(why).appending("\n"));
+}
+
+// The line of name, in directory dir.
+func show(_ dir: TOString, _ name: TOString) {
+    TOFile out = TOFile.standardOutput();
+    if (!longForm) {
+        out.write(name.appending("\n"));
+        return;
+    }
+    guard let st = TOFileStatus.of(TOPath.joining(dir, name)) else {
+        out.write("?          ? ".appending("?".padded(toWidth: 8)).appending(" ").appending(name).appending("\n"));
+        return;
+    }
+    TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : "-";
+    out.write(type.appending(" ")
+                  .appending(#(st.links).description().padded(toWidth: 3)).appending(" ")
+                  .appending(#(st.size).description().padded(toWidth: 8)).appending(" ")
+                  .appending(name).appending("\n"));
+}
+
+// Lists path; returns the exit status.
+func list(_ path: TOString) -> int {
+    guard let st = TOFileStatus.of(path) else {
+        complain(path);
+        return 1;
+    }
+    if (!st.isDirectory) {
+        show(".", path);
+        return 0;
+    }
+    guard let names = TODirectory.names(at: path) else {
+        complain(path);
+        return 1;
+    }
+    TOArray<TOString> shown = TOArray();
+    for (long i = 0; i < names.count(); i++) {
+        TOString name = names.at(i);
+        if (all || !name.hasPrefix(".")) {
+            shown.add(name);
+        }
+    }
+    TOArray<TOString> sorted = shown.sorted();
+    for (long i = 0; i < sorted.count(); i++) {
+        show(path, sorted.at(i));
+    }
+    return 0;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    long i = 1;
+    for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
+        TOString flags = args.at(i);
+        for (long k = 1; k < flags.length(); k++) {
+            int f = flags.octet(at: k);
+            if (f == 'a') {
+                all = true;
+            } else if (f == 'l') {
+                longForm = true;
+            } else {
+                TOFile.standardError().write("ls: unknown option -".appending(flags.substring(from: k, to: k + 1)).appending("\n"));
+                return 2;
+            }
+        }
+    }
+    if (i == args.count()) {
+        return list(".");
+    }
+    int status = 0;
+    for (; i < args.count(); i++) {
+        status |= list(args.at(i));
+    }
+    return status;
+}

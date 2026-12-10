@@ -244,6 +244,7 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
         ("/bin/sh", "sh"),
         ("/bin/echo", "echo"),
         ("/bin/wc", "wc"),
+        ("/bin/ls", "ls"),
     ]);
     let input = "echo one two three > /tmp/a\n\
                  echo '  four  five' >> /tmp/a\n\
@@ -252,6 +253,14 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
                  wc -cw /tmp/a\n\
                  echo six seven | wc\n\
                  wc -x /tmp/a\n\
+                 echo hidden > /tmp/.b\n\
+                 ls /tmp\n\
+                 ls -a /tmp\n\
+                 ls -l /tmp /dev\n\
+                 ls -al /tmp/a\n\
+                 ls /\n\
+                 ls /nothing /tmp\n\
+                 ls -z\n\
                  wc /tmp/nothing /tmp/a\n\
                  exit\n";
     let (stop, output) = boot(&disk, input.as_bytes());
@@ -265,6 +274,14 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ wc -cw /tmp/a\n      5      27 /tmp/a\n\
          / $ echo six seven | wc\n      1       2      10\n\
          / $ wc -x /tmp/a\nwc: unknown option -x\n\
+         / $ echo hidden > /tmp/.b\n\
+         / $ ls /tmp\na\n\
+         / $ ls -a /tmp\n.\n..\n.b\na\n\
+         / $ ls -l /tmp /dev\n-   1       27 a\nc   1        0 console\n\
+         / $ ls -al /tmp/a\n-   1       27 /tmp/a\n\
+         / $ ls /\nbin\ndev\ntmp\n\
+         / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\
+         / $ ls -z\nls: unknown option -z\n\
          / $ wc /tmp/nothing /tmp/a\n\
          wc: /tmp/nothing: No such file or directory\n      2       5      27 /tmp/a\n      2       5      27 total\n\
          / $ exit\n"

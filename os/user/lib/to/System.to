@@ -12,6 +12,8 @@ cimport "stdio.h";
 cimport "stdlib.h";
 cimport "string.h";
 cimport "unistd.h";
+cimport "dirent.h";
+cimport "sys/stat.h";
 
 // The error of the last operation that failed, or 0.
 private int lastCode = 0;
@@ -276,6 +278,62 @@ public class TOFile {
     func dealloc() {
         self.close();
         free(buffer);
+    }
+}
+
+// What the file system says of a path: its kind, links and size.
+public class TOFileStatus {
+    public readonly bool isDirectory;
+    public readonly bool isDevice;
+    public readonly long links;
+    public readonly long size;
+
+    init(directory: bool, device: bool, links: long, size: long) {
+        super.init();
+        _isDirectory = directory;
+        _isDevice = device;
+        _links = links;
+        _size = size;
+    }
+
+    // The status of path, or nil if it cannot be read.
+    public class func of(_ path: TOString) -> TOFileStatus? {
+        struct stat st;
+        if (stat(path.cString(), &st) < 0) {
+            failed();
+            return nil;
+        }
+        return TOFileStatus(directory: S_ISDIR(st.st_mode), device: S_ISCHR(st.st_mode),
+                            links: st.st_nlink, size: st.st_size);
+    }
+}
+
+// Directories of the file system.
+public class TODirectory {
+    // The names in the directory at path, "." and ".." included, in the
+    // directory's order; nil if it cannot be read.
+    public class func names(at path: TOString) -> TOArray<TOString>? {
+        DIR *d = opendir(path.cString());
+        if (!d) {
+            failed();
+            return nil;
+        }
+        TOArray<TOString> out = TOArray();
+        struct dirent *e = readdir(d);
+        while (e) {
+            out.add(TOString(cString: e->d_name));
+            e = readdir(d);
+        }
+        closedir(d);
+        return out;
+    }
+}
+
+// Path names.
+public class TOPath {
+    // a and b with a slash between them, as "a/b".
+    public class func joining(_ a: TOString, _ b: TOString) -> TOString {
+        return a.appending("/").appending(b);
     }
 }
 

@@ -382,7 +382,7 @@ A program MUST NOT:
 | `TOObject` | `isEqual(_ other: id) -> bool`, by identity; `hash() -> long`, by address |
 | `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray<TOString>`; **M6** ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md#5-formatting-in-the-foundation)): `compare(_ other: TOString) -> trit`, by the octets; `hasPrefix(_:) -> bool`; `contains(_:) -> bool`; `octet(at i: long) -> int`, which aborts outside the string; `substring(from:)`; `substring(from:to:)`; `longValue() -> long`, as `atol`; `padded(toWidth width: long) -> TOString`, with spaces before it |
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
-| `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]` |
+| `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:` |
 | `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> long`; `keys() -> TOArray<Key>` |
 
 - Arrays and dictionaries are mutable. They retain what they hold and release it when they are freed.

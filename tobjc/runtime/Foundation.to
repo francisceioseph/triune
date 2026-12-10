@@ -286,6 +286,31 @@ public class TOArray<Element> {
         return "[".appending(self.joined(separator: ", ")).appending("]");
     }
 
+    // A new array of the same elements, in the order compare(_:) gives
+    // them: each element is sent compare: with another, and the trit it
+    // returns says which comes first. Equal elements keep their order.
+    public func sorted() -> TOArray<Element> {
+        TOArray<Element> out = TOArray();
+        for (long i = 0; i < used; i++) {
+            out.add(items[i]);
+        }
+        out.sortInPlace();
+        return out;
+    }
+
+    // Sorts the elements by insertion.
+    func sortInPlace() {
+        for (long i = 1; i < used; i++) {
+            id x = items[i];
+            long j = i - 1;
+            while (j >= 0 && ((id)items[j]).compare(x) == 1) {
+                items[j + 1] = items[j];
+                j--;
+            }
+            items[j + 1] = x;
+        }
+    }
+
     func dealloc() {
         for (long i = 0; i < used; i++) {
             to_release(items[i]);
