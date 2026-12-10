@@ -92,12 +92,14 @@ The linker would remove a method's table row when nothing names its selector. A 
 
 Sizes in octets of the executables `tos` builds, and the instructions TVM runs for the session `ls /bin | wc -l` of the `profile` test:
 
-| | Before | Collection (§1–3) |
-|---|---:|---:|
-| `true` | 25 752 | 1 580 |
-| An empty TObjC program | 70 366 | 1 580 |
-| `pwd` | 108 294 | 68 502 |
-| `cat` | 111 190 | 82 638 |
-| `sh` | 136 836 | 115 144 |
-| The 20 programs of `/bin` | 1 772 754 | 1 255 728 |
-| Instructions of `ls /bin \| wc -l` | 10.8 million | 9.67 million |
+| | Before | Collection (§1–3) | And pruning (§4) |
+|---|---:|---:|---:|
+| `true` | 25 752 | 1 580 | 1 580 |
+| An empty TObjC program | 70 366 | 1 580 | 1 580 |
+| `pwd` | 108 294 | 68 502 | 39 132 |
+| `cat` | 111 190 | 82 638 | 53 026 |
+| `sh` | 136 836 | 115 144 | 97 852 |
+| The 20 programs of `/bin` | 1 772 754 | 1 255 728 | 837 632 |
+| Instructions of `ls /bin \| wc -l` | 10.8 million | 9.67 million | 8.87 million |
+
+The boot tests went from 29.3 s to 23.8 s on the same machine, although `tos` now compiles the Foundation and `System` once per program.

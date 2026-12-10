@@ -208,26 +208,35 @@ fn objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
 }
 
 fn make_objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
-    let include = objc_include();
-    let mut inputs = tobjc::RUNTIME
-        .iter()
-        .map(|f| object(&tobjc::runtime_dir().join(f), &include))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut inputs = objc_runtime()?;
     inputs.push(object_from(
         "Foundation.c",
         &tobjc::foundation().c,
-        &include,
+        &objc_include(),
     )?);
     Ok(inputs)
 }
 
+/// The objects of `libtobjc` written in C and assembly, without the
+/// Foundation module.
+fn objc_runtime() -> Result<Vec<tld::Input>, Vec<String>> {
+    static CELL: OnceLock<Result<Vec<tld::Input>, Vec<String>>> = OnceLock::new();
+    once(&CELL, || {
+        tobjc::RUNTIME
+            .iter()
+            .map(|f| object(&tobjc::runtime_dir().join(f), &objc_include()))
+            .collect()
+    })
+}
+
 /// The program module that defines `selectors` and lists `extensions`
-/// (ADR-0031, ADR-0032), with the Foundation module's.
+/// (ADR-0031, ADR-0032), with those of `foundation`, the Foundation module
+/// as the program links it.
 fn program_module<'a>(
+    foundation: &'a tobjc::Output,
     selectors: impl IntoIterator<Item = &'a str>,
     extensions: &[tobjc::ExtensionRef],
 ) -> Result<tld::Input, Vec<String>> {
-    let foundation = tobjc::foundation();
     let selectors = selectors
         .into_iter()
         .chain(foundation.selectors.iter().map(String::as_str));
@@ -237,14 +246,33 @@ fn program_module<'a>(
     object_from("<program module>.c", &text, &objc_include())
 }
 
-/// A Triune Objective-C module compiled by `tobjc`, and its C compiled
-/// to an object.
+/// A Triune Objective-C module compiled by `tobjc` with every method.
 #[derive(Clone)]
 struct ObjcModule {
+    /// Its file name.
+    file: String,
+    /// Its source.
+    text: String,
     /// What `tobjc` made of it.
     out: tobjc::Output,
-    /// Its object.
-    object: tld::Input,
+}
+
+impl ObjcModule {
+    /// The module compiled again with only the methods whose selectors are
+    /// in `keep` (ADR-0040), and its C compiled to an object.
+    fn keeping(
+        &self,
+        interfaces: &HashMap<String, String>,
+        keep: &BTreeSet<String>,
+    ) -> Result<(tobjc::Output, tld::Input), Vec<String>> {
+        let loader = tobjc::interface::from_map(interfaces);
+        let out = tobjc::compile_keeping(&self.file, &self.text, &loader, Some(keep))
+            .map_err(|e| vec![e])?;
+        let file = &self.file;
+        let c_name = format!("{}.c", file.strip_suffix(".to").unwrap_or(file));
+        let object = object_from(&c_name, &out.c, &objc_include())?;
+        Ok((out, object))
+    }
 }
 
 /// Compiles the module at `path`, which imports modules whose interfaces
@@ -254,11 +282,10 @@ fn objc_module(
     interfaces: &HashMap<String, String>,
 ) -> Result<ObjcModule, Vec<String>> {
     let file = path.display().to_string();
+    let text = read(path)?;
     let loader = tobjc::interface::from_map(interfaces);
-    let out = tobjc::compile(&file, &read(path)?, &loader).map_err(|e| vec![e])?;
-    let c_name = format!("{}.c", file.strip_suffix(".to").unwrap_or(&file));
-    let object = object_from(&c_name, &out.c, &objc_include())?;
-    Ok(ObjcModule { out, object })
+    let out = tobjc::compile(&file, &text, &loader).map_err(|e| vec![e])?;
+    Ok(ObjcModule { file, text, out })
 }
 
 /// The library modules of Triune Objective-C, `os/user/lib/to/M.to`
@@ -314,7 +341,11 @@ pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
         object_from(&path.display().to_string(), &text, &objc_include())?,
     );
     inputs.extend(objc_library()?);
-    inputs.push(program_module(selectors.iter().map(String::as_str), &[])?);
+    inputs.push(program_module(
+        tobjc::foundation(),
+        selectors.iter().map(String::as_str),
+        &[],
+    )?);
     tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
@@ -356,13 +387,34 @@ pub fn program(name: &str) -> Result<Executable, Vec<String>> {
 /// The Triune Objective-C module at `path`, as an executable: compiled by
 /// `tobjc` to C, then linked with the library modules of `os/user/lib/to`
 /// it imports, directly or not, the C library, `libtobjc` and the program
-/// module of their selectors and extensions (ADR-0031, ADR-0032).
+/// module of their selectors and extensions (ADR-0031, ADR-0032). Its
+/// modules and the Foundation keep only the methods whose selectors the
+/// program names (ADR-0040). Built once per source.
 ///
 /// # Errors
 ///
 /// Returns the messages of `tobjc`, the compiler, the assembler or the
 /// linker.
 pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
+    type Built = HashMap<(PathBuf, String), Result<Executable, Vec<String>>>;
+    static BUILT: std::sync::Mutex<Option<Built>> = std::sync::Mutex::new(None);
+    let key = (path.to_path_buf(), read(path)?);
+    if let Some(done) = BUILT
+        .lock()
+        .ok()
+        .and_then(|b| b.as_ref().and_then(|b| b.get(&key).cloned()))
+    {
+        return done;
+    }
+    let result = build_objc_program(path);
+    if let Ok(mut b) = BUILT.lock() {
+        b.get_or_insert_with(HashMap::new)
+            .insert(key, result.clone());
+    }
+    result
+}
+
+fn build_objc_program(path: &Path) -> Result<Executable, Vec<String>> {
     let mut library_modules = objc_modules()?;
     let interfaces: HashMap<String, String> = library_modules
         .iter()
@@ -380,20 +432,33 @@ pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
         }
         next += 1;
     }
+    // The selectors the program names, and the modules again with only
+    // their methods (ADR-0040).
+    let compiled: Vec<&tobjc::Output> = modules
+        .iter()
+        .map(|m| &m.out)
+        .chain(std::iter::once(tobjc::foundation()))
+        .collect();
+    let keep = tobjc::named_selectors(&compiled);
     let mut inputs = library()?;
+    let mut outs = Vec::new();
     for (i, m) in modules.iter().enumerate() {
-        inputs.insert(1 + i, m.object.clone());
+        let (out, object) = m.keeping(&interfaces, &keep)?;
+        inputs.insert(1 + i, object);
+        outs.push(out);
     }
-    inputs.extend(objc_library()?);
-    let selectors: BTreeSet<&str> = modules
+    let foundation = tobjc::foundation_keeping(&keep);
+    inputs.extend(objc_runtime()?);
+    inputs.push(object_from("Foundation.c", &foundation.c, &objc_include())?);
+    let selectors: BTreeSet<&str> = outs
         .iter()
-        .flat_map(|m| m.out.selectors.iter().map(String::as_str))
+        .flat_map(|m| m.selectors.iter().map(String::as_str))
         .collect();
-    let extensions: Vec<tobjc::ExtensionRef> = modules
+    let extensions: Vec<tobjc::ExtensionRef> = outs
         .iter()
-        .flat_map(|m| m.out.extensions.iter().cloned())
+        .flat_map(|m| m.extensions.iter().cloned())
         .collect();
-    inputs.push(program_module(selectors, &extensions)?);
+    inputs.push(program_module(&foundation, selectors, &extensions)?);
     tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 

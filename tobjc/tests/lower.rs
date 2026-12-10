@@ -1381,3 +1381,72 @@ fn collections_are_generic() {
         assert!(e.contains(want), "{text}\ngave: {e}");
     }
 }
+
+/// A module with methods that `main` sends, one that only a dead method
+/// sends, one named only as a value, a property, and an extension
+/// (ADR-0040).
+const PRUNED: &str = "module P;
+class A {
+    long size;
+    func used() -> long { return 1; }
+    func dead() -> long { return self.chained(); }
+    func chained() -> long { return 2; }
+    func checked() {}
+}
+extension TOString { func shout() {} func whisper() {} }
+func main() -> int {
+    A a = A();
+    \"x\".shout();
+    bool b = a.respondsTo(#selector(checked));
+    return (int)a.used();
+}
+";
+
+#[test]
+fn methods_record_the_selectors_they_name() {
+    let out = c_of(PRUNED);
+    for sel in ["used", "shout", "checked", "respondsTo:", "alloc", "init"] {
+        assert!(out.mentions.contains(sel), "{sel} in {:?}", out.mentions);
+    }
+    assert!(!out.mentions.contains("chained"), "named only by `dead`");
+    assert!(!out.mentions.contains("dead"), "a method's own selector");
+    assert!(out.method_mentions["dead"].contains("chained"));
+}
+
+#[test]
+fn only_the_methods_of_named_selectors_go_into_the_tables() {
+    let out = c_of(PRUNED);
+    let named = tobjc::named_selectors(&[&out, tobjc::foundation()]);
+    for sel in ["used", "checked", "shout", "dealloc", "description"] {
+        assert!(named.contains(sel), "{sel}");
+    }
+    for sel in ["dead", "chained", "whisper", "setSize:"] {
+        assert!(!named.contains(sel), "{sel}");
+    }
+    let kept = tobjc::compile_keeping("t.to", PRUNED, &tobjc::no_imports, Some(&named))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let c = &kept.c;
+    for row in [
+        "{TO_sel_used, (IMP)TO_imp_P_A_used},",
+        "{TO_sel_checked, (IMP)TO_imp_P_A_checked},",
+        "{TO_sel_shout, (IMP)TO_imp_P_TOString_shout},",
+    ] {
+        assert!(c.contains(row), "missing {row} in\n{c}");
+    }
+    for row in [
+        "{TO_sel_dead,",
+        "{TO_sel_chained,",
+        "{TO_sel_whisper,",
+        "{TO_sel_size,",
+    ] {
+        assert!(!c.contains(row), "kept {row} in\n{c}");
+    }
+    // The bodies are still written, and checked; nothing refers to them,
+    // so the linker leaves them out.
+    assert!(c.contains("static long TO_imp_P_A_dead(id self, SEL _cmd)"));
+    assert!(c.contains("    0, 2, TO_methods_P_A, NULL"), "{c}");
+    assert_eq!(kept.extensions[0].selectors, ["shout"]);
+    assert_eq!(kept.interface, out.interface);
+    // Without `keep`, every method stays.
+    assert!(out.c.contains("{TO_sel_dead, (IMP)TO_imp_P_A_dead},"));
+}

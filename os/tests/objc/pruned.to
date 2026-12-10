@@ -1,0 +1,28 @@
+// pruned: methods whose selectors the program never names are left out of
+// the tables (ADR-0040); the others behave as before.
+module Pruned;
+
+cimport "stdio.h";
+
+class Counter {
+    long count;
+
+    func step() { _count = _count + 1; }
+    func never() { self.alsoNever(); }
+    func alsoNever() { _count = -1; }
+    func checked() {}
+}
+
+func show() {
+    Counter c = Counter();
+    c.step();
+    c.step();
+    "count \(c.count)".print();
+    "responds to checked: \(c.respondsTo(#selector(checked)))".print();
+}
+
+func main() -> int {
+    show();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

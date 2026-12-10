@@ -31,6 +31,13 @@ pub struct Output {
     pub c: String,
     /// Every selector the module sends or implements.
     pub selectors: BTreeSet<String>,
+    /// The selectors the module names outside its methods: in functions,
+    /// in the bodies `tobjc` writes itself and in initializers
+    /// (ADR-0040).
+    pub mentions: BTreeSet<String>,
+    /// The selectors each method's body names, by the method's selector,
+    /// joined over the classes and extensions that implement it.
+    pub method_mentions: BTreeMap<String, BTreeSet<String>>,
     /// The module's interface, the text of its `.toi` (ADR-0032).
     pub interface: String,
     /// The modules it imports directly.
@@ -89,11 +96,27 @@ struct Imported {
 /// # Errors
 ///
 /// Returns the first error.
+pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
+    lower_keeping(m, file, interfaces, None)
+}
+
+/// As [`lower`], with only the methods whose selectors are in `keep`, if
+/// given, in the tables of methods (ADR-0040). The others are still
+/// lowered and checked, but nothing refers to them.
+///
+/// # Errors
+///
+/// As [`lower`].
 #[expect(
     clippy::too_many_lines,
     reason = "the module's protocols, classes, extensions and globals, in order"
 )]
-pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
+pub fn lower_keeping(
+    m: &Module,
+    file: &str,
+    interfaces: &[Module],
+    keep: Option<&BTreeSet<String>>,
+) -> Result<Output> {
     let Imported {
         mut classes,
         mut globals,
@@ -200,6 +223,9 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
         classes,
         globals,
         selectors: BTreeSet::new(),
+        mentions: BTreeSet::new(),
+        method_mentions: BTreeMap::new(),
+        keep: keep.cloned(),
         strings: Vec::new(),
         extensions: Vec::new(),
         bracket: false,
@@ -1103,6 +1129,13 @@ struct Gen {
     classes: Classes,
     globals: HashMap<String, Type>,
     selectors: BTreeSet<String>,
+    /// The selectors named outside methods so far, or, while a method is
+    /// lowered, in it (ADR-0040).
+    mentions: BTreeSet<String>,
+    /// The selectors each method names, by its selector.
+    method_mentions: BTreeMap<String, BTreeSet<String>>,
+    /// The selectors whose methods go into the tables, or `None` for all.
+    keep: Option<BTreeSet<String>>,
     /// String literals as written, numbered by position.
     strings: Vec<String>,
     /// The extensions of other modules' classes, as written.
@@ -1202,6 +1235,8 @@ impl Gen {
         Ok(Output {
             c: out,
             selectors: std::mem::take(&mut self.selectors),
+            mentions: std::mem::take(&mut self.mentions),
+            method_mentions: std::mem::take(&mut self.method_mentions),
             interface: String::new(),
             imports: Vec::new(),
             extensions: std::mem::take(&mut self.extensions),
@@ -1354,6 +1389,8 @@ impl Gen {
             .get(info.superclass.as_deref().unwrap_or(ROOT))
             .expect("checked")
             .clone();
+        let table = self.kept(table);
+        let ctable = self.kept(ctable);
         let methods = self.method_table(&mut out, &format!("TO_methods_{prefix}"), &table);
         let cmethods = self.method_table(&mut out, &format!("TO_cmethods_{prefix}"), &ctable);
         let _ = write!(
@@ -1420,6 +1457,33 @@ impl Gen {
         } else {
             "id self".to_owned()
         };
+        // What the method names is its own, not the module's (ADR-0040).
+        let outer = std::mem::take(&mut self.mentions);
+        let lowered = self.method_body(info, m, &sig, receiver);
+        let named = std::mem::replace(&mut self.mentions, outer);
+        let (params, ret, head, body) = lowered?;
+        self.method_mentions
+            .entry(sel.clone())
+            .or_default()
+            .extend(named);
+        let text = format!(
+            "\n{}static {ret} {name}({}) {{\n{head}{body}}}\n",
+            self.line(m.pos),
+            params.join(", ")
+        );
+        self.record(&sel);
+        Ok((sel, name, text))
+    }
+
+    /// The parameters, the C result type, the declarations and the body of
+    /// method `m`.
+    fn method_body(
+        &mut self,
+        info: &ClassInfo,
+        m: &Method,
+        sig: &Sig,
+        receiver: String,
+    ) -> Result<(Vec<String>, String, String, String)> {
         let mut params = vec![receiver, "SEL _cmd".to_owned()];
         params.extend(self.params(&m.params)?);
         let ret = if m.kind == MethodKind::Init {
@@ -1443,13 +1507,15 @@ impl Gen {
             );
         }
         let head = self.f.head();
-        let text = format!(
-            "\n{}static {ret} {name}({}) {{\n{head}{body}}}\n",
-            self.line(m.pos),
-            params.join(", ")
-        );
-        self.sel(&sel);
-        Ok((sel, name, text))
+        Ok((params, ret, head, body))
+    }
+
+    /// The rows of a table of methods whose selectors are kept (ADR-0040).
+    fn kept(&self, rows: Vec<(String, String)>) -> Vec<(String, String)> {
+        match &self.keep {
+            Some(keep) => rows.into_iter().filter(|(s, _)| keep.contains(s)).collect(),
+            None => rows,
+        }
     }
 
     /// An extension of a class of another module (ADR-0032): its methods,
@@ -1471,8 +1537,8 @@ impl Gen {
             }
         }
         for (rows, kind, holder) in [
-            (table, "", info.cls_symbol()),
-            (ctable, "c", info.meta_symbol()),
+            (self.kept(table), "", info.cls_symbol()),
+            (self.kept(ctable), "c", info.meta_symbol()),
         ] {
             if rows.is_empty() {
                 continue;
@@ -1500,15 +1566,23 @@ impl Gen {
         }
         let _ = writeln!(out, "\nstatic const struct TOMethod {name}[] = {{");
         for (sel, imp) in rows {
-            let s = self.sel(sel);
+            let s = self.record(sel);
             let _ = writeln!(out, "    {{{s}, (IMP){imp}}},");
         }
         out.push_str("};\n");
         name.to_owned()
     }
 
-    /// Records selector `sel`; returns its symbol.
+    /// Records selector `sel` as named by the code being lowered; returns
+    /// its symbol.
     fn sel(&mut self, sel: &str) -> String {
+        self.mentions.insert(sel.to_owned());
+        self.record(sel)
+    }
+
+    /// Records selector `sel`, for the program module, without naming it:
+    /// a method's own selector, or a row of a table; returns its symbol.
+    fn record(&mut self, sel: &str) -> String {
         self.selectors.insert(sel.to_owned());
         selector_symbol(sel)
     }
@@ -2567,10 +2641,12 @@ impl Gen {
             ExprKind::Ident(n) if self.class_named(n).is_some() => true,
             _ => {
                 let (strings, selectors) = (self.strings.len(), self.selectors.clone());
+                let mentions = self.mentions.clone();
                 let f = self.f.clone();
                 let object = self.expr(e)?.ty.is_object();
                 self.strings.truncate(strings);
                 self.selectors = selectors;
+                self.mentions = mentions;
                 self.f = f;
                 object
             }

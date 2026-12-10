@@ -33,6 +33,21 @@ pub use lower::{ExtensionRef, Output};
 ///
 /// Returns the first error, as `file:line:col: error: message`.
 pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, String> {
+    compile_keeping(file, text, loader, None)
+}
+
+/// As [`compile`], with only the methods whose selectors are in `keep`, if
+/// given, in the module's tables of methods (ADR-0040).
+///
+/// # Errors
+///
+/// As [`compile`].
+pub fn compile_keeping(
+    file: &str,
+    text: &str,
+    loader: Loader<'_>,
+    keep: Option<&BTreeSet<String>>,
+) -> Result<Output, String> {
     let render = |d: diag::Diag| d.render(file);
     let tokens = lex::tokens(text).map_err(render)?;
     let name = match (tokens.first(), tokens.get(1)) {
@@ -87,7 +102,7 @@ pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, Str
     }
     let visible: Vec<&str> = visible.iter().map(String::as_str).collect();
     let module = parse::parse(tokens, &visible).map_err(render)?;
-    lower::lower(&module, file, &interfaces).map_err(render)
+    lower::lower_keeping(&module, file, &interfaces, keep).map_err(render)
 }
 
 /// The name of the Foundation module.
@@ -111,6 +126,48 @@ pub fn foundation() -> &'static Output {
         compile("Foundation.to", FOUNDATION_SOURCE, &no_imports)
             .unwrap_or_else(|e| panic!("the Foundation does not compile: {e}"))
     })
+}
+
+/// The Foundation module with only the methods whose selectors are in
+/// `keep` in its tables (ADR-0040).
+///
+/// # Panics
+///
+/// If `runtime/Foundation.to` does not compile, which the tests rule out.
+#[must_use]
+pub fn foundation_keeping(keep: &BTreeSet<String>) -> Output {
+    compile_keeping("Foundation.to", FOUNDATION_SOURCE, &no_imports, Some(keep))
+        .unwrap_or_else(|e| panic!("the Foundation does not compile: {e}"))
+}
+
+/// The selectors a program names, from the modules it is built of
+/// (ADR-0040): those `libtobjc` sends and names in its C, those every
+/// module names outside its methods, and, until none is added, those
+/// named by the methods of the selectors already found.
+#[must_use]
+pub fn named_selectors(modules: &[&Output]) -> BTreeSet<String> {
+    let mut named: BTreeSet<String> = RUNTIME_SELECTORS.iter().map(|&s| s.to_owned()).collect();
+    for f in RUNTIME {
+        if let Ok(text) = std::fs::read_to_string(runtime_dir().join(f)) {
+            named.extend(selectors_in_c(&text));
+        }
+    }
+    for m in modules {
+        named.extend(m.mentions.iter().cloned());
+    }
+    loop {
+        let before = named.len();
+        for m in modules {
+            for (sel, inner) in &m.method_mentions {
+                if named.contains(sel) {
+                    named.extend(inner.iter().cloned());
+                }
+            }
+        }
+        if named.len() == before {
+            return named;
+        }
+    }
 }
 
 /// A loader for a module that imports nothing.

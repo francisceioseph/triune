@@ -30,7 +30,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-A TObjC utility is about 80 000 octets, and `sh` 115 144, against 1 580 for `true`: programs are linked with collection, but every class a program uses keeps all its methods, and through them much of the Foundation and `System`.
+A TObjC utility is about 50 000 octets, and `sh` 97 852, against 1 580 for `true`. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 ## Running it
 

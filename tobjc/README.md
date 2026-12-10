@@ -94,6 +94,7 @@ A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_ca
    - the library modules it imports, directly or not;
    - the C library and `libtobjc`;
    - the program module of their selectors and extensions.
+3. It leaves out the methods no selector of the program reaches ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)). `tobjc` reports, for each module, the selectors named outside its methods (`Output::mentions`) and those each method names (`Output::method_mentions`). `tobjc::named_selectors` follows them from what the program and `libtobjc` name. `tos` compiles the program, its modules and the Foundation again with `tobjc::compile_keeping`, which puts only the methods of those selectors in the tables. The bodies of the others are still written and checked. Nothing refers to them, so the linker's collection drops them.
 
 The demos are [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) and [`os/user/bin/shapes.to`](../os/user/bin/shapes.to), which imports [`os/user/lib/to/Shapes.to`](../os/user/lib/to/Shapes.to). The utilities of `/bin`, which milestone M6 moved to TObjC, such as [`os/user/bin/wc.to`](../os/user/bin/wc.to), import the system layer, [`os/user/lib/to/System.to`](../os/user/lib/to/System.to) ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)).
 

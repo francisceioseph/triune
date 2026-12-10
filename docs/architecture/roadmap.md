@@ -104,9 +104,9 @@ Decided in [ADR-0040](../adr/0040-sections-collection-and-method-pruning.md).
 
 - [x] Sections named by kind and suffix, and `tld --gc-sections` ([spec §12.4](../../spec/12-objects-and-linking.md#124-linking))
 - [x] `tricc` gives each function and each item of data its own section, and `tos` links programs with collection
-- [ ] `tobjc` leaves out the methods whose selector the program never names
+- [x] `tobjc` leaves out the methods whose selector the program never names
 
-**Demo:** the boot tests pass with the same text, and the programs of `/bin` are smaller.
+**Demo:** the boot tests pass with the same text, and the programs of `/bin` are less than half their size. Done.
 
 ## Beyond
 

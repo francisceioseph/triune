@@ -254,3 +254,16 @@ fn programs_carry_only_what_they_reach() {
     assert!(c < 3_000, "true is {c} octets");
     assert!(to < 3_000, "an empty TObjC program is {to} octets");
 }
+
+/// Methods that the program never names are left out (ADR-0040): the rest
+/// run as before, a selector named only as a value still finds its method,
+/// and every object is released.
+#[test]
+fn methods_no_selector_reaches_are_left_out() {
+    let (stop, output) = run_to("pruned");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "count 2\nresponds to checked: true\n0 objects alive\n"
+    );
+}
