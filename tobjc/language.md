@@ -1,0 +1,332 @@
+# Triune Objective-C
+
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope) and [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI).
+
+Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
+
+- objects are sent messages;
+- a message is looked up at run time in the receiver's class;
+- a message to `nil` does nothing and gives 0.
+
+It is written with a modern syntax and compiled to Tri-C by `tobjc`.
+
+This document is normative for TObjC. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). The language is built in phases ([ADR-0030](../docs/adr/0030-triune-objective-c.md#scope-of-the-first-version)), and each section says in which phase it arrives:
+
+| Phase | Adds |
+|-------|------|
+| F2 | modules, classes, properties, methods, messages, string literals; manual reference counting |
+| F3 | non-null types, protocols, extensions, imports between modules, visibility |
+| F4 | automatic reference counting |
+| F5 | ternary control flow, literals of numbers and collections, the Foundation classes, generics |
+
+A feature marked *Later* is outside the first version.
+
+## 1. Source files
+
+- **F2.** A module is one file with the extension `.to`, in UTF-8.
+- Comments are `//` to the end of the line, and `/* … */`, which may nest.
+- A file begins with its module name:
+
+```
+module Zoo;
+```
+
+- `cimport "stdio.h";` makes the declarations of a C header visible. It becomes an `#include` in the generated C, so the header's functions, types and macros are used as in C.
+- **F3.** `import M;` makes the public declarations of module `M` visible, through its interface file `M.toi`, which `tobjc` writes when it compiles `M`.
+- **F3.** `import M { A, B };` imports only `A` and `B`.
+
+## 2. Types
+
+### 2.1 Scalar types
+
+**F2.** The scalar types are Tri-C's ([spec §11.1](../spec/11-c-abi.md#111-data-types)), written as in C (`int`, `long`, `unsigned char`, `char *` …), plus these names:
+
+| TObjC | Tri-C | Values |
+|-------|-------|--------|
+| `trit` | `__trit` | −1, 0, 1 |
+| `tryte` | `__tryte` | one tryte |
+| `tword` | `__tword` | one word |
+| `bool` | `_Bool` | `false` = 0, `true` = 1 |
+| `tribool` | `__trit` | `false` = −1, `unknown` = 0, `true` = 1 (F5) |
+
+- `true` and `false` are `bool`.
+- Converted to `tribool`, `true` gives 1 and `false` gives −1.
+- **F5.** `unknown` is a `tribool` only.
+
+There is no floating point, as in Tri-C.
+
+### 2.2 Object types
+
+| Type | Meaning |
+|------|---------|
+| a class name, such as `Animal` | a reference to an instance of that class or of a subclass |
+| `id` | a reference to any object |
+| `Class` | a reference to a class |
+| `SEL` | a selector |
+
+- **F2.** Every object type MAY hold `nil`.
+- **F3.** An object type is non-null unless written with `?`:
+  - `TOString` cannot hold `nil`; `TOString?` can.
+  - Assigning `nil`, or a value of type `T?`, to a `T` is an error.
+  - `a ?? b` gives `a` if it is not `nil`, otherwise `b`.
+  - `guard let x = e else { … }` binds `x` of type `T` from `e` of type `T?`, or runs the block, which MUST leave the scope.
+  - `e?.m()` sends `m` to `e`, or gives `nil` (or 0) if `e` is `nil`.
+- **F5.** Generic classes such as `TOArray<Element>` take type arguments. They are checked at compile time and erased to `id` in the generated C.
+
+## 3. Declarations at the top level
+
+**F2.** Besides classes, a module may declare:
+
+- **Variables**, as in C: `long count = 0;`. A variable marked `private` is local to the file.
+- **Functions:** `func name(p: T, …) -> R { … }`. A function is a C function: it is called by its name, with its arguments in order and no labels. Without `-> R` it returns nothing.
+- **`main`:** `func main() -> int` or `func main(argc: int, argv: char **) -> int` is the program's entry, as in C.
+
+## 4. Classes
+
+### 4.1 Declaration
+
+**F2.** A class is declared once, interface and implementation together:
+
+```
+class Animal : TOObject {
+    TOString name;                 // property: ivar _name, name, setName:
+    readonly long legs;            // property without a setter
+    private long serial;           // a field without accessors
+
+    init(name: TOString, legs: long) {
+        super.init();
+        self.name = name;
+        _legs = legs;
+    }
+
+    func speak() -> TOString {
+        return "...";
+    }
+
+    class func kingdom() -> TOString {
+        return "Animalia";
+    }
+
+    func dealloc() {
+        printf(c"%s leaves\n", _name.cString());
+    }
+}
+```
+
+- The superclass follows the colon. A class without one inherits from `TOObject`.
+- A class MUST be declared before a class that inherits from it.
+
+### 4.2 Properties and fields
+
+**F2.**
+
+- A member `T p;` is a **property**:
+  - The class gets an instance variable `_p`.
+  - A getter, selector `p`, returns `_p`.
+  - A setter, selector `setP:` (with `p`'s first letter in upper case), stores its argument in `_p`.
+- `readonly T p;` has no setter.
+- `private T f;` is a plain **field**, without accessors, named `f`.
+- Instance variables are laid out after the superclass's, in declaration order ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#objects)).
+- Inside a method, an instance variable is named directly (`_legs`, `serial`), unless a local variable or a parameter of the same name hides it.
+
+### 4.3 Methods
+
+**F2.**
+
+- `func m(…) -> R { … }` declares an instance method; `class func` declares a class method.
+- A parameter is written `label name: T`, `name: T` (the label is the name), or `_ name: T` (no label).
+- The selector of a method follows Swift's rule ([ADR-0030](../docs/adr/0030-triune-objective-c.md#selectors)):
+
+| Declaration | Selector |
+|-------------|----------|
+| `func count()` | `count` |
+| `func add(_ item: id)` | `add:` |
+| `func resize(width: tword, height: tword)` | `resizeWithWidth:height:` |
+| `func move(to point: id, animated: bool)` | `moveWithTo:animated:` |
+| `init(name: TOString, legs: long)` | `initWithName:legs:` |
+| `init()` | `init` |
+
+- Inside a method:
+  - `self` is the receiver: an instance of the class in an instance method, the class in a class method.
+  - `_cmd` is the selector.
+- A method declared with the selector of a superclass's method **overrides** it. Its parameter and result types MUST be the same.
+- **Initializers:**
+  - `init(…)` declares an initializer. It is an instance method that returns `self`: the compiler adds `return self;` at its end, and a `return;` inside it returns `self`.
+  - An initializer SHOULD begin by sending `init` (or another initializer) to `super`.
+- **`dealloc`:**
+  - `func dealloc()` runs when the object's reference count reaches 0.
+  - The compiler sends `dealloc` to `super` after its body, so the body MUST NOT do so.
+
+### 4.4 Protocols and extensions
+
+**F3.**
+
+- A protocol lists methods that a class promises to implement. `optional` marks those it may leave out:
+
+```
+protocol Named {
+    func name() -> TOString;
+    optional func nickname() -> TOString;
+}
+class Dog : Animal, Named { … }
+```
+
+- `extension C { … }` adds methods to an existing class, from any module. An extension method replaces a method of the same selector ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#lookup)).
+- `extension P { … }` gives a protocol's methods default implementations.
+- `extension C : P { … }` makes an existing class conform to `P`.
+
+### 4.5 Visibility
+
+**F3.**
+
+- `public` declarations go into the module's `.toi` interface.
+- Others are `internal` to the module, or `private` to the file.
+- **F2** accepts `public` and ignores it.
+
+## 5. Expressions
+
+### 5.1 C expressions
+
+**F2.** Expressions are C's, with Tri-C's operators ([spec §11.7](../spec/11-c-abi.md#117-tri-c-extensions)):
+
+- literals, including `0t` and `0h` literals and character literals;
+- `sizeof`;
+- casts;
+- calls of C functions;
+- `.` and `->` on C structures;
+- `[]`.
+
+A parenthesized type name followed by an operand is a cast. A parenthesized identifier followed by an operand is also taken as a cast, to a C type.
+
+### 5.2 Messages
+
+**F2.** A message has two spellings, which mean the same:
+
+```
+[window resizeWithWidth: 800 height: 600]
+window.resize(width: 800, height: 600)
+```
+
+- **The dot spelling:**
+  - names the selector by the rule of §4.3, from the base name and the labels of the arguments;
+  - an argument without a label adds only a colon;
+  - `r.m()` sends `m`.
+- **A property:**
+  - `r.p`, without parentheses, sends the getter `p`;
+  - `r.p = v` sends the setter `setP:` with `v`, and gives `v`.
+- A `.` after an expression whose type is not an object type is C's member access.
+- **The receiver:**
+  - an object;
+  - a class name, for a class method: `Animal.kingdom()`;
+  - `super`, which looks the method up from the superclass of the class whose method is running.
+- **Static checks:**
+  - When the receiver's type is a class, the compiler MUST report an error if neither the class nor its superclasses declare the selector.
+  - When the receiver is `id`, the compiler finds the method among the classes it knows. If two methods with that selector have different types, the message is an error.
+- **Arguments** are converted to the parameter types, as in a C call.
+- **A message to `nil`** gives 0, `false` or `nil` of the result type.
+
+### 5.3 Creating objects
+
+**F2.** `C(l: a, …)` creates an instance of `C`: it sends `alloc` to the class, then the initializer whose selector the labels name. `C()` sends `init`. The new object has a reference count of 1.
+
+### 5.4 Literals
+
+- **F2.**
+  - `"text"` is an immortal `TOString`.
+  - `c"text"` is a C string, `const char *`.
+  - `nil` is the null object.
+  - `true` and `false` are §2.1's.
+- **F5.**
+  - `#42` and `#(x + y)` box a number as a `TONumber`.
+  - `[a, b]` is a `TOArray`.
+  - `["k": v]` is a `TODictionary`.
+- **Later.** String interpolation, `"\(x)"`.
+
+### 5.5 Ternary operators
+
+**F5.**
+
+| Operator | Meaning |
+|----------|---------|
+| `a <=> b` | −1, 0 or 1 as `a` is less than, equal to or greater than `b`, a `trit` |
+| `a &&& b` | Kleene AND of two `tribool`s: their minimum |
+| `a \|\|\| b` | Kleene OR: their maximum |
+| `~~~a` | Kleene NOT: the negation |
+
+## 6. Statements
+
+**F2.** Statements are C's:
+
+- `if`, `while`, `do`, `for`, `switch`;
+- `break`, `continue`, `return`, `goto`;
+- blocks;
+- declarations of local variables, written as in C (`long n = 0;`, `Animal a = Dog();`).
+
+The condition of `if` and `while` MAY be written without parentheses when the statement is a block: `if n > 0 { … }`.
+
+**F5.** `branch` chooses one of three blocks by a `trit` or a `tribool`:
+
+```
+branch (a <=> b) {
+    case -1: less();
+    case 0:  same();
+    case 1:  more();
+}
+branch (ready) {
+    case true:    go();
+    case unknown: wait();
+    case false:   stop();
+}
+```
+
+Each case ends at the next one, without `break`. Every value MUST have a case.
+
+**Later.** `throws`, `try`, `do`/`catch` and `defer`.
+
+## 7. Memory
+
+**F2.** An object is freed when its reference count reaches 0:
+
+| Action | Count |
+|--------|-------|
+| creating it | 1 |
+| `[x retain]`, `x.retain()` | +1 |
+| `[x release]`, `x.release()` | −1, then `dealloc` at 0 |
+
+Classes and string literals are never freed.
+
+**F4.** The compiler counts references itself (ARC):
+
+- it retains a value stored into a strong variable or property and releases the old one;
+- it releases local variables at the end of their scope;
+- `retain` and `release` may no longer be written;
+- `weak` references become `nil` when their object is freed;
+- `unowned` references are not counted;
+- `autoreleasepool { … }` releases, at its end, the objects returned to it.
+
+**Later.** Closures, actors and `async`/`await`.
+
+## 8. The Foundation classes
+
+**F2.** The runtime provides these classes:
+
+| Class | Methods |
+|-------|---------|
+| `TOObject` | `class func alloc() -> id`, `init() -> id`, `retain() -> id`, `release()`, `dealloc()`, `class() -> Class`, `respondsTo(_ sel: SEL) -> bool`, `description() -> TOString` |
+| `TOString` | `init(cString: const char *)`, `length() -> long`, `cString() -> const char *`, `print()` |
+
+- `respondsTo(_:)` has the selector `respondsTo:`.
+- `init(cString:)` has the selector `initWithCString:`.
+- `print` writes the string and a newline to standard output.
+
+**F5.** `TONumber`, `TOArray`, `TODictionary`.
+
+## 9. Compiling a program
+
+`tobjc` compiles a module to Tri-C. A program's modules, `libtobjc` and the **program module** that the driver generates are linked with the C library into a Triune OS executable ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors)).
+
+The `tos` crate builds every `os/user/bin/NAME.to` as the program `/bin/NAME`.
+
+```
+tobjc zoo.to -o zoo.c
+```

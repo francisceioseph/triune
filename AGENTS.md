@@ -17,6 +17,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `tisa/`, `tvm/`, `tas/`, `tld/`, `tricc/`, `tref/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler, the linker, the C compiler, the reference model | Implement `spec/`; where they disagree, the code is wrong |
 | `conformance/` | Self-checking assembly programs, one per group of instructions | Derived from `spec/`; every expected value is computed with code |
 | `firmware/` | The firmware of the full platform, in TAS | Implements [spec §9.10](spec/09-platform.md#910-firmware) |
+| `tobjc/` | Triune Objective-C: the language definition, the `tobjc` compiler to Tri-C and its runtime, `libtobjc` | [tobjc/language.md](tobjc/language.md) is normative for TObjC |
 | `os/` | Triune OS: kernel, C library, shell and utilities in Tri-C, and `tos`, the crate that builds them | [os/interface.md](os/interface.md) is normative for the OS; the kernel implements it |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.

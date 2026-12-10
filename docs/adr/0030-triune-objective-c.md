@@ -45,6 +45,32 @@ TObjC programs are **Triune OS executables**:
 - They are linked against the C library of `os/user/lib` and a runtime library, `libtobjc`.
 - Tests run them in TVM booted into Triune OS, as the `tos` tests do.
 
+The `tobjc` crate knows nothing of the OS: it turns `.to` modules into C and holds the sources of `libtobjc`. The `tos` crate depends on `tobjc` and builds TObjC programs as it builds C ones, so the dependency runs one way.
+
+### Booleans
+
+The owner settled item 4:
+
+| Type | In Tri-C | Values |
+|------|----------|--------|
+| `bool` | `_Bool` | `false` = 0, `true` = 1 |
+| `tribool` | `__trit` | `false` = −1, `unknown` = 0, `true` = +1 |
+
+- `true` and `false` are `bool` values.
+- Converted to `tribool`, they become +1 and −1.
+- `unknown` exists only as a `tribool`.
+- `bool` passes to and from C unchanged.
+
+### Selectors
+
+The draft names one method two ways: `resize(width:height:animated:)` lowers to `resize:height:animated:`, yet it is called as `[window resizeWithWidth:800 height:600 animated:true]`. The owner chose **Swift's rule**:
+
+- The first label joins the base name after `With`, with its first letter in upper case: `resize(width:height:animated:)` is `resizeWithWidth:height:animated:`.
+- A first parameter without a label (`_`) adds only a colon: `add(_ item:)` is `add:`.
+- A method without parameters is its base name: `count()` is `count`.
+
+Both call syntaxes name the same selector.
+
 ### The runtime is written and tested before the compiler
 
 `libtobjc` is written in Tri-C, except for `to_msgSend` and `to_msgSendSuper`. Those two are **trampolines in TAS**:
@@ -57,10 +83,12 @@ This is how Objective-C runtimes do it. The first tests are C programs written b
 
 ### Registration without changing `tld`
 
-- Each module emits a table of its classes.
-- When it links a program, the `tobjc` driver generates one more module. That module lists every module's table, and holds the program's selectors, merged so that equal selectors are one address.
-- The runtime registers the classes from that list before `main`.
+- Each module emits its classes as static tables, complete at link time, so a class needs no registration.
+- When it links a program, the `tobjc` driver generates one more module. It holds the program's selectors, merged so that equal selectors are one address, and the list of extensions that add methods to classes of other modules.
+- The runtime attaches those extensions the first time a lookup misses its cache, before any method is found.
 - `tld` and the object format stay as they are.
+
+[ADR-0031](0031-tobjc-runtime-abi.md) gives the details.
 
 ### Reference counts
 
@@ -72,7 +100,7 @@ M5 is built in phases. Each ends with a demonstration in TVM:
 
 | Phase | Content |
 |-------|---------|
-| F0 | This ADR. A second ADR fixes the runtime ABI: the object header, the class structure, the trampolines, the generated tables, and `bool` versus `tribool` (item 4) |
+| F0 | This ADR; [ADR-0031](0031-tobjc-runtime-abi.md), the runtime ABI: the object header, the class structure, the trampolines, the generated tables; the language definition, `tobjc/language.md` |
 | F1 | `libtobjc` and the trampolines, tested with hand-written C |
 | F2 | `tobjc` core: classes, properties, methods, both call syntaxes, `self`, `super`, `nil`, string literals; manual retain and release |
 | F3 | Static types, nullability (`?`, `??`, `guard let`), protocols, extensions with default methods, modules and `.toi` interfaces, name mangling, visibility |

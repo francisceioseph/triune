@@ -61,6 +61,7 @@ triune/
 ├── conformance/           Self-checking assembly programs for every base instruction
 ├── firmware/              The firmware of the full platform, in TAS, and example kernels
 ├── os/                    Triune OS: kernel, C library, shell and utilities, in Tri-C
+├── tobjc/                 Triune Objective-C: language, compiler to Tri-C and runtime
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
 ├── CONTRIBUTING.md

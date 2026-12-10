@@ -40,3 +40,4 @@ Rules:
 | [0028](0028-triune-os-kernel.md) | Build Triune OS as a monolithic kernel in Tri-C, with Linux system call numbers and a split address space | Proposed |
 | [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Proposed |
 | [0030](0030-triune-objective-c.md) | Add Triune Objective-C, compiled to Tri-C, as milestone M5, starting from a small core | Proposed |
+| [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Proposed |

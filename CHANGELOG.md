@@ -42,7 +42,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec §12.6: TRIUNE executables, the programs Triune OS loads: a header of 8 words and two segments, written as tryte pairs, with `.data` on a page of its own. ADR-0027. `tisa::exec` reads and writes them; `tld --exec` links them. `tricc` keeps every load, so accesses through `volatile` pointers all reach memory.
 - Triune OS ([os/](os/README.md)): a monolithic kernel in Tri-C with processes, `fork`, `execve`, `wait4`, a round-robin scheduler on the timer, page tables with the kernel in every address space, a console with a line discipline, pipes, and a file system of words in the style of MINIX and Unix v6 on the disk; a C library, `init`, a shell and core utilities; `tos`, the crate that builds them and the disk image with its `mkfs`. ADR-0028 (kernel and system interface, with Linux's system call numbers) and ADR-0029 (file system). `os/interface.md` is the OS's normative interface and `os/posix.md` its coverage of POSIX. Spec §11.7: a pointer casts to and from `__tword`. The M4 demo: Triune OS boots to a shell prompt.
 - TVM: a TLB (spec §8.10 note), and checks of interrupts with bit masks: with the faster arithmetic of tisa, Triune OS runs about five times faster than without them.
-- ADR-0030 (proposed): Triune Objective-C as milestone M5, compiled to Tri-C for Triune OS programs, starting from a small core.
+- ADR-0030 (proposed): Triune Objective-C as milestone M5, compiled to Tri-C for Triune OS programs, starting from a small core; `bool` is C's `_Bool` and selectors follow Swift's rule. ADR-0031 (proposed): the TObjC runtime ABI. `tobjc/language.md`: the language definition, marking the phase of each feature.
 
 ### Changed
 
