@@ -116,11 +116,22 @@ id to_created(id obj, Class cls);
    attach before the first lookup, ended by a null pointer. */
 extern struct TOExtension *TO_extensions[];
 
-/* The Foundation classes, in foundation.c. */
+/* The Foundation classes: in foundation.c, and in Foundation.to, which
+   tobjc compiles (ADR-0035). */
 extern struct TOClass TO_cls_Foundation_TOObject, TO_meta_Foundation_TOObject;
 extern struct TOClass TO_cls_Foundation_TOString, TO_meta_Foundation_TOString;
+extern struct TOClass TO_cls_Foundation_TONumber, TO_meta_Foundation_TONumber;
+extern struct TOClass TO_cls_Foundation_TOArray, TO_meta_Foundation_TOArray;
+extern struct TOClass TO_cls_Foundation_TODictionary, TO_meta_Foundation_TODictionary;
+
+/* Collection literals (ADR-0035): a new TOArray of the n objects that
+   follow, and a new TODictionary of the n pairs of key and value that
+   follow. The result is owned by the caller. */
+id to_array_literal(long n, ...);
+id to_dictionary_literal(long n, ...);
 
 /* The selectors libtobjc itself sends. */
-extern const char TO_sel_dealloc[];
+extern const char TO_sel_dealloc[], TO_sel_alloc[], TO_sel_init[], TO_sel_add_[],
+    TO_sel_set_forKey_[];
 
 #endif

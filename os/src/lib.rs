@@ -185,22 +185,35 @@ fn objc_include() -> Vec<PathBuf> {
     vec![os_dir().join("user/include"), tobjc::runtime_dir()]
 }
 
-/// The objects of `libtobjc` (ADR-0031).
+/// The objects of `libtobjc` (ADR-0031): its C and assembly sources, and
+/// the Foundation module, which `tobjc` compiles from Triune Objective-C (ADR-0035).
 fn objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
     let include = objc_include();
-    tobjc::RUNTIME
+    let mut inputs = tobjc::RUNTIME
         .iter()
         .map(|f| object(&tobjc::runtime_dir().join(f), &include))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    inputs.push(object_from(
+        "Foundation.c",
+        &tobjc::foundation().c,
+        &include,
+    )?);
+    Ok(inputs)
 }
 
 /// The program module that defines `selectors` and lists `extensions`
-/// (ADR-0031, ADR-0032).
+/// (ADR-0031, ADR-0032), with the Foundation module's.
 fn program_module<'a>(
     selectors: impl IntoIterator<Item = &'a str>,
     extensions: &[tobjc::ExtensionRef],
 ) -> Result<tld::Input, Vec<String>> {
-    let text = tobjc::program_module(selectors, extensions).map_err(|e| vec![e.to_string()])?;
+    let foundation = tobjc::foundation();
+    let selectors = selectors
+        .into_iter()
+        .chain(foundation.selectors.iter().map(String::as_str));
+    let mut all = foundation.extensions.clone();
+    all.extend_from_slice(extensions);
+    let text = tobjc::program_module(selectors, &all).map_err(|e| vec![e.to_string()])?;
     object_from("<program module>.c", &text, &objc_include())
 }
 

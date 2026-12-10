@@ -1077,6 +1077,51 @@ impl Parser {
         }
     }
 
+    /// After `[`: an array or dictionary literal, or `None` for a message
+    /// (ADR-0035). The first expression decides: `,` or `]` after it makes
+    /// an array, `:` a dictionary; a name makes it a message's receiver.
+    fn collection(&mut self) -> Result<Option<ExprKind>> {
+        if self.eat_punct("]") {
+            return Ok(Some(ExprKind::ArrayLit(Vec::new())));
+        }
+        if self.is_punct(":") && matches!(self.peek_at(1), Kind::Punct("]")) {
+            self.bump();
+            self.bump();
+            return Ok(Some(ExprKind::DictLit(Vec::new())));
+        }
+        let start = self.i;
+        let Ok(first) = self.assign() else {
+            self.i = start;
+            return Ok(None);
+        };
+        if self.is_punct(",") || self.is_punct("]") {
+            let mut items = vec![first];
+            while self.eat_punct(",") {
+                if self.is_punct("]") {
+                    break;
+                }
+                items.push(self.assign()?);
+            }
+            self.expect_punct("]")?;
+            return Ok(Some(ExprKind::ArrayLit(items)));
+        }
+        if self.eat_punct(":") {
+            let mut pairs = vec![(first, self.assign()?)];
+            while self.eat_punct(",") {
+                if self.is_punct("]") {
+                    break;
+                }
+                let k = self.assign()?;
+                self.expect_punct(":")?;
+                pairs.push((k, self.assign()?));
+            }
+            self.expect_punct("]")?;
+            return Ok(Some(ExprKind::DictLit(pairs)));
+        }
+        self.i = start;
+        Ok(None)
+    }
+
     fn primary(&mut self) -> Result<Expr> {
         let pos = self.pos();
         let kind = match self.peek().clone() {
@@ -1100,8 +1145,22 @@ impl Parser {
             }
             Kind::Punct("#") => {
                 self.bump();
+                if let Kind::Number(_) = self.peek() {
+                    return Ok(Expr {
+                        kind: ExprKind::Boxed(Box::new(self.primary()?)),
+                        pos,
+                    });
+                }
+                if self.eat_punct("(") {
+                    let e = self.expr()?;
+                    self.expect_punct(")")?;
+                    return Ok(Expr {
+                        kind: ExprKind::Boxed(Box::new(e)),
+                        pos,
+                    });
+                }
                 if !self.eat_word("selector") {
-                    return self.error("`selector` after `#`");
+                    return self.error("a number, `(` or `selector` after `#`");
                 }
                 self.expect_punct("(")?;
                 let base = self.ident()?;
@@ -1119,6 +1178,9 @@ impl Parser {
             }
             Kind::Punct("[") => {
                 self.bump();
+                if let Some(kind) = self.collection()? {
+                    return Ok(Expr { kind, pos });
+                }
                 let receiver = self.unary()?;
                 let mut parts = Vec::new();
                 loop {

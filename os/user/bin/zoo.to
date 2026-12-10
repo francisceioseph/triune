@@ -6,7 +6,8 @@
 // zoo when the last variable that holds it goes out of scope, a weak
 // reference breaks the cycle between a keeper and an animal, and no
 // object is left alive at the end. Animals compare their legs with `<=>`
-// and `branch`, and a `tribool` says whether Rex wants food.
+// and `branch`, a `tribool` says whether Rex wants food, and the
+// Foundation's arrays, dictionaries and numbers hold animals and counts.
 module Zoo;
 
 cimport "stdio.h";
@@ -43,6 +44,10 @@ class Animal {
 
     func speak() -> TOString {
         return "...";
+    }
+
+    func description() -> TOString {
+        return _name;
     }
 
     func introduce() {
@@ -129,6 +134,14 @@ func main() -> int {
         snail.introduce();
         compare(rex, kiwi);
         compare(snail, kiwi);
+
+        // The Foundation's collections, written with literals.
+        TOArray animals = [rex, kiwi, snail];
+        printf(c"the zoo: %s\n", animals.joined(separator: ", ").cString());
+        TODictionary legs = ["Rex": #(rex.legs), "Kiwi": #(kiwi.legs)];
+        printf(c"Kiwi has %s legs\n", (legs.object(forKey: "Kiwi") ?? #0).description().cString());
+        TOArray parts = "lion,tiger,bear".components(separatedBy: ",");
+        printf(c"%ld more to come: %s\n", parts.count(), parts.description().cString());
 
         Animal? nobody = nil;
         printf(c"nobody has %ld legs\n", nobody?.legs);

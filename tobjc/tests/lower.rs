@@ -51,7 +51,7 @@ fn error_of(text: &str) -> String {
 fn a_module_lowers_to_c_that_tricc_compiles() {
     let out = c_of(ZOO);
     let options = tricc::Options {
-        include_dirs: vec![tobjc::runtime_dir()],
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
     };
     if let Err(e) = tricc::compile("zoo.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);
@@ -696,7 +696,7 @@ fn arc_retains_releases_and_stores() {
         "B holds nothing of its own"
     );
     let options = tricc::Options {
-        include_dirs: vec![tobjc::runtime_dir()],
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
     };
     if let Err(e) = tricc::compile("arc.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -781,7 +781,7 @@ fn weak_and_unowned_references() {
     let toi = c_of("module M; public class A { public weak A? up; }").interface;
     assert!(toi.contains("    public weak A? up;"), "{toi}");
     let options = tricc::Options {
-        include_dirs: vec![tobjc::runtime_dir()],
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
     };
     if let Err(e) = tricc::compile("weak.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -897,4 +897,70 @@ fn ternary_errors() {
     c_of(
         "module M; func f(t: trit) { branch t { case -1: while (true) { break; } case 0: ; case 1: ; } }",
     );
+}
+
+#[test]
+fn the_foundation_is_written_in_tobjc() {
+    let f = tobjc::foundation();
+    for part in [
+        "public class TONumber {\n    public readonly long longValue;\n    public init(long value: long);",
+        "public class TOArray {",
+        "    public func set(_ value: id, forKey key: id);",
+        "public extension TOString {",
+    ] {
+        assert!(
+            f.interface.contains(part),
+            "missing:\n{part}\nin:\n{}",
+            f.interface
+        );
+    }
+    assert!(
+        f.extensions
+            .iter()
+            .any(|e| e.symbol == "TO_ext_Foundation_TOString")
+    );
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("Foundation.c", &f.c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{}", f.c);
+    }
+}
+
+#[test]
+fn literals_make_numbers_and_collections() {
+    let c = c_of(
+        "module M;
+         func f(a: TOString) -> long {
+             TOArray xs = [a, #42, #(1 + 2)];
+             TODictionary d = [\"k\": a, a: #0];
+             TOArray none = [];
+             TODictionary empty = [:];
+             [xs add: a];
+             return xs.count() + d.count() + none.count() + empty.count();
+         }",
+    )
+    .c;
+    for part in [
+        "id xs = to_array_literal(3, a, (TO_tmp_0 = to_created(((id (*)(id, SEL, long))to_msgSend)(((id (*)(id, SEL))to_msgSend)((id)&TO_cls_Foundation_TONumber, TO_sel_alloc), TO_sel_initWithLong_, 42), &TO_cls_Foundation_TONumber)), ",
+        "id d = to_dictionary_literal(2, ((id)&TO_str_M_0), a, a, ",
+        "id none = to_array_literal(0);",
+        "id empty = to_dictionary_literal(0);",
+        "((void (*)(id, SEL, id))to_msgSend)(xs, TO_sel_add_, a);",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    for (text, want) in [
+        (
+            "module M; func f() { TOArray a = [1, 2]; }",
+            "box a number with `#`",
+        ),
+        (
+            "module M; func f(x: id?) { TOArray a = [x]; }",
+            "may be nil",
+        ),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
 }

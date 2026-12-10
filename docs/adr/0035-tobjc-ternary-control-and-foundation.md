@@ -69,13 +69,17 @@ case 1: …
 - `TODictionary` is an open hash table that uses `hash` and `isEqual:`.
 - Extensions in the same module:
   - of `TOObject`: `isEqual:` by identity, `hash` by address;
-  - of `TOString`: `isEqual:`, `hash`, `appending(_:)`, `components(separatedBy:)`.
+  - of `TOString`: `isEqual:`, `hash`, `description` (the string itself), `appending(_:)`, `components(separatedBy:)`.
+- The collections keep their elements in `id *`, a C array that ARC does not count. `id *` is allowed as a type for this, and only `id` takes `*`: a class name with `*` stays an error. Code that uses `id *` retains and releases what it stores, with the runtime's `to_retain` and `to_release`.
+- Selectors follow the rule of [ADR-0030](0030-triune-objective-c.md#selectors): `object(forKey:)` is `objectWithForKey:`, `joined(separator:)` is `joinedWithSeparator:`, and `components(separatedBy:)` is `componentsWithSeparatedBy:`.
 
 **Implicit import.**
 
 - Every module except `Foundation` itself sees `Foundation`'s interface without writing `import`.
 - `tobjc` compiles that interface once per process and keeps it. A program's own `Loader` still finds every other module.
 - `tos` compiles `Foundation.to` with the runtime into `libtobjc`, and merges its selectors and extensions into each program module.
+- The interface's `cimport` lines, `stdio.h`, `stdlib.h` and `string.h`, reach every module's C, as any imported interface's do.
+- An interface is read with all its classes first, then their methods, so an extension may name a class declared after it.
 
 ### 3. Literals
 

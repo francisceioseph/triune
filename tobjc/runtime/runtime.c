@@ -1,5 +1,6 @@
 /* runtime.c: lookup, allocation and reference counts of libtobjc
    (ADR-0031). */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -285,4 +286,34 @@ id to_created(id obj, Class cls) {
         abort();
     }
     return obj;
+}
+
+/* A new, empty instance of cls, owned. */
+static id create(Class cls) {
+    id obj = ((id (*)(id, SEL))to_msgSend)((id)cls, TO_sel_alloc);
+    obj = ((id (*)(id, SEL))to_msgSend)(to_created(obj, cls), TO_sel_init);
+    return obj;
+}
+
+id to_array_literal(long n, ...) {
+    id array = create(&TO_cls_Foundation_TOArray);
+    va_list ap;
+    va_start(ap, n);
+    for (long i = 0; i < n; i++)
+        ((void (*)(id, SEL, id))to_msgSend)(array, TO_sel_add_, va_arg(ap, id));
+    va_end(ap);
+    return array;
+}
+
+id to_dictionary_literal(long n, ...) {
+    id dict = create(&TO_cls_Foundation_TODictionary);
+    va_list ap;
+    va_start(ap, n);
+    for (long i = 0; i < n; i++) {
+        id key = va_arg(ap, id);
+        id value = va_arg(ap, id);
+        ((void (*)(id, SEL, id, id))to_msgSend)(dict, TO_sel_set_forKey_, value, key);
+    }
+    va_end(ap);
+    return dict;
 }

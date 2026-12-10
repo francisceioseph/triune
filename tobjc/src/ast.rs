@@ -329,6 +329,12 @@ pub enum ExprKind {
     Bool(bool),
     /// `unknown`, a `tribool` (ADR-0035).
     Unknown,
+    /// `#42`, `#(e)`: a `TONumber` (ADR-0035).
+    Boxed(Box<Expr>),
+    /// `[a, b]`: a `TOArray`.
+    ArrayLit(Vec<Expr>),
+    /// `["k": v]`: a `TODictionary`, as pairs of key and value.
+    DictLit(Vec<(Expr, Expr)>),
     /// `self`.
     SelfRef,
     /// `super`, only as a receiver.

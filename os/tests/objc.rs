@@ -108,6 +108,9 @@ fn the_demos_run_from_the_shell() {
          Gary, 0 legs: ...\n\
          Rex has more legs than Kiwi\n\
          Gary has fewer legs than Kiwi\n\
+         the zoo: Rex, Kiwi, Gary\n\
+         Kiwi has 2 legs\n\
+         3 more to come: [lion, tiger, bear]\n\
          nobody has 0 legs\n\
          Ant, 6 legs: ...\n\
          Ant leaves the zoo\n\
@@ -119,7 +122,7 @@ fn the_demos_run_from_the_shell() {
          Kiwi leaves the zoo\n\
          Rex leaves the zoo\n\
          0 animals, 0 objects alive\n\
-         / $ zoo | wc -l\n     20\n\
+         / $ zoo | wc -l\n     23\n\
          / $ shapes\n\
          dot #1: area 1 units\n\
          square #2: area 9 units\n\

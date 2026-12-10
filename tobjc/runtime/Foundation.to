@@ -1,0 +1,293 @@
+// Foundation: the classes of Triune Objective-C written in the language
+// itself (ADR-0035). Numbers, arrays and dictionaries, and what objects
+// and strings need to be kept in them. TOObject and TOString's basic
+// methods are in C, in foundation.c. Every other module imports this one
+// without writing `import`.
+//
+// The collections keep their elements in C arrays of `id`, which ARC does
+// not count: they retain and release the elements themselves.
+module Foundation;
+
+cimport "stdio.h";
+cimport "stdlib.h";
+cimport "string.h";
+
+// A copy of the n octets at p, as a string.
+private func piece(p: const char *, n: long) -> TOString {
+    char *buf = (char *)malloc(n + 1);
+    if (!buf) {
+        abort();
+    }
+    memcpy(buf, p, n);
+    buf[n] = 0;
+    TOString s = TOString(cString: buf);
+    free(buf);
+    return s;
+}
+
+// Any object is equal only to itself, and hashes by its address.
+public extension TOObject {
+    public func isEqual(_ other: id) -> bool {
+        return self == other;
+    }
+
+    public func hash() -> long {
+        return (long)self;
+    }
+}
+
+// Strings are equal when their octets are.
+public extension TOString {
+    public func isEqual(_ other: id) -> bool {
+        if (other.class() != self.class()) {
+            return false;
+        }
+        TOString s = (TOString)other;
+        long n = self.length();
+        return n == s.length() && memcmp(self.cString(), s.cString(), n) == 0;
+    }
+
+    public func hash() -> long {
+        const char *p = self.cString();
+        long h = 5381;
+        for (long i = 0; i < self.length(); i++) {
+            h = (h * 33 + p[i]) % 1000000007;
+        }
+        return h;
+    }
+
+    // A string describes itself.
+    public func description() -> TOString {
+        return self;
+    }
+
+    public func appending(_ other: TOString) -> TOString {
+        long a = self.length();
+        long b = other.length();
+        char *buf = (char *)malloc(a + b + 1);
+        if (!buf) {
+            abort();
+        }
+        memcpy(buf, self.cString(), a);
+        memcpy(buf + a, other.cString(), b + 1);
+        TOString s = TOString(cString: buf);
+        free(buf);
+        return s;
+    }
+
+    // The parts between the occurrences of sep.
+    public func components(separatedBy sep: TOString) -> TOArray {
+        TOArray parts = TOArray();
+        const char *s = self.cString();
+        const char *d = sep.cString();
+        long n = self.length();
+        long m = sep.length();
+        long start = 0;
+        long i = 0;
+        while (i + m <= n) {
+            if (m > 0 && memcmp(s + i, d, m) == 0) {
+                parts.add(piece(s + start, i - start));
+                i = i + m;
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        parts.add(piece(s + start, n - start));
+        return parts;
+    }
+}
+
+// An integer as an object.
+public class TONumber {
+    public readonly long longValue;
+
+    public init(long value: long) {
+        super.init();
+        _longValue = value;
+    }
+
+    public func compare(_ other: TONumber) -> trit {
+        return _longValue <=> other.longValue;
+    }
+
+    public func isEqual(_ other: id) -> bool {
+        if (other.class() != self.class()) {
+            return false;
+        }
+        TONumber n = (TONumber)other;
+        return _longValue == n.longValue;
+    }
+
+    public func hash() -> long {
+        return _longValue;
+    }
+
+    public func description() -> TOString {
+        char buf[32];
+        snprintf(buf, 32, c"%ld", _longValue);
+        return TOString(cString: buf);
+    }
+}
+
+// A list of objects that grows at its end.
+public class TOArray {
+    private id *items;
+    private long used;
+    private long capacity;
+
+    public func count() -> long {
+        return used;
+    }
+
+    public func at(_ i: long) -> id {
+        if (i < 0 || i >= used) {
+            fflush(stdout);
+            fprintf(stderr, c"index %ld is outside an array of %ld\n", i, used);
+            abort();
+        }
+        return items[i];
+    }
+
+    public func add(_ x: id) {
+        if (used == capacity) {
+            capacity = capacity == 0 ? 4 : 2 * capacity;
+            items = (id *)realloc(items, capacity * sizeof(id));
+            if (!items) {
+                abort();
+            }
+        }
+        items[used] = to_retain(x);
+        used++;
+    }
+
+    public func removeLast() {
+        if (used > 0) {
+            used--;
+            to_release(items[used]);
+            items[used] = nil;
+        }
+    }
+
+    public func contains(_ x: id) -> bool {
+        for (long i = 0; i < used; i++) {
+            if (((id)items[i]).isEqual(x)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The elements' descriptions, with separator between them.
+    public func joined(separator: TOString) -> TOString {
+        TOString out = "";
+        for (long i = 0; i < used; i++) {
+            if (i > 0) {
+                out = out.appending(separator);
+            }
+            out = out.appending(((id)items[i]).description());
+        }
+        return out;
+    }
+
+    public func description() -> TOString {
+        return "[".appending(self.joined(separator: ", ")).appending("]");
+    }
+
+    func dealloc() {
+        for (long i = 0; i < used; i++) {
+            to_release(items[i]);
+        }
+        free(items);
+    }
+}
+
+// Objects by key: an open hash table, by the keys' hash and isEqual.
+public class TODictionary {
+    private id *keyTable;
+    private id *valueTable;
+    private long used;
+    private long capacity;
+
+    public func count() -> long {
+        return used;
+    }
+
+    // Where key is, or the empty slot where it would go.
+    func slot(_ key: id) -> long {
+        long i = key.hash() % capacity;
+        if (i < 0) {
+            i = i + capacity;
+        }
+        while (keyTable[i] && !((id)keyTable[i]).isEqual(key)) {
+            i = (i + 1) % capacity;
+        }
+        return i;
+    }
+
+    // Doubles the table, keeping it at most half full.
+    func grow() {
+        long old = capacity;
+        id *oldKeys = keyTable;
+        id *oldValues = valueTable;
+        capacity = old == 0 ? 8 : 2 * old;
+        keyTable = (id *)calloc(capacity, sizeof(id));
+        valueTable = (id *)calloc(capacity, sizeof(id));
+        if (!keyTable || !valueTable) {
+            abort();
+        }
+        for (long i = 0; i < old; i++) {
+            if (oldKeys[i]) {
+                long j = self.slot(oldKeys[i]);
+                keyTable[j] = oldKeys[i];
+                valueTable[j] = oldValues[i];
+            }
+        }
+        free(oldKeys);
+        free(oldValues);
+    }
+
+    public func set(_ value: id, forKey key: id) {
+        if (2 * (used + 1) > capacity) {
+            self.grow();
+        }
+        long i = self.slot(key);
+        to_retain(value);
+        if (keyTable[i]) {
+            to_release(valueTable[i]);
+        } else {
+            keyTable[i] = to_retain(key);
+            used++;
+        }
+        valueTable[i] = value;
+    }
+
+    public func object(forKey key: id) -> id? {
+        if (capacity == 0) {
+            return nil;
+        }
+        return valueTable[self.slot(key)];
+    }
+
+    // The keys, in the order of the table.
+    public func keys() -> TOArray {
+        TOArray out = TOArray();
+        for (long i = 0; i < capacity; i++) {
+            if (keyTable[i]) {
+                out.add(keyTable[i]);
+            }
+        }
+        return out;
+    }
+
+    func dealloc() {
+        for (long i = 0; i < capacity; i++) {
+            if (keyTable[i]) {
+                to_release(keyTable[i]);
+                to_release(valueTable[i]);
+            }
+        }
+        free(keyTable);
+        free(valueTable);
+    }
+}

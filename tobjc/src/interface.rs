@@ -273,6 +273,19 @@ impl Loading<'_> {
     }
 }
 
+/// The interface `text` of module `name`, read on its own, with the classes
+/// `known` declared elsewhere.
+///
+/// # Errors
+///
+/// Returns the first error, rendered.
+pub fn parse_text(name: &str, text: &str, known: &[String]) -> Result<Module, String> {
+    let file = format!("{name}.toi");
+    let tokens = lex::tokens(text).map_err(|d| d.render(&file))?;
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    parse_interface(tokens, &known).map_err(|d| d.render(&file))
+}
+
 /// An in-memory loader, from interface texts by module name; for tests and
 /// for drivers that keep the interfaces they wrote.
 pub fn from_map<S: std::hash::BuildHasher>(

@@ -70,6 +70,7 @@ There is no floating point, as in Tri-C.
 | `id` | a reference to any object |
 | `Class` | a reference to a class |
 | `SEL` | a selector |
+| `id *` | **F5.** a C array of objects, which ARC does not count: the program retains and releases what it stores, as the Foundation's collections do |
 
 - **F3.** An object type is non-null unless written with `?` ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)). In F2, every object type could hold `nil`. Code from F2 that stores `nil` in a variable declares it `T?`.
   - `TOString` cannot hold `nil`; `TOString?` can. `nil` is an `id?`. Only object types may be written with `?`.
@@ -256,10 +257,12 @@ window.resize(width: 800, height: 600)
   - `c"text"` is a C string, `const char *`.
   - `nil` is the null object.
   - `true` and `false` are §2.1's.
-- **F5.**
-  - `#42` and `#(x + y)` box a number as a `TONumber`.
-  - `[a, b]` is a `TOArray`.
-  - `["k": v]` is a `TODictionary`.
+- **F5.** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#3-literals))
+  - `#42` and `#(x + y)` box a number as a `TONumber`: `TONumber(long: x + y)`.
+  - `[a, b]` is a new `TOArray` of the objects `a` and `b`; `[]` is an empty one.
+  - `["k": v]` is a new `TODictionary` that maps `"k"` to `v`; `[:]` is an empty one.
+  - Elements, keys and values MUST be objects that are not `nil`. Each literal makes a new, owned collection, which retains them.
+  - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
 - **Later.** String interpolation, `"\(x)"`.
 
 ### 5.5 Ternary operators
@@ -365,7 +368,18 @@ A program MUST NOT:
 - `init(cString:)` has the selector `initWithCString:`.
 - `print` writes the string and a newline to standard output.
 
-**F5.** `TONumber`, `TOArray`, `TODictionary`.
+**F5.** The module `Foundation`, written in TObjC in [runtime/Foundation.to](runtime/Foundation.to), adds these. Every module except `Foundation` imports it without writing `import`.
+
+| Class or extension | Methods |
+|--------------------|---------|
+| `TOObject` | `isEqual(_ other: id) -> bool`, by identity; `hash() -> long`, by address |
+| `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray` |
+| `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
+| `TOArray` | `count() -> long`; `at(_ i: long) -> id`, which aborts outside the array; `add(_ x: id)`; `removeLast()`; `contains(_ x: id) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]` |
+| `TODictionary` | `set(_ value: id, forKey key: id)`; `object(forKey key: id) -> id?`; `count() -> long`; `keys() -> TOArray` |
+
+- Arrays and dictionaries are mutable. They retain what they hold and release it when they are freed.
+- A dictionary finds keys by `hash` and `isEqual:`, so two strings with the same octets are the same key.
 
 ## 9. Compiling a program
 

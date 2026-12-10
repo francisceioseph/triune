@@ -482,6 +482,11 @@ impl Classes {
                 _ => None,
             };
             if let Some(t) = named {
+                // `id *` is storage for objects, which a program manages
+                // itself, as the Foundation's collections do.
+                if *name == "id" && ty.stars > 0 && !ty.optional {
+                    return Ok(Type::C(format!("id {}", "*".repeat(ty.stars))));
+                }
                 if ty.stars > 0 {
                     return Err(Diag::new(
                         ty.pos,

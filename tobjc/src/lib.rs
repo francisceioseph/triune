@@ -35,8 +35,6 @@ pub use lower::{ExtensionRef, Output};
 pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, String> {
     let render = |d: diag::Diag| d.render(file);
     let tokens = lex::tokens(text).map_err(render)?;
-    let foundation = classes::Classes::foundation();
-    let names: Vec<&str> = foundation.names().collect();
     let name = match (tokens.first(), tokens.get(1)) {
         (
             Some(t),
@@ -47,8 +45,34 @@ pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, Str
         ) if t.kind == lex::Kind::Ident("module".into()) => n.clone(),
         _ => String::new(),
     };
-    let interfaces = interface::load(&name, file, &tokens, &names, loader)?;
-    let mut visible: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+    // Every module but the Foundation itself imports it (ADR-0035).
+    let mut builtin: Vec<String> = classes::Classes::foundation()
+        .names()
+        .map(str::to_owned)
+        .collect();
+    let mut implicit = Vec::new();
+    if name != FOUNDATION {
+        let f = interface::parse_text(FOUNDATION, &foundation().interface, &builtin)?;
+        for item in &f.items {
+            if let ast::Item::Class(c) = item {
+                builtin.push(c.name.clone());
+            }
+        }
+        implicit.push(f);
+    }
+    let names: Vec<&str> = builtin.iter().map(String::as_str).collect();
+    let with_foundation = |n: &str| {
+        if n == FOUNDATION {
+            Ok(foundation().interface.clone())
+        } else {
+            loader(n)
+        }
+    };
+    let mut interfaces = interface::load(&name, file, &tokens, &names, &with_foundation)?;
+    if !interfaces.iter().any(|m| m.name == FOUNDATION) {
+        interfaces.splice(0..0, implicit);
+    }
+    let mut visible: Vec<String> = builtin.clone();
     let module_imports = parse::imports(&tokens);
     for m in &interfaces {
         if module_imports.iter().any(|(n, _)| *n == m.name) {
@@ -64,6 +88,29 @@ pub fn compile(file: &str, text: &str, loader: Loader<'_>) -> Result<Output, Str
     let visible: Vec<&str> = visible.iter().map(String::as_str).collect();
     let module = parse::parse(tokens, &visible).map_err(render)?;
     lower::lower(&module, file, &interfaces).map_err(render)
+}
+
+/// The name of the Foundation module.
+const FOUNDATION: &str = "Foundation";
+
+/// The source of the Foundation module, `runtime/Foundation.to`: the
+/// classes written in Triune Objective-C (ADR-0035).
+pub const FOUNDATION_SOURCE: &str = include_str!("../runtime/Foundation.to");
+
+/// The Foundation module, compiled once: its C, which `libtobjc` holds,
+/// its selectors and extensions, which every program module lists, and its
+/// interface, which every other module imports.
+///
+/// # Panics
+///
+/// If `runtime/Foundation.to` does not compile, which the tests rule out.
+#[must_use]
+pub fn foundation() -> &'static Output {
+    static OUT: std::sync::OnceLock<Output> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| {
+        compile("Foundation.to", FOUNDATION_SOURCE, &no_imports)
+            .unwrap_or_else(|e| panic!("the Foundation does not compile: {e}"))
+    })
 }
 
 /// A loader for a module that imports nothing.
@@ -101,6 +148,8 @@ pub const RUNTIME_SELECTORS: &[&str] = &[
     "length",
     "cString",
     "print",
+    "add:",
+    "set:forKey:",
 ];
 
 /// The C name of selector `sel`: `TO_sel_` and the name with each `:`

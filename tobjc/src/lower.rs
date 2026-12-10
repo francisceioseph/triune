@@ -215,8 +215,12 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
     let classes = &mut out.classes;
     for im in interfaces {
         let import = m.imports.iter().find(|i| i.module == im.name);
+        // Every module sees the Foundation's classes (ADR-0035).
+        let foundation = im.name == "Foundation";
         let visible = |name: &str| {
-            import.is_some_and(|i| i.names.as_ref().is_none_or(|n| n.iter().any(|x| x == name)))
+            foundation
+                || import
+                    .is_some_and(|i| i.names.as_ref().is_none_or(|n| n.iter().any(|x| x == name)))
         };
         for h in &im.cimports {
             if !out.cimports.contains(h) {
@@ -235,18 +239,28 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
                 });
             }
         }
+        // Every class first, so that any method's type can name any of
+        // them.
+        for item in &im.items {
+            if let Item::Class(c) = item {
+                let mut c = c.clone();
+                if let Some(first) = &c.superclass
+                    && classes.protocol(first).is_some()
+                {
+                    let first = c.superclass.take().expect("checked");
+                    c.protocols.insert(0, first);
+                }
+                add_class(classes, &im.name, &c, true)?;
+                classes.get_mut(&c.name).expect("added").visible = visible(&c.name);
+            }
+        }
         for item in &im.items {
             match item {
                 Item::Class(c) => {
-                    let mut c = c.clone();
-                    if let Some(first) = &c.superclass
-                        && classes.protocol(first).is_some()
-                    {
-                        let first = c.superclass.take().expect("checked");
-                        c.protocols.insert(0, first);
-                    }
-                    let sup = add_class(classes, &im.name, &c, true)?;
-                    classes.get_mut(&c.name).expect("added").visible = visible(&c.name);
+                    let sup = classes
+                        .get(&c.name)
+                        .and_then(|i| i.superclass.clone())
+                        .unwrap_or_else(|| ROOT.to_owned());
                     add_methods(classes, &c.name, &sup, &c.methods, true, false)?;
                 }
                 Item::Protocol(p) => protocol_methods(classes, p, true)?,
@@ -965,12 +979,13 @@ impl Gen {
             let _ = writeln!(out, "extern const char {}[];", selector_symbol(sel));
         }
         out.push('\n');
-        // Every class but the Foundation's, which tobjc.h declares: the
-        // imported ones first, each after its superclass.
+        // Every class but the Foundation's, which tobjc.h declares, unless
+        // this is the Foundation: the imported ones first, each after its
+        // superclass.
         let own: Vec<&ClassInfo> = self
             .classes
             .all()
-            .filter(|c| c.module != "Foundation")
+            .filter(|c| c.module != "Foundation" || self.module == "Foundation")
             .collect();
         for c in &own {
             let _ = writeln!(
@@ -2022,6 +2037,33 @@ impl Gen {
             ExprKind::Nil => Val::new("((id)0)", Type::Obj(None).nullable()),
             ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
             ExprKind::Unknown => Val::new("0", Type::Tribool),
+            ExprKind::Boxed(x) => {
+                let class = self.foundation_class("TONumber", e.pos)?;
+                self.create(&class, "initWithLong:", std::slice::from_ref(&**x), e.pos)?
+            }
+            ExprKind::ArrayLit(items) => {
+                self.foundation_class("TOArray", e.pos)?;
+                let mut parts = vec![items.len().to_string()];
+                for x in items {
+                    parts.push(self.element(x)?);
+                }
+                Val::owned(
+                    format!("to_array_literal({})", parts.join(", ")),
+                    Type::Obj(Some("TOArray".into())),
+                )
+            }
+            ExprKind::DictLit(pairs) => {
+                self.foundation_class("TODictionary", e.pos)?;
+                let mut parts = vec![pairs.len().to_string()];
+                for (k, v) in pairs {
+                    parts.push(self.element(k)?);
+                    parts.push(self.element(v)?);
+                }
+                Val::owned(
+                    format!("to_dictionary_literal({})", parts.join(", ")),
+                    Type::Obj(Some("TODictionary".into())),
+                )
+            }
             ExprKind::Unary("~~~", x) => {
                 let v = self.value(x)?;
                 let v = Self::kleene(v, "~~~", x.pos)?;
@@ -2149,6 +2191,35 @@ impl Gen {
             }
             ExprKind::Call(f, args) => self.call(f, args, e.pos)?,
         })
+    }
+
+    /// The Foundation's class `name`, for a literal.
+    fn foundation_class(&self, name: &str, pos: Pos) -> Result<ClassInfo> {
+        self.classes.get(name).cloned().ok_or_else(|| {
+            Diag::new(
+                pos,
+                format!("this literal makes a `{name}`, which the Foundation module declares"),
+            )
+        })
+    }
+
+    /// An element, key or value of a collection literal: an object that is
+    /// not nil, borrowed, since the collection retains it.
+    fn element(&mut self, x: &Expr) -> Result<String> {
+        let v = self.value(x)?;
+        if !v.ty.is_object() {
+            return Err(Diag::new(
+                x.pos,
+                format!(
+                    "a collection holds objects, not a `{}`: box a number with `#`",
+                    v.ty.name()
+                ),
+            ));
+        }
+        if let Some(why) = self.classes.mismatch(&Type::Obj(None), &v.ty) {
+            return Err(Diag::new(x.pos, why));
+        }
+        Ok(v.code)
     }
 
     /// `v` converted to `target`: a `bool` becomes a `tribool`, `true` 1
