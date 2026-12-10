@@ -1,6 +1,6 @@
 # ADR-0040: Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** spec chapters [10](../../spec/10-assembly-language.md) and [12](../../spec/12-objects-and-linking.md), `tas`, `tld`, `tricc`, `tobjc`, `os/` (`tos`)
 
@@ -64,7 +64,7 @@ The method's own row in its class's table does not name it.
 2. Compile the program and every module it imports, the Foundation included, keeping S.
 3. Add to S every selector those modules name. If S grew, go back to step 2.
 
-S only grows, and it is bounded by the selectors of the program, so the loop ends. The C is compiled once, from the last pass. The root class `TOObject` is written in C (`foundation.c`) and stays whole. The rows of an extension follow the same rule, and the program module lists only the rows kept. A module's interface (`.toi`) does not change.
+S only grows, and it is bounded by the selectors of the program, so the loop ends. Functions have no mentions of their own: what any function names counts, even a function that collection later drops. This keeps a few methods more than needed, and is safe. The C is compiled once, from the last pass. The root class `TOObject` is written in C (`foundation.c`) and stays whole. The rows of an extension follow the same rule, and the program module lists only the rows kept. A module's interface (`.toi`) does not change.
 
 ## Alternatives considered
 
@@ -86,6 +86,7 @@ The linker would remove a method's table row when nothing names its selector. A 
 - `tricc`'s objects have many more sections, and calls between functions of one file become relocations. These relocations have the same form and the same size as calls between files.
 - `tos` compiles the Foundation and each imported module once per program, instead of once per build. This costs about 0.1 s per module and per program.
 - A future way to make a selector at run time, such as from a string, would break the rule of §4. It would need every method kept, or a list of the selectors that may be made.
+- Collection stays optional in `tld`, as in other linkers: an object linked by hand keeps everything unless `--gc-sections` is given, and `tos` asks for it.
 - The kernel stays as it is. If code is ever reached only through an address the linker does not see, collecting it would need a way to name extra roots.
 
 ## Measurements

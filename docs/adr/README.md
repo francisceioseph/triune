@@ -49,4 +49,4 @@ Rules:
 | [0037](0037-tobjc-errors-and-defer.md) | Throw `TOError` objects through a slot of the runtime, mark each throwing call with `try` at the start of a statement, and run `defer` blocks on every exit | Accepted |
 | [0038](0038-tobjc-string-interpolation.md) | Interpolate values into string literals with `\( … )`, described by the runtime | Accepted |
 | [0039](0039-tobjc-processes-and-the-shell.md) | Give the system layer processes, pipes and redirection, and write `sh` in TObjC | Accepted |
-| [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Proposed |
+| [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Accepted |
