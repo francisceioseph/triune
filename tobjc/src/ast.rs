@@ -295,6 +295,8 @@ pub enum Stmt {
     Block(Vec<Stmt>),
     /// `guard let x = e else { … }`, at a position (§2.2).
     Guard(String, Expr, Vec<Stmt>, Pos),
+    /// `defer { … }`, at a position (ADR-0037).
+    Defer(Vec<Stmt>, Pos),
     /// `;`.
     Empty,
 }

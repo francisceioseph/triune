@@ -1,0 +1,51 @@
+// errors: the order in which `defer` runs (ADR-0037), with the objects of
+// each scope released and none left alive at the end.
+module Errors;
+
+cimport "stdio.h";
+
+// A note that says when it is freed.
+class Note {
+    private TOString text;
+
+    init(_ t: TOString) {
+        super.init();
+        text = t;
+    }
+
+    func dealloc() {
+        printf(c"free %s\n", text.cString());
+    }
+}
+
+// Leaves by return, from inside two scopes.
+func early(_ n: long) -> long {
+    Note a = Note("a");
+    defer { printf(c"defer 1\n"); }
+    {
+        Note b = Note("b");
+        defer { printf(c"defer 2\n"); }
+        if (n > 0) {
+            return n;
+        }
+    }
+    printf(c"end of early\n");
+    return 0;
+}
+
+func main() -> int {
+    printf(c"early(1) = %ld\n", early(1));
+    printf(c"early(0) = %ld\n", early(0));
+    for (long i = 0; i < 4; i++) {
+        defer { printf(c"step %ld\n", i); }
+        if (i == 1) {
+            continue;
+        }
+        if (i == 2) {
+            break;
+        }
+        printf(c"body %ld\n", i);
+    }
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

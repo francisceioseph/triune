@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation). It stays a Draft while `throws`, `defer` and closures are to come.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation). It stays a Draft while errors and closures are to come; [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`) is proposed.
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -18,6 +18,7 @@ This document is normative for TObjC. MUST, SHOULD and MAY are used as in [spec/
 | F3 | non-null types, protocols, extensions, imports between modules, visibility |
 | F4 | automatic reference counting |
 | F5 | ternary control flow, literals of numbers and collections, the Foundation classes, generics |
+| M7 | `defer`; errors with `throws`, `try` and `do`/`catch` ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md)) |
 
 A feature marked *Later* is outside the first version.
 
@@ -318,7 +319,19 @@ branch (ready) {
 - Each case ends at the next one. A `break` that would leave a case MUST NOT be written; a `break` inside a loop or a `switch` within a case is allowed.
 - `branch` becomes a `switch` on the value, which `tricc` lowers to one comparison and a `B3` ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)).
 
-**Later.** `throws`, `try`, `do`/`catch` and `defer`.
+**M7.** `defer { … }` runs its block whenever the scope that holds it is left ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#1-defer)):
+
+```
+Note a = Note("a");
+defer { printf(c"done\n"); }
+```
+
+- The block runs at the end of the scope, and when `return`, `break` or `continue` leaves it.
+- The blocks of a scope run last first, interleaved with the releases of its strong locals (§7). A block sees the locals declared before it.
+- The block MUST NOT be left: `return`, and `break` or `continue` that would leave it, MUST NOT be written inside it, nor `goto` or a label. A loop inside it may `break` and `continue`.
+- A `defer` MUST NOT be written directly in the body of a `switch`, and a function with a `defer` MUST NOT use `goto`.
+
+**Later.** `throws`, `try` and `do`/`catch`, planned for M7 in [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md).
 
 ## 7. Memory
 

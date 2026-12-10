@@ -23,6 +23,21 @@ fn run(name: &str) -> (Stop, String) {
         .join("tests/objc")
         .join(format!("{name}.c"));
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    boot(&program)
+}
+
+/// Builds the Triune Objective-C program `os/tests/objc/NAME.to` and runs it
+/// as `run` does.
+fn run_to(name: &str) -> (Stop, String) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/objc")
+        .join(format!("{name}.to"));
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    boot(&program)
+}
+
+/// Boots Triune OS with `program` as the shell that `init` starts.
+fn boot(program: &tisa::exec::Executable) -> (Stop, String) {
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -137,5 +152,32 @@ fn the_demos_run_from_the_shell() {
          none has area 0\n\
          dot #1: area 1 units\n\
          / $ \n"
+    );
+}
+
+/// `defer` runs on every way out of a scope, last first, between the
+/// releases of the scope's objects (ADR-0037).
+#[test]
+fn defer_runs_when_a_scope_is_left() {
+    let (stop, output) = run_to("errors");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "defer 2\n\
+         free b\n\
+         defer 1\n\
+         free a\n\
+         early(1) = 1\n\
+         defer 2\n\
+         free b\n\
+         end of early\n\
+         defer 1\n\
+         free a\n\
+         early(0) = 0\n\
+         body 0\n\
+         step 0\n\
+         step 1\n\
+         step 2\n\
+         0 objects alive\n"
     );
 }

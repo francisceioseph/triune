@@ -736,6 +736,89 @@ fn arc_errors() {
     c_of("module M; func f(k: long) { k = 1; goto out; out: return; }");
 }
 
+const DEFER: &str = "
+module M;
+cimport \"stdio.h\";
+func make() -> id { return TOObject(); }
+func f(n: long) -> long {
+    id a = make();
+    defer { printf(c\"one\\n\"); }
+    id b = make();
+    defer {
+        printf(c\"two\\n\");
+        id c = make();
+    }
+    for (long i = 0; i < n; i++) {
+        defer { printf(c\"step\\n\"); }
+        if (i == 2) {
+            break;
+        }
+    }
+    if (n > 5) {
+        return n;
+    }
+    return 0;
+}
+";
+
+#[test]
+fn defer_runs_at_every_exit() {
+    let out = c_of(DEFER);
+    let c = &out.c;
+    for part in [
+        // break runs the body's defer before it leaves.
+        "            {\n                printf(\"step\\n\");\n            }\n            break;\n",
+        // The end of the loop's body runs it too.
+        "        {\n            printf(\"step\\n\");\n        }\n    }\n",
+        // return runs the defers and releases, last first, after computing
+        // its value; a defer's own locals are released inside it.
+        "            TO_ret = n;\n            {\n                printf(\"two\\n\");\n                id c = make();\n                to_clear(&c);\n            }\n            to_clear(&b);\n            {\n                printf(\"one\\n\");\n            }\n            to_clear(&a);\n            return TO_ret;\n",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("defer.c", c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{c}");
+    }
+}
+
+#[test]
+fn defer_errors() {
+    for (text, want) in [
+        (
+            "module M; func f() { defer { return; } }",
+            "`return` cannot leave the body of `defer`",
+        ),
+        (
+            "module M; func f() { while (1) { defer { break; } } }",
+            "`break` cannot leave the body of `defer`",
+        ),
+        (
+            "module M; func f() { while (1) { defer { continue; } } }",
+            "`continue` cannot leave the body of `defer`",
+        ),
+        (
+            "module M; func f() { defer { goto out; } out: return; }",
+            "cannot use `goto`",
+        ),
+        (
+            "module M; func f() { defer { } goto out; out: return; }",
+            "`goto` cannot be used",
+        ),
+        (
+            "module M; func f(k: long) { switch (k) { case 1: defer { } break; } }",
+            "a `case` could jump past this `defer`",
+        ),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+    // A loop inside the body may break and continue by itself.
+    c_of("module M; func f() { defer { while (1) { break; } } }");
+}
+
 #[test]
 fn weak_and_unowned_references() {
     let out = c_of(

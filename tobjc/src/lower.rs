@@ -869,14 +869,52 @@ enum FrameKind {
     Switch,
     /// The cases of the `branch` at a position, which end by themselves.
     Branch(Pos),
+    /// The body of the `defer` at a position, which cannot be left.
+    Defer(Pos),
 }
 
-/// A scope, with what leaving it must do for the local variables declared
-/// in it so far: the C that releases each, in order of declaration.
+/// What leaving a scope must do, for something declared in it.
+#[derive(Clone, Debug)]
+enum Exit {
+    /// Release a strong local: the C expression that does it.
+    Release(String),
+    /// Run the body of a `defer`: its C statements, lowered at depth 1.
+    Defer(String),
+}
+
+impl Exit {
+    /// The C of this exit, indented by `ind`.
+    fn emit(&self, ind: &str, out: &mut String) {
+        match self {
+            Exit::Release(v) => {
+                let _ = writeln!(out, "{ind}{v};");
+            }
+            Exit::Defer(body) => {
+                let _ = writeln!(out, "{ind}{{");
+                for line in body.lines() {
+                    let _ = writeln!(out, "{ind}{line}");
+                }
+                let _ = writeln!(out, "{ind}}}");
+            }
+        }
+    }
+}
+
+/// The C of `exits`, last first, indented by `ind`.
+fn emit_exits(exits: &[Exit], ind: &str) -> String {
+    let mut out = String::new();
+    for x in exits.iter().rev() {
+        x.emit(ind, &mut out);
+    }
+    out
+}
+
+/// A scope, with what leaving it must do, in order of declaration: release
+/// its strong locals and run its `defer` bodies (ADR-0034, ADR-0037).
 #[derive(Clone, Debug)]
 struct Frame {
     kind: FrameKind,
-    strong: Vec<String>,
+    exits: Vec<Exit>,
 }
 
 /// The method being lowered.
@@ -920,7 +958,7 @@ struct FnCtx {
     after: Vec<String>,
     /// Whether it has a `goto`.
     goto: bool,
-    /// Whether it has a strong local variable.
+    /// Whether it has a strong local variable or a `defer`.
     strong: bool,
 }
 
@@ -947,20 +985,25 @@ impl FnCtx {
         out
     }
 
-    /// The strong locals to release when leaving the frames down to, and
-    /// not including, the first one that `stop` accepts; all of them when
-    /// none does.
+    /// The exits of the frames being left, down to, and not including,
+    /// the first one that `stop` accepts; all of them when none does.
     fn leaving(&self, ind: &str, stop: impl Fn(FrameKind) -> bool) -> String {
         let mut out = String::new();
         for f in self.frames.iter().rev() {
             if stop(f.kind) {
                 break;
             }
-            for v in f.strong.iter().rev() {
-                let _ = writeln!(out, "{ind}{v};");
-            }
+            out.push_str(&emit_exits(&f.exits, ind));
         }
         out
+    }
+
+    /// The `defer` whose body is being lowered, if any.
+    fn in_defer(&self) -> Option<Pos> {
+        self.frames.iter().rev().find_map(|f| match f.kind {
+            FrameKind::Defer(pos) => Some(pos),
+            _ => None,
+        })
     }
 }
 
@@ -1081,7 +1124,7 @@ impl Gen {
         if self.f.goto && self.f.strong {
             return Err(Diag::new(
                 pos,
-                "`goto` cannot be used where local variables hold objects: ARC could not tell which to release",
+                "`goto` cannot be used where local variables hold objects or `defer` is used: the compiler could not tell what to release or run",
             ));
         }
         Ok(())
@@ -1471,9 +1514,36 @@ impl Gen {
         }
         self.f.strong = true;
         if let Some(f) = self.f.frames.last_mut() {
-            f.strong.push(c);
+            f.exits.push(Exit::Release(c));
         }
         Ok(())
+    }
+
+    /// `defer { … }`: its body, lowered here, runs whenever the scope is
+    /// left (ADR-0037).
+    fn defer_stmt(&mut self, body: &[Stmt], pos: Pos) -> Result<String> {
+        let n = self.f.frames.len();
+        if n >= 2
+            && self.f.frames[n - 2].kind == FrameKind::Switch
+            && self.f.frames[n - 1].kind == FrameKind::Block
+        {
+            return Err(Diag::new(
+                pos,
+                "a `case` could jump past this `defer`: put it in a block of its own",
+            ));
+        }
+        self.f.frames.push(Frame {
+            kind: FrameKind::Defer(pos),
+            exits: Vec::new(),
+        });
+        let text = self.stmts(body, 1);
+        self.f.frames.pop();
+        let text = text?;
+        self.f.strong = true;
+        if let Some(f) = self.f.frames.last_mut() {
+            f.exits.push(Exit::Defer(text));
+        }
+        Ok(String::new())
     }
 
     // ---- statements ----
@@ -1482,11 +1552,18 @@ impl Gen {
         self.f.scopes.push(HashMap::new());
         self.f.frames.push(Frame {
             kind: FrameKind::Block,
-            strong: Vec::new(),
+            exits: Vec::new(),
         });
         let mut out = String::new();
         for s in stmts {
-            out.push_str(&self.stmt(s, depth)?);
+            match self.stmt(s, depth) {
+                Ok(t) => out.push_str(&t),
+                Err(e) => {
+                    self.f.frames.pop();
+                    self.f.scopes.pop();
+                    return Err(e);
+                }
+            }
         }
         let frame = self.f.frames.pop().expect("pushed");
         if !matches!(
@@ -1494,9 +1571,7 @@ impl Gen {
             Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_))
         ) {
             let ind = "    ".repeat(depth);
-            for v in frame.strong.iter().rev() {
-                let _ = writeln!(out, "{ind}{v};");
-            }
+            out.push_str(&emit_exits(&frame.exits, &ind));
         }
         self.f.scopes.pop();
         Ok(out)
@@ -1506,7 +1581,7 @@ impl Gen {
     fn body(&mut self, s: &Stmt, depth: usize, kind: FrameKind) -> Result<String> {
         self.f.frames.push(Frame {
             kind,
-            strong: Vec::new(),
+            exits: Vec::new(),
         });
         let out = self.sub(s, depth);
         self.f.frames.pop();
@@ -1559,15 +1634,21 @@ impl Gen {
             Stmt::Default => format!("{ind}default:\n"),
             Stmt::Break => self.break_stmt(&ind)?,
             Stmt::Branch(e, cases, pos) => self.branch(e, cases, *pos, depth)?,
-            Stmt::Continue => format!(
-                "{}{ind}continue;\n",
-                self.f.leaving(&ind, |k| k == FrameKind::Loop)
-            ),
+            Stmt::Continue => self.continue_stmt(&ind)?,
             Stmt::Goto(l) => {
+                if let Some(pos) = self.f.in_defer() {
+                    return Err(Diag::new(pos, "the body of `defer` cannot use `goto`"));
+                }
                 self.f.goto = true;
                 format!("{ind}goto {l};\n")
             }
-            Stmt::Label(l, s) => format!("{l}:\n{}", self.stmt(s, depth)?),
+            Stmt::Label(l, s) => {
+                if let Some(pos) = self.f.in_defer() {
+                    return Err(Diag::new(pos, "the body of `defer` cannot hold a label"));
+                }
+                format!("{l}:\n{}", self.stmt(s, depth)?)
+            }
+            Stmt::Defer(body, pos) => self.defer_stmt(body, *pos)?,
             Stmt::Block(_) => self.sub(s, depth)?,
             Stmt::Empty => format!("{ind};\n"),
             Stmt::Guard(name, e, body, pos) => {
@@ -1600,9 +1681,40 @@ impl Gen {
         })
     }
 
+    /// `continue`, which releases the locals of the scopes it leaves.
+    fn continue_stmt(&self, ind: &str) -> Result<String> {
+        if let Some(pos) = self.leaves_defer(|k| k == FrameKind::Loop) {
+            return Err(Diag::new(
+                pos,
+                "`continue` cannot leave the body of `defer`",
+            ));
+        }
+        Ok(format!(
+            "{}{ind}continue;\n",
+            self.f.leaving(ind, |k| k == FrameKind::Loop)
+        ))
+    }
+
+    /// The `defer` that a jump would leave: the first `defer` body met,
+    /// from the innermost frame, before one that `stop` accepts.
+    fn leaves_defer(&self, stop: impl Fn(FrameKind) -> bool) -> Option<Pos> {
+        for f in self.f.frames.iter().rev() {
+            if let FrameKind::Defer(pos) = f.kind {
+                return Some(pos);
+            }
+            if stop(f.kind) {
+                return None;
+            }
+        }
+        None
+    }
+
     /// `break`, which releases the locals of the scopes it leaves; it may
     /// not leave a case of `branch`.
     fn break_stmt(&self, ind: &str) -> Result<String> {
+        if let Some(pos) = self.leaves_defer(|k| k != FrameKind::Block) {
+            return Err(Diag::new(pos, "`break` cannot leave the body of `defer`"));
+        }
         if let Some(FrameKind::Branch(pos)) = self
             .f
             .frames
@@ -1718,7 +1830,7 @@ impl Gen {
         let mut out = format!("{ind}switch ({scrutinee})\n{ind}{{\n");
         self.f.frames.push(Frame {
             kind: FrameKind::Branch(pos),
-            strong: Vec::new(),
+            exits: Vec::new(),
         });
         for ((_, body), value) in cases.iter().zip(&seen) {
             let text = self.stmts(body, depth + 2);
@@ -1754,7 +1866,7 @@ impl Gen {
         self.f.scopes.push(HashMap::new());
         self.f.frames.push(Frame {
             kind: FrameKind::Block,
-            strong: Vec::new(),
+            exits: Vec::new(),
         });
         let init = match init {
             None => String::new(),
@@ -1769,8 +1881,8 @@ impl Gen {
             Some(_) => unreachable!("the parser makes a declaration or an expression"),
         };
         let init_clears = self.after(&inner) + &self.flush(&inner);
-        let strong = self.f.frames.last().expect("pushed").strong.clone();
-        let wrapped = !init_clears.is_empty() || !strong.is_empty();
+        let exits = self.f.frames.last().expect("pushed").exits.clone();
+        let wrapped = !init_clears.is_empty() || !exits.is_empty();
         let cond = cond.map(|c| self.cond(c, false)).transpose()?;
         let step = match step {
             None => String::new(),
@@ -1798,9 +1910,7 @@ impl Gen {
         }
         let mut out =
             format!("{ind}{{\n{inner}{init};\n{init_clears}{inner}for (; {cond}; {step})\n{body}");
-        for v in strong.iter().rev() {
-            let _ = writeln!(out, "{inner}{v};");
-        }
+        out.push_str(&emit_exits(&exits, &inner));
         let _ = writeln!(out, "{ind}}}");
         Ok(out)
     }
@@ -1808,6 +1918,9 @@ impl Gen {
     /// `return`: it releases the temporaries and every strong local first,
     /// keeping the result in `TO_ret` meanwhile.
     fn return_stmt(&mut self, e: Option<&Expr>, pos: Pos, depth: usize) -> Result<String> {
+        if let Some(pos) = self.f.in_defer() {
+            return Err(Diag::new(pos, "`return` cannot leave the body of `defer`"));
+        }
         let ind = "    ".repeat(depth);
         let init = self.f.kind == Some(MethodKind::Init);
         let leave = self.f.leaving(&ind, |_| false);

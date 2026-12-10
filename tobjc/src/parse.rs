@@ -862,6 +862,10 @@ impl Parser {
                     self.expect_punct(";")?;
                     return Ok(Stmt::Goto(l));
                 }
+                "defer" if matches!(self.peek_at(1), Kind::Punct("{")) => {
+                    self.bump();
+                    return Ok(Stmt::Defer(self.block()?, pos));
+                }
                 "guard" if matches!(self.peek_at(1), Kind::Ident(s) if s == "let") => {
                     self.bump();
                     self.bump();
