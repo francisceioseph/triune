@@ -142,7 +142,7 @@ void uvmfree(word root) {
 }
 
 /* Copies the user half of one address space into another, page by page,
-   as fork needs. Returns 0, or −1 when memory runs out. */
+   as fork needs; the pages of text, which no one writes, are shared. Returns 0, or −1 when memory runs out. */
 word uvmcopy(word from, word to) {
     word *r = (word *)from;
     word *nr = (word *)to;
@@ -167,6 +167,12 @@ word uvmcopy(word from, word to) {
             for (word k = 0; k < 729; k++) {
                 if (e0[k] == 0)
                     continue;
+                if (flags_of(e0[k]) == PTE_TEXT) {
+                    /* Text is read-only: both processes use one page. */
+                    kshare(addr_of(e0[k]));
+                    ne0[k] = e0[k];
+                    continue;
+                }
                 word page = kalloc();
                 if (page == 0)
                     return -1;

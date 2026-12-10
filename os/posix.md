@@ -21,7 +21,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Signals | `kill` | Any signal ends the process | handlers, `sigaction`, masks, `alarm`, `pause`, job control |
 | Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat`, `rename`, `link`, `access`, `ftruncate`, `truncate`, `remove` | `open` with a directory descriptor other than `AT_FDCWD` is refused; `access` only tells whether a file exists | `symlink`, `fcntl`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
-| Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks | `mmap`, `munmap`, `mprotect` |
+| Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks; small blocks are kept in lists by size | `mmap`, `munmap`, `mprotect` |
 | Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
 | Time | | `TIME` counts instructions; there is no clock call | `time`, `clock_gettime`, `sleep`, `nanosleep` |
 | Terminals | a line discipline on `/dev/console` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
@@ -42,7 +42,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Utility | Options |
 |---------|---------|
-| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, quotes, `cd`, `exit`, `wait`; no variables, globbing or control flow |
+| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `cd`, `exit`, `wait`, `export`, `unset` ([sh.md](sh.md)); no functions, `case`, `$(…)` or scripts in files |
 | `cat`, `cp`, `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`), `ln` (hard links), `ls` (`-a`, `-l`), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch` (creates only), `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`) | as listed |
 
 ## Tests

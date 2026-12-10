@@ -45,9 +45,12 @@ static IMP search_class(Class cls, SEL sel) {
     return NULL;
 }
 
-/* The cache slot of sel: open addressing from the selector's address. */
-static long slot(long size, SEL sel) {
-    long h = (long)sel % size;
+/* The cache slot of sel: open addressing from the selector's address. The
+   arithmetic is on words, which TRIUNE computes in one instruction, and
+   not on long, which it emulates in 32-bit halves (spec §11.1): every
+   message goes through here. */
+static __tword slot(__tword size, SEL sel) {
+    __tword h = (__tword)sel % size;
     return h < 0 ? h + size : h;
 }
 
@@ -78,21 +81,24 @@ static void cache_put(Class cls, SEL sel, IMP imp) {
         cache_grow(cls);
     if (cls->cache_size == 0)
         return;
-    long i = slot(cls->cache_size, sel);
+    __tword size = (__tword)cls->cache_size;
+    __tword i = slot(size, sel);
     while (cls->cache[i].sel != NULL && cls->cache[i].sel != sel)
-        i = (i + 1) % cls->cache_size;
+        i = i + 1 == size ? 0 : i + 1;
     cls->cache[i].sel = sel;
     cls->cache[i].imp = imp;
 }
 
 static IMP cache_get(Class cls, SEL sel) {
-    if (cls->cache_size == 0)
+    __tword size = (__tword)cls->cache_size;
+    if (size == 0)
         return NULL;
-    long i = slot(cls->cache_size, sel);
-    while (cls->cache[i].sel != NULL) {
-        if (cls->cache[i].sel == sel)
-            return cls->cache[i].imp;
-        i = (i + 1) % cls->cache_size;
+    struct TOCacheEntry *cache = cls->cache;
+    __tword i = slot(size, sel);
+    while (cache[i].sel != NULL) {
+        if (cache[i].sel == sel)
+            return cache[i].imp;
+        i = i + 1 == size ? 0 : i + 1;
     }
     return NULL;
 }
@@ -197,8 +203,8 @@ struct TOWeak {
 
 static struct TOWeak *weak_table[WEAK_BUCKETS];
 
-static long weak_bucket(id obj) {
-    long h = (long)obj % WEAK_BUCKETS;
+static __tword weak_bucket(id obj) {
+    __tword h = (__tword)obj % WEAK_BUCKETS;
     return h < 0 ? h + WEAK_BUCKETS : h;
 }
 
@@ -245,7 +251,7 @@ id to_weak_store(id *slot, id obj) {
     }
     w->obj = obj;
     w->slot = slot;
-    long b = weak_bucket(obj);
+    __tword b = weak_bucket(obj);
     w->next = weak_table[b];
     weak_table[b] = w;
     return obj;

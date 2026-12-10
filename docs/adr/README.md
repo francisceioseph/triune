@@ -52,3 +52,4 @@ Rules:
 | [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Accepted |
 | [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Proposed |
 | [0042](0042-file-calls-and-utilities.md) | Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them | Proposed |
+| [0043](0043-shell-language.md) | Give the shell variables, expansion, `&&` and `\|\|`, and `if`, `while` and `for`, as POSIX defines them | Proposed |

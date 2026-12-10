@@ -119,6 +119,7 @@ void strncpy_k(char *dst, const char *src, word n);
 void kinit(word start, word end);
 word kalloc(void);
 void kfree(word pa);
+void kshare(word pa);
 word kfree_pages(void);
 
 /* vm.c */

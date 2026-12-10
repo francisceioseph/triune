@@ -642,3 +642,108 @@ fn files_move_link_and_sort() {
          /w $ exit\n"
     );
 }
+
+/// The language of the shell (ADR-0043): variables, `export`, `$?`, `&&`
+/// and `||`, globbing, `for`, `while`, `if`, and commands that go on over
+/// several lines.
+#[test]
+fn the_shell_has_variables_and_control_flow() {
+    let names = [
+        "init", "sh", "echo", "cat", "cp", "env", "touch", "test", "true", "false",
+    ];
+    let paths: Vec<String> = names.iter().map(|n| format!("/bin/{n}")).collect();
+    let mut programs: Vec<(&str, &str)> = paths.iter().map(String::as_str).zip(names).collect();
+    programs.push(("/bin/[", "test"));
+    let disk = disk(&programs);
+    let input = "X=hello\n\
+                 echo $X ${X}s \"$X there\" '$X' \\$X\n\
+                 false\n\
+                 echo $?\n\
+                 true && echo and || echo or\n\
+                 false && echo and || echo or\n\
+                 ! false && echo not\n\
+                 echo /bin/c* /bin/[ef]?? /nothing/*\n\
+                 Y='a  b'\n\
+                 for w in $Y \"$Y\"; do echo [$w]; done\n\
+                 export Y\n\
+                 Z=1 env\n\
+                 unset Y\n\
+                 env\n\
+                 for f in /bin/t*\n\
+                 do\n\
+                 if test -f $f; then echo file $f; else echo not $f; fi\n\
+                 done\n\
+                 while [ ! -f /stop ]; do echo once; touch /stop; done\n\
+                 if [ -d /stop ]\n\
+                 then echo dir\n\
+                 elif test -f /stop\n\
+                 then echo file\n\
+                 fi\n\
+                 echo 'two\n\
+                 lines' # a comment\n\
+                 cd\n\
+                 echo $PWD\n\
+                 ls |\n\
+                 fi\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(2), "the status of the syntax error");
+    assert_eq!(
+        output,
+        "/ $ X=hello\n\
+         / $ echo $X ${X}s \"$X there\" '$X' \\$X\n\
+         hello hellos hello there $X $X\n\
+         / $ false\n\
+         / $ echo $?\n\
+         1\n\
+         / $ true && echo and || echo or\n\
+         and\n\
+         / $ false && echo and || echo or\n\
+         or\n\
+         / $ ! false && echo not\n\
+         not\n\
+         / $ echo /bin/c* /bin/[ef]?? /nothing/*\n\
+         /bin/cat /bin/cp /bin/env /nothing/*\n\
+         / $ Y='a  b'\n\
+         / $ for w in $Y \"$Y\"; do echo [$w]; done\n\
+         [a]\n\
+         [b]\n\
+         [a b]\n\
+         / $ export Y\n\
+         / $ Z=1 env\n\
+         PATH=/bin\n\
+         HOME=/\n\
+         Y=a  b\n\
+         Z=1\n\
+         / $ unset Y\n\
+         / $ env\n\
+         PATH=/bin\n\
+         HOME=/\n\
+         / $ for f in /bin/t*\n\
+         > do\n\
+         > if test -f $f; then echo file $f; else echo not $f; fi\n\
+         > done\n\
+         file /bin/test\n\
+         file /bin/touch\n\
+         file /bin/true\n\
+         / $ while [ ! -f /stop ]; do echo once; touch /stop; done\n\
+         once\n\
+         / $ if [ -d /stop ]\n\
+         > then echo dir\n\
+         > elif test -f /stop\n\
+         > then echo file\n\
+         > fi\n\
+         file\n\
+         / $ echo 'two\n\
+         > lines' # a comment\n\
+         two\n\
+         lines\n\
+         / $ cd\n\
+         / $ echo $PWD\n\
+         /\n\
+         / $ ls |\n\
+         > fi\n\
+         sh: syntax error: a command is missing\n\
+         / $ exit\n"
+    );
+}

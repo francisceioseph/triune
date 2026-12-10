@@ -1,8 +1,14 @@
 /* stdlib.c: memory allocation, exit and conversions.
 
-   malloc keeps a list of free blocks, each with a header of 24 octets, and
-   grows the heap with sbrk. Blocks are multiples of 24, so that a block can
-   hold a __tword (3) and a long (8) at any multiple of 24. */
+   Blocks are multiples of 24 octets, a header of 24 included, so that a
+   block can hold a __tword (3) and a long (8) at any multiple of 24. A
+   freed block of up to SMALL octets goes to the list of its size, from
+   which malloc takes it again; larger ones go to one list, searched first
+   fit. New blocks are cut from the top of the heap, which sbrk grows.
+   Blocks are never merged: the lists by size keep programs that make and
+   free many small objects from cutting the heap into ever smaller pieces.
+   Sizes are computed in words, which TRIUNE divides in one instruction,
+   and not in size_t, which it divides in many (spec §11.1). */
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,58 +21,91 @@ struct block {
     unsigned long pad;
 };
 
-static struct block *free_list;
+typedef __tword word;
 
 #define HEADER 24
 #define GROW 4374
+#define SMALL 1536                /* the largest size kept by size */
+
+static struct block *bins[SMALL / 24 + 1];
+static struct block *free_list;   /* the larger free blocks */
+static char *top;                 /* the unused space at the heap's end */
+static char *top_end;
+
+/* Puts block b, of b->size octets, on its list. */
+static void put(struct block *b) {
+    word size = (word)b->size;
+    if (size <= SMALL) {
+        b->next = bins[size / 24];
+        bins[size / 24] = b;
+    } else {
+        b->next = free_list;
+        free_list = b;
+    }
+}
+
+/* A block of size octets cut from the top of the heap, which grows if it
+   must; NULL when memory runs out. */
+static struct block *cut(word size) {
+    word left = (word)(top_end - top);
+    if (left < size) {
+        if (left >= 48) {
+            struct block *rest = (struct block *)top;
+            rest->size = (unsigned long)left;
+            put(rest);
+        }
+        word grow = size < GROW ? GROW : size;
+        /* The heap starts where bss ends: align it to 24 (spec §11.6). */
+        word misfit = (word)sbrk(0) % 24;
+        if (misfit != 0 && sbrk((long)(24 - misfit)) == (char *)-1)
+            return NULL;
+        char *p = sbrk((long)grow);
+        if (p == (char *)-1)
+            return NULL;
+        if (p != top_end)
+            top = p;
+        top_end = p + grow;
+    }
+    struct block *b = (struct block *)top;
+    b->size = (unsigned long)size;
+    top = top + size;
+    return b;
+}
 
 void *malloc(size_t n) {
     if (n == 0)
         n = 1;
-    size_t size = (n + 23) / 24 * 24 + HEADER;
-    struct block **link = &free_list;
-    for (struct block *b = free_list; b != NULL; b = b->next) {
-        if (b->size >= size) {
-            if (b->size >= size + HEADER + 24) {
-                struct block *rest = (struct block *)((char *)b + size);
-                rest->size = b->size - size;
-                rest->next = b->next;
-                *link = rest;
-                b->size = size;
-            } else {
+    word size = ((word)n + 23) / 24 * 24 + HEADER;
+    if (size <= SMALL && bins[size / 24] != NULL) {
+        struct block *b = bins[size / 24];
+        bins[size / 24] = b->next;
+        return (char *)b + HEADER;
+    }
+    if (size > SMALL) {
+        struct block **link = &free_list;
+        for (struct block *b = free_list; b != NULL; b = b->next) {
+            word have = (word)b->size;
+            if (have >= size) {
                 *link = b->next;
+                if (have >= size + HEADER + 24) {
+                    struct block *rest = (struct block *)((char *)b + size);
+                    rest->size = (unsigned long)(have - size);
+                    put(rest);
+                    b->size = (unsigned long)size;
+                }
+                return (char *)b + HEADER;
             }
-            return (char *)b + HEADER;
+            link = &b->next;
         }
-        link = &b->next;
     }
-    size_t grow = size < GROW ? GROW : size;
-    /* The heap starts where bss ends: align it to 24 (spec §11.6). */
-    long misfit = (long)sbrk(0) % 24;
-    if (misfit != 0 && sbrk(24 - misfit) == (char *)-1)
-        return NULL;
-    char *p = sbrk((long)grow);
-    if (p == (char *)-1)
-        return NULL;
-    struct block *b = (struct block *)p;
-    b->size = size;
-    if (grow >= size + HEADER + 24) {
-        struct block *rest = (struct block *)(p + size);
-        rest->size = grow - size;
-        rest->next = free_list;
-        free_list = rest;
-    } else {
-        b->size = grow;
-    }
-    return p + HEADER;
+    struct block *b = cut(size);
+    return b == NULL ? NULL : (char *)b + HEADER;
 }
 
 void free(void *p) {
     if (p == NULL)
         return;
-    struct block *b = (struct block *)((char *)p - HEADER);
-    b->next = free_list;
-    free_list = b;
+    put((struct block *)((char *)p - HEADER));
 }
 
 void *calloc(size_t n, size_t size) {
