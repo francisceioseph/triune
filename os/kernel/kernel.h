@@ -20,6 +20,8 @@ typedef __tryte tryte;
 #define NBUF 32                   /* blocks in the cache */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define MAXARG 16                 /* arguments of execve */
+#define MAXENV 32                 /* strings of execve's environment */
+#define ARG_MAX 4096              /* octets of execve's strings, with their 0s */
 #define MAXPATH 128               /* octets in a path, with its 0 */
 #define QUANTUM 20000             /* ticks between preemptions */
 
@@ -187,7 +189,7 @@ word arg(word n);
 word fetchstr(word addr, char *buf, word max);
 
 /* exec.c */
-word kexec(const char *path, char **argv, word argc);
+word kexec(const char *path, char **argv, word argc, char **envp, word envc);
 
 /* console.c */
 void consoleinit(void);

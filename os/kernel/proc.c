@@ -81,10 +81,12 @@ static void forkret(void) {
     struct proc *p = myproc();
     if (p == initproc && p->tf.epc == 0) {
         char *argv[2];
+        char *envp[1];
         argv[0] = "/bin/init";
         argv[1] = NULL;
+        envp[0] = NULL;
         p->cwd = namei("/");
-        if (kexec("/bin/init", argv, 1) < 0)
+        if (kexec("/bin/init", argv, 1, envp, 0) < 0)
             panic("cannot run /bin/init");
     }
     usertrapret();

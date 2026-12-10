@@ -72,22 +72,41 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
 }
 
 int execv(const char *path, char *const argv[]) {
-    return execve(path, argv, NULL);
+    return execve(path, argv, environ);
 }
 
-/* Runs file from /bin unless its name holds a slash. */
+/* Runs file from each directory of PATH in turn, /bin if PATH is not set,
+   unless its name holds a slash. */
 int execvp(const char *file, char *const argv[]) {
     if (strchr(file, '/') != NULL)
         return execv(file, argv);
-    char path[128];
+    const char *dirs = getenv("PATH");
+    if (dirs == NULL)
+        dirs = "/bin";
     size_t n = strlen(file);
-    if (n + 6 > sizeof path) {
-        errno = ENAMETOOLONG;
-        return -1;
+    int err = ENOENT;
+    for (;;) {
+        const char *end = strchr(dirs, ':');
+        size_t len = end != NULL ? (size_t)(end - dirs) : strlen(dirs);
+        char path[128];
+        if (len + n + 2 > sizeof path) {
+            err = ENAMETOOLONG;
+        } else {
+            memcpy(path, dirs, len);
+            if (len == 0)
+                path[len++] = '.';
+            path[len] = '/';
+            strcpy(path + len + 1, file);
+            execv(path, argv);
+            if (errno != ENOENT)
+                err = errno;
+        }
+        if (end == NULL)
+            break;
+        dirs = end + 1;
     }
-    strcpy(path, "/bin/");
-    strcat(path, file);
-    return execv(path, argv);
+    errno = err;
+    return -1;
 }
 
 _Noreturn void _exit(int status) {

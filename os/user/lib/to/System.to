@@ -467,8 +467,9 @@ public class TOProcess {
         return pid;
     }
 
-    // Replaces this process by the program arguments.at(0), found in
-    // /bin unless it holds a slash, with the arguments. Returns only by
+    // Replaces this process by the program arguments.at(0), found in the
+    // directories of PATH unless it holds a slash, with the arguments and
+    // the environment. Returns only by
     // throwing, about the program's name.
     public class func execute(_ arguments: TOArray<TOString>) throws {
         long n = arguments.count();
@@ -484,6 +485,39 @@ public class TOProcess {
         int code = errno;
         free(argv);
         throw TOSystemError(code: code, name: arguments.at(0));
+    }
+
+    // The environment, as its variables "NAME=value" in order (ADR-0041).
+    public class func variables() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (long i = 0; environ && environ[i]; i++) {
+            out.add(TOString(cString: environ[i]));
+        }
+        return out;
+    }
+
+    // The value of the variable name, or nil if it is not set.
+    public class func variable(named name: TOString) -> TOString? {
+        const char *value = getenv(name.cString());
+        if (!value) {
+            return nil;
+        }
+        return TOString(cString: value);
+    }
+
+    // Sets the variable name to value, for this process and the programs
+    // it runs. Throws about the name if it is empty or holds "=".
+    public class func setVariable(_ name: TOString, to value: TOString) throws {
+        if (setenv(name.cString(), value.cString(), 1) < 0) {
+            throw TOSystemError(code: errno, name: name);
+        }
+    }
+
+    // Removes the variable name, if it is set.
+    public class func unsetVariable(_ name: TOString) throws {
+        if (unsetenv(name.cString()) < 0) {
+            throw TOSystemError(code: errno, name: name);
+        }
     }
 
     // Ends this process with status, after flushing standard output.

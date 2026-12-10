@@ -17,7 +17,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Area | Implemented | Differs | Missing |
 |------|-------------|---------|---------|
-| Processes | `fork`, `execve`, `execv`, `execvp`, `_exit`, `wait`, `waitpid`, `getpid`, `getppid` | `execvp` searches only `/bin`; the environment is always empty | `vfork`, `posix_spawn`, process groups, sessions, `nice` |
+| Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid` | | `vfork`, `posix_spawn`, process groups, sessions, `nice` |
 | Signals | `kill` | Any signal ends the process | handlers, `sigaction`, masks, `alarm`, `pause`, job control |
 | Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat` | `open` with a directory descriptor other than `AT_FDCWD` is refused | `link`, `rename`, `symlink`, `fcntl`, `ftruncate`, `access`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
@@ -33,7 +33,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Header | Implemented |
 |--------|-------------|
 | `<stdio.h>` | `fopen`, `fclose`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fputc`, `putc`, `putchar`, `fputs`, `puts`, `fread`, `fwrite`, `feof`, `ferror`, `fileno`, `printf`, `fprintf`, `sprintf`, `snprintf`, `vfprintf`, `vsnprintf`, `perror`. `printf` knows the flags `-` and `0`, a width, `l`, and `d i u x X o c s p %`; no precision and no floating point |
-| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `getenv` (always `NULL`) |
+| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `getenv`, `setenv`, `unsetenv`, `putenv`; `environ` is in `<unistd.h>` |
 | `<string.h>` | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strdup`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp` |
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
 | `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
@@ -43,7 +43,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Utility | Options |
 |---------|---------|
 | `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, quotes, `cd`, `exit`, `wait`; no variables, globbing or control flow |
-| `cat`, `cp`, `echo` (`-n`), `grep` (`-v`, `-c`; a fixed string), `kill` (`-N`), `ls` (`-a`, `-l`), `mkdir`, `pwd`, `rm` (`-d`), `true`, `false`, `uname` (`-a`), `wc` (`-l`, `-w`, `-c`) | as listed |
+| `cat`, `cp`, `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `kill` (`-N`), `ls` (`-a`, `-l`), `mkdir`, `pwd`, `rm` (`-d`), `true`, `false`, `uname` (`-a`), `wc` (`-l`, `-w`, `-c`) | as listed |
 
 ## Tests
 

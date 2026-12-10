@@ -125,7 +125,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         cat\ncp\necho\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nshapes\nspin\ntrue\nuname\nwc\nzoo\n\
+         cat\ncp\necho\nenv\nfalse\nfault\ngrep\nhello\ninit\nkill\nls\nmkdir\npwd\nrm\nsh\nshapes\nspin\ntrue\nuname\nwc\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -498,6 +498,49 @@ fn the_process_utilities_in_tobjc_behave_as_in_c() {
          / $ kill 10\n\
          [10] done\n\
          / $ wait\n\
+         / $ exit\n"
+    );
+}
+
+/// The environment that `init` gives the shell reaches its commands, and
+/// `env` changes it for the command it runs (ADR-0041).
+#[test]
+fn programs_receive_an_environment() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/env", "env"),
+        ("/bin/echo", "echo"),
+    ]);
+    let input = "env\n\
+                 env X=1 Y=a=b env\n\
+                 env -i env\n\
+                 env -i X=1 env\n\
+                 env X=1 echo hi\n\
+                 env =1 env\n\
+                 env X=1 nothing\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(127), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ env\n\
+         PATH=/bin\n\
+         HOME=/\n\
+         / $ env X=1 Y=a=b env\n\
+         PATH=/bin\n\
+         HOME=/\n\
+         X=1\n\
+         Y=a=b\n\
+         / $ env -i env\n\
+         / $ env -i X=1 env\n\
+         X=1\n\
+         / $ env X=1 echo hi\n\
+         hi\n\
+         / $ env =1 env\n\
+         env: : Invalid argument\n\
+         / $ env X=1 nothing\n\
+         env: nothing: No such file or directory\n\
          / $ exit\n"
     );
 }

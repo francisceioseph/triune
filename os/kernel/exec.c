@@ -72,39 +72,51 @@ static word load(struct inode *ip, word root, word va, word off, word n) {
     return 0;
 }
 
-/* Writes the argument strings and the argv array of 8-octet pointers to
-   the top of the stack. Returns the stack pointer, a multiple of 24, with
-   argv there; or 0 if they do not fit. */
-static word push_args(word root, char **argv, word argc) {
-    word ptrs[MAXARG + 1];
-    word sp = STACK_TOP;
-    for (word i = 0; i < argc; i++) {
-        word len = strlen_k(argv[i]) + 1;
-        sp = sp - len;
-        if (copyout(root, sp, (tryte *)argv[i], len) < 0)
-            return 0;
-        ptrs[i] = sp;
+/* Writes n strings downward from *sp, and their addresses into ptrs,
+   ended by 0. Returns 0, or −1 if they do not fit. */
+static word push_strings(word root, word *sp, char **strs, word n, word *ptrs) {
+    for (word i = 0; i < n; i++) {
+        word len = strlen_k(strs[i]) + 1;
+        *sp = *sp - len;
+        if (copyout(root, *sp, (tryte *)strs[i], len) < 0)
+            return -1;
+        ptrs[i] = *sp;
     }
-    ptrs[argc] = 0;
-    sp = sp - (argc + 1) * 8;
+    ptrs[n] = 0;
+    return 0;
+}
+
+/* Writes the argument and environment strings, then the argv array and
+   the envp array that follows it, of 8-octet pointers, to the top of the
+   stack. Returns the stack pointer, a multiple of 24, with argv there; or
+   0 if they do not fit. */
+static word push_args(word root, char **argv, word argc, char **envp, word envc) {
+    word ptrs[MAXARG + MAXENV + 2];
+    word sp = STACK_TOP;
+    if (push_strings(root, &sp, envp, envc, ptrs + argc + 1) < 0
+        || push_strings(root, &sp, argv, argc, ptrs) < 0)
+        return 0;
+    word n = argc + envc + 2;
+    sp = sp - n * 8;
     sp = sp / 24 * 24;
-    tryte array[(MAXARG + 1) * 8];
-    for (word i = 0; i <= argc; i++) {
+    tryte array[(MAXARG + MAXENV + 2) * 8];
+    for (word i = 0; i < n; i++) {
         word v = ptrs[i];
         for (word k = 0; k < 8; k++) {
             array[8 * i + k] = (tryte)(v % 256);
             v = v / 256;
         }
     }
-    if (copyout(root, sp, array, (argc + 1) * 8) < 0)
+    if (copyout(root, sp, array, n * 8) < 0)
         return 0;
     return sp;
 }
 
 /* Replaces the current process's program with the executable at path,
-   passing it argv[0] … argv[argc − 1]. Returns argc, which the system call
+   passing it argv[0] … argv[argc − 1] and the environment envp[0] …
+   envp[envc − 1]. Returns argc, which the system call
    leaves in a0 for the new program; or −errno, with the process unchanged. */
-word kexec(const char *path, char **argv, word argc) {
+word kexec(const char *path, char **argv, word argc, char **envp, word envc) {
     struct proc *p = myproc();
     struct inode *ip = namei(path);
     if (ip == NULL)
@@ -154,7 +166,7 @@ word kexec(const char *path, char **argv, word argc) {
     iput(ip);
     word sp = 0;
     if (err == 0) {
-        sp = push_args(root, argv, argc);
+        sp = push_args(root, argv, argc, envp, envc);
         if (sp == 0)
             err = -E2BIG;
     }
@@ -176,7 +188,7 @@ word kexec(const char *path, char **argv, word argc) {
     p->tf.sp = sp;
     p->tf.a0 = argc;
     p->tf.a1 = sp;
-    p->tf.a2 = 0;
+    p->tf.a2 = sp + 8 * (argc + 1);
     const char *last = path;
     for (const char *s = path; *s; s++) {
         if (*s == '/')

@@ -50,3 +50,4 @@ Rules:
 | [0038](0038-tobjc-string-interpolation.md) | Interpolate values into string literals with `\( … )`, described by the runtime | Accepted |
 | [0039](0039-tobjc-processes-and-the-shell.md) | Give the system layer processes, pipes and redirection, and write `sh` in TObjC | Accepted |
 | [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Accepted |
+| [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Proposed |

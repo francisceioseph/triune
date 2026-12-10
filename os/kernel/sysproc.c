@@ -4,7 +4,8 @@
 #define SIGCHLD 17
 #define ARGLEN 256
 
-static char argbuf[MAXARG][ARGLEN];
+/* The strings of execve's arguments and environment, one after another. */
+static char argbuf[ARG_MAX];
 static char pathbuf[MAXPATH];
 
 word sys_exit(void) {
@@ -43,28 +44,50 @@ static word fetchptr(word addr, word *out) {
     return 0;
 }
 
-/* execve(path, argv, envp): the environment is ignored. */
+/* Copies the strings of the vector at user address uvec, at most max of
+   them, into argbuf from *used on, and points vec at them, ended by NULL.
+   Returns how many there are, or −errno. */
+static word fetchvec(word uvec, char **vec, word max, word *used) {
+    word n = 0;
+    for (;;) {
+        word ptr;
+        if (fetchptr(uvec + 8 * n, &ptr) < 0)
+            return -EFAULT;
+        if (ptr == 0)
+            break;
+        if (n == max)
+            return -E2BIG;
+        word room = ARG_MAX - *used;
+        if (room > ARGLEN)
+            room = ARGLEN;
+        word len = fetchstr(ptr, argbuf + *used, room);
+        if (len < 0)
+            return -E2BIG;
+        vec[n] = argbuf + *used;
+        *used = *used + len + 1;
+        n++;
+    }
+    vec[n] = NULL;
+    return n;
+}
+
+/* execve(path, argv, envp): envp may be NULL, an empty environment. */
 word sys_execve(void) {
     if (fetchstr(arg(0), pathbuf, MAXPATH) < 0)
         return -EFAULT;
     char *argv[MAXARG + 1];
-    word argc = 0;
-    word uargv = arg(1);
-    for (;;) {
-        word ptr;
-        if (fetchptr(uargv + 8 * argc, &ptr) < 0)
-            return -EFAULT;
-        if (ptr == 0)
-            break;
-        if (argc == MAXARG)
-            return -E2BIG;
-        if (fetchstr(ptr, argbuf[argc], ARGLEN) < 0)
-            return -E2BIG;
-        argv[argc] = argbuf[argc];
-        argc++;
-    }
-    argv[argc] = NULL;
-    return kexec(pathbuf, argv, argc);
+    char *envp[MAXENV + 1];
+    word used = 0;
+    word argc = fetchvec(arg(1), argv, MAXARG, &used);
+    if (argc < 0)
+        return argc;
+    word envc = 0;
+    envp[0] = NULL;
+    if (arg(2) != 0)
+        envc = fetchvec(arg(2), envp, MAXENV, &used);
+    if (envc < 0)
+        return envc;
+    return kexec(pathbuf, argv, argc, envp, envc);
 }
 
 /* wait4(pid, status, options, rusage): rusage must be NULL. */

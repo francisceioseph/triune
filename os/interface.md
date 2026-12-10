@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md) and [ADR-0029](../docs/adr/0029-triune-os-file-system.md).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) and [ADR-0041](../docs/adr/0041-environment.md) (the environment).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -34,10 +34,10 @@ A program starts at its entry in mode U with:
 |----------|-------|
 | `a0` | `argc` |
 | `a1` | `argv`: the address of `argc` + 1 pointers of 8 octets each ([spec §11.2](../spec/11-c-abi.md#112-pointers)), the last 0 |
-| `a2` | 0: there is no environment |
+| `a2` | `envp`: the address just after `argv`'s last pointer, `envp` + 1 pointers of 8 octets each, the last 0 |
 | `sp` | a multiple of 24, at or below `argv` |
 
-The argument strings are above `argv`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
+The argument strings, and above them the environment's, are above `envp`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
 
 ## 2. System calls
 
@@ -71,7 +71,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 173 | `getppid` | | its parent's id, or 0 |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 220 | `clone` | flags, stack | `fork`: flags MUST be 17 (`SIGCHLD`) and the stack 0. The parent gets the child's id, the child 0 |
-| 221 | `execve` | path, argv, envp | does not return on success; envp is ignored. At most 16 arguments of 255 octets |
+| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limits of §6 |
 | 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
 
 Any other number returns `ENOSYS`.
@@ -154,6 +154,9 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | open descriptors per process | 16 |
 | open files in the system | 64 |
 | arguments of `execve` | 16 |
+| strings of the environment of `execve` | 32 |
+| octets in one string of `execve`, its 0 excluded | 255 |
+| octets in all the strings of `execve`, their 0s included (`ARG_MAX`) | 4 096 |
 | octets in a path | 127 |
 | octets in a name | 24 |
 | octets in a file | 1 620 567 |

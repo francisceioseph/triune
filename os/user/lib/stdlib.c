@@ -122,8 +122,3 @@ long atol(const char *s) {
 int atoi(const char *s) {
     return (int)atol(s);
 }
-
-char *getenv(const char *name) {
-    (void)name;
-    return NULL;
-}

@@ -1,6 +1,7 @@
 /* init: the first process. It opens the console as standard input,
-   output and error, writes /etc/motd, runs the shell, and ends with the shell's status, which
-   stops the machine (os/interface.md). */
+   output and error, writes /etc/motd, runs the shell with the environment
+   PATH=/bin and HOME=/, and ends with the shell's status, which stops the
+   machine (os/interface.md). */
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/wait.h>
@@ -22,13 +23,17 @@ int main(void) {
     char *argv[2];
     argv[0] = "sh";
     argv[1] = NULL;
+    char *envp[3];
+    envp[0] = "PATH=/bin";
+    envp[1] = "HOME=/";
+    envp[2] = NULL;
     pid_t pid = fork();
     if (pid < 0) {
         perror("init: fork");
         return 1;
     }
     if (pid == 0) {
-        execv("/bin/sh", argv);
+        execve("/bin/sh", argv, envp);
         perror("init: /bin/sh");
         _exit(127);
     }
