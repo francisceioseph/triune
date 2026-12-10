@@ -32,7 +32,6 @@ func main() -> int {
     Animal.kingdom().print();
     rex.name = \"Max\";
     long n = rex.legs + rex.name.length();
-    rex.release();
     return (int)n;
 }
 ";
@@ -66,7 +65,7 @@ fn the_c_holds_classes_methods_and_messages() {
         "struct Zoo_Animal_ivars {\n    id _name;\n    long _legs;\n    long serial;\n};",
         "static id TO_imp_Zoo_Animal_initWithName_legs_(id self, SEL _cmd, id name, long legs)",
         "static void TO_imp_Zoo_Animal_moveWithTo__(id self, SEL _cmd, id place, _Bool fast)",
-        "static id TO_imp_Zoo_Animal_name(id self, SEL _cmd) {\n    return ((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name;\n}",
+        "static id TO_imp_Zoo_Animal_name(id self, SEL _cmd) {\n    return to_retain(((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name);\n}",
         "static id TO_cimp_Zoo_Animal_kingdom(Class self, SEL _cmd)",
         "(((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_legs = legs);",
         "(((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->serial = 0);",
@@ -96,7 +95,6 @@ fn both_spellings_name_one_selector() {
         "name",
         "legs",
         "length",
-        "release",
         "dealloc",
     ] {
         assert!(sels.contains(&s), "{s} not in {sels:?}");
@@ -416,7 +414,7 @@ fn protocols_are_checked_and_their_defaults_copied() {
         "static long TO_imp_M_A_greet(id self, SEL _cmd)",
         "{TO_sel_greet, (IMP)TO_imp_M_A_greet},",
         "struct TOClass TO_cls_M_B = {\n    &TO_meta_M_B, -0t1, &TO_cls_Foundation_TOObject,",
-        "((id (*)(id, SEL))to_msgSend)(n, TO_sel_nickname);",
+        "to_release(((id (*)(id, SEL))to_msgSend)(n, TO_sel_nickname));",
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }
@@ -526,10 +524,10 @@ fn nil_is_checked() {
     )
     .c;
     for part in [
-        "    id TO_tmp_0;\n",
-        "id x = ((TO_tmp_0 = a) ? TO_tmp_0 : (id)(b));",
+        "    id TO_tmp_0 = 0;\n",
+        "id x = to_retain(((TO_tmp_0 = a) ? TO_tmp_0 : (id)(b)));",
         "id n = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_name);",
-        "    id z = pick(a);\n    if (!z)\n    {\n        return 0;\n    }\n",
+        "    id z = pick(a);\n    if (!z)\n    {\n        {\n            TO_ret = 0;\n            to_clear(&z);",
         "to_created(((id (*)(id, SEL))to_msgSend)(((id (*)(id, SEL))to_msgSend)((id)&TO_cls_M_A, TO_sel_alloc), TO_sel_init), &TO_cls_M_A)",
     ] {
         if part.starts_with("to_created") {
@@ -632,4 +630,108 @@ fn selectors_are_values() {
         assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
     }
     assert!(out.selectors.contains("resizeWithWidth:height:"));
+}
+
+const ARC: &str = "module M;
+class A {
+    TOString? nick;
+    func name() -> TOString { return \"a\"; }
+    func me() -> A { return self; }
+}
+class B : A {
+    func dealloc() { if true { return; } }
+}
+func make() -> A { return A(); }
+func f(a: A) -> long {
+    A x = a;
+    a.me().name();
+    make();
+    x = make();
+    for (long i = 0; i < 3; i++) {
+        A w = A();
+        if (w.name().length() > 2) { continue; }
+        while (true) { A v = A(); break; }
+    }
+    for (A y = make(); false; ) { }
+    return x.name().length();
+}
+";
+
+#[test]
+fn arc_retains_releases_and_stores() {
+    let out = c_of(ARC);
+    let c = &out.c;
+    for part in [
+        // Getters return owned values; setters keep their own reference.
+        "    return to_retain(((struct M_A_ivars *)((char *)self + TO_cls_M_A.ivar_base))->_nick);",
+        "    to_store(&((struct M_A_ivars *)((char *)self + TO_cls_M_A.ivar_base))->_nick, to_retain(value));",
+        // A borrowed result is retained, an owned one is not.
+        "    return to_retain(((id)self));",
+        "    return to_created(",
+        // A class that holds objects releases them in a synthesized dealloc,
+        // and a written dealloc releases them after its body.
+        "static void TO_imp_M_A_dealloc(id self, SEL _cmd) {\n    struct TOSuper TO_super;\n    to_clear(&((struct M_A_ivars *)((char *)self + TO_cls_M_A.ivar_base))->_nick);\n",
+        // Locals.
+        "    id x = to_retain(a);\n",
+        "    to_release(((id (*)(id, SEL))to_msgSend)((TO_tmp_0 = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_me)), TO_sel_name));\n    to_clear(&TO_tmp_0);\n",
+        "    to_release(make());\n",
+        "    to_store(&x, make());\n",
+        // Conditions release their temporaries once evaluated.
+        ", to_clear(&TO_tmp_1), TO_cond))\n",
+        // continue and break release the locals of the scopes they leave.
+        "            to_clear(&w);\n            continue;\n",
+        "            to_clear(&v);\n            break;\n",
+        "        to_clear(&w);\n    }\n",
+        // A for that declares an object holds it in a block of its own.
+        "    {\n        id y = make();\n        for (; 0; )\n",
+        // return releases every local, after computing its value.
+        "        to_clear(&x);\n        return TO_ret;\n",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    assert!(
+        !c.contains(
+            "TO_imp_M_B_dealloc(id self, SEL _cmd) {\n    struct TOSuper TO_super;\n    to_clear"
+        ),
+        "B holds nothing of its own"
+    );
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir()],
+    };
+    if let Err(e) = tricc::compile("arc.c", c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{c}");
+    }
+}
+
+#[test]
+fn arc_errors() {
+    for (text, want) in [
+        (
+            "module M; func f(a: id) { a.release(); }",
+            "`release` is sent by the compiler",
+        ),
+        (
+            "module M; func f(a: id) { [a retain]; }",
+            "`retain` is sent by the compiler",
+        ),
+        (
+            "module M; class A { } func f() { id a = [A alloc]; }",
+            "`alloc` is sent by `C(…)`",
+        ),
+        ("module M; func f(a: id) { a = a; }", "`a` is a parameter"),
+        (
+            "module M; func f(a: id) { id b = a; goto out; out: return; }",
+            "`goto` cannot be used",
+        ),
+        (
+            "module M; func f(a: id, k: long) { switch (k) { case 1: id b = a; break; } }",
+            "declare it in a block of its own",
+        ),
+    ] {
+        let e = error_of(text);
+        assert!(e.contains(want), "{text}\ngave: {e}");
+    }
+    // A parameter of a C type may be assigned, and goto is fine without
+    // objects.
+    c_of("module M; func f(k: long) { k = 1; goto out; out: return; }");
 }

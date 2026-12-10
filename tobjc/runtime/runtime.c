@@ -8,6 +8,9 @@
 
 static int attached;
 
+/* Objects allocated and not yet freed. */
+static long live;
+
 /* Attaches the program's extensions to their classes, once. */
 static void attach_extensions(void) {
     attached = 1;
@@ -155,7 +158,30 @@ id to_alloc(Class cls) {
     memset(obj, 0, (size_t)cls->instance_size);
     obj->isa = cls;
     obj->refcount = 0t1;
+    live++;
     return obj;
+}
+
+void to_free(id obj) {
+    live--;
+    free(obj);
+}
+
+long to_live_objects(void) {
+    return live;
+}
+
+id to_store(id *slot, id owned) {
+    id old = *slot;
+    *slot = owned;
+    to_release(old);
+    return owned;
+}
+
+void to_clear(id *slot) {
+    id old = *slot;
+    *slot = NULL;
+    to_release(old);
 }
 
 id to_retain(id obj) {

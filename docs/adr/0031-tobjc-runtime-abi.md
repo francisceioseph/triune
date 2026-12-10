@@ -136,7 +136,9 @@ Structures are never passed or returned by value in a message. A structure retur
 ### Reference counts
 
 - `to_retain` adds 1 to `refcount` and `to_release` subtracts 1. Both ignore −1 and `nil`.
-- When `to_release` takes the count from 1 to 0, it sends `dealloc`. The root class's `dealloc` calls `free`.
+- When `to_release` takes the count from 1 to 0, it sends `dealloc`. The root class's `dealloc` calls `to_free`, which calls `free`.
+- For ARC ([ADR-0034](0034-tobjc-arc.md)), `to_store(id *slot, id owned)` puts `owned` into `*slot`, releases the old value and returns `owned`; `to_clear(id *slot)` releases `*slot` and sets it to `nil`.
+- `to_live_objects()` returns the number of objects `to_alloc` made that `to_free` has not freed; tests and demos check it for leaks.
 - A Triune OS process has one thread, so plain loads and stores are enough ([ADR-0030](0030-triune-objective-c.md#reference-counts)).
 
 ### Allocation

@@ -34,7 +34,7 @@ static void TO_imp_Foundation_TOObject_release(id self, SEL _cmd) {
 }
 
 static void TO_imp_Foundation_TOObject_dealloc(id self, SEL _cmd) {
-    free(self);
+    to_free(self);
 }
 
 static Class TO_imp_Foundation_TOObject_class(id self, SEL _cmd) {

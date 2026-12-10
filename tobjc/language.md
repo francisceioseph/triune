@@ -244,7 +244,7 @@ window.resize(width: 800, height: 600)
 
 ### 5.3 Creating objects
 
-**F2.** `C(l: a, …)` creates an instance of `C`: it sends `alloc` to the class, then the initializer whose selector the labels name. `C()` sends `init`. The new object has a reference count of 1.
+**F2.** `C(l: a, …)` creates an instance of `C`: it sends `alloc` to the class, then the initializer whose selector the labels name. `C()` sends `init`. The new object has a reference count of 1, and is owned (§7).
 
 ### 5.4 Literals
 
@@ -302,24 +302,33 @@ Each case ends at the next one, without `break`. Every value MUST have a case.
 
 ## 7. Memory
 
-**F2.** An object is freed when its reference count reaches 0:
+An object is freed when its reference count reaches 0. Classes and string literals are never freed. In phase F2, programs sent `retain` and `release` themselves; from F4 on, the compiler does it (ARC, [ADR-0034](../docs/adr/0034-tobjc-arc.md)).
 
-| Action | Count |
-|--------|-------|
-| creating it | 1 |
-| `[x retain]`, `x.retain()` | +1 |
-| `[x release]`, `x.release()` | −1, then `dealloc` at 0 |
+**F4.** Every value of an object type is **owned**, and must be released once, or **borrowed**:
 
-Classes and string literals are never freed.
+| Value | Ownership |
+|-------|-----------|
+| the result of a message or of a TObjC function that returns an object; `C(args)` | owned |
+| a variable, a parameter, an instance variable, `self`, a string literal, a class, `nil` | borrowed |
+| the result of the `init` family, `super.init(…)` included | borrowed: it is the receiver |
 
-**F4.** The compiler counts references itself (ARC):
+The compiler:
 
-- every object a message or function returns is owned by the caller, which releases it unless it stores it ([ADR-0034](../docs/adr/0034-tobjc-arc.md));
-- it retains a value stored into a strong variable or property and releases the old one;
-- it releases local variables at the end of their scope;
-- `retain`, `release`, `autorelease`, `dealloc` and `alloc` may no longer be sent;
-- `weak` references, of type `T?`, become `nil` when their object is freed;
-- `unowned` references are not counted.
+- releases an owned result at the end of the statement, unless it is stored or returned;
+- retains a borrowed value stored into a strong variable, property or instance variable, and releases the value that was there;
+- releases strong local variables at the end of their scope, and when `return`, `break` or `continue` leaves it;
+- returns a borrowed value retained, so that every result is owned;
+- releases a class's strong instance variables after the body of its `dealloc`, and gives a `dealloc` to a class that holds objects and declares none.
+
+A program MUST NOT:
+
+- send `retain`, `release`, `autorelease` or `dealloc`;
+- send `alloc`: `C(args)` creates objects;
+- assign to a parameter of an object type;
+- use `goto` in a function with a local variable of an object type;
+- declare a variable of an object type directly in the body of a `switch`, outside a block of its own.
+
+**F4.** `weak` references, of type `T?`, become `nil` when their object is freed; `unowned` references are not counted.
 
 **Later.** `autoreleasepool`, closures, actors and `async`/`await`.
 

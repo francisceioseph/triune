@@ -703,8 +703,84 @@ fn leaves(body: &[Stmt]) -> bool {
     }
 }
 
+/// The C that releases the strong instance variables of class `info`
+/// itself, in `dealloc` (ADR-0034).
+fn ivar_clears(info: &ClassInfo) -> String {
+    let mut out = String::new();
+    for v in info.ivars.iter().filter(|v| counted(&v.ty)) {
+        let _ = writeln!(out, "    to_clear(&{});", ivar_path(info, &v.name));
+    }
+    out
+}
+
+/// Whether values of type `t` are counted by ARC (ADR-0034): objects, but
+/// not classes, which are never freed.
+fn counted(t: &Type) -> bool {
+    t.is_object() && !matches!(t.nonnull(), Type::Class)
+}
+
+/// Whether `sel` is of the `init` family, whose result is the receiver
+/// itself, borrowed (ADR-0034).
+fn init_family(sel: &str) -> bool {
+    sel.strip_prefix("init").is_some_and(|r| {
+        r.is_empty() || r.starts_with(|c: char| c.is_ascii_uppercase() || c == ':')
+    })
+}
+
+/// A lowered expression: its C, its type, and whether the value is owned,
+/// so that whoever takes it must release it once (ADR-0034).
+#[derive(Clone, Debug)]
+struct Val {
+    code: String,
+    ty: Type,
+    owned: bool,
+}
+
+impl Val {
+    /// A borrowed value.
+    fn new(code: impl Into<String>, ty: Type) -> Val {
+        Val {
+            code: code.into(),
+            ty,
+            owned: false,
+        }
+    }
+
+    /// An owned value.
+    fn owned(code: impl Into<String>, ty: Type) -> Val {
+        Val {
+            code: code.into(),
+            ty,
+            owned: true,
+        }
+    }
+}
+
+/// What a scope of a function is, for `break` and `continue`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameKind {
+    /// A block.
+    Block,
+    /// The body of a loop.
+    Loop,
+    /// The body of a `switch`.
+    Switch,
+}
+
+/// A scope, with the strong local variables declared in it so far, which
+/// leaving it releases.
+#[derive(Clone, Debug)]
+struct Frame {
+    kind: FrameKind,
+    strong: Vec<String>,
+}
+
 /// The method being lowered.
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts gathered while lowering"
+)]
 struct FnCtx {
     /// The class, for a method.
     class: Option<String>,
@@ -712,14 +788,30 @@ struct FnCtx {
     kind: Option<MethodKind>,
     /// Whether it is `dealloc`.
     dealloc: bool,
-    /// Local variables and parameters, innermost scope last.
+    /// Local variables and parameters, innermost scope last; the first
+    /// holds the parameters.
     scopes: Vec<HashMap<String, Type>>,
+    /// The scopes of the body, innermost last, for ARC.
+    frames: Vec<Frame>,
     /// Whether it sends to `super`.
     uses_super: bool,
     /// The result type, which `return` checks; `None` in an initializer.
     ret: Option<Type>,
-    /// How many temporaries, `TO_tmp_<n>`, its `??` need.
+    /// How many temporaries, `TO_tmp_<n>`, it needs.
     temps: usize,
+    /// The temporaries that own a value until the end of the current
+    /// statement.
+    pending: Vec<usize>,
+    /// Whether a condition needs `TO_cond`, to release temporaries after
+    /// it is evaluated.
+    cond: bool,
+    /// The C type of `TO_ret`, which holds a result while `return`
+    /// releases.
+    ret_var: Option<String>,
+    /// Whether it has a `goto`.
+    goto: bool,
+    /// Whether it has a strong local variable.
+    strong: bool,
 }
 
 impl FnCtx {
@@ -731,7 +823,29 @@ impl FnCtx {
             out.push_str("    struct TOSuper TO_super;\n");
         }
         for i in 0..self.temps {
-            let _ = writeln!(out, "    id TO_tmp_{i};");
+            let _ = writeln!(out, "    id TO_tmp_{i} = 0;");
+        }
+        if self.cond {
+            out.push_str("    long TO_cond;\n");
+        }
+        if let Some(t) = &self.ret_var {
+            let _ = writeln!(out, "    {t} TO_ret;");
+        }
+        out
+    }
+
+    /// The strong locals to release when leaving the frames down to, and
+    /// not including, the first one that `stop` accepts; all of them when
+    /// none does.
+    fn leaving(&self, ind: &str, stop: impl Fn(FrameKind) -> bool) -> String {
+        let mut out = String::new();
+        for f in self.frames.iter().rev() {
+            if stop(f.kind) {
+                break;
+            }
+            for v in f.strong.iter().rev() {
+                let _ = writeln!(out, "{ind}to_clear(&{v});");
+            }
         }
         out
     }
@@ -848,6 +962,17 @@ impl Gen {
 
     // ---- functions and classes ----
 
+    /// An error if the function has both a `goto` and strong locals.
+    fn check_goto(&self, pos: Pos) -> Result<()> {
+        if self.f.goto && self.f.strong {
+            return Err(Diag::new(
+                pos,
+                "`goto` cannot be used where local variables hold objects: ARC could not tell which to release",
+            ));
+        }
+        Ok(())
+    }
+
     fn params(&mut self, params: &[crate::ast::Param]) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for p in params {
@@ -881,6 +1006,7 @@ impl Gen {
         let proto = format!("{storage}{} {}({params})", ret.c(), f.name);
         self.f.ret = Some(ret);
         let body = self.stmts(&f.body, 1)?;
+        self.check_goto(f.pos)?;
         Ok((
             proto.clone(),
             format!(
@@ -899,12 +1025,23 @@ impl Gen {
         let mut ctable: Vec<(String, String)> = Vec::new();
 
         for f in c.fields.iter().filter(|f| !f.private) {
-            let t = self.classes.resolve(&f.ty)?.c();
+            let ty = self.classes.resolve(&f.ty)?;
+            let t = ty.c();
             let getter = format!("TO_imp_{prefix}_{}", mangled(&f.name));
             let path = ivar_path(&info, &format!("_{}", f.name));
+            // ARC: a getter returns its value owned, and a setter keeps its
+            // own reference (ADR-0034).
+            let (get, set) = if counted(&ty) {
+                (
+                    format!("to_retain({path})"),
+                    format!("to_store(&{path}, to_retain(value))"),
+                )
+            } else {
+                (path.clone(), format!("{path} = value"))
+            };
             let _ = write!(
                 out,
-                "\n{}static {t} {getter}(id self, SEL _cmd) {{\n    return {path};\n}}\n",
+                "\n{}static {t} {getter}(id self, SEL _cmd) {{\n    return {get};\n}}\n",
                 self.line(f.pos),
             );
             table.push((f.name.clone(), getter));
@@ -913,7 +1050,7 @@ impl Gen {
                 let setter = format!("TO_imp_{prefix}_{}", mangled(&sel));
                 let _ = write!(
                     out,
-                    "\nstatic void {setter}(id self, SEL _cmd, {t} value) {{\n    {path} = value;\n}}\n",
+                    "\nstatic void {setter}(id self, SEL _cmd, {t} value) {{\n    {set};\n}}\n",
                 );
                 table.push((sel, setter));
             }
@@ -927,6 +1064,19 @@ impl Gen {
             } else {
                 table.push((sel, name));
             }
+        }
+        // A class that holds objects and declares no dealloc gets one, which
+        // releases them.
+        let clears = ivar_clears(&info);
+        if !clears.is_empty() && !table.iter().any(|(s, _)| s == "dealloc") {
+            let name = format!("TO_imp_{prefix}_dealloc");
+            let _ = write!(
+                out,
+                "\nstatic void {name}(id self, SEL _cmd) {{\n    struct TOSuper TO_super;\n{clears}    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(to_super(&TO_super, (id)self, {}.superclass), {});\n}}\n",
+                info.cls_symbol(),
+                self.sel("dealloc")
+            );
+            table.push(("dealloc".to_owned(), name));
         }
 
         let sup = self
@@ -986,9 +1136,8 @@ impl Gen {
             kind: Some(m.kind),
             dealloc: sel == "dealloc",
             scopes: vec![HashMap::new()],
-            uses_super: false,
             ret: (m.kind != MethodKind::Init).then(|| sig.ret.clone()),
-            temps: 0,
+            ..FnCtx::default()
         };
         let receiver = if class_method {
             "Class self".to_owned()
@@ -1003,14 +1152,16 @@ impl Gen {
             sig.ret.c()
         };
         let mut body = self.stmts(&m.body, 1)?;
+        self.check_goto(m.pos)?;
         if m.kind == MethodKind::Init {
             body.push_str("    return (id)self;\n");
         }
         if self.f.dealloc {
             self.f.uses_super = true;
+            let clears = ivar_clears(info);
             let _ = write!(
                 body,
-                "TO_dealloc_end:\n    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(to_super(&TO_super, (id)self, {}.superclass), {});\n",
+                "TO_dealloc_end:\n{clears}    ((void (*)(struct TOSuper *, SEL))to_msgSendSuper)(to_super(&TO_super, (id)self, {}.superclass), {});\n",
                 info.cls_symbol(),
                 self.sel("dealloc")
             );
@@ -1086,25 +1237,159 @@ impl Gen {
         selector_symbol(sel)
     }
 
+    // ---- ARC ----
+
+    /// A new temporary of the function, `TO_tmp_<n>`.
+    fn temp(&mut self) -> usize {
+        let i = self.f.temps;
+        self.f.temps += 1;
+        i
+    }
+
+    /// `v`, borrowed: an owned value goes into a temporary, which the end of
+    /// the statement releases.
+    fn hold(&mut self, v: Val) -> Val {
+        if !v.owned {
+            return v;
+        }
+        let i = self.temp();
+        self.f.pending.push(i);
+        Val::new(format!("(TO_tmp_{i} = {})", v.code), v.ty)
+    }
+
+    /// `e`, lowered and borrowed.
+    fn value(&mut self, e: &Expr) -> Result<Val> {
+        let v = self.expr(e)?;
+        Ok(self.hold(v))
+    }
+
+    /// The C of `v` owned, to be kept in a place of type `target`: a
+    /// borrowed object is retained.
+    fn owning(v: Val, target: &Type) -> String {
+        if v.owned || !counted(target) || v.code == "((id)0)" {
+            v.code
+        } else {
+            format!("to_retain({})", v.code)
+        }
+    }
+
+    /// An expression used as a statement: an owned result is released.
+    fn discard(v: Val) -> String {
+        if v.owned {
+            format!("to_release({})", v.code)
+        } else {
+            v.code
+        }
+    }
+
+    /// Releases the temporaries of the statement, as statements.
+    fn flush(&mut self, ind: &str) -> String {
+        let mut out = String::new();
+        for i in std::mem::take(&mut self.f.pending) {
+            let _ = writeln!(out, "{ind}to_clear(&TO_tmp_{i});");
+        }
+        out
+    }
+
+    /// Releases the temporaries of the statement, as operands of the comma
+    /// operator.
+    fn flush_comma(&mut self) -> String {
+        let mut out = String::new();
+        for i in std::mem::take(&mut self.f.pending) {
+            let _ = write!(out, ", to_clear(&TO_tmp_{i})");
+        }
+        out
+    }
+
+    /// A condition: its temporaries are released once it is evaluated, and
+    /// its value is kept in `TO_cond` meanwhile. For a `switch`, the value
+    /// itself is kept; otherwise, whether it is nonzero.
+    fn cond(&mut self, e: &Expr, switch: bool) -> Result<String> {
+        let v = self.value(e)?;
+        if self.f.pending.is_empty() {
+            return Ok(v.code);
+        }
+        self.f.cond = true;
+        let clears = self.flush_comma();
+        Ok(if switch {
+            format!("(TO_cond = (long)({}){clears}, TO_cond)", v.code)
+        } else {
+            format!("(TO_cond = ({}) != 0{clears}, TO_cond)", v.code)
+        })
+    }
+
+    /// Records the strong local `name`, which leaving its scope releases.
+    fn declare_strong(&mut self, name: &str, pos: Pos) -> Result<()> {
+        let n = self.f.frames.len();
+        if n >= 2
+            && self.f.frames[n - 2].kind == FrameKind::Switch
+            && self.f.frames[n - 1].kind == FrameKind::Block
+        {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "`{name}` holds an object, so a `case` could jump past it: declare it in a block of its own"
+                ),
+            ));
+        }
+        self.f.strong = true;
+        if let Some(f) = self.f.frames.last_mut() {
+            f.strong.push(name.to_owned());
+        }
+        Ok(())
+    }
+
     // ---- statements ----
 
     fn stmts(&mut self, stmts: &[Stmt], depth: usize) -> Result<String> {
         self.f.scopes.push(HashMap::new());
+        self.f.frames.push(Frame {
+            kind: FrameKind::Block,
+            strong: Vec::new(),
+        });
         let mut out = String::new();
         for s in stmts {
             out.push_str(&self.stmt(s, depth)?);
+        }
+        let frame = self.f.frames.pop().expect("pushed");
+        if !matches!(
+            stmts.last(),
+            Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_))
+        ) {
+            let ind = "    ".repeat(depth);
+            for v in frame.strong.iter().rev() {
+                let _ = writeln!(out, "{ind}to_clear(&{v});");
+            }
         }
         self.f.scopes.pop();
         Ok(out)
     }
 
+    /// The body of a loop or a `switch`.
+    fn body(&mut self, s: &Stmt, depth: usize, kind: FrameKind) -> Result<String> {
+        self.f.frames.push(Frame {
+            kind,
+            strong: Vec::new(),
+        });
+        let out = self.sub(s, depth);
+        self.f.frames.pop();
+        out
+    }
+
     fn stmt(&mut self, s: &Stmt, depth: usize) -> Result<String> {
         let ind = "    ".repeat(depth);
         Ok(match s {
-            Stmt::Expr(e) => format!("{ind}{};\n", self.expr_stmt(e)?),
-            Stmt::Decl(d) => format!("{ind}{}\n", self.var_decl(d, "")?),
+            Stmt::Expr(e) => {
+                let v = self.expr_stmt(e)?;
+                let code = Self::discard(v);
+                format!("{ind}{code};\n{}", self.flush(&ind))
+            }
+            Stmt::Decl(d) => {
+                let text = self.var_decl(d, "")?;
+                format!("{ind}{text}\n{}", self.flush(&ind))
+            }
             Stmt::If(c, t, e) => {
-                let c = self.expr(c)?.0;
+                let c = self.cond(c, false)?;
                 let mut out = format!("{ind}if ({c})\n{}", self.sub(t, depth)?);
                 if let Some(e) = e {
                     let _ = write!(out, "{ind}else\n{}", self.sub(e, depth)?);
@@ -1112,49 +1397,46 @@ impl Gen {
                 out
             }
             Stmt::While(c, b) => {
-                let c = self.expr(c)?.0;
-                format!("{ind}while ({c})\n{}", self.sub(b, depth)?)
-            }
-            Stmt::Do(b, c) => {
-                let body = self.sub(b, depth)?;
-                format!("{ind}do\n{body}{ind}while ({});\n", self.expr(c)?.0)
-            }
-            Stmt::For(init, cond, step, body) => {
-                self.f.scopes.push(HashMap::new());
-                let init = match init.as_deref() {
-                    None => String::new(),
-                    Some(Stmt::Decl(d)) => {
-                        let t = self.var_decl(d, "")?;
-                        t[..t.len() - 1].to_owned()
-                    }
-                    Some(Stmt::Expr(e)) => self.expr_stmt(e)?,
-                    Some(_) => unreachable!("the parser makes a declaration or an expression"),
-                };
-                let cond = cond.as_ref().map(|c| self.expr(c)).transpose()?;
-                let step = step.as_ref().map(|c| self.expr_stmt(c)).transpose()?;
-                let body = self.sub(body, depth)?;
-                self.f.scopes.pop();
+                let c = self.cond(c, false)?;
                 format!(
-                    "{ind}for ({init}; {}; {})\n{body}",
-                    cond.map(|c| c.0).unwrap_or_default(),
-                    step.unwrap_or_default()
+                    "{ind}while ({c})\n{}",
+                    self.body(b, depth, FrameKind::Loop)?
                 )
             }
-            Stmt::Switch(e, b) => {
-                let e = self.expr(e)?.0;
-                format!("{ind}switch ({e})\n{}", self.sub(b, depth)?)
+            Stmt::Do(b, c) => {
+                let body = self.body(b, depth, FrameKind::Loop)?;
+                format!("{ind}do\n{body}{ind}while ({});\n", self.cond(c, false)?)
             }
-            Stmt::Case(e) => format!("{ind}case {}:\n", self.expr(e)?.0),
+            Stmt::For(init, cond, step, body) => {
+                self.for_stmt(init.as_deref(), cond.as_ref(), step.as_ref(), body, depth)?
+            }
+            Stmt::Switch(e, b) => {
+                let e = self.cond(e, true)?;
+                format!(
+                    "{ind}switch ({e})\n{}",
+                    self.body(b, depth, FrameKind::Switch)?
+                )
+            }
+            Stmt::Case(e) => format!("{ind}case {}:\n", self.value(e)?.code),
             Stmt::Default => format!("{ind}default:\n"),
-            Stmt::Break => format!("{ind}break;\n"),
-            Stmt::Continue => format!("{ind}continue;\n"),
-            Stmt::Goto(l) => format!("{ind}goto {l};\n"),
+            Stmt::Break => format!(
+                "{}{ind}break;\n",
+                self.f.leaving(&ind, |k| k != FrameKind::Block)
+            ),
+            Stmt::Continue => format!(
+                "{}{ind}continue;\n",
+                self.f.leaving(&ind, |k| k == FrameKind::Loop)
+            ),
+            Stmt::Goto(l) => {
+                self.f.goto = true;
+                format!("{ind}goto {l};\n")
+            }
             Stmt::Label(l, s) => format!("{l}:\n{}", self.stmt(s, depth)?),
             Stmt::Block(_) => self.sub(s, depth)?,
             Stmt::Empty => format!("{ind};\n"),
             Stmt::Guard(name, e, body, pos) => {
-                let (s, t) = self.expr(e)?;
-                if !t.is_object() {
+                let v = self.expr(e)?;
+                if !v.ty.is_object() {
                     return Err(Diag::new(e.pos, "`guard let` binds an object"));
                 }
                 if !leaves(body) {
@@ -1163,33 +1445,127 @@ impl Gen {
                         "the `else` of `guard` must leave the scope: end it with `return`, `break`, `continue`, `goto`, `abort()` or `exit()`",
                     ));
                 }
+                let t = v.ty.clone();
+                let init = Self::owning(v, &t);
+                let clears = self.flush(&ind);
+                if counted(&t) {
+                    self.declare_strong(name, *pos)?;
+                }
                 let els = self.stmts(body, depth + 1)?;
                 if let Some(scope) = self.f.scopes.last_mut() {
                     scope.insert(name.clone(), t.nonnull().clone());
                 }
                 format!(
-                    "{ind}{} {name} = {s};\n{ind}if (!{name})\n{ind}{{\n{els}{ind}}}\n",
+                    "{ind}{} {name} = {init};\n{clears}{ind}if (!{name})\n{ind}{{\n{els}{ind}}}\n",
                     t.c()
                 )
             }
-            Stmt::Return(e, pos) => {
-                let init = self.f.kind == Some(MethodKind::Init);
-                match e {
-                    _ if self.f.dealloc && e.is_none() => format!("{ind}goto TO_dealloc_end;\n"),
-                    None if init => format!("{ind}return (id)self;\n"),
-                    Some(_) if init || self.f.dealloc => {
-                        return Err(Diag::new(*pos, "this method returns no value"));
-                    }
-                    None => format!("{ind}return;\n"),
-                    Some(e) => {
-                        let (s, t) = self.expr(e)?;
-                        if let Some(r) = &self.f.ret
-                            && let Some(why) = self.classes.mismatch(r, &t)
-                        {
-                            return Err(Diag::new(e.pos, why));
-                        }
-                        format!("{ind}return {s};\n")
-                    }
+            Stmt::Return(e, pos) => self.return_stmt(e.as_ref(), *pos, depth)?,
+        })
+    }
+
+    /// `for`. A first clause that declares objects, or that needs
+    /// temporaries, goes before the loop, in a block of its own.
+    fn for_stmt(
+        &mut self,
+        init: Option<&Stmt>,
+        cond: Option<&Expr>,
+        step: Option<&Expr>,
+        body: &Stmt,
+        depth: usize,
+    ) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let inner = "    ".repeat(depth + 1);
+        self.f.scopes.push(HashMap::new());
+        self.f.frames.push(Frame {
+            kind: FrameKind::Block,
+            strong: Vec::new(),
+        });
+        let init = match init {
+            None => String::new(),
+            Some(Stmt::Decl(d)) => {
+                let t = self.var_decl(d, "")?;
+                t[..t.len() - 1].to_owned()
+            }
+            Some(Stmt::Expr(e)) => {
+                let v = self.expr_stmt(e)?;
+                Self::discard(v)
+            }
+            Some(_) => unreachable!("the parser makes a declaration or an expression"),
+        };
+        let init_clears = self.flush(&inner);
+        let strong = self.f.frames.last().expect("pushed").strong.clone();
+        let wrapped = !init_clears.is_empty() || !strong.is_empty();
+        let cond = cond.map(|c| self.cond(c, false)).transpose()?;
+        let step = match step {
+            None => String::new(),
+            Some(s) => {
+                let v = self.expr_stmt(s)?;
+                let code = Self::discard(v);
+                let clears = self.flush_comma();
+                if clears.is_empty() {
+                    code
+                } else {
+                    format!("({code}{clears})")
+                }
+            }
+        };
+        let body = self.body(
+            body,
+            if wrapped { depth + 1 } else { depth },
+            FrameKind::Loop,
+        )?;
+        self.f.frames.pop();
+        self.f.scopes.pop();
+        let cond = cond.unwrap_or_default();
+        if !wrapped {
+            return Ok(format!("{ind}for ({init}; {cond}; {step})\n{body}"));
+        }
+        let mut out =
+            format!("{ind}{{\n{inner}{init};\n{init_clears}{inner}for (; {cond}; {step})\n{body}");
+        for v in strong.iter().rev() {
+            let _ = writeln!(out, "{inner}to_clear(&{v});");
+        }
+        let _ = writeln!(out, "{ind}}}");
+        Ok(out)
+    }
+
+    /// `return`: it releases the temporaries and every strong local first,
+    /// keeping the result in `TO_ret` meanwhile.
+    fn return_stmt(&mut self, e: Option<&Expr>, pos: Pos, depth: usize) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        let init = self.f.kind == Some(MethodKind::Init);
+        let leave = self.f.leaving(&ind, |_| false);
+        Ok(match e {
+            _ if self.f.dealloc && e.is_none() => format!("{leave}{ind}goto TO_dealloc_end;\n"),
+            None if init => format!("{leave}{ind}return (id)self;\n"),
+            Some(_) if init || self.f.dealloc => {
+                return Err(Diag::new(pos, "this method returns no value"));
+            }
+            None => format!("{leave}{ind}return;\n"),
+            Some(e) => {
+                let v = self.expr(e)?;
+                if let Some(r) = &self.f.ret
+                    && let Some(why) = self.classes.mismatch(r, &v.ty)
+                {
+                    return Err(Diag::new(e.pos, why));
+                }
+                let ret = self.f.ret.clone().unwrap_or(Type::Void);
+                let code = if counted(&ret) {
+                    Self::owning(v, &ret)
+                } else {
+                    self.hold(v).code
+                };
+                let inner = format!("{ind}    ");
+                let clears = self.flush(&inner);
+                if clears.is_empty() && leave.is_empty() {
+                    format!("{ind}return {code};\n")
+                } else {
+                    self.f.ret_var = Some(ret.c());
+                    let leave = self.f.leaving(&inner, |_| false);
+                    format!(
+                        "{ind}{{\n{inner}TO_ret = {code};\n{clears}{leave}{inner}return TO_ret;\n{ind}}}\n"
+                    )
                 }
             }
         })
@@ -1209,38 +1585,45 @@ impl Gen {
 
     /// An expression used as a statement: a property assignment sends the
     /// setter here.
-    fn expr_stmt(&mut self, e: &Expr) -> Result<String> {
+    fn expr_stmt(&mut self, e: &Expr) -> Result<Val> {
         if let ExprKind::Binary("=", lhs, rhs) = &e.kind
             && let ExprKind::Dot(recv, name) = &lhs.kind
             && self.is_receiver(recv)?
         {
             let sel = format!("set{}:", capitalized(name));
-            return Ok(self.send(recv, &sel, &[(**rhs).clone()], e.pos)?.0);
+            return self.send(recv, &sel, &[(**rhs).clone()], e.pos);
         }
-        Ok(self.expr(e)?.0)
+        self.expr(e)
     }
 
     fn var_decl(&mut self, d: &VarDecl, ind: &str) -> Result<String> {
         let base = self.classes.resolve(&d.ty)?;
+        let local = !self.f.scopes.is_empty();
         let mut parts = Vec::new();
         for v in &d.vars {
             let t = declared_type(&base, v)?;
+            let strong = local && counted(&t) && v.stars == 0 && v.dims.is_empty();
             let mut text = format!("{}{}", "*".repeat(v.stars), v.name);
             for dim in &v.dims {
                 match dim {
                     Some(e) => {
-                        let _ = write!(text, "[{}]", self.expr(e)?.0);
+                        let _ = write!(text, "[{}]", self.value(e)?.code);
                     }
                     None => text.push_str("[]"),
                 }
             }
             match &v.init {
                 Some(Init::Expr(e)) => {
-                    let (s, te) = self.expr(e)?;
-                    if let Some(why) = self.classes.mismatch(&t, &te) {
+                    let val = self.expr(e)?;
+                    if let Some(why) = self.classes.mismatch(&t, &val.ty) {
                         return Err(Diag::new(e.pos, why));
                     }
-                    let _ = write!(text, " = {s}");
+                    let code = if strong {
+                        Self::owning(val, &t)
+                    } else {
+                        self.hold(val).code
+                    };
+                    let _ = write!(text, " = {code}");
                 }
                 Some(init) => {
                     let _ = write!(text, " = {}", self.init(init)?);
@@ -1255,7 +1638,11 @@ impl Gen {
                         ),
                     ));
                 }
+                None if strong => text.push_str(" = 0"),
                 None => {}
+            }
+            if strong {
+                self.declare_strong(&v.name, v.pos)?;
             }
             parts.push(text);
             if let Some(scope) = self.f.scopes.last_mut() {
@@ -1267,7 +1654,7 @@ impl Gen {
 
     fn init(&mut self, i: &Init) -> Result<String> {
         match i {
-            Init::Expr(e) => Ok(self.expr(e)?.0),
+            Init::Expr(e) => Ok(self.value(e)?.code),
             Init::List(l) => {
                 let mut parts = Vec::new();
                 for i in l {
@@ -1324,101 +1711,95 @@ impl Gen {
             ExprKind::Ident(n) if self.class_named(n).is_some() => true,
             _ => {
                 let (strings, selectors) = (self.strings.len(), self.selectors.clone());
-                let object = self.expr(e)?.1.is_object();
+                let f = self.f.clone();
+                let object = self.expr(e)?.ty.is_object();
                 self.strings.truncate(strings);
                 self.selectors = selectors;
+                self.f = f;
                 object
             }
         })
+    }
+
+    /// Whether `name` is a parameter of the function, not hidden by a local.
+    fn is_param(&self, name: &str) -> bool {
+        self.f
+            .scopes
+            .iter()
+            .rposition(|s| s.contains_key(name))
+            .is_some_and(|i| i == 0)
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "a flat dispatch over the kinds of expression"
     )]
-    fn expr(&mut self, e: &Expr) -> Result<(String, Type)> {
+    fn expr(&mut self, e: &Expr) -> Result<Val> {
         Ok(match &e.kind {
             ExprKind::Ident(n) => {
                 if let Some(t) = self.local(n) {
-                    (n.clone(), t)
-                } else if let Some(v) = self.ivar(n) {
-                    v
+                    Val::new(n.clone(), t)
+                } else if let Some((path, t)) = self.ivar(n) {
+                    Val::new(path, t)
                 } else if let Some(t) = self.globals.get(n) {
-                    (n.clone(), t.clone())
+                    Val::new(n.clone(), t.clone())
                 } else if let Some(c) = self.class_named(n) {
-                    (format!("((id)&{})", c.cls_symbol()), Type::Class)
+                    Val::new(format!("((id)&{})", c.cls_symbol()), Type::Class)
                 } else {
-                    (n.clone(), unknown())
+                    Val::new(n.clone(), unknown())
                 }
             }
-            ExprKind::Number(s) => (s.clone(), unknown()),
+            ExprKind::Number(s) => Val::new(s.clone(), unknown()),
             ExprKind::Str(s) => {
                 let i = self.strings.len();
                 self.strings.push(s.clone());
-                (
+                Val::new(
                     format!("((id)&TO_str_{}_{i})", self.module),
                     Type::Obj(Some("TOString".into())),
                 )
             }
-            ExprKind::CStr(s) => (s.clone(), Type::C("const char *".into())),
-            ExprKind::Nil => ("((id)0)".into(), Type::Obj(None).nullable()),
-            ExprKind::Bool(b) => (if *b { "1" } else { "0" }.into(), Type::C("_Bool".into())),
+            ExprKind::CStr(s) => Val::new(s.clone(), Type::C("const char *".into())),
+            ExprKind::Nil => Val::new("((id)0)", Type::Obj(None).nullable()),
+            ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
             ExprKind::SelfRef => match (&self.f.kind, &self.f.class) {
-                (Some(MethodKind::Class), Some(_)) => ("((id)self)".into(), Type::Class),
-                (Some(_), Some(c)) => ("((id)self)".into(), Type::Obj(Some(c.clone()))),
+                (Some(MethodKind::Class), Some(_)) => Val::new("((id)self)", Type::Class),
+                (Some(_), Some(c)) => Val::new("((id)self)", Type::Obj(Some(c.clone()))),
                 _ => return Err(Diag::new(e.pos, "`self` outside a method")),
             },
             ExprKind::Super => {
                 return Err(Diag::new(e.pos, "`super` can only receive a message"));
             }
             ExprKind::Paren(x) => {
-                let (s, t) = self.expr(x)?;
-                (format!("({s})"), t)
+                let v = self.expr(x)?;
+                Val {
+                    code: format!("({})", v.code),
+                    ..v
+                }
             }
             ExprKind::Unary(op, x) => {
-                let (s, t) = self.expr(x)?;
+                let v = self.value(x)?;
                 let t = match *op {
                     "!" => Type::C("_Bool".into()),
-                    "-" | "+" | "~" | "++" | "--" => t,
+                    "-" | "+" | "~" | "++" | "--" => v.ty,
                     _ => unknown(),
                 };
-                (format!("{op}({s})"), t)
+                Val::new(format!("{op}({})", v.code), t)
             }
             ExprKind::Postfix(op, x) => {
-                let (s, t) = self.expr(x)?;
-                (format!("{s}{op}"), t)
+                let v = self.value(x)?;
+                Val::new(format!("{}{op}", v.code), v.ty)
             }
-            ExprKind::Binary(op, a, b) => {
-                if *op == "="
-                    && let ExprKind::Dot(recv, _) = &a.kind
-                    && self.is_receiver(recv)?
-                {
-                    return Err(Diag::new(
-                        e.pos,
-                        "a property assignment is a statement: it gives no value",
-                    ));
-                }
-                let (sa, ta) = self.expr(a)?;
-                let (sb, tb) = self.expr(b)?;
-                if *op == "="
-                    && let Some(why) = self.classes.mismatch(&ta, &tb)
-                {
-                    return Err(Diag::new(b.pos, why));
-                }
-                let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(op);
-                let t = if assigns || ["+", "-", "*", "/", "%"].contains(op) {
-                    ta
-                } else {
-                    unknown()
-                };
-                (format!("({sa} {op} {sb})"), t)
-            }
+            ExprKind::Binary(op, a, b) => self.binary(e, op, a, b)?,
             ExprKind::Cond(cond, yes, no) => {
-                let sc = self.expr(cond)?.0;
-                let (sa, ta) = self.expr(yes)?;
-                let (sb, tb) = self.expr(no)?;
-                let ty = if tb.is_nullable() { ta.nullable() } else { ta };
-                (format!("({sc} ? {sa} : {sb})"), ty)
+                let c = self.value(cond)?;
+                let a = self.value(yes)?;
+                let b = self.value(no)?;
+                let ty = if b.ty.is_nullable() {
+                    a.ty.nullable()
+                } else {
+                    a.ty
+                };
+                Val::new(format!("({} ? {} : {})", c.code, a.code, b.code), ty)
             }
             ExprKind::Coalesce(a, b) => {
                 if self.f.scopes.is_empty() {
@@ -1427,51 +1808,64 @@ impl Gen {
                         "`??` is used inside functions and methods only",
                     ));
                 }
-                let (sa, ta) = self.expr(a)?;
-                if !ta.is_object() {
+                let va = self.expr(a)?;
+                if !va.ty.is_object() {
                     return Err(Diag::new(a.pos, "the left side of `??` is an object"));
                 }
-                let (sb, tb) = self.expr(b)?;
-                let i = self.f.temps;
-                self.f.temps += 1;
-                (
-                    format!("((TO_tmp_{i} = {sa}) ? TO_tmp_{i} : (id)({sb}))"),
-                    tb,
+                let i = self.temp();
+                // An owned left side stays in the temporary until the end
+                // of the statement.
+                if va.owned {
+                    self.f.pending.push(i);
+                }
+                let vb = self.value(b)?;
+                Val::new(
+                    format!(
+                        "((TO_tmp_{i} = {}) ? TO_tmp_{i} : (id)({}))",
+                        va.code, vb.code
+                    ),
+                    vb.ty,
                 )
             }
-            ExprKind::Selector(sel) => (self.sel(sel), Type::C("SEL".into())),
+            ExprKind::Selector(sel) => Val::new(self.sel(sel), Type::C("SEL".into())),
             ExprKind::OptDot(x, name) => {
                 self.optional_send = true;
                 self.send(x, name, &[], e.pos)?
             }
             ExprKind::Cast(ty, x) => {
                 let t = self.classes.resolve(ty)?;
-                let s = self.expr(x)?.0;
-                (format!("(({}){s})", t.c()), t)
+                let v = self.expr(x)?;
+                // A cast to an object type keeps the value's ownership.
+                let v = if counted(&t) { v } else { self.hold(v) };
+                Val {
+                    code: format!("(({}){})", t.c(), v.code),
+                    ty: t,
+                    owned: v.owned,
+                }
             }
             ExprKind::SizeofTy(ty) => {
                 let t = self.classes.resolve(ty)?;
-                (format!("sizeof({})", t.c()), Type::C("size_t".into()))
+                Val::new(format!("sizeof({})", t.c()), Type::C("size_t".into()))
             }
             ExprKind::SizeofExpr(x) => {
-                let s = self.expr(x)?.0;
-                (format!("sizeof({s})"), Type::C("size_t".into()))
+                let s = self.value(x)?.code;
+                Val::new(format!("sizeof({s})"), Type::C("size_t".into()))
             }
             ExprKind::Index(a, i) => {
-                let sa = self.expr(a)?.0;
-                let si = self.expr(i)?.0;
-                (format!("{sa}[{si}]"), unknown())
+                let sa = self.value(a)?.code;
+                let si = self.value(i)?.code;
+                Val::new(format!("{sa}[{si}]"), unknown())
             }
             ExprKind::Arrow(x, name) => {
-                let s = self.expr(x)?.0;
-                (format!("{s}->{name}"), unknown())
+                let s = self.value(x)?.code;
+                Val::new(format!("{s}->{name}"), unknown())
             }
             ExprKind::Dot(x, name) => {
                 if self.is_receiver(x)? {
                     self.send(x, name, &[], e.pos)?
                 } else {
-                    let s = self.expr(x)?.0;
-                    (format!("{s}.{name}"), unknown())
+                    let s = self.value(x)?.code;
+                    Val::new(format!("{s}.{name}"), unknown())
                 }
             }
             ExprKind::Message(recv, parts) => {
@@ -1491,7 +1885,56 @@ impl Gen {
         })
     }
 
-    fn call(&mut self, f: &Expr, args: &[Arg], pos: Pos) -> Result<(String, Type)> {
+    /// A binary operator. `=` into a place that holds an object stores
+    /// through `to_store`, which releases the old value (ADR-0034).
+    fn binary(&mut self, e: &Expr, op: &str, a: &Expr, b: &Expr) -> Result<Val> {
+        if op == "="
+            && let ExprKind::Dot(recv, _) = &a.kind
+            && self.is_receiver(recv)?
+        {
+            return Err(Diag::new(
+                e.pos,
+                "a property assignment is a statement: it gives no value",
+            ));
+        }
+        let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(&op);
+        let va = if assigns {
+            self.expr(a)?
+        } else {
+            self.value(a)?
+        };
+        if op == "="
+            && counted(&va.ty)
+            && let ExprKind::Ident(n) = &a.kind
+            && self.is_param(n)
+        {
+            return Err(Diag::new(
+                a.pos,
+                format!(
+                    "`{n}` is a parameter, which holds an object it does not own: copy it into a local variable"
+                ),
+            ));
+        }
+        let vb = self.expr(b)?;
+        if op == "="
+            && let Some(why) = self.classes.mismatch(&va.ty, &vb.ty)
+        {
+            return Err(Diag::new(b.pos, why));
+        }
+        if op == "=" && counted(&va.ty) && !self.f.scopes.is_empty() {
+            let code = Self::owning(vb, &va.ty);
+            return Ok(Val::new(format!("to_store(&{}, {code})", va.code), va.ty));
+        }
+        let vb = self.hold(vb);
+        let t = if assigns || ["+", "-", "*", "/", "%"].contains(&op) {
+            va.ty
+        } else {
+            unknown()
+        };
+        Ok(Val::new(format!("({} {op} {})", va.code, vb.code), t))
+    }
+
+    fn call(&mut self, f: &Expr, args: &[Arg], pos: Pos) -> Result<Val> {
         let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_deref()).collect();
         let values: Vec<Expr> = args.iter().map(|a| a.value.clone()).collect();
         if let ExprKind::Dot(recv, name) = &f.kind
@@ -1514,37 +1957,44 @@ impl Gen {
                 format!("a function call takes no labels, but `{l}:` is given"),
             ));
         }
-        let (sf, tf) = self.expr(f)?;
+        let vf = self.value(f)?;
+        // A function of TObjC returns its object owned (ADR-0034).
         let params = match &f.kind {
             ExprKind::Ident(n) if self.local(n).is_none() => self.funcs.get(n).cloned(),
             _ => None,
         };
         let mut parts = Vec::new();
         for (i, v) in values.iter().enumerate() {
-            let (s, t) = self.expr(v)?;
+            let a = self.value(v)?;
             if let Some(p) = params.as_ref().and_then(|p| p.get(i))
-                && let Some(why) = self.classes.mismatch(p, &t)
+                && let Some(why) = self.classes.mismatch(p, &a.ty)
             {
                 return Err(Diag::new(v.pos, why));
             }
-            parts.push(s);
+            parts.push(a.code);
         }
         let t = if matches!(f.kind, ExprKind::Ident(_)) {
-            tf
+            vf.ty
         } else {
             unknown()
         };
-        Ok((format!("{sf}({})", parts.join(", ")), t))
+        let code = format!("{}({})", vf.code, parts.join(", "));
+        Ok(if params.is_some() && counted(&t) {
+            Val::owned(code, t)
+        } else {
+            Val::new(code, t)
+        })
     }
 
-    /// `C(…)`: `alloc`, then the initializer `init_sel`.
+    /// `C(…)`: `alloc`, then the initializer `init_sel`. The new object is
+    /// owned.
     fn create(
         &mut self,
         class: &ClassInfo,
         init_sel: &str,
         args: &[Expr],
         pos: Pos,
-    ) -> Result<(String, Type)> {
+    ) -> Result<Val> {
         let Some(sig) = self.classes.instance_method(&class.name, init_sel).cloned() else {
             return Err(Diag::new(
                 pos,
@@ -1557,10 +2007,20 @@ impl Gen {
             self.sel("alloc")
         );
         let call = self.emit_send("to_msgSend", "id", &alloc, init_sel, &sig, args, pos)?;
-        Ok((
+        Ok(Val::owned(
             format!("to_created({call}, &{})", class.cls_symbol()),
             Type::Obj(Some(class.name.clone())),
         ))
+    }
+
+    /// The result of a message: owned if it is a counted object, except
+    /// from the `init` family, which returns its receiver (ADR-0034).
+    fn result(call: String, sel: &str, ret: Type) -> Val {
+        if counted(&ret) && !init_family(sel) {
+            Val::owned(call, ret)
+        } else {
+            Val::new(call, ret)
+        }
     }
 
     /// Sends `sel` with `args` to `recv`.
@@ -1568,7 +2028,7 @@ impl Gen {
         clippy::too_many_lines,
         reason = "super, classes, and objects of each kind of type"
     )]
-    fn send(&mut self, recv: &Expr, sel: &str, args: &[Expr], pos: Pos) -> Result<(String, Type)> {
+    fn send(&mut self, recv: &Expr, sel: &str, args: &[Expr], pos: Pos) -> Result<Val> {
         let bracket = std::mem::take(&mut self.bracket);
         let optional = std::mem::take(&mut self.optional_send);
         let not_found = |who: &str| Diag::new(pos, format!("{who} does not respond to `{sel}`"));
@@ -1592,6 +2052,7 @@ impl Gen {
                     "`dealloc` is sent to `super` by the compiler, after the body",
                 ));
             }
+            Self::counting(sel, pos)?;
             self.f.uses_super = true;
             let r = format!("to_super(&TO_super, (id)self, {holder}.superclass)");
             let call = self.emit_send(
@@ -1603,8 +2064,9 @@ impl Gen {
                 args,
                 pos,
             )?;
-            return Ok((call, sig.ret));
+            return Ok(Self::result(call, sel, sig.ret));
         }
+        Self::counting(sel, pos)?;
         let (code, sig) = match &recv.kind {
             ExprKind::Ident(n) if self.class_named(n).is_some() => {
                 let c = self.class_named(n).expect("checked");
@@ -1621,7 +2083,7 @@ impl Gen {
                 ("((id)self)".to_owned(), sig)
             }
             _ => {
-                let (code, t) = self.expr(recv)?;
+                let Val { code, ty: t, .. } = self.value(recv)?;
                 if t.is_nullable() && !optional {
                     return Err(Diag::new(
                         recv.pos,
@@ -1672,7 +2134,22 @@ impl Gen {
             }
         };
         let call = self.emit_send("to_msgSend", "id", &code, sel, &sig, args, pos)?;
-        Ok((call, sig.ret))
+        Ok(Self::result(call, sel, sig.ret))
+    }
+
+    /// An error for the messages that ARC sends itself (ADR-0034).
+    fn counting(sel: &str, pos: Pos) -> Result<()> {
+        match sel {
+            "retain" | "release" | "autorelease" | "dealloc" => Err(Diag::new(
+                pos,
+                format!("`{sel}` is sent by the compiler, which counts references (ARC)"),
+            )),
+            "alloc" => Err(Diag::new(
+                pos,
+                "`alloc` is sent by `C(…)`, which also initializes the object: create it with `C(…)`",
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The one type of `sel` among `sigs`.
@@ -1714,11 +2191,11 @@ impl Gen {
         }
         let mut parts = vec![receiver.to_owned(), self.sel(sel)];
         for (a, p) in args.iter().zip(&sig.params) {
-            let (s, t) = self.expr(a)?;
-            if let Some(why) = self.classes.mismatch(p, &t) {
+            let v = self.value(a)?;
+            if let Some(why) = self.classes.mismatch(p, &v.ty) {
                 return Err(Diag::new(a.pos, why));
             }
-            parts.push(s);
+            parts.push(v.code);
         }
         Ok(format!(
             "(({}){entry})({})",

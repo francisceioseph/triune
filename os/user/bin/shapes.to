@@ -79,7 +79,6 @@ func main() -> int {
     Label tag = Label("a label");
     introduce(square);
     introduce(tag);
-    tag.release();
 
     Shape? none = pick(false, dot);
     (none ?? square).describe();
@@ -88,7 +87,5 @@ func main() -> int {
         return 1;
     }
     found.describe();
-    square.release();
-    dot.release();
     return 0;
 }

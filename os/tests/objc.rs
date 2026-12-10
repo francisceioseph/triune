@@ -106,12 +106,14 @@ fn the_demos_run_from_the_shell() {
          Rex knows 3 tricks\n\
          Gary, 0 legs: ...\n\
          nobody has 0 legs\n\
-         still 3 animals\n\
-         Rex leaves the zoo\n\
-         Kiwi leaves the zoo\n\
+         Ant, 6 legs: ...\n\
+         Ant leaves the zoo\n\
+         after the visit, 3 animals\n\
          Gary leaves the zoo\n\
-         0 animals\n\
-         / $ zoo | wc -l\n     12\n\
+         Kiwi leaves the zoo\n\
+         Rex leaves the zoo\n\
+         0 animals, 0 objects alive\n\
+         / $ zoo | wc -l\n     14\n\
          / $ shapes\n\
          dot #1: area 1 units\n\
          square #2: area 9 units\n\

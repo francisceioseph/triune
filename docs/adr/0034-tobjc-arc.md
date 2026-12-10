@@ -51,7 +51,8 @@ There are **no autorelease pools**. `autoreleasepool` moves out of F4 to *Later*
 | Sending `retain`, `release`, `autorelease` or `dealloc` | the compiler counts |
 | Sending `alloc` explicitly | `C(args)` allocates and initializes in one owned value |
 | `goto` in a function with strong locals | the compiler could not know which locals to release |
-| Assigning to a parameter | parameters are borrowed, and an assignment would need to own the new value |
+| Assigning to a parameter of an object type | parameters are borrowed, and an assignment would need to own the new value |
+| Declaring an object variable directly in the body of a `switch` | a `case` could jump past its initialization, and leaving would release garbage |
 
 Hand-written C, such as the tests of `os/tests/objc/`, keeps counting by hand.
 

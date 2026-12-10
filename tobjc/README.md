@@ -1,6 +1,6 @@
 # tobjc
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md); ARC follows [ADR-0034](../docs/adr/0034-tobjc-arc.md), proposed.
 
 `tobjc` compiles Triune Objective-C (TObjC) to Tri-C, which `tricc` compiles. This crate also holds `libtobjc`, the runtime that every TObjC program is linked with. The language is defined in [language.md](language.md).
 
@@ -9,7 +9,7 @@
 | [language.md](language.md) | the language (normative) |
 | [runtime/tobjc.h](runtime/tobjc.h) | the runtime's types and functions, included by the generated C |
 | [runtime/msgsend.s](runtime/msgsend.s) | `to_msgSend` and `to_msgSendSuper`, trampolines in TAS |
-| [runtime/runtime.c](runtime/runtime.c) | lookup with a cache per class, allocation, reference counts |
+| [runtime/runtime.c](runtime/runtime.c) | lookup with a cache per class, allocation, reference counts, `to_store` and `to_clear` for ARC |
 | [runtime/foundation.c](runtime/foundation.c) | `TOObject` and `TOString`, written by hand in the form the compiler emits |
 | [src/lib.rs](src/lib.rs) | the crate: the runtime's files, and the program module that defines the selectors |
 
@@ -35,6 +35,14 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 - an identifier followed by stars and a name (`FILE *f =`).
 
 **Types are checked where values are stored** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)): `nil` or a `T?` cannot go into a `T`, and a class or protocol type takes only its subclasses or adopters. `a ?? b` uses a temporary per use, `TO_tmp_<n>`, declared at the start of the function, and `guard let` becomes a declaration and an `if`.
+
+**The compiler counts references (ARC)** ([ADR-0034](../docs/adr/0034-tobjc-arc.md)). Every object a message or a TObjC function returns is owned by the caller, except from the `init` family, which returns its receiver. The C shows each step:
+
+- an owned value used as a receiver or an argument goes into a temporary, `TO_tmp_<n>`, which `to_clear` releases at the end of the statement; in a condition, through the comma operator and `TO_cond`;
+- a result that is not used is passed to `to_release`;
+- storing into a strong variable or property goes through `to_store`, which releases the old value; a borrowed value is retained first;
+- a strong local is released with `to_clear` at the end of its scope, and by `break`, `continue` and `return`, which keeps the result in `TO_ret` meanwhile;
+- getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`.
 
 **Every object is an `id` in the C**, `self` included. A class's own instance variables are a structure, `struct M_C_ivars`, which the runtime places in an instance after its superclass's. A method reaches them at the class's `ivar_base`: `((struct Zoo_Animal_ivars *)((char *)self + TO_cls_Zoo_Animal.ivar_base))->_name`. So a library module can change its classes' instance variables without breaking the subclasses that other modules declare ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)).
 

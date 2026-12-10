@@ -88,6 +88,16 @@ struct TOSuper *to_super(struct TOSuper *s, id receiver, Class cls);
 id to_alloc(Class cls);
 id to_retain(id obj);
 void to_release(id obj);
+/* Frees an object that to_alloc made: TOObject's dealloc calls it. */
+void to_free(id obj);
+
+/* ARC (ADR-0034). to_store puts owned, a reference the caller owns, into
+   *slot, releases the value *slot held, and returns owned. to_clear
+   releases *slot and sets it to nil. to_live_objects counts the objects
+   allocated and not yet freed. */
+id to_store(id *slot, id owned);
+void to_clear(id *slot);
+long to_live_objects(void);
 Class to_class_of(id obj);
 _Bool to_responds(id obj, SEL sel);
 

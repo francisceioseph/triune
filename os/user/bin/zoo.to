@@ -1,8 +1,10 @@
-// zoo: the demo of Triune Objective-C (milestone M5, phase F2).
+// zoo: the demo of Triune Objective-C (milestone M5, phases F2 to F4).
 //
 // Classes with properties, an initializer, overriding and super, a class
 // method, messages in both spellings, a message to nil through `?.`, and
-// reference counts with dealloc.
+// dealloc. The compiler counts references (ARC): each animal leaves the
+// zoo when the last variable that holds it goes out of scope, and no
+// object is left alive at the end.
 module Zoo;
 
 cimport "stdio.h";
@@ -68,28 +70,29 @@ class Bird : Animal {
 }
 
 func main() -> int {
-    Dog rex = Dog(name: "Rex");
-    Bird kiwi = Bird(name: "Kiwi");
-    Animal snail = Animal(name: "Snail", legs: 0);
-    printf(c"%ld animals\n", Animal.population());
+    {
+        Dog rex = Dog(name: "Rex");
+        Bird kiwi = Bird(name: "Kiwi");
+        Animal snail = Animal(name: "Snail", legs: 0);
+        printf(c"%ld animals\n", Animal.population());
 
-    rex.introduce();
-    [kiwi introduce];
-    snail.introduce();
-    printf(c"Rex knows %ld tricks\n", rex.tricks());
+        rex.introduce();
+        [kiwi introduce];
+        snail.introduce();
+        printf(c"Rex knows %ld tricks\n", rex.tricks());
 
-    snail.name = "Gary";
-    snail.introduce();
+        snail.name = "Gary";
+        snail.introduce();
 
-    Animal? nobody = nil;
-    printf(c"nobody has %ld legs\n", nobody?.legs);
+        Animal? nobody = nil;
+        printf(c"nobody has %ld legs\n", nobody?.legs);
 
-    [rex retain];
-    rex.release();
-    printf(c"still %ld animals\n", [Animal population]);
-    rex.release();
-    kiwi.release();
-    snail.release();
-    printf(c"%ld animals\n", Animal.population());
+        {
+            Animal visitor = Animal(name: "Ant", legs: 6);
+            visitor.introduce();
+        }
+        printf(c"after the visit, %ld animals\n", [Animal population]);
+    }
+    printf(c"%ld animals, %ld objects alive\n", Animal.population(), to_live_objects());
     return 0;
 }
