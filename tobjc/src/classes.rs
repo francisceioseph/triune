@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::Ty;
+use crate::ast::{Method, Ty};
 use crate::diag::Diag;
 
 /// The type of a value, as far as the compiler follows it.
@@ -15,6 +15,8 @@ pub enum Type {
     Obj(Option<String>),
     /// A class, `Class`.
     Class,
+    /// An object of a class that adopts a protocol (§4.4).
+    Proto(String),
     /// Any C type, spelled as in C.
     C(String),
 }
@@ -25,7 +27,7 @@ impl Type {
     pub fn c(&self) -> String {
         match self {
             Type::Void => "void".into(),
-            Type::Obj(_) => "id".into(),
+            Type::Obj(_) | Type::Proto(_) => "id".into(),
             Type::Class => "Class".into(),
             Type::C(s) => s.clone(),
         }
@@ -35,7 +37,7 @@ impl Type {
     /// messages.
     #[must_use]
     pub fn is_object(&self) -> bool {
-        matches!(self, Type::Obj(_) | Type::Class)
+        matches!(self, Type::Obj(_) | Type::Class | Type::Proto(_))
     }
 }
 
@@ -100,6 +102,26 @@ pub struct ClassInfo {
     /// Whether its name can be written here: false for a class of a module
     /// imported only by another, or left out of `import M { … }`.
     pub visible: bool,
+    /// The protocols it adopts, its own and its extensions'.
+    pub protocols: Vec<String>,
+}
+
+/// A protocol the compiler knows (ADR-0032).
+#[derive(Clone, Debug)]
+pub struct ProtocolInfo {
+    /// Its name.
+    pub name: String,
+    /// Its module.
+    pub module: String,
+    /// The protocols it inherits.
+    pub parents: Vec<String>,
+    /// Its methods by selector, and whether each is `optional`.
+    pub methods: BTreeMap<String, (Sig, bool)>,
+    /// The default methods of `extension P { … }`, which the compiler
+    /// copies into the classes that adopt it.
+    pub defaults: Vec<Method>,
+    /// Whether its name can be written here.
+    pub visible: bool,
 }
 
 impl ClassInfo {
@@ -123,6 +145,7 @@ pub const ROOT: &str = "TOObject";
 #[derive(Clone, Debug)]
 pub struct Classes {
     list: Vec<ClassInfo>,
+    protocols: Vec<ProtocolInfo>,
 }
 
 impl Default for Classes {
@@ -155,6 +178,7 @@ impl Classes {
             class_methods: BTreeMap::from([("alloc".into(), sig(vec![], obj(None)))]),
             ivars: Vec::new(),
             visible: true,
+            protocols: Vec::new(),
         };
         let string = ClassInfo {
             name: "TOString".into(),
@@ -173,9 +197,11 @@ impl Classes {
             class_methods: BTreeMap::new(),
             ivars: Vec::new(),
             visible: true,
+            protocols: Vec::new(),
         };
         Classes {
             list: vec![object, string],
+            protocols: Vec::new(),
         }
     }
 
@@ -204,6 +230,47 @@ impl Classes {
     /// Every class, in the order they were added.
     pub fn all(&self) -> impl Iterator<Item = &ClassInfo> {
         self.list.iter()
+    }
+
+    /// Adds a protocol.
+    pub fn add_protocol(&mut self, p: ProtocolInfo) {
+        self.protocols.push(p);
+    }
+
+    /// The protocol named `name`.
+    #[must_use]
+    pub fn protocol(&self, name: &str) -> Option<&ProtocolInfo> {
+        self.protocols.iter().find(|p| p.name == name)
+    }
+
+    /// The protocol named `name`, to change.
+    pub fn protocol_mut(&mut self, name: &str) -> Option<&mut ProtocolInfo> {
+        self.protocols.iter_mut().find(|p| p.name == name)
+    }
+
+    /// Protocol `name` and those it inherits, directly or not, each once.
+    #[must_use]
+    pub fn protocol_chain(&self, name: &str) -> Vec<&ProtocolInfo> {
+        let mut out: Vec<&ProtocolInfo> = Vec::new();
+        let mut todo = vec![name];
+        while let Some(n) = todo.pop() {
+            if let Some(p) = self.protocol(n)
+                && !out.iter().any(|q| q.name == p.name)
+            {
+                out.push(p);
+                todo.extend(p.parents.iter().rev().map(String::as_str));
+            }
+        }
+        out
+    }
+
+    /// The method `sel` of protocol `name` or those it inherits, and
+    /// whether it is optional.
+    #[must_use]
+    pub fn protocol_method(&self, name: &str, sel: &str) -> Option<&(Sig, bool)> {
+        self.protocol_chain(name)
+            .into_iter()
+            .find_map(|p| p.methods.get(sel))
     }
 
     /// The class named `name`, to change.
@@ -289,6 +356,18 @@ impl Classes {
                 "Class" => Some(Type::Class),
                 n if self.get(n).is_some_and(|c| any || c.visible) => {
                     Some(Type::Obj(Some(n.to_owned())))
+                }
+                n if let Some(p) = self.protocol(n).filter(|p| any || p.visible) => {
+                    Some(Type::Proto(p.name.clone()))
+                }
+                n if let Some(p) = self.protocol(n) => {
+                    return Err(Diag::new(
+                        ty.pos,
+                        format!(
+                            "protocol `{n}` of module `{}` is not imported here",
+                            p.module
+                        ),
+                    ));
                 }
                 n if let Some(c) = self.get(n) => {
                     return Err(Diag::new(

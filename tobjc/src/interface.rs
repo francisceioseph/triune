@@ -22,6 +22,7 @@ pub type Loader<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 
 /// The interface of module `m`.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "one branch per kind of declaration")]
 pub fn write(m: &Module) -> String {
     let mut out = format!("module {};\n", m.name);
     for h in &m.cimports {
@@ -37,12 +38,27 @@ pub fn write(m: &Module) -> String {
             }
         }
     }
+    let protocols: Vec<(&str, bool)> = m
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Protocol(p) => Some((p.name.as_str(), p.public)),
+            _ => None,
+        })
+        .collect();
+    let is_protocol = |name: &str| protocols.iter().find(|(n, _)| *n == name).map(|p| p.1);
     for item in &m.items {
         match item {
             Item::Class(c) if c.public => {
                 let _ = write!(out, "\npublic class {}", c.name);
-                if let Some(s) = &c.superclass {
-                    let _ = write!(out, " : {s}");
+                let names: Vec<&str> = c
+                    .superclass
+                    .iter()
+                    .chain(&c.protocols)
+                    .map(String::as_str)
+                    .collect();
+                if !names.is_empty() {
+                    let _ = write!(out, " : {}", names.join(", "));
                 }
                 out.push_str(" {\n");
                 for f in &c.fields {
@@ -59,8 +75,47 @@ pub fn write(m: &Module) -> String {
                 methods(&mut out, &c.methods);
                 out.push_str("}\n");
             }
-            Item::Extension(e) if e.public => {
+            Item::Protocol(p) if p.public => {
+                let _ = write!(out, "\npublic protocol {}", p.name);
+                if !p.parents.is_empty() {
+                    let _ = write!(out, " : {}", p.parents.join(", "));
+                }
+                out.push_str(" {\n");
+                for m in &p.methods {
+                    let optional = if m.optional { "optional " } else { "" };
+                    let _ = writeln!(
+                        out,
+                        "    {optional}func {}({}){};",
+                        m.base,
+                        params(&m.params),
+                        ret(m.ret.as_ref())
+                    );
+                }
+                out.push_str("}\n");
+            }
+            // The default methods of a protocol, with their bodies, which
+            // the modules that adopt it compile again.
+            Item::Extension(e) if is_protocol(&e.class) == Some(false) => {}
+            Item::Extension(e) if is_protocol(&e.class) == Some(true) => {
                 let _ = writeln!(out, "\npublic extension {} {{", e.class);
+                for m in &e.methods {
+                    let _ = writeln!(
+                        out,
+                        "    func {}({}){} {}",
+                        m.base,
+                        params(&m.params),
+                        ret(m.ret.as_ref()),
+                        m.source
+                    );
+                }
+                out.push_str("}\n");
+            }
+            Item::Extension(e) if e.public => {
+                let _ = write!(out, "\npublic extension {}", e.class);
+                if !e.protocols.is_empty() {
+                    let _ = write!(out, " : {}", e.protocols.join(", "));
+                }
+                out.push_str(" {\n");
                 methods(&mut out, &e.methods);
                 out.push_str("}\n");
             }

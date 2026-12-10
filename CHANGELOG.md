@@ -46,6 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tobjc`, the crate of Triune Objective-C, with its runtime `libtobjc`: `to_msgSend` and `to_msgSendSuper` as trampolines in TAS, lookup with a cache per class, reference counts, and the Foundation classes `TOObject` and `TOString`. `tos::objc_c_program` links C programs with it; tests run them on Triune OS.
 - `tobjc`, the compiler of Triune Objective-C to Tri-C, phase F2 of M5: modules, classes with properties, initializers, instance and class methods, `super`, messages in both spellings, string literals and manual reference counts. `tos` builds `os/user/bin/NAME.to` as `/bin/NAME`; `zoo`, the demo, runs from the shell.
 - ADR-0032 (proposed): TObjC modules share text interfaces (`.toi`), and extensions, protocols and non-null types are checked at compile time. `tobjc`, phase F3a of M5: `import`, interfaces, `public` and `internal`, and extensions, of classes of the same or another module. `tos` compiles the library modules of `os/user/lib/to/` and links programs with those they import; `shapes`, a demo in two modules, runs from the shell.
+- `tobjc`, phase F3b of M5: protocols, with optional methods, inheritance, protocol types and default methods in `extension P { … }`, copied into the classes that adopt them, from the same module or another.
 
 ### Changed
 

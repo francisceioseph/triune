@@ -5,14 +5,16 @@
 //! instance variables are `self->…`. A message is a call of `to_msgSend`
 //! cast to the method's type, found from the receiver's static type.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::ast::{
     Arg, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
-    Module, Stmt, VarDecl,
+    Module, Protocol, Stmt, VarDecl,
 };
-use crate::classes::{ClassInfo, Classes, Ivar, ROOT, Sig, Type, capitalized, selector};
+use crate::classes::{
+    ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
+};
 use crate::diag::{Diag, Pos};
 use crate::interface;
 use crate::lex::literal_len;
@@ -63,41 +65,192 @@ fn mangled(sel: &str) -> String {
     sel.replace(':', "_")
 }
 
-/// Lowers module `m`, read from `file`.
+/// What the interfaces a module imports declare.
+#[derive(Default)]
+struct Imported {
+    /// Their classes and protocols, with the Foundation's.
+    classes: Classes,
+    /// Their visible functions and variables, by name.
+    globals: HashMap<String, Type>,
+    /// The C declarations of those functions and variables.
+    externs: String,
+    /// Their `cimport` headers, in order, each once.
+    cimports: Vec<String>,
+}
+
+/// Lowers module `m`, read from `file`, which imports `interfaces`.
 ///
 /// # Errors
 ///
 /// Returns the first error.
 #[expect(
     clippy::too_many_lines,
-    reason = "the interfaces, then the module's classes, extensions and globals, in order"
+    reason = "the module's protocols, classes, extensions and globals, in order"
 )]
 pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
-    let mut classes = Classes::foundation();
-    let mut globals: HashMap<String, Type> = HashMap::new();
-    let mut externs = String::new();
-    let mut cimports: Vec<String> = Vec::new();
+    let Imported {
+        mut classes,
+        mut globals,
+        externs,
+        mut cimports,
+    } = import(m, interfaces)?;
+
+    // The module's protocols are named first, so that any type can name
+    // them; their methods' types are read once the classes are known.
+    for item in &m.items {
+        if let Item::Protocol(p) = item {
+            if classes.protocol(&p.name).is_some() || classes.get(&p.name).is_some() {
+                return Err(Diag::new(p.pos, format!("`{}` is declared twice", p.name)));
+            }
+            classes.add_protocol(ProtocolInfo {
+                name: p.name.clone(),
+                module: m.name.clone(),
+                parents: p.parents.clone(),
+                methods: BTreeMap::new(),
+                defaults: Vec::new(),
+                visible: true,
+            });
+        }
+    }
+    let mut m = merge_extensions(m, &classes);
+    for item in &mut m.items {
+        if let Item::Class(c) = item
+            && let Some(first) = &c.superclass
+            && classes.protocol(first).is_some()
+        {
+            let first = c.superclass.take().expect("checked");
+            c.protocols.insert(0, first);
+        }
+    }
+    for item in &m.items {
+        if let Item::Class(c) = item {
+            let info = class_info(&classes, &m.name, c, false)?;
+            let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+            classes.add(info);
+            add_methods(&mut classes, &c.name, &sup, &c.methods, false, false)?;
+        }
+    }
+    for item in &m.items {
+        match item {
+            Item::Protocol(p) => protocol_methods(&mut classes, p, false)?,
+            Item::Extension(e) if classes.protocol(&e.class).is_some() => {
+                let proto = classes.protocol_mut(&e.class).expect("checked");
+                if proto.module != m.name {
+                    return Err(Diag::new(
+                        e.pos,
+                        format!(
+                            "the default methods of `{}` belong in its module, `{}`",
+                            e.class, proto.module
+                        ),
+                    ));
+                }
+                proto.defaults.extend(e.methods.iter().cloned());
+            }
+            Item::Extension(e) => {
+                if classes.visible(&e.class).is_none() {
+                    return Err(Diag::new(e.pos, format!("unknown class `{}`", e.class)));
+                }
+                add_methods(&mut classes, &e.class, &e.class, &e.methods, false, true)?;
+            }
+            _ => {}
+        }
+    }
+    conform(&mut classes, &mut m)?;
+    let interface_text = interface::write(&m);
+    for item in &m.items {
+        match item {
+            Item::Var(d) => {
+                let base = classes.resolve(&d.ty)?;
+                for v in &d.vars {
+                    globals.insert(v.name.clone(), declared_type(&base, v)?);
+                }
+            }
+            Item::Func(f) => {
+                let ret = f
+                    .ret
+                    .as_ref()
+                    .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
+                globals.insert(f.name.clone(), ret);
+            }
+            Item::Class(_) | Item::Extension(_) | Item::Protocol(_) => {}
+        }
+    }
+    for h in &m.cimports {
+        if !cimports.contains(h) {
+            cimports.push(h.clone());
+        }
+    }
+    let mut g = Gen {
+        module: m.name.clone(),
+        file: file.to_owned(),
+        classes,
+        globals,
+        selectors: BTreeSet::new(),
+        strings: Vec::new(),
+        extensions: Vec::new(),
+        bracket: false,
+        f: FnCtx::default(),
+    };
+    let mut out = g.module(&m, &cimports, &externs)?;
+    out.interface = interface_text;
+    out.imports = m.imports.iter().map(|i| i.module.clone()).collect();
+    Ok(out)
+}
+
+/// Reads what `interfaces` declare into the compiler's tables, and checks
+/// the names that `m`'s imports list.
+#[expect(clippy::too_many_lines, reason = "one branch per kind of declaration")]
+fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
+    let mut out = Imported::default();
+    let classes = &mut out.classes;
     for im in interfaces {
         let import = m.imports.iter().find(|i| i.module == im.name);
         let visible = |name: &str| {
             import.is_some_and(|i| i.names.as_ref().is_none_or(|n| n.iter().any(|x| x == name)))
         };
         for h in &im.cimports {
-            if !cimports.contains(h) {
-                cimports.push(h.clone());
+            if !out.cimports.contains(h) {
+                out.cimports.push(h.clone());
+            }
+        }
+        for item in &im.items {
+            if let Item::Protocol(p) = item {
+                classes.add_protocol(ProtocolInfo {
+                    name: p.name.clone(),
+                    module: im.name.clone(),
+                    parents: p.parents.clone(),
+                    methods: BTreeMap::new(),
+                    defaults: Vec::new(),
+                    visible: visible(&p.name),
+                });
             }
         }
         for item in &im.items {
             match item {
                 Item::Class(c) => {
-                    let mut info = class_info(&classes, &im.name, c, true)?;
+                    let mut c = c.clone();
+                    if let Some(first) = &c.superclass
+                        && classes.protocol(first).is_some()
+                    {
+                        let first = c.superclass.take().expect("checked");
+                        c.protocols.insert(0, first);
+                    }
+                    let mut info = class_info(classes, &im.name, &c, true)?;
                     info.visible = visible(&c.name);
                     let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
                     classes.add(info);
-                    add_methods(&mut classes, &c.name, &sup, &c.methods, true, false)?;
+                    add_methods(classes, &c.name, &sup, &c.methods, true, false)?;
+                }
+                Item::Protocol(p) => protocol_methods(classes, p, true)?,
+                Item::Extension(e) if classes.protocol(&e.class).is_some() => {
+                    let proto = classes.protocol_mut(&e.class).expect("checked");
+                    proto.defaults.extend(e.methods.iter().cloned());
                 }
                 Item::Extension(e) => {
-                    add_methods(&mut classes, &e.class, &e.class, &e.methods, true, true)?;
+                    add_methods(classes, &e.class, &e.class, &e.methods, true, true)?;
+                    if let Some(c) = classes.get_mut(&e.class) {
+                        c.protocols.extend(e.protocols.iter().cloned());
+                    }
                 }
                 Item::Func(f) if visible(&f.name) => {
                     let ret = f
@@ -111,15 +264,21 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
                     if params.is_empty() {
                         params.push("void".into());
                     }
-                    let _ = writeln!(externs, "{} {}({});", ret.c(), f.name, params.join(", "));
-                    globals.insert(f.name.clone(), ret);
+                    let _ = writeln!(
+                        out.externs,
+                        "{} {}({});",
+                        ret.c(),
+                        f.name,
+                        params.join(", ")
+                    );
+                    out.globals.insert(f.name.clone(), ret);
                 }
                 Item::Var(d) => {
                     let base = classes.resolve_in(&d.ty, true)?;
                     for v in d.vars.iter().filter(|v| visible(&v.name)) {
-                        globals.insert(v.name.clone(), declared_type(&base, v)?);
+                        out.globals.insert(v.name.clone(), declared_type(&base, v)?);
                         let _ = writeln!(
-                            externs,
+                            out.externs,
                             "extern {} {}{}{};",
                             base.c(),
                             "*".repeat(v.stars),
@@ -149,67 +308,132 @@ pub fn lower(m: &Module, file: &str, interfaces: &[Module]) -> Result<Output> {
             }
         }
     }
+    Ok(out)
+}
 
-    let m = &merge_extensions(m);
-    for item in &m.items {
-        if let Item::Class(c) = item {
-            let info = class_info(&classes, &m.name, c, false)?;
-            let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
-            classes.add(info);
-            add_methods(&mut classes, &c.name, &sup, &c.methods, false, false)?;
+/// Reads the types of the methods of protocol `p` (§4.4).
+fn protocol_methods(classes: &mut Classes, p: &Protocol, iface: bool) -> Result<()> {
+    for parent in &p.parents {
+        if classes.protocol(parent).is_none() {
+            return Err(Diag::new(p.pos, format!("unknown protocol `{parent}`")));
         }
     }
-    for item in &m.items {
-        if let Item::Extension(e) = item {
-            if classes.visible(&e.class).is_none() {
-                return Err(Diag::new(e.pos, format!("unknown class `{}`", e.class)));
+    let mut methods = BTreeMap::new();
+    for m in &p.methods {
+        if m.kind != MethodKind::Instance {
+            return Err(Diag::new(
+                m.pos,
+                "a protocol declares instance methods only",
+            ));
+        }
+        let mut params = Vec::new();
+        for q in &m.params {
+            params.push(classes.resolve_in(&q.ty, iface)?);
+        }
+        let ret = match &m.ret {
+            Some(t) => classes.resolve_in(t, iface)?,
+            None => Type::Void,
+        };
+        let sel = method_selector(m);
+        if methods
+            .insert(sel.clone(), (Sig { params, ret }, m.optional))
+            .is_some()
+        {
+            return Err(Diag::new(
+                m.pos,
+                format!("`{sel}` is declared twice in `{}`", p.name),
+            ));
+        }
+    }
+    classes.protocol_mut(&p.name).expect("added").methods = methods;
+    Ok(())
+}
+
+/// Checks that each class and extension of `m` implements the methods of
+/// the protocols it adopts, and copies into it the default methods it
+/// lacks (ADR-0032).
+fn conform(classes: &mut Classes, m: &mut Module) -> Result<()> {
+    for item in &mut m.items {
+        let (class, protocols, methods, inherited_from, extension, pos) = match item {
+            Item::Class(c) => {
+                let sup = c.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+                (
+                    c.name.clone(),
+                    c.protocols.clone(),
+                    &mut c.methods,
+                    sup,
+                    false,
+                    c.pos,
+                )
             }
-            add_methods(&mut classes, &e.class, &e.class, &e.methods, false, true)?;
-        }
-    }
-    for item in &m.items {
-        match item {
-            Item::Var(d) => {
-                let base = classes.resolve(&d.ty)?;
-                for v in &d.vars {
-                    globals.insert(v.name.clone(), declared_type(&base, v)?);
+            Item::Extension(e) if classes.protocol(&e.class).is_none() => (
+                e.class.clone(),
+                e.protocols.clone(),
+                &mut e.methods,
+                e.class.clone(),
+                true,
+                e.pos,
+            ),
+            _ => continue,
+        };
+        let mut added: Vec<Method> = Vec::new();
+        for name in &protocols {
+            if classes.protocol(name).is_none() {
+                return Err(Diag::new(pos, format!("unknown protocol `{name}`")));
+            }
+            for p in classes.protocol_chain(name) {
+                for d in &p.defaults {
+                    let sel = method_selector(d);
+                    if classes.instance_method(&class, &sel).is_none()
+                        && !added.iter().any(|a| method_selector(a) == sel)
+                    {
+                        let mut d = d.clone();
+                        d.public = true;
+                        added.push(d);
+                    }
                 }
             }
-            Item::Func(f) => {
-                let ret = f
-                    .ret
-                    .as_ref()
-                    .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
-                globals.insert(f.name.clone(), ret);
+        }
+        add_methods(classes, &class, &inherited_from, &added, false, extension)?;
+        for name in &protocols {
+            for p in classes.protocol_chain(name) {
+                for (sel, (sig, optional)) in &p.methods {
+                    match classes.instance_method(&class, sel) {
+                        Some(have) if !have.same_c(sig) => {
+                            return Err(Diag::new(
+                                pos,
+                                format!(
+                                    "`{class}` implements `{sel}` of `{}` with another type",
+                                    p.name
+                                ),
+                            ));
+                        }
+                        None if !optional => {
+                            return Err(Diag::new(
+                                pos,
+                                format!("`{class}` does not implement `{sel}` of `{}`", p.name),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
             }
-            Item::Class(_) | Item::Extension(_) => {}
         }
+        methods.extend(added);
+        classes
+            .get_mut(&class)
+            .expect("known")
+            .protocols
+            .extend(protocols);
     }
-    for h in &m.cimports {
-        if !cimports.contains(h) {
-            cimports.push(h.clone());
-        }
-    }
-    let mut g = Gen {
-        module: m.name.clone(),
-        file: file.to_owned(),
-        classes,
-        globals,
-        selectors: BTreeSet::new(),
-        strings: Vec::new(),
-        extensions: Vec::new(),
-        f: FnCtx::default(),
-    };
-    let mut out = g.module(m, &cimports, &externs)?;
-    out.interface = interface::write(m);
-    out.imports = m.imports.iter().map(|i| i.module.clone()).collect();
-    Ok(out)
+    Ok(())
 }
 
 /// The name a top-level declaration makes public, for `import M { … }`.
 fn item_name(item: &Item) -> Option<&str> {
     match item {
         Item::Class(c) => Some(&c.name),
+        Item::Protocol(p) => Some(&p.name),
         Item::Func(f) => Some(&f.name),
         Item::Var(d) => d.vars.first().map(|v| v.name.as_str()),
         Item::Extension(_) => None,
@@ -218,7 +442,8 @@ fn item_name(item: &Item) -> Option<&str> {
 
 /// Module `m` with the extensions of its own classes merged into them, and
 /// the extensions of each other class merged into one, where the first is.
-fn merge_extensions(m: &Module) -> Module {
+/// Extensions of protocols stay as they are.
+fn merge_extensions(m: &Module, classes: &Classes) -> Module {
     let own: Vec<&str> = m
         .items
         .iter()
@@ -231,32 +456,39 @@ fn merge_extensions(m: &Module) -> Module {
         items: Vec::new(),
         ..m.clone()
     };
-    let mut added: HashMap<String, Vec<Method>> = HashMap::new();
+    let mut added: HashMap<String, (Vec<Method>, Vec<String>)> = HashMap::new();
     for item in &m.items {
         if let Item::Extension(e) = item
             && own.contains(&e.class.as_str())
         {
-            added
-                .entry(e.class.clone())
-                .or_default()
-                .extend(e.methods.iter().cloned());
+            let entry = added.entry(e.class.clone()).or_default();
+            entry.0.extend(e.methods.iter().cloned());
+            entry.1.extend(e.protocols.iter().cloned());
         }
     }
     for item in &m.items {
         match item {
             Item::Class(c) => {
                 let mut c = c.clone();
-                c.methods.extend(added.remove(&c.name).unwrap_or_default());
+                let (methods, protocols) = added.remove(&c.name).unwrap_or_default();
+                c.methods.extend(methods);
+                c.protocols.extend(protocols);
                 out.items.push(Item::Class(c));
             }
             Item::Extension(e) if own.contains(&e.class.as_str()) => {}
+            Item::Extension(e) if classes.protocol(&e.class).is_some() => {
+                out.items.push(item.clone());
+            }
             Item::Extension(e) => {
                 let first = out.items.iter_mut().find_map(|i| match i {
                     Item::Extension(x) if x.class == e.class => Some(x),
                     _ => None,
                 });
                 match first {
-                    Some(x) => x.methods.extend(e.methods.iter().cloned()),
+                    Some(x) => {
+                        x.methods.extend(e.methods.iter().cloned());
+                        x.protocols.extend(e.protocols.iter().cloned());
+                    }
                     None => out.items.push(item.clone()),
                 }
             }
@@ -302,6 +534,7 @@ fn class_info(classes: &Classes, module: &str, c: &Class, iface: bool) -> Result
         class_methods: std::collections::BTreeMap::new(),
         ivars: Vec::new(),
         visible: true,
+        protocols: Vec::new(),
     };
     for f in &c.fields {
         let ty = classes.resolve_in(&f.ty, iface)?;
@@ -444,6 +677,9 @@ struct Gen {
     strings: Vec<String>,
     /// The extensions of other modules' classes, as written.
     extensions: Vec<ExtensionRef>,
+    /// Whether the message being sent is written in brackets, which may
+    /// send an `optional` method of a protocol.
+    bracket: bool,
     f: FnCtx,
 }
 
@@ -466,7 +702,9 @@ impl Gen {
                     code.push_str(&body);
                 }
                 Item::Class(c) => code.push_str(&self.class(c)?),
+                Item::Extension(e) if self.classes.protocol(&e.class).is_some() => {}
                 Item::Extension(e) => code.push_str(&self.extension(e)?),
+                Item::Protocol(_) => {}
             }
         }
 
@@ -1096,6 +1334,7 @@ impl Gen {
                         args.push(a.clone());
                     }
                 }
+                self.bracket = true;
                 self.send(recv, &sel, &args, e.pos)?
             }
             ExprKind::Call(f, args) => self.call(f, args, e.pos)?,
@@ -1159,6 +1398,7 @@ impl Gen {
 
     /// Sends `sel` with `args` to `recv`.
     fn send(&mut self, recv: &Expr, sel: &str, args: &[Expr], pos: Pos) -> Result<(String, Type)> {
+        let bracket = std::mem::take(&mut self.bracket);
         let not_found = |who: &str| Diag::new(pos, format!("{who} does not respond to `{sel}`"));
         if let ExprKind::Super = recv.kind {
             let (Some(kind), Some(class)) = (self.f.kind, self.f.class.clone()) else {
@@ -1219,6 +1459,21 @@ impl Gen {
                         Self::unique(&self.classes.any_instance_method(sel), sel, pos)?
                     }
                     Type::Class => Self::unique(&self.classes.any_class_method(sel), sel, pos)?,
+                    Type::Proto(p) => match self.classes.protocol_method(p, sel) {
+                        Some((_, true)) if !bracket => {
+                            return Err(Diag::new(
+                                pos,
+                                format!(
+                                    "`{sel}` is optional in `{p}`: send it in brackets, `[x {sel}]`"
+                                ),
+                            ));
+                        }
+                        Some((s, _)) => s.clone(),
+                        None => match self.classes.instance_method(ROOT, sel) {
+                            Some(s) => s.clone(),
+                            None => return Err(not_found(&format!("`{p}`"))),
+                        },
+                    },
                     _ => {
                         return Err(Diag::new(
                             recv.pos,

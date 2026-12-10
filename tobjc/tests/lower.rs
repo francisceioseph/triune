@@ -382,3 +382,121 @@ fn modules_cannot_import_each_other() {
     .unwrap_err();
     assert!(e.contains("A → B → C → A"), "{e}");
 }
+
+const NAMED: &str = "module Names;
+public protocol Named {
+    func title() -> TOString;
+    func greet() -> long;
+    optional func nickname() -> TOString;
+}
+extension Named {
+    func greet() -> long { return self.title().length(); }
+}
+public protocol Polite : Named {
+    func bow();
+}
+";
+
+#[test]
+fn protocols_are_checked_and_their_defaults_copied() {
+    let c = c_of(&format!(
+        "{}
+         class A : Named {{ func title() -> TOString {{ return \"a\"; }} }}
+         class B : TOObject, Named {{
+             func title() -> TOString {{ return \"b\"; }}
+             func greet() -> long {{ return 0; }}
+         }}
+         func f(n: Named) -> long {{ [n nickname]; return n.greet() + n.title().length(); }}",
+        NAMED.replace("module Names;", "module M;")
+    ))
+    .c;
+    for part in [
+        "static long TO_imp_M_A_greet(struct M_A *self, SEL _cmd)",
+        "{TO_sel_greet, (IMP)TO_imp_M_A_greet},",
+        "struct TOClass TO_cls_M_B = {\n    &TO_meta_M_B, -0t1, &TO_cls_Foundation_TOObject,",
+        "((id (*)(id, SEL))to_msgSend)(n, TO_sel_nickname);",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    assert_eq!(
+        c.matches("TO_imp_M_B_greet(").count(),
+        1,
+        "B's own greet only"
+    );
+}
+
+#[test]
+fn an_imported_protocol_brings_its_defaults() {
+    let out = with_libs(
+        &[NAMED],
+        "module Main; import Names;
+         class Guest : Polite { func title() -> TOString { return \"g\"; } func bow() {} }
+         extension TOString : Named { func title() -> TOString { return self; } }
+         func f(g: Guest) -> long { return g.greet() + \"x\".greet(); }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    for part in [
+        "static long TO_imp_Main_Guest_greet(struct Main_Guest *self, SEL _cmd)",
+        "static long TO_imp_Main_TOString_greet(struct TOString *self, SEL _cmd)",
+        "struct TOExtension TO_ext_Main_TOString = {&TO_cls_Foundation_TOString, 2,",
+    ] {
+        assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
+    }
+    let toi = c_of(NAMED).interface;
+    assert!(
+        toi.contains("public extension Named {\n    func greet() -> long { return self . title ( ) . length ( ) ; }\n}"),
+        "{toi}"
+    );
+}
+
+#[test]
+fn protocol_errors() {
+    let cases = [
+        (
+            "module Main; import Names; class A : Named { }",
+            "t.to:1:28: error: `A` does not implement `title` of `Named`",
+        ),
+        (
+            "module Main; import Names; class A : Polite { func title() -> TOString { return \"\"; } }",
+            "`A` does not implement `bow` of `Polite`",
+        ),
+        (
+            "module Main; import Names; class A : Named { func title() -> long { return 0; } }",
+            "`A` implements `title` of `Named` with another type",
+        ),
+        (
+            "module Main; import Names; func f(n: Named) { n.nickname(); }",
+            "`nickname` is optional in `Named`: send it in brackets",
+        ),
+        (
+            "module Main; import Names; func f(n: Named) { n.fly(); }",
+            "`Named` does not respond to `fly`",
+        ),
+        (
+            "module Main; class A : TOObject, Other { }",
+            "unknown protocol `Other`",
+        ),
+        (
+            "module Main; protocol P { class func make() -> id; }",
+            "a protocol declares instance methods only",
+        ),
+        (
+            "module Main; protocol P { func f() { } }",
+            "expected `;`, found `{`",
+        ),
+        (
+            "module Main; import Names; extension Named { func extra() { } }",
+            "the default methods of `Named` belong in its module, `Names`",
+        ),
+        (
+            "module Main; import Names { Polite }; func f(n: Named) { }",
+            "protocol `Named` of module `Names` is not imported here",
+        ),
+    ];
+    for (text, want) in cases {
+        match with_libs(&[NAMED], text) {
+            Ok(out) => panic!("for {text}: compiled\n{}", out.c),
+            Err(e) => assert!(e.contains(want), "for {text}\nwant: {want}\ngot:  {e}"),
+        }
+    }
+}

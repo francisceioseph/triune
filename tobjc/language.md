@@ -166,7 +166,7 @@ class Animal : TOObject {
 
 **F3.**
 
-- A protocol lists methods that a class promises to implement. `optional` marks those it may leave out:
+- A protocol lists instance methods that a class promises to implement. `optional` marks those it may leave out. Protocols exist only at compile time ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#4-protocols)):
 
 ```
 protocol Named {
@@ -180,8 +180,11 @@ class Dog : Animal, Named { … }
   - It MUST NOT add properties or fields, nor declare `dealloc`.
   - An extension method replaces a method of the same selector, of the class or of a superclass, for the class and the subclasses that do not override it ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#lookup)). Its parameter and result types MUST be the same.
   - Two extensions in one program MUST NOT give a class the same selector.
-- `extension P { … }` gives a protocol's methods default implementations.
+- After the colon of a class, the superclass comes first. If the first name is a protocol, all the names are protocols, and the superclass is `TOObject`.
+- A class that adopts `P` MUST have, itself, through a superclass or through an extension, every method of `P` and of the protocols `P` inherits, except the optional ones, with the same types.
+- `extension P { … }` gives a protocol's methods default implementations. It MAY add other methods, and it MUST be in `P`'s module. A class that adopts `P` without one of those methods gets the default, compiled for that class.
 - `extension C : P { … }` makes an existing class conform to `P`.
+- `P` as a type is an object of a class that adopts `P`. Only `P`'s methods, those of the protocols it inherits and those of `TOObject` may be sent to it. An `optional` method MUST be sent in brackets, `[x m]`, since the object may not implement it.
 
 ### 4.5 Visibility
 

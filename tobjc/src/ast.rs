@@ -31,8 +31,10 @@ pub struct Import {
 pub enum Item {
     /// A class.
     Class(Class),
-    /// An extension of a class (§4.4).
+    /// An extension of a class or a protocol (§4.4).
     Extension(Extension),
+    /// A protocol (§4.4).
+    Protocol(Protocol),
     /// A function.
     Func(Func),
     /// A variable.
@@ -55,8 +57,11 @@ pub struct Ty {
 pub struct Class {
     /// The class's name.
     pub name: String,
-    /// The superclass named after the colon.
+    /// The superclass named after the colon: the first name, if it is not
+    /// a protocol, which the parser cannot tell.
     pub superclass: Option<String>,
+    /// The protocols named after the superclass.
+    pub protocols: Vec<String>,
     /// Properties and fields, in order.
     pub fields: Vec<Field>,
     /// Methods, in order.
@@ -67,16 +72,34 @@ pub struct Class {
     pub pos: Pos,
 }
 
-/// An extension: methods added to a class (§4.4).
+/// An extension: methods added to a class, or default methods of a
+/// protocol (§4.4).
 #[derive(Clone, Debug)]
 pub struct Extension {
-    /// The class extended.
+    /// The class or protocol extended.
     pub class: String,
+    /// The protocols that it makes the class adopt.
+    pub protocols: Vec<String>,
     /// The methods added.
     pub methods: Vec<Method>,
     /// `public`: in the module's interface.
     pub public: bool,
     /// Where `extension` is.
+    pub pos: Pos,
+}
+
+/// A protocol (§4.4): methods without bodies.
+#[derive(Clone, Debug)]
+pub struct Protocol {
+    /// Its name.
+    pub name: String,
+    /// The protocols it inherits.
+    pub parents: Vec<String>,
+    /// Its methods.
+    pub methods: Vec<Method>,
+    /// `public`: in the module's interface.
+    pub public: bool,
+    /// Where `protocol` is.
     pub pos: Pos,
 }
 
@@ -119,8 +142,13 @@ pub struct Method {
     pub params: Vec<Param>,
     /// The result type, `None` for none.
     pub ret: Option<Ty>,
-    /// The body; empty in an interface.
+    /// The body; empty in an interface and in a protocol.
     pub body: Vec<Stmt>,
+    /// The body's source, its tokens separated by spaces, for interfaces,
+    /// which repeat the default methods of protocols; empty without one.
+    pub source: String,
+    /// `optional`, in a protocol.
+    pub optional: bool,
     /// `public`: in the module's interface.
     pub public: bool,
     /// Where the method starts.

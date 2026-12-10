@@ -51,6 +51,8 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists all its instance variables, so that a subclass in another module can lay its own out after them. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
 
+**A protocol exists only at compile time.** The compiler checks that each class that adopts it has its methods, and copies into the class the default methods of `extension P { … }` it lacks. An interface repeats those defaults with their bodies, so that a class of another module can adopt the protocol.
+
 **An extension of another module's class** becomes a `struct TOExtension`. The compiler reports it to the driver, the program module lists it, and the runtime attaches it on its first miss.
 
 `tobjc FILE.to -o FILE.c -i FILE.toi -I DIR` writes the C and the interface, and reads imported interfaces from the module's directory and `DIR`.

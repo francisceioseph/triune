@@ -90,7 +90,28 @@ The constraints come from what exists:
 
 ### 4. Protocols
 
-To be written in phase F3b: protocols exist only at compile time, and their default methods are copied into the classes that adopt them, so the runtime ABI does not change.
+**Protocols exist only at compile time.** The runtime ABI does not change, and there is no `conformsTo:` (*Later*).
+
+**Declaring one.** `protocol P : Q, R { … }` declares instance methods, without bodies. Some may be marked `optional`. P inherits the methods of Q and R. Class methods and initializers are not allowed in a protocol.
+
+**Adopting one.** `class C : S, P, Q` and `extension C : P` adopt protocols.
+
+- The first name after the colon is the superclass unless it names a protocol. In that case all the names are protocols, and the superclass is `TOObject`.
+- For every method of P and of the protocols it inherits, C, a superclass of C or an extension MUST have a method of the same selector and the same types, unless the method is `optional`.
+
+**Default methods.**
+
+- `extension P { … }` gives P's methods default implementations, and MAY add other methods. It MUST be in P's module.
+- A class or extension that adopts P without one of those methods gets a copy, compiled again for each adopter, with `self` typed as the adopter.
+  - The copy of a class's default goes into the class's table: `TO_imp_<M>_<C>_<sel>`.
+  - The copy of an extension's default goes into the extension's table.
+- So that other modules can adopt P, the interface repeats the default methods *with their bodies*: their source, written back from their tokens. The interface parser accepts bodies wherever a method may have one.
+
+**Protocol types.** P, as a type, is an object of a class that adopts P. In the C it is an `id`.
+
+- A message to it MUST be one of P's methods, of the protocols P inherits, or of `TOObject`. Its type comes from there.
+- An `optional` method MUST be sent in brackets, `[x m]`. The receiver may not implement it, and then the program aborts, as for any message that is not understood. The dot spelling `x.m()` is rejected.
+- Assigning an object whose class does not adopt P to a P is not checked yet; F3c checks types at assignment.
 
 ### 5. Non-null types
 

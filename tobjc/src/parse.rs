@@ -7,7 +7,7 @@
 
 use crate::ast::{
     Arg, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item, Method,
-    MethodKind, Module, Param, Stmt, Ty, VarDecl,
+    MethodKind, Module, Param, Protocol, Stmt, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -94,6 +94,15 @@ fn parse_as(tokens: Vec<Token>, classes: &[&str], interface: bool) -> Result<Mod
         interface,
     };
     p.module()
+}
+
+/// Whether a method has a body.
+#[derive(Clone, Copy)]
+enum Body {
+    /// In a class or an extension.
+    Required,
+    /// In a protocol.
+    Forbidden,
 }
 
 /// Keywords that name values, never types.
@@ -232,6 +241,10 @@ impl Parser {
                 let mut c = self.class()?;
                 c.public = public;
                 m.items.push(Item::Class(c));
+            } else if self.is_word("protocol") {
+                let mut p = self.protocol()?;
+                p.public = public;
+                m.items.push(Item::Protocol(p));
             } else if self.is_word("extension") {
                 let mut e = self.extension()?;
                 e.public = public;
@@ -241,7 +254,7 @@ impl Parser {
                 self.bump();
                 let name = self.ident()?;
                 let (params, ret) = self.signature()?;
-                let body = self.body_or_semicolon()?;
+                let (body, _) = self.method_body(Body::Required)?;
                 m.items.push(Item::Func(Func {
                     name,
                     params,
@@ -257,7 +270,7 @@ impl Parser {
                 d.public = public;
                 m.items.push(Item::Var(d));
             } else {
-                return self.error("a class, an extension, a function or a variable");
+                return self.error("a class, a protocol, an extension, a function or a variable");
             }
         }
         Ok(m)
@@ -280,29 +293,57 @@ impl Parser {
         }
     }
 
-    /// A body, or `;` in an interface.
-    fn body_or_semicolon(&mut self) -> Result<Vec<Stmt>> {
-        if self.interface {
+    /// The body of a method or function, as `need` says, and its source;
+    /// in an interface, a body or `;`.
+    fn method_body(&mut self, need: Body) -> Result<(Vec<Stmt>, String)> {
+        let semicolon = match need {
+            _ if self.interface => !self.is_punct("{"),
+            Body::Required => false,
+            Body::Forbidden => true,
+        };
+        if semicolon {
             self.expect_punct(";")?;
-            Ok(Vec::new())
-        } else {
-            self.block()
+            return Ok((Vec::new(), String::new()));
         }
+        let start = self.i;
+        let body = self.block()?;
+        let source: Vec<String> = self.toks[start..self.i]
+            .iter()
+            .map(|t| match &t.kind {
+                Kind::Ident(s) | Kind::Number(s) | Kind::Str(s) => s.clone(),
+                Kind::CStr(s) => format!("c{s}"),
+                Kind::Punct(p) => (*p).to_owned(),
+                Kind::Eof => String::new(),
+            })
+            .collect();
+        Ok((body, source.join(" ")))
+    }
+
+    /// `: A, B` after a name, or nothing.
+    fn names_after_colon(&mut self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        if self.eat_punct(":") {
+            loop {
+                names.push(self.ident()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+        }
+        Ok(names)
     }
 
     fn class(&mut self) -> Result<Class> {
         let pos = self.pos();
         self.bump();
         let name = self.ident()?;
-        let superclass = if self.eat_punct(":") {
-            Some(self.ident()?)
-        } else {
-            None
-        };
+        let mut protocols = self.names_after_colon()?;
+        let superclass = (!protocols.is_empty()).then(|| protocols.remove(0));
         self.expect_punct("{")?;
         let mut c = Class {
             name,
             superclass,
+            protocols,
             fields: Vec::new(),
             methods: Vec::new(),
             public: false,
@@ -319,7 +360,7 @@ impl Parser {
                 public |= p;
                 private |= q;
             }
-            if let Some(m) = self.method(public)? {
+            if let Some(m) = self.method(public, Body::Required)? {
                 c.methods.push(m);
             } else {
                 let pos = self.pos();
@@ -344,9 +385,11 @@ impl Parser {
         let pos = self.pos();
         self.bump();
         let class = self.ident()?;
+        let protocols = self.names_after_colon()?;
         self.expect_punct("{")?;
         let mut e = Extension {
             class,
+            protocols,
             methods: Vec::new(),
             public: false,
             pos,
@@ -356,7 +399,7 @@ impl Parser {
                 return self.error("`}`");
             }
             let (public, _) = self.visibility();
-            match self.method(public)? {
+            match self.method(public, Body::Required)? {
                 Some(m) => e.methods.push(m),
                 None => {
                     return Err(Diag::new(
@@ -369,8 +412,39 @@ impl Parser {
         Ok(e)
     }
 
+    /// `protocol P : Q { methods }` (§4.4).
+    fn protocol(&mut self) -> Result<Protocol> {
+        let pos = self.pos();
+        self.bump();
+        let name = self.ident()?;
+        let parents = self.names_after_colon()?;
+        self.expect_punct("{")?;
+        let mut p = Protocol {
+            name,
+            parents,
+            methods: Vec::new(),
+            public: false,
+            pos,
+        };
+        while !self.eat_punct("}") {
+            if *self.peek() == Kind::Eof {
+                return self.error("`}`");
+            }
+            let (public, _) = self.visibility();
+            let optional = self.eat_word("optional");
+            match self.method(public, Body::Forbidden)? {
+                Some(mut m) => {
+                    m.optional = optional;
+                    p.methods.push(m);
+                }
+                None => return self.error("a method"),
+            }
+        }
+        Ok(p)
+    }
+
     /// A method or an initializer, or `None` if none starts here.
-    fn method(&mut self, public: bool) -> Result<Option<Method>> {
+    fn method(&mut self, public: bool, need: Body) -> Result<Option<Method>> {
         let pos = self.pos();
         let (kind, base) = if self.eat_word("init") {
             (MethodKind::Init, "init".to_owned())
@@ -391,13 +465,15 @@ impl Parser {
         if kind == MethodKind::Init && ret.is_some() {
             return Err(Diag::new(pos, "an initializer has no result type"));
         }
-        let body = self.body_or_semicolon()?;
+        let (body, source) = self.method_body(need)?;
         Ok(Some(Method {
             kind,
             base,
             params,
             ret,
             body,
+            source,
+            optional: false,
             public,
             pos,
         }))

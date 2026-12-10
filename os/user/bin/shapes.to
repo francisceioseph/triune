@@ -1,8 +1,9 @@
 // shapes: a program in two modules (milestone M5, phase F3).
 //
 // It imports the library module Shapes, subclasses its class Shape, gives
-// Shape a method of its own and replaces another with an extension, and
-// uses the extension of TOString that Shapes declares.
+// Shape a method of its own and replaces another with an extension, uses
+// the extension of TOString that Shapes declares, and adopts its protocol
+// Named, whose default greet it takes.
 module Drawing;
 
 cimport "stdio.h";
@@ -32,6 +33,24 @@ extension Shape {
     }
 }
 
+// Adopts Named, without Shape: greet comes from Named's default.
+class Label : Named {
+    private TOString text;
+
+    init(_ t: TOString) {
+        super.init();
+        text = t;
+    }
+
+    func title() -> TOString {
+        return text;
+    }
+}
+
+func introduce(n: Named) {
+    n.greet();
+}
+
 func main() -> int {
     Shape dot = Shape(name: "dot");
     Square square = Square(side: 3);
@@ -40,6 +59,10 @@ func main() -> int {
     printf(c"doubled: %ld %ld\n", dot.doubled(), square.doubled());
     printf(c"%ld shapes\n", shapesMade);
     "hello".shout();
+    Label tag = Label("a label");
+    introduce(square);
+    introduce(tag);
+    tag.release();
     square.release();
     dot.release();
     return 0;

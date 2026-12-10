@@ -118,6 +118,8 @@ fn the_demos_run_from_the_shell() {
          doubled: 2 18\n\
          2 shapes\n\
          hello!\n\
+         I am square\n\
+         I am a label\n\
          / $ \n"
     );
 }
