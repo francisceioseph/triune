@@ -1,6 +1,6 @@
 # ADR-0034: Count TObjC references in the compiler, with owned results and no autorelease pools
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `tobjc/` (compiler, runtime, language definition), `os/user/bin/*.to`, [ADR-0030](0030-triune-objective-c.md)'s phase F4
 
@@ -60,7 +60,7 @@ Hand-written C, such as the tests of `os/tests/objc/`, keeps counting by hand.
 
 - `weak` and `unowned` modify properties, fields and locals.
 - **`weak` requires an optional type, `T?`.** A `weak` reference becomes `nil` when its object is freed.
-  - The runtime keeps a side table, an open hash from an object to the addresses of the `weak` references to it.
+  - The runtime keeps a side table, 61 lists hashed by an object's address, of the addresses of the `weak` references to it.
   - `to_weak_store(id *slot, id obj)` registers or moves an address.
   - `to_weak_load(id *slot)` returns the object retained (+1), or `nil`.
   - When `to_release` takes a count from 1 to 0, it zeroes the object's `weak` references **before** sending `dealloc`.
@@ -76,7 +76,7 @@ Hand-written C, such as the tests of `os/tests/objc/`, keeps counting by hand.
 | `to_weak_store`, `to_weak_load` | as above |
 | `to_live_objects()` | returns the number of objects allocated and not yet freed, so tests and demos can check for leaks |
 
-[ADR-0031](0031-tobjc-runtime-abi.md) lists them when they are implemented.
+[ADR-0031](0031-tobjc-runtime-abi.md#reference-counts) lists them.
 
 ### Phases
 

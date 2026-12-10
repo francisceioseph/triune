@@ -1,6 +1,6 @@
 # ADR-0035: Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `tobjc/` (compiler, runtime, language definition), `tos`, `os/user/bin/*.to`
 

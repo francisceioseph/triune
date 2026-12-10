@@ -60,16 +60,16 @@
 - [x] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C ([tobjc/README.md](../../tobjc/README.md))
 - [x] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings ([os/user/bin/zoo.to](../../os/user/bin/zoo.to) runs from the shell)
 - [x] Types: nullability, protocols, extensions, modules and `.toi` interfaces ([ADR-0032](../adr/0032-tobjc-modules-and-types.md); [os/user/bin/shapes.to](../../os/user/bin/shapes.to) imports [os/user/lib/to/Shapes.to](../../os/user/lib/to/Shapes.to))
-- [x] ARC: retain and release inserted by the compiler, owned results, `weak`, `unowned` ([ADR-0034](../adr/0034-tobjc-arc.md), proposed; [os/user/bin/zoo.to](../../os/user/bin/zoo.to) ends with no object alive)
-- [x] Ternary control flow (`branch`, `<=>`, `tribool`), literals, the Foundation classes in TObjC, and generic collections ([ADR-0035](../adr/0035-tobjc-ternary-control-and-foundation.md), proposed; [os/user/bin/zoo.to](../../os/user/bin/zoo.to) keeps its animals in a `TOArray<Animal>`)
+- [x] ARC: retain and release inserted by the compiler, owned results, `weak`, `unowned` ([ADR-0034](../adr/0034-tobjc-arc.md); [os/user/bin/zoo.to](../../os/user/bin/zoo.to) ends with no object alive)
+- [x] Ternary control flow (`branch`, `<=>`, `tribool`), literals, the Foundation classes in TObjC, and generic collections ([ADR-0035](../adr/0035-tobjc-ternary-control-and-foundation.md); [os/user/bin/zoo.to](../../os/user/bin/zoo.to) keeps its animals in a `TOArray<Animal>`)
 
 **Demo:** an object-oriented TObjC program, compiled through Tri-C, run from Triune OS's shell. Done: `zoo` and `shapes` run from the shell, and the boot test checks their output.
 
 ## M6: Userland in TObjC
 
-Proposed in [ADR-0033](../adr/0033-tobjc-userland.md). It starts after M5's ARC and Foundation.
+Decided in [ADR-0033](../adr/0033-tobjc-userland.md). It starts after M5's ARC and Foundation.
 
-- [x] Decisions: the classes of the system layer and their methods, in their own ADR ([ADR-0036](../adr/0036-tobjc-system-layer.md), proposed)
+- [x] Decisions: the classes of the system layer and their methods, in their own ADR ([ADR-0036](../adr/0036-tobjc-system-layer.md))
 - [x] System layer in `os/user/lib/to/`: `TOFile`, `TODirectory`, `TOPath`, `TOProcess`, `TOError`, with `TOData` and `TOFileStatus` ([os/user/lib/to/System.to](../../os/user/lib/to/System.to))
 - [x] `wc` and `ls` in TObjC, with the same output as their C versions
 - [x] The other utilities in TObjC, one at a time; [os/README.md](../../os/README.md#the-programs) lists what stays in C and why

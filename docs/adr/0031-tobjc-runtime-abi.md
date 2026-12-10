@@ -1,6 +1,6 @@
 # ADR-0031: Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** `tobjc/runtime/`, the C that `tobjc` emits, `tos`
 

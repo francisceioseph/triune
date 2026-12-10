@@ -1,6 +1,6 @@
 # tobjc
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) and [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md); ARC follows [ADR-0034](../docs/adr/0034-tobjc-arc.md), proposed.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC) and [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics).
 
 `tobjc` compiles Triune Objective-C (TObjC) to Tri-C, which `tricc` compiles. This crate also holds `libtobjc`, the runtime that every TObjC program is linked with. The language is defined in [language.md](language.md).
 
@@ -45,7 +45,7 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 - getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`;
 - a `weak` variable is stored with `to_weak_store`, read with `to_weak_load`, which retains, and unregistered with `to_weak_store(&x, 0)` when its scope or object ends; an `unowned` one is a plain `id`.
 
-**Ternary control flow** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow), proposed). A `tribool` is a `__trit`; a `bool` stored into one becomes `(b ? 1 : -1)`. `&&&` and `|||` are `__builtin_tmin` and `__builtin_tmax`. `a <=> b` keeps its operands in `TO_l_<n>` and `TO_r_<n>`, of their own type, and gives `(TO_l > TO_r) - (TO_l < TO_r)` cast to `__trit`. `branch` is a `switch` on `(long)` of its value, with one block and a `break` per case.
+**Ternary control flow** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)). A `tribool` is a `__trit`; a `bool` stored into one becomes `(b ? 1 : -1)`. `&&&` and `|||` are `__builtin_tmin` and `__builtin_tmax`. `a <=> b` keeps its operands in `TO_l_<n>` and `TO_r_<n>`, of their own type, and gives `(TO_l > TO_r) - (TO_l < TO_r)` cast to `__trit`. `branch` is a `switch` on `(long)` of its value, with one block and a `break` per case.
 
 **The Foundation is written in TObjC** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#2-the-foundation-written-in-tobjc)). [`runtime/Foundation.to`](runtime/Foundation.to) declares `TONumber`, `TOArray`, `TODictionary` and extensions of `TOObject` and `TOString`. `tobjc::foundation()` compiles it once; every other module reads its interface as if it imported it, and `tos` links its C into `libtobjc`. Literals call `to_array_literal` and `to_dictionary_literal` of the runtime, and `#e` creates a `TONumber`.
 

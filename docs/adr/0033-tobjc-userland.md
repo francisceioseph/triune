@@ -1,6 +1,6 @@
 # ADR-0033: Write Triune OS's userland in TObjC, over a system layer of classes, once ARC and the Foundation exist
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `os/user/`, `tobjc/`, `tos`, the roadmap
 
@@ -37,7 +37,7 @@ Several things stand in the way today:
 | C library, `crt0.s`, `sys.s` | Tri-C, TAS | `libtobjc` itself is built on them |
 | `libtobjc` | Tri-C, TAS | [ADR-0031](0031-tobjc-runtime-abi.md) |
 | `init` | Tri-C | the first process; it must work when everything else fails |
-| `sh` | Tri-C, until the system layer is proven | the boot tests depend on it |
+| `sh` | Tri-C, until TObjC has `throws` and the system layer has `fork`, `exec` and `wait` | the boot tests depend on it; an ADR of its own decides its move |
 | Utilities and new programs of `os/user/bin/` | **TObjC** | the goal of this ADR |
 | Shared code of those programs | **TObjC**, library modules of `os/user/lib/to/` | [ADR-0032](0032-tobjc-modules-and-types.md#1-interfaces) |
 
@@ -56,25 +56,26 @@ A new milestone, **M6**, builds a system layer as library modules of `os/user/li
 | `TOFile` | `open`, `read`, `write`, `close`; standard input, output and error |
 | `TODirectory` | `opendir`, `readdir`, `mkdir`, `rmdir` |
 | `TOPath` | path names: components, joining |
-| `TOProcess` | arguments, environment, exit status, `fork`, `exec`, `wait`, `kill` |
-| `TOError` | `errno` and its message, returned as `TOError?` until `throws` exists |
+| `TOProcess` | arguments, signals, the system's names; `fork`, `exec` and `wait` when `sh` needs them |
+| `TOError` | `errno` and its message: a failed operation returns `nil` or `false`, and `TOError.last()` says why, until `throws` exists |
 
-Their exact methods are decided when M6 is planned, in its own ADR.
+Their methods, and those of the classes added with them (`TOData`, `TOFileStatus`), are decided in [ADR-0036](0036-tobjc-system-layer.md).
 
 ### Migrating
 
 - Utilities move one at a time, each in its own commit.
 - A moved utility MUST behave as before. Its output, exit status and error messages in the boot tests stay the same.
-- The first ones are `wc` and `ls`, which use files and directories. `sh` moves last, if at all, once the system layer has served the others.
+- The first ones are `wc` and `ls`, which use files and directories.
+- **`sh` stays in Tri-C** until TObjC has `throws` and the system layer has `fork`, `exec` and `wait`. Its move is then decided by an ADR of its own.
 
 ### Size, measured
 
-M6 measures the executables of the system disk. If the system layer makes each program much larger, shared libraries become a decision of their own. They would need dynamic linking in `tld` and the kernel, and are outside this ADR.
+M6 measures the executables of the system disk ([ADR-0036](0036-tobjc-system-layer.md#sizes-measured-after-m6d)). If the system layer makes each program much larger, shared libraries become a decision of their own. They would need dynamic linking in `tld` and the kernel, and are outside this ADR.
 
 ### Tests
 
-- Most of a program's checks run in `tobjc`'s tests, on the C it generates, without booting.
-- Boot tests keep one session that runs the moved utilities in turn, instead of one boot per program.
+- `tobjc`'s tests check the compiler and the system layer's module on the C they generate, without booting.
+- A moved utility is checked by boot tests, each a session that runs several utilities in turn, instead of one boot per program. Their expected output is produced by the C versions before they are removed.
 
 ## Alternatives considered
 
@@ -94,6 +95,6 @@ The system would show TObjC in two toy programs, and the language would never me
 
 - The roadmap gains milestone M6, "Userland in TObjC", after M5.
 - Phases F4 and F5 become prerequisites of M6. F5's Foundation is designed with the utilities in mind: strings that split and join, arrays, dictionaries.
-- Each TObjC program is about 14 000 octets larger than its C version, until shared libraries are decided.
+- Each TObjC program is larger than its C version, until shared libraries are decided. After M6, a utility is about 65 000 octets larger: the runtime, the Foundation and the system layer ([ADR-0036](0036-tobjc-system-layer.md#sizes-measured-after-m6d)).
 - Changes to `tobjc/language.md` cost more as more programs use it. The language should reach *Stable* before `sh` moves.
-- The errors of the system layer are values (`TOError?`) until `throws` exists. They change when `throws` arrives.
+- The errors of the system layer are reported by `TOError.last()` until `throws` exists. They change when `throws` arrives.

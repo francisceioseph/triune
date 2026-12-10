@@ -78,6 +78,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0015 to ADR-0019 are accepted.
 - ADR-0028 (Triune OS kernel), ADR-0029 (its file system) and ADR-0030 (Triune Objective-C) are accepted.
 - ADR-0032 (TObjC modules, interfaces and types) is accepted.
+- ADR-0031 (TObjC runtime ABI), ADR-0033 (userland in TObjC), ADR-0034 (ARC), ADR-0035 (ternary control flow, Foundation, generics) and ADR-0036 (the system layer) are accepted. ADR-0033 now matches what M6 did: errors through `TOError.last()`, the measured sizes, boot tests for the moved utilities, and `sh` kept in Tri-C until TObjC has `throws` and the system layer has `fork`, `exec` and `wait`. `tobjc/language.md` stays a Draft.
 - Spec chapter 10: sections, `.global`, expressions with absolute and relocatable values, `.equ`, character literals, `.align n`, `.o64`, macros and `.include` (ADR-0020). `.org` sets an offset in the current section, and `LA` of an absolute value loads it with `LUI`/`ADDI`.
 - `tas`: writes objects with `-c`; an image is the object linked alone. The disassembler places segments with section offsets.
 - Open questions reviewed. Spec §1.6 closes the heptavintimal digit set as final and drops 16-bit packing (ruled out by ADR-0008). §11.7 keeps the `__tword` alignment deviation (ADR-0015). §6.14 waits for measurements from `tricc`. §10.10 is planned for M2. §3.5, §4.8 and §9.6 are deferred.

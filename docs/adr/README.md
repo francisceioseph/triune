@@ -40,9 +40,9 @@ Rules:
 | [0028](0028-triune-os-kernel.md) | Build Triune OS as a monolithic kernel in Tri-C, with Linux system call numbers and a split address space | Accepted |
 | [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Accepted |
 | [0030](0030-triune-objective-c.md) | Add Triune Objective-C, compiled to Tri-C, as milestone M5, starting from a small core | Accepted |
-| [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Proposed |
+| [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Accepted |
 | [0032](0032-tobjc-modules-and-types.md) | Share TObjC modules through text interfaces, and add extensions, protocols and non-null types at compile time | Accepted |
-| [0033](0033-tobjc-userland.md) | Write Triune OS's userland in TObjC, over a system layer of classes, once ARC and the Foundation exist | Proposed |
-| [0034](0034-tobjc-arc.md) | Count TObjC references in the compiler, with owned results and no autorelease pools | Proposed |
-| [0035](0035-tobjc-ternary-control-and-foundation.md) | Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic | Proposed |
-| [0036](0036-tobjc-system-layer.md) | Give TObjC programs a system layer of classes, report errors through `TOError.last()`, and move the utilities one group at a time | Proposed |
+| [0033](0033-tobjc-userland.md) | Write Triune OS's userland in TObjC, over a system layer of classes, once ARC and the Foundation exist | Accepted |
+| [0034](0034-tobjc-arc.md) | Count TObjC references in the compiler, with owned results and no autorelease pools | Accepted |
+| [0035](0035-tobjc-ternary-control-and-foundation.md) | Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic | Accepted |
+| [0036](0036-tobjc-system-layer.md) | Give TObjC programs a system layer of classes, report errors through `TOError.last()`, and move the utilities one group at a time | Accepted |
