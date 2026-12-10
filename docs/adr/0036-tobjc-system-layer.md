@@ -34,10 +34,10 @@ The layer is one library module, [os/user/lib/to/System.to](../../os/user/lib/to
 |-------|---------------|
 | `TOError` | `class func last() -> TOError?`; `readonly int code`, an errno value; `description()`, the message `strerror` gives |
 | `TOData` | octets, any of them zero: `count()`, `octet(at:) -> int`, `octets() -> const unsigned char *`, `append(_:)`, `init(string:)`, `string()` |
-| `TOFile` | `class func reading(_:)`, `writing(_:)`, `appending(_:) -> TOFile?`; `standardInput()`, `standardOutput()`, `standardError()`; `read(max:) -> TOData?`; `readLine() -> TOString?`; `write(_ s: TOString) -> bool`; `write(data:) -> bool`; `close()` |
+| `TOFile` | `class func reading(_:)`, `writing(_:)`, `appending(_:) -> TOFile?`; `standardInput()`, `standardOutput()`, `standardError()`; `read(max:) -> TOData?`; `readLine() -> TOString?`; `write(_ s: TOString) -> bool`; `write(data:) -> bool`; `close()`; `class func remove(_:) -> bool`, which removes a file that is not a directory |
 | `TOFileStatus` | `class func of(_ path: TOString) -> TOFileStatus?`, the `stat` of a path; `readonly bool isDirectory`, `isDevice`; `readonly long links`, `size` |
-| `TODirectory` | `class func names(at:) -> TOArray<TOString>?`, every name in a directory, `.` and `..` included, in the directory's order; making and removing directories |
-| `TOPath` | `class func joining(_:_:) -> TOString`, two names with `/` between them; the working directory |
+| `TODirectory` | `class func names(at:) -> TOArray<TOString>?`, every name in a directory, `.` and `..` included, in the directory's order; `class func make(_:) -> bool`, with mode 0755; `class func remove(_:) -> bool`, of an empty directory |
+| `TOPath` | `class func joining(_:_:) -> TOString`, two names with `/` between them; `class func current() -> TOString?`, the working directory |
 | `TOProcess` | `class func arguments(argc:argv:) -> TOArray<TOString>`; the process's id; signals; the system's names, from `uname` |
 
 - The methods of `TOFileStatus`, `TODirectory`, `TOPath` and `TOProcess`, past `arguments(argc:argv:)`, are written with the programs that first use them, in the steps below. This ADR is edited with them while it is *Proposed*.
@@ -70,6 +70,7 @@ This changes when `throws` arrives ([ADR-0033](0033-tobjc-userland.md#consequenc
   - Other files are written with `write` directly.
 - **`readLine()`** reads through a buffer of the `TOFile`, which `read(max:)` reads first. A line is returned whole, with its new line, however long it is.
 - **Standard input.** Reading it flushes standard output first, as the C library's `stdin` does.
+- **`grep` reads whole lines.** The C `grep` read lines of at most 511 octets with `fgets`, and split longer ones; the TObjC one tests each line whole. No test depends on lines that long.
 
 ### 5. Formatting, in the Foundation
 
@@ -99,7 +100,7 @@ A number is written with `#(n).description()`, `TONumber`'s, so `TOString` needs
 
 - A program that moves MUST keep its output, exit status and error messages. Its C file is removed in the same commit.
 - **No utility uses `cimport`.** Only `System` and the Foundation reach C.
-- A boot test, `the_utilities_in_tobjc_behave_as_in_c`, holds one session that runs every moved utility. Its expected output was produced by the C versions.
+- Three boot tests, `the_utilities_in_tobjc_behave_as_in_c`, `the_file_utilities_in_tobjc_behave_as_in_c` and `grep_and_rm_in_tobjc_behave_as_in_c`, each hold one session that runs moved utilities, with their errors. Their expected output was produced by the C versions.
 
 ### 7. `tos` builds the libraries once
 
@@ -143,4 +144,5 @@ Programs would link only the classes they import. But the classes depend on each
 - Every moved utility is larger: `wc` is 94 170 octets in TObjC, against 29 170 in C. The Foundation and `System` are linked whole into each program. Shared libraries remain a decision of their own ([ADR-0033](0033-tobjc-userland.md#size-measured)).
 - The Foundation's `TOString` grows, and so does every TObjC program, `zoo` included (80 166 octets).
 - A program reads a file's octets through `octets()`, a C pointer: the one place where the utilities touch C values.
+- **Running a TObjC program takes longer, because the kernel loads more octets.** `exec` copies the executable one tryte at a time. In the debug tests, a TObjC utility of about 90 000 octets takes about 2 s to run from the shell, against 0.8 s for `true` in C; a C program padded to 154 000 octets takes 2.8 s, so the size, not the runtime's start, is the cost. The boot tests took 34 s before M6c and 52 s after it, with the new sessions run in parallel.
 - The C library stays, under the system layer, and `init` and `sh` still use it directly.

@@ -1,0 +1,14 @@
+// pwd: writes the working directory.
+module Pwd;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    guard let dir = TOPath.current() else {
+        TOString why = TOError.last()?.description() ?? "error";
+        TOFile.standardError().write("pwd: ".appending(why).appending("\n"));
+        return 1;
+    }
+    TOFile.standardOutput().write(dir.appending("\n"));
+    return 0;
+}

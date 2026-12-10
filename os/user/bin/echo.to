@@ -1,0 +1,27 @@
+// echo: writes its arguments, separated by spaces, and a new line; -n
+// leaves out the new line.
+module Echo;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    bool newline = true;
+    long first = 1;
+    if (args.count() > 1 && args.at(1).isEqual("-n")) {
+        newline = false;
+        first = 2;
+    }
+    TOString line = "";
+    for (long i = first; i < args.count(); i++) {
+        if (i > first) {
+            line = line.appending(" ");
+        }
+        line = line.appending(args.at(i));
+    }
+    if (newline) {
+        line = line.appending("\n");
+    }
+    TOFile.standardOutput().write(line);
+    return 0;
+}

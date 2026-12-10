@@ -287,3 +287,163 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ exit\n"
     );
 }
+
+/// The `echo`, `cat`, `pwd`, `mkdir` and `cp` written in Triune Objective-C: the
+/// expected output is that of their C versions.
+#[test]
+fn the_file_utilities_in_tobjc_behave_as_in_c() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/echo", "echo"),
+        ("/bin/cat", "cat"),
+        ("/bin/pwd", "pwd"),
+        ("/bin/mkdir", "mkdir"),
+        ("/bin/cp", "cp"),
+    ]);
+    let input = "echo one two three > /tmp/a\n\
+                 echo '  four  five' >> /tmp/a\n\
+                 echo\n\
+                 echo -n no new line\n\
+                 echo\n\
+                 cat /tmp/a\n\
+                 cat /tmp/a /nothing /tmp/a\n\
+                 echo piped | cat\n\
+                 cat < /tmp/a\n\
+                 pwd\n\
+                 mkdir /tmp/d /tmp/e\n\
+                 mkdir /tmp/d\n\
+                 mkdir\n\
+                 cd /tmp/d\n\
+                 pwd\n\
+                 cd /\n\
+                 cp /tmp/a /tmp/d/c\n\
+                 cat /tmp/d/c\n\
+                 cp /nothing /tmp/x\n\
+                 cp /tmp/a /nodir/x\n\
+                 cp /tmp/a\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(2), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ echo one two three > /tmp/a\n\
+         / $ echo '  four  five' >> /tmp/a\n\
+         / $ echo\n\
+         \n\
+         / $ echo -n no new line\n\
+         no new line/ $ echo\n\
+         \n\
+         / $ cat /tmp/a\n\
+         one two three\n\
+         \x20 four  five\n\
+         / $ cat /tmp/a /nothing /tmp/a\n\
+         one two three\n\
+         \x20 four  five\n\
+         cat: /nothing: No such file or directory\n\
+         one two three\n\
+         \x20 four  five\n\
+         / $ echo piped | cat\n\
+         piped\n\
+         / $ cat < /tmp/a\n\
+         one two three\n\
+         \x20 four  five\n\
+         / $ pwd\n\
+         /\n\
+         / $ mkdir /tmp/d /tmp/e\n\
+         / $ mkdir /tmp/d\n\
+         mkdir: /tmp/d: File exists\n\
+         / $ mkdir\n\
+         usage: mkdir DIR...\n\
+         / $ cd /tmp/d\n\
+         /tmp/d $ pwd\n\
+         /tmp/d\n\
+         /tmp/d $ cd /\n\
+         / $ cp /tmp/a /tmp/d/c\n\
+         / $ cat /tmp/d/c\n\
+         one two three\n\
+         \x20 four  five\n\
+         / $ cp /nothing /tmp/x\n\
+         cp: /nothing: No such file or directory\n\
+         / $ cp /tmp/a /nodir/x\n\
+         cp: /nodir/x: No such file or directory\n\
+         / $ cp /tmp/a\n\
+         usage: cp FROM TO\n\
+         / $ exit\n"
+    );
+}
+
+/// The `grep` and `rm` written in Triune Objective-C: the expected output is that
+/// of their C versions.
+#[test]
+fn grep_and_rm_in_tobjc_behave_as_in_c() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/echo", "echo"),
+        ("/bin/cat", "cat"),
+        ("/bin/mkdir", "mkdir"),
+        ("/bin/cp", "cp"),
+        ("/bin/grep", "grep"),
+        ("/bin/rm", "rm"),
+    ]);
+    let input = "echo one two three > /tmp/a\n\
+                 echo '  four  five' >> /tmp/a\n\
+                 mkdir /tmp/d /tmp/e\n\
+                 cp /tmp/a /tmp/d/c\n\
+                 grep four /tmp/a\n\
+                 grep -v four /tmp/a /tmp/d/c\n\
+                 grep -c o /tmp/a /tmp/d/c\n\
+                 grep -c zzz /tmp/a\n\
+                 grep -v -c '' /tmp/a\n\
+                 echo hello | grep ell\n\
+                 grep x /nothing\n\
+                 grep\n\
+                 rm /tmp/d\n\
+                 rm -d /tmp/d\n\
+                 rm /tmp/d/c\n\
+                 rm -d /tmp/d /tmp/e /tmp/a\n\
+                 rm /nothing\n\
+                 rm\n\
+                 cat /tmp/a\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(1), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ echo one two three > /tmp/a\n\
+         / $ echo '  four  five' >> /tmp/a\n\
+         / $ mkdir /tmp/d /tmp/e\n\
+         / $ cp /tmp/a /tmp/d/c\n\
+         / $ grep four /tmp/a\n\
+         \x20 four  five\n\
+         / $ grep -v four /tmp/a /tmp/d/c\n\
+         one two three\n\
+         one two three\n\
+         / $ grep -c o /tmp/a /tmp/d/c\n\
+         4\n\
+         / $ grep -c zzz /tmp/a\n\
+         0\n\
+         / $ grep -v -c '' /tmp/a\n\
+         0\n\
+         / $ echo hello | grep ell\n\
+         hello\n\
+         / $ grep x /nothing\n\
+         grep: /nothing: No such file or directory\n\
+         / $ grep\n\
+         usage: grep [-v] [-c] STRING [FILE...]\n\
+         / $ rm /tmp/d\n\
+         rm: /tmp/d: Is a directory\n\
+         / $ rm -d /tmp/d\n\
+         rm: /tmp/d: Directory not empty\n\
+         / $ rm /tmp/d/c\n\
+         / $ rm -d /tmp/d /tmp/e /tmp/a\n\
+         / $ rm /nothing\n\
+         rm: /nothing: No such file or directory\n\
+         / $ rm\n\
+         usage: rm [-d] FILE...\n\
+         / $ cat /tmp/a\n\
+         cat: /tmp/a: No such file or directory\n\
+         / $ exit\n"
+    );
+}

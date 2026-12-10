@@ -1,0 +1,38 @@
+// cp: copies a file.
+module Cp;
+
+import System;
+
+// Writes "cp: name: the last error" to standard error; returns 1.
+func complain(_ name: TOString) -> int {
+    TOString why = TOError.last()?.description() ?? "error";
+    TOFile.standardError().write("cp: ".appending(name).appending(": ").appending(why).appending("\n"));
+    return 1;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() != 3) {
+        TOFile.standardError().write("usage: cp FROM TO\n");
+        return 2;
+    }
+    TOString from = args.at(1);
+    TOString to = args.at(2);
+    guard let input = TOFile.reading(from) else {
+        return complain(from);
+    }
+    guard let output = TOFile.writing(to) else {
+        return complain(to);
+    }
+    for (;;) {
+        guard let d = input.read(max: 512) else {
+            return 1;
+        }
+        if (d.count() == 0) {
+            return 0;
+        }
+        if (!output.write(data: d)) {
+            return complain(to);
+        }
+    }
+}

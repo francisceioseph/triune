@@ -1,0 +1,22 @@
+// mkdir: makes directories.
+module Mkdir;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() < 2) {
+        TOFile.standardError().write("usage: mkdir DIR...\n");
+        return 2;
+    }
+    int status = 0;
+    for (long i = 1; i < args.count(); i++) {
+        TOString name = args.at(i);
+        if (!TODirectory.make(name)) {
+            TOString why = TOError.last()?.description() ?? "error";
+            TOFile.standardError().write("mkdir: ".appending(name).appending(": ").appending(why).appending("\n"));
+            status = 1;
+        }
+    }
+    return status;
+}

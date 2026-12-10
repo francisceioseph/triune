@@ -1,0 +1,30 @@
+// rm: removes files; with -d, empty directories too.
+module Rm;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    bool dirs = false;
+    long i = 1;
+    if (args.count() > 1 && args.at(1).isEqual("-d")) {
+        dirs = true;
+        i = 2;
+    }
+    if (i == args.count()) {
+        TOFile.standardError().write("usage: rm [-d] FILE...\n");
+        return 2;
+    }
+    int status = 0;
+    for (; i < args.count(); i++) {
+        TOString name = args.at(i);
+        bool isDirectory = dirs && TOFileStatus.of(name)?.isDirectory;
+        bool done = isDirectory ? TODirectory.remove(name) : TOFile.remove(name);
+        if (!done) {
+            TOString why = TOError.last()?.description() ?? "error";
+            TOFile.standardError().write("rm: ".appending(name).appending(": ").appending(why).appending("\n"));
+            status = 1;
+        }
+    }
+    return status;
+}

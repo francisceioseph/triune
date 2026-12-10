@@ -59,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0036 (proposed): the system layer of M6, a module `System` of `os/user/lib/to/`. Failed operations return `nil` or `false`, and `TOError.last()` says why; `TOData` holds file octets apart from `TOString`; utilities format with new `TOString` methods instead of `printf`; all utilities but `init`, `sh`, `fault`, `spin`, `true` and `false` move to TObjC, in four steps.
 - M6a: the module `System` with `TOError`, `TOData`, `TOFile` and `TOProcess.arguments(argc:argv:)`; the Foundation's `TOString` gains `compare(_:)`, `hasPrefix(_:)`, `contains(_:)`, `octet(at:)`, `substring(from:)`, `substring(from:to:)`, `longValue()` and `padded(toWidth:)`. `wc` is written in TObjC, with the same output as in C. `tos` builds the libraries once per process. A boot test runs the moved utilities.
 - M6b: the module `System` gains `TOFileStatus`, `TODirectory.names(at:)` and `TOPath.joining(_:_:)`; the Foundation's `TOArray` gains `sorted()`. `ls` is written in TObjC, with the same output as in C.
+- M6c: the module `System` gains `TOFile.remove(_:)`, `TODirectory.make(_:)`, `TODirectory.remove(_:)` and `TOPath.current()`. `cat`, `cp`, `echo`, `grep`, `mkdir`, `rm` and `pwd` are written in TObjC, with the same output as in C; `grep` now tests lines longer than 511 octets whole. Two new boot tests run them.
 
 ### Changed
 

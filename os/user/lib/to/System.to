@@ -279,6 +279,15 @@ public class TOFile {
         self.close();
         free(buffer);
     }
+
+    // Removes the file at path, which is not a directory; false on an
+    // error.
+    public class func remove(_ path: TOString) -> bool {
+        if (unlink(path.cString()) < 0) {
+            return failed();
+        }
+        return true;
+    }
 }
 
 // What the file system says of a path: its kind, links and size.
@@ -327,6 +336,22 @@ public class TODirectory {
         closedir(d);
         return out;
     }
+
+    // Makes a directory at path; false on an error.
+    public class func make(_ path: TOString) -> bool {
+        if (mkdir(path.cString(), 0755) < 0) {
+            return failed();
+        }
+        return true;
+    }
+
+    // Removes the empty directory at path; false on an error.
+    public class func remove(_ path: TOString) -> bool {
+        if (rmdir(path.cString()) < 0) {
+            return failed();
+        }
+        return true;
+    }
 }
 
 // Path names.
@@ -334,6 +359,16 @@ public class TOPath {
     // a and b with a slash between them, as "a/b".
     public class func joining(_ a: TOString, _ b: TOString) -> TOString {
         return a.appending("/").appending(b);
+    }
+
+    // The working directory, or nil if it cannot be read.
+    public class func current() -> TOString? {
+        char buf[256];
+        if (!getcwd(buf, sizeof buf)) {
+            failed();
+            return nil;
+        }
+        return TOString(cString: buf);
     }
 }
 

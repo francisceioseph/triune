@@ -1,0 +1,67 @@
+// grep: writes the lines of files, or standard input, that hold a string.
+// -v writes the others; -c counts them.
+module Grep;
+
+import System;
+
+private bool invert = false;
+private bool counting = false;
+
+// The lines of f that hold s, or do not with -v, written unless counting;
+// returns how many there are.
+func scan(_ f: TOFile, _ s: TOString) -> long {
+    TOFile out = TOFile.standardOutput();
+    long found = 0;
+    for (;;) {
+        guard let line = f.readLine() else {
+            break;
+        }
+        if (line.contains(s) != invert) {
+            found++;
+            if (!counting) {
+                out.write(line);
+            }
+        }
+    }
+    return found;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    long i = 1;
+    for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
+        TOString flag = args.at(i);
+        if (flag.isEqual("-v")) {
+            invert = true;
+        } else if (flag.isEqual("-c")) {
+            counting = true;
+        } else {
+            break;
+        }
+    }
+    if (i == args.count()) {
+        TOFile.standardError().write("usage: grep [-v] [-c] STRING [FILE...]\n");
+        return 2;
+    }
+    TOString s = args.at(i);
+    i++;
+    long found = 0;
+    if (i == args.count()) {
+        found = scan(TOFile.standardInput(), s);
+    } else {
+        for (; i < args.count(); i++) {
+            TOString name = args.at(i);
+            guard let f = TOFile.reading(name) else {
+                TOString why = TOError.last()?.description() ?? "error";
+                TOFile.standardError().write("grep: ".appending(name).appending(": ").appending(why).appending("\n"));
+                return 2;
+            }
+            found += scan(f, s);
+            f.close();
+        }
+    }
+    if (counting) {
+        TOFile.standardOutput().write(#(found).description().appending("\n"));
+    }
+    return found > 0 ? 0 : 1;
+}
