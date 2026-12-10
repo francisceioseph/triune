@@ -54,8 +54,20 @@
 
 **Demo:** booting Triune OS to a shell prompt in TVM. *(It boots: [os/README.md](../../os/README.md#running-it); the test `the_m4_demo_boots_to_a_shell` replays a session.)*
 
+## M5: Triune Objective-C
+
+- [ ] Decisions: the language, its compiler and the scope of the first version ([ADR-0030](../adr/0030-triune-objective-c.md)); the runtime ABI
+- [ ] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C
+- [ ] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings
+- [ ] Types: nullability, protocols, extensions, modules and `.toi` interfaces
+- [ ] ARC: retain and release inserted by the compiler, `autoreleasepool`, `weak`, `unowned`
+- [ ] Ternary control flow (`branch`, `<=>`, `tribool`), literals, and the Foundation classes
+
+**Demo:** an object-oriented TObjC program, compiled through Tri-C, run from Triune OS's shell.
+
 ## Beyond
 
+- TObjC: errors with `throws` and `defer`, closures, actors and `async`/`await`
 - Ternary floating point extension
 - A native ternary text encoding
 - An FPGA implementation, emulating trits in binary logic
