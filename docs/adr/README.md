@@ -45,3 +45,4 @@ Rules:
 | [0033](0033-tobjc-userland.md) | Write Triune OS's userland in TObjC, over a system layer of classes, once ARC and the Foundation exist | Proposed |
 | [0034](0034-tobjc-arc.md) | Count TObjC references in the compiler, with owned results and no autorelease pools | Proposed |
 | [0035](0035-tobjc-ternary-control-and-foundation.md) | Add ternary control flow to TObjC, write its Foundation in TObjC, and make only the collections generic | Proposed |
+| [0036](0036-tobjc-system-layer.md) | Give TObjC programs a system layer of classes, report errors through `TOError.last()`, and move the utilities one group at a time | Proposed |

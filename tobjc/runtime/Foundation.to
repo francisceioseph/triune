@@ -96,6 +96,98 @@ public extension TOString {
         parts.add(piece(s + start, n - start));
         return parts;
     }
+
+    // -1, 0 or 1 as self sorts before, with or after other: by octets,
+    // and a string before the longer ones it begins.
+    public func compare(_ other: TOString) -> trit {
+        long a = self.length();
+        long b = other.length();
+        long n = a < b ? a : b;
+        long c = memcmp(self.cString(), other.cString(), n);
+        if (c != 0) {
+            return c <=> 0;
+        }
+        return a <=> b;
+    }
+
+    public func hasPrefix(_ prefix: TOString) -> bool {
+        long m = prefix.length();
+        return m <= self.length() && memcmp(self.cString(), prefix.cString(), m) == 0;
+    }
+
+    // Whether part occurs in self; the empty string occurs in any.
+    public func contains(_ part: TOString) -> bool {
+        const char *s = self.cString();
+        long n = self.length();
+        long m = part.length();
+        for (long i = 0; i + m <= n; i++) {
+            if (memcmp(s + i, part.cString(), m) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The octet at i, from 0 to 255; the program aborts outside the string.
+    public func octet(at i: long) -> int {
+        if (i < 0 || i >= self.length()) {
+            fflush(stdout);
+            fprintf(stderr, c"index %ld is outside a string of %ld\n", i, self.length());
+            abort();
+        }
+        return (unsigned char)self.cString()[i];
+    }
+
+    // The string from octet i on; empty if i is past its end.
+    public func substring(from i: long) -> TOString {
+        if (i >= self.length()) {
+            return "";
+        }
+        if (i < 0) {
+            i = 0;
+        }
+        return TOString(cString: self.cString() + i);
+    }
+
+    // The octets from i up to, and not including, j, both kept inside the
+    // string.
+    public func substring(from i: long, to j: long) -> TOString {
+        long n = self.length();
+        if (i < 0) {
+            i = 0;
+        }
+        if (j > n) {
+            j = n;
+        }
+        if (i >= j) {
+            return "";
+        }
+        return piece(self.cString() + i, j - i);
+    }
+
+    // The decimal integer the string begins with, as atoi reads it: 0
+    // when there is none.
+    public func longValue() -> long {
+        return atol(self.cString());
+    }
+
+    // The string with spaces before it to make it width octets long, as
+    // printf's %7s; unchanged if it is as long already.
+    public func padded(toWidth width: long) -> TOString {
+        long n = self.length();
+        if (n >= width) {
+            return self;
+        }
+        char *buf = (char *)malloc(width + 1);
+        if (!buf) {
+            abort();
+        }
+        memset(buf, ' ', width - n);
+        memcpy(buf + width - n, self.cString(), n + 1);
+        TOString s = TOString(cString: buf);
+        free(buf);
+        return s;
+    }
 }
 
 // An integer as an object.

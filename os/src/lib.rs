@@ -20,6 +20,7 @@ pub mod mkfs;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use tisa::exec::Executable;
 use tisa::image::Image;
@@ -167,8 +168,22 @@ pub fn symbol_at(symbols: &Symbols, addr: i128) -> Option<&str> {
     i.checked_sub(1).map(|i| symbols[i].1.as_str())
 }
 
+/// What `make` gives, made once in a process and cloned after: the
+/// library objects are the same for every program a test builds.
+fn once<T: Clone>(
+    cell: &'static OnceLock<Result<T, Vec<String>>>,
+    make: impl FnOnce() -> Result<T, Vec<String>>,
+) -> Result<T, Vec<String>> {
+    cell.get_or_init(make).clone()
+}
+
 /// The objects of the C library, with its start-up code first.
 fn library() -> Result<Vec<tld::Input>, Vec<String>> {
+    static CELL: OnceLock<Result<Vec<tld::Input>, Vec<String>>> = OnceLock::new();
+    once(&CELL, make_library)
+}
+
+fn make_library() -> Result<Vec<tld::Input>, Vec<String>> {
     let lib = os_dir().join("user/lib");
     let include = vec![os_dir().join("user/include")];
     let mut inputs = vec![object(&lib.join("crt0.s"), &[])?];
@@ -188,6 +203,11 @@ fn objc_include() -> Vec<PathBuf> {
 /// The objects of `libtobjc` (ADR-0031): its C and assembly sources, and
 /// the Foundation module, which `tobjc` compiles from Triune Objective-C (ADR-0035).
 fn objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
+    static CELL: OnceLock<Result<Vec<tld::Input>, Vec<String>>> = OnceLock::new();
+    once(&CELL, make_objc_library)
+}
+
+fn make_objc_library() -> Result<Vec<tld::Input>, Vec<String>> {
     let include = objc_include();
     let mut inputs = tobjc::RUNTIME
         .iter()
@@ -217,12 +237,14 @@ fn program_module<'a>(
     object_from("<program module>.c", &text, &objc_include())
 }
 
-/// A Triune Objective-C module compiled by `tobjc`.
+/// A Triune Objective-C module compiled by `tobjc`, and its C compiled
+/// to an object.
+#[derive(Clone)]
 struct ObjcModule {
-    /// The C file's name, for messages.
-    c_name: String,
     /// What `tobjc` made of it.
     out: tobjc::Output,
+    /// Its object.
+    object: tld::Input,
 }
 
 /// Compiles the module at `path`, which imports modules whose interfaces
@@ -235,12 +257,18 @@ fn objc_module(
     let loader = tobjc::interface::from_map(interfaces);
     let out = tobjc::compile(&file, &read(path)?, &loader).map_err(|e| vec![e])?;
     let c_name = format!("{}.c", file.strip_suffix(".to").unwrap_or(&file));
-    Ok(ObjcModule { c_name, out })
+    let object = object_from(&c_name, &out.c, &objc_include())?;
+    Ok(ObjcModule { out, object })
 }
 
 /// The library modules of Triune Objective-C, `os/user/lib/to/M.to`
 /// (ADR-0032), by name, each compiled after the modules it imports.
 fn objc_modules() -> Result<HashMap<String, ObjcModule>, Vec<String>> {
+    static CELL: OnceLock<Result<HashMap<String, ObjcModule>, Vec<String>>> = OnceLock::new();
+    once(&CELL, make_objc_modules)
+}
+
+fn make_objc_modules() -> Result<HashMap<String, ObjcModule>, Vec<String>> {
     let mut todo: Vec<PathBuf> = files(&os_dir().join("user/lib/to"), "to").unwrap_or_default();
     let mut done: HashMap<String, ObjcModule> = HashMap::new();
     let mut interfaces: HashMap<String, String> = HashMap::new();
@@ -354,7 +382,7 @@ pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
     }
     let mut inputs = library()?;
     for (i, m) in modules.iter().enumerate() {
-        inputs.insert(1 + i, object_from(&m.c_name, &m.out.c, &objc_include())?);
+        inputs.insert(1 + i, m.object.clone());
     }
     inputs.extend(objc_library()?);
     let selectors: BTreeSet<&str> = modules

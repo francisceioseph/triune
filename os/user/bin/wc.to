@@ -1,0 +1,130 @@
+// wc: counts the lines, words and octets of files or standard input.
+// -l, -w and -c choose which counts to show.
+module Wc;
+
+import System;
+
+class Counter {
+    readonly long lines;
+    readonly long words;
+    readonly long octets;
+    private bool inWord;
+
+    // Counts the octets of d, which continue what was counted before.
+    func count(_ d: TOData) {
+        const unsigned char *p = d.octets();
+        long n = d.count();
+        for (long i = 0; i < n; i++) {
+            int ch = p[i];
+            _octets++;
+            if (ch == '\n') {
+                _lines++;
+            }
+            if (ch == ' ' || ch == '\n' || ch == '\t') {
+                inWord = false;
+            } else if (!inWord) {
+                inWord = true;
+                _words++;
+            }
+        }
+    }
+
+    func add(_ other: Counter) {
+        _lines += other.lines;
+        _words += other.words;
+        _octets += other.octets;
+    }
+}
+
+private bool showLines = true;
+private bool showWords = true;
+private bool showOctets = true;
+
+// The counts that were chosen, each in a field of 7.
+func counts(_ c: Counter) -> TOString {
+    TOString out = "";
+    if (showLines) {
+        out = out.appending(#(c.lines).description().padded(toWidth: 7));
+    }
+    if (showWords) {
+        if (out.length() > 0) {
+            out = out.appending(" ");
+        }
+        out = out.appending(#(c.words).description().padded(toWidth: 7));
+    }
+    if (showOctets) {
+        if (out.length() > 0) {
+            out = out.appending(" ");
+        }
+        out = out.appending(#(c.octets).description().padded(toWidth: 7));
+    }
+    return out;
+}
+
+// Counts file, writes its line and adds it to total; returns the exit
+// status.
+func count(_ file: TOFile, _ name: TOString?, _ total: Counter) -> int {
+    Counter c = Counter();
+    for (;;) {
+        guard let d = file.read(max: 512) else {
+            TOString why = TOError.last()?.description() ?? "error";
+            TOFile.standardError().write("wc: ".appending(name ?? "-").appending(": ").appending(why).appending("\n"));
+            return 1;
+        }
+        if (d.count() == 0) {
+            break;
+        }
+        c.count(d);
+    }
+    TOString line = counts(c);
+    if (name != nil) {
+        line = line.appending(" ").appending(name ?? "");
+    }
+    TOFile.standardOutput().write(line.appending("\n"));
+    total.add(c);
+    return 0;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOFile err = TOFile.standardError();
+    long first = 1;
+    if (args.count() > 1 && args.at(1).hasPrefix("-")) {
+        TOString flags = args.at(1);
+        showLines = false;
+        showWords = false;
+        showOctets = false;
+        for (long i = 1; i < flags.length(); i++) {
+            int f = flags.octet(at: i);
+            if (f == 'l') {
+                showLines = true;
+            } else if (f == 'w') {
+                showWords = true;
+            } else if (f == 'c') {
+                showOctets = true;
+            } else {
+                err.write("wc: unknown option -".appending(flags.substring(from: i, to: i + 1)).appending("\n"));
+                return 2;
+            }
+        }
+        first = 2;
+    }
+    Counter total = Counter();
+    if (args.count() <= first) {
+        return count(TOFile.standardInput(), nil, total);
+    }
+    int status = 0;
+    for (long i = first; i < args.count(); i++) {
+        TOString name = args.at(i);
+        guard let file = TOFile.reading(name) else {
+            err.write("wc: ".appending(name).appending(": ").appending(TOError.last()?.description() ?? "error").appending("\n"));
+            status = 1;
+            continue;
+        }
+        status |= count(file, name, total);
+    }
+    if (args.count() - first > 1) {
+        TOFile.standardOutput().write(counts(total).appending(" total\n"));
+    }
+    return status;
+}

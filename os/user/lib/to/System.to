@@ -1,0 +1,293 @@
+// System: the system layer of Triune Objective-C (milestone M6, ADR-0036).
+//
+// Classes over the C library and the system calls, so that the utilities
+// of /bin, written in TObjC, read files, write output and report errors
+// without calling C themselves. An operation that fails returns `nil` or
+// `false`, and TOError.last() says why, as errno does in C.
+module System;
+
+cimport "errno.h";
+cimport "fcntl.h";
+cimport "stdio.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "unistd.h";
+
+// The error of the last operation that failed, or 0.
+private int lastCode = 0;
+
+// Records errno as the last error; returns false, for the callers that
+// fail with it.
+func failed() -> bool {
+    lastCode = errno;
+    return false;
+}
+
+// An error of the system: an errno value and its message.
+public class TOError {
+    public readonly int code;
+
+    public init(code: int) {
+        super.init();
+        _code = code;
+    }
+
+    // The error of the last operation of this layer that failed, or nil
+    // if none has.
+    public class func last() -> TOError? {
+        if (lastCode == 0) {
+            return nil;
+        }
+        return TOError(code: lastCode);
+    }
+
+    // The message, as strerror gives it: "No such file or directory".
+    public func description() -> TOString {
+        return TOString(cString: strerror(_code));
+    }
+}
+
+// Octets, any of them zero, unlike a TOString: what files hold.
+public class TOData {
+    private char *store;
+    private long used;
+    private long capacity;
+
+    // The octets of a string.
+    public init(string s: TOString) {
+        super.init();
+        self.append(octets: s.cString(), count: s.length());
+    }
+
+    public func count() -> long {
+        return used;
+    }
+
+    // The octet at i, from 0 to 255; the program aborts outside the data.
+    public func octet(at i: long) -> int {
+        if (i < 0 || i >= used) {
+            fflush(stdout);
+            fprintf(stderr, c"index %ld is outside data of %ld\n", i, used);
+            abort();
+        }
+        return (unsigned char)store[i];
+    }
+
+    public func append(_ other: TOData) {
+        self.append(octets: (const char *)other.octets(), count: other.count());
+    }
+
+    // The octets as a string; a string ends at its first zero octet.
+    public func string() -> TOString {
+        self.append(octets: c"", count: 1);
+        used--;
+        return TOString(cString: store);
+    }
+
+    // The octets themselves, to be read in a loop without a message for
+    // each: count() of them, valid until the data changes or is freed.
+    public func octets() -> const unsigned char * {
+        return (const unsigned char *)store;
+    }
+
+    // For this module: adding n octets.
+
+    func append(octets p: const char *, count n: long) {
+        if (used + n > capacity) {
+            capacity = used + n < 64 ? 64 : 2 * (used + n);
+            store = (char *)realloc(store, capacity);
+            if (!store) {
+                abort();
+            }
+        }
+        memcpy(store + used, p, n);
+        used = used + n;
+    }
+
+    func dealloc() {
+        free(store);
+    }
+}
+
+// An open file: a file of the file system, a device or a pipe.
+//
+// Standard output and standard error write through the C library's
+// stdout and stderr, so that their order with TOString's print is kept
+// and the output is flushed when the program exits.
+public class TOFile {
+    private int fd;
+    private bool closes;
+    private char *buffer;
+    private long start;
+    private long end;
+
+    init(descriptor d: int, closes c: bool) {
+        super.init();
+        fd = d;
+        closes = c;
+    }
+
+    // Opens path for reading.
+    public class func reading(_ path: TOString) -> TOFile? {
+        return TOFile.open(path, flags: O_RDONLY);
+    }
+
+    // Opens path for writing: creates it, or empties it.
+    public class func writing(_ path: TOString) -> TOFile? {
+        return TOFile.open(path, flags: O_WRONLY | O_CREAT | O_TRUNC);
+    }
+
+    // Opens path for writing at its end: creates it if it is missing.
+    public class func appending(_ path: TOString) -> TOFile? {
+        return TOFile.open(path, flags: O_WRONLY | O_CREAT | O_APPEND);
+    }
+
+    class func open(_ path: TOString, flags: int) -> TOFile? {
+        int fd = open(path.cString(), flags);
+        if (fd < 0) {
+            failed();
+            return nil;
+        }
+        return TOFile(descriptor: fd, closes: true);
+    }
+
+    public class func standardInput() -> TOFile {
+        return TOFile(descriptor: 0, closes: false);
+    }
+
+    public class func standardOutput() -> TOFile {
+        return TOFile(descriptor: 1, closes: false);
+    }
+
+    public class func standardError() -> TOFile {
+        return TOFile(descriptor: 2, closes: false);
+    }
+
+    // At most max octets: empty at the end of the file, nil on an error.
+    public func read(max: long) -> TOData? {
+        TOData out = TOData();
+        if (start < end) {
+            long n = end - start < max ? end - start : max;
+            out.append(octets: buffer + start, count: n);
+            start = start + n;
+            return out;
+        }
+        if (fd == 0) {
+            fflush(stdout);
+        }
+        char *chunk = (char *)malloc(max);
+        if (!chunk) {
+            abort();
+        }
+        long n = read(fd, chunk, max);
+        if (n < 0) {
+            free(chunk);
+            failed();
+            return nil;
+        }
+        out.append(octets: chunk, count: n);
+        free(chunk);
+        return out;
+    }
+
+    // The next line, with its new line if it has one; nil at the end of
+    // the file or on an error.
+    public func readLine() -> TOString? {
+        TOData line = TOData();
+        for (;;) {
+            if (start == end) {
+                if (!buffer) {
+                    buffer = (char *)malloc(512);
+                    if (!buffer) {
+                        abort();
+                    }
+                }
+                if (fd == 0) {
+                    fflush(stdout);
+                }
+                long n = read(fd, buffer, 512);
+                if (n < 0) {
+                    failed();
+                    return nil;
+                }
+                if (n == 0) {
+                    if (line.count() == 0) {
+                        return nil;
+                    }
+                    return line.string();
+                }
+                start = 0;
+                end = n;
+            }
+            long i = start;
+            while (i < end && buffer[i] != '\n') {
+                i++;
+            }
+            if (i < end) {
+                line.append(octets: buffer + start, count: i + 1 - start);
+                start = i + 1;
+                return line.string();
+            }
+            line.append(octets: buffer + start, count: end - start);
+            start = end;
+        }
+    }
+
+    // Writes all of d; false on an error.
+    public func write(data d: TOData) -> bool {
+        return self.write(octets: (const char *)d.octets(), count: d.count());
+    }
+
+    // Writes the octets of s; false on an error.
+    public func write(_ s: TOString) -> bool {
+        return self.write(octets: s.cString(), count: s.length());
+    }
+
+    func write(octets p: const char *, count n: long) -> bool {
+        if (fd == 1 || fd == 2) {
+            FILE *f = fd == 1 ? stdout : stderr;
+            if (fd == 2) {
+                fflush(stdout);
+            }
+            if ((long)fwrite(p, 1, n, f) != n) {
+                return failed();
+            }
+            return true;
+        }
+        long done = 0;
+        while (done < n) {
+            long k = write(fd, p + done, n - done);
+            if (k <= 0) {
+                return failed();
+            }
+            done = done + k;
+        }
+        return true;
+    }
+
+    // Closes the file; a closed file reads and writes nothing.
+    public func close() {
+        if (closes && fd >= 0) {
+            close(fd);
+        }
+        fd = -1;
+    }
+
+    func dealloc() {
+        self.close();
+        free(buffer);
+    }
+}
+
+// The running program.
+public class TOProcess {
+    // The arguments main receives, as strings; the first is the program's
+    // name.
+    public class func arguments(argc: int, argv: char **) -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < argc; i++) {
+            out.add(TOString(cString: argv[i]));
+        }
+        return out;
+    }
+}

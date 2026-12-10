@@ -234,3 +234,39 @@ fn profile() {
         eprintln!("{c:8} {name}");
     }
 }
+
+/// The utilities written in Triune Objective-C (milestone M6) behave as
+/// their C versions did: the same output, error messages and exit status.
+#[test]
+fn the_utilities_in_tobjc_behave_as_in_c() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/echo", "echo"),
+        ("/bin/wc", "wc"),
+    ]);
+    let input = "echo one two three > /tmp/a\n\
+                 echo '  four  five' >> /tmp/a\n\
+                 wc /tmp/a\n\
+                 wc -l /tmp/a /tmp/a\n\
+                 wc -cw /tmp/a\n\
+                 echo six seven | wc\n\
+                 wc -x /tmp/a\n\
+                 wc /tmp/nothing /tmp/a\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(1), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ echo one two three > /tmp/a\n\
+         / $ echo '  four  five' >> /tmp/a\n\
+         / $ wc /tmp/a\n      2       5      27 /tmp/a\n\
+         / $ wc -l /tmp/a /tmp/a\n      2 /tmp/a\n      2 /tmp/a\n      4 total\n\
+         / $ wc -cw /tmp/a\n      5      27 /tmp/a\n\
+         / $ echo six seven | wc\n      1       2      10\n\
+         / $ wc -x /tmp/a\nwc: unknown option -x\n\
+         / $ wc /tmp/nothing /tmp/a\n\
+         wc: /tmp/nothing: No such file or directory\n      2       5      27 /tmp/a\n      2       5      27 total\n\
+         / $ exit\n"
+    );
+}
