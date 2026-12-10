@@ -44,6 +44,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - TVM: a TLB (spec §8.10 note), and checks of interrupts with bit masks: with the faster arithmetic of tisa, Triune OS runs about five times faster than without them.
 - ADR-0030 (proposed): Triune Objective-C as milestone M5, compiled to Tri-C for Triune OS programs, starting from a small core; `bool` is C's `_Bool` and selectors follow Swift's rule. ADR-0031 (proposed): the TObjC runtime ABI. `tobjc/language.md`: the language definition, marking the phase of each feature.
 - `tobjc`, the crate of Triune Objective-C, with its runtime `libtobjc`: `to_msgSend` and `to_msgSendSuper` as trampolines in TAS, lookup with a cache per class, reference counts, and the Foundation classes `TOObject` and `TOString`. `tos::objc_c_program` links C programs with it; tests run them on Triune OS.
+- `tobjc`, the compiler of Triune Objective-C to Tri-C, phase F2 of M5: modules, classes with properties, initializers, instance and class methods, `super`, messages in both spellings, string literals and manual reference counts. `tos` builds `os/user/bin/NAME.to` as `/bin/NAME`; `zoo`, the demo, runs from the shell.
 
 ### Changed
 

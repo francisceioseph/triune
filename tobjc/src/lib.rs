@@ -11,9 +11,32 @@
 //! [ADR-0030]: https://github.com/francisceioseph/triune/blob/main/docs/adr/0030-triune-objective-c.md
 //! [ADR-0031]: https://github.com/francisceioseph/triune/blob/main/docs/adr/0031-tobjc-runtime-abi.md
 
+pub mod ast;
+pub mod classes;
+pub mod diag;
+pub mod lex;
+pub mod lower;
+pub mod parse;
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+
+pub use lower::Output;
+
+/// Compiles module `text`, read from `file`, to Tri-C.
+///
+/// # Errors
+///
+/// Returns the first error, as `file:line:col: error: message`.
+pub fn compile(file: &str, text: &str) -> Result<Output, String> {
+    let render = |d: diag::Diag| d.render(file);
+    let tokens = lex::tokens(text).map_err(render)?;
+    let classes = classes::Classes::foundation();
+    let names: Vec<&str> = classes.names().collect();
+    let module = parse::parse(tokens, &names).map_err(render)?;
+    lower::lower(&module, file).map_err(render)
+}
 
 /// The directory of the runtime's sources: `tobjc.h`, the header of the
 /// generated C, and the files of [`RUNTIME`].

@@ -1,0 +1,942 @@
+//! The parser: tokens to a [`Module`] (`tobjc/language.md`).
+//!
+//! Statements and expressions are C's, with messages, labeled arguments and
+//! the keywords of §5. A statement that begins with a type is a declaration:
+//! a type is a keyword of a type, a class name, or an identifier followed by
+//! a name (`size_t n`) or by stars and a name (`FILE *f =`).
+
+use crate::ast::{
+    Arg, Class, Declarator, Expr, ExprKind, Field, Func, Init, Item, Method, MethodKind, Module,
+    Param, Stmt, Ty, VarDecl,
+};
+use crate::diag::{Diag, Pos};
+use crate::lex::{Kind, Token};
+
+type Result<T> = std::result::Result<T, Diag>;
+
+/// Words that begin a type.
+const TYPE_WORDS: &[&str] = &[
+    "void", "char", "short", "int", "long", "signed", "unsigned", "const", "volatile", "_Bool",
+    "__trit", "__tryte", "__tword", "trit", "tryte", "tword", "bool", "tribool", "id", "SEL",
+    "Class", "struct", "enum",
+];
+
+/// Binary operators by precedence, lowest first; assignment and `?:` are
+/// handled apart.
+const LEVELS: &[&[&str]] = &[
+    &["||"],
+    &["&&"],
+    &["|"],
+    &["^"],
+    &["&"],
+    &["==", "!="],
+    &["<", "<=", ">", ">="],
+    &["<<", ">>"],
+    &["+", "-"],
+    &["*", "/", "%"],
+];
+
+const ASSIGN: &[&str] = &[
+    "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+];
+
+/// Parses a module. `classes` are the class names known before parsing,
+/// the Foundation's; the module's own are found by a first scan.
+///
+/// # Errors
+///
+/// Returns the first syntax error.
+pub fn parse(tokens: Vec<Token>, classes: &[&str]) -> Result<Module> {
+    let mut known: Vec<String> = classes.iter().map(|s| (*s).to_owned()).collect();
+    for w in tokens.windows(2) {
+        if w[0].kind == Kind::Ident("class".into())
+            && let Kind::Ident(name) = &w[1].kind
+            && name != "func"
+        {
+            known.push(name.clone());
+        }
+    }
+    let mut p = Parser {
+        toks: tokens,
+        i: 0,
+        classes: known,
+    };
+    p.module()
+}
+
+/// Keywords that name values, never types.
+fn is_value_word(s: &str) -> bool {
+    matches!(s, "self" | "super" | "nil" | "true" | "false" | "sizeof")
+}
+
+struct Parser {
+    toks: Vec<Token>,
+    i: usize,
+    classes: Vec<String>,
+}
+
+impl Parser {
+    fn peek(&self) -> &Kind {
+        &self.toks[self.i].kind
+    }
+
+    fn peek_at(&self, n: usize) -> &Kind {
+        &self.toks[(self.i + n).min(self.toks.len() - 1)].kind
+    }
+
+    fn pos(&self) -> Pos {
+        self.toks[self.i].pos
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.i].clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
+        }
+        t
+    }
+
+    fn is_punct(&self, p: &str) -> bool {
+        matches!(self.peek(), Kind::Punct(q) if *q == p)
+    }
+
+    fn is_word(&self, w: &str) -> bool {
+        matches!(self.peek(), Kind::Ident(s) if s == w)
+    }
+
+    fn eat_punct(&mut self, p: &str) -> bool {
+        if self.is_punct(p) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_word(&mut self, w: &str) -> bool {
+        if self.is_word(w) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn error<T>(&self, what: &str) -> Result<T> {
+        let found = match self.peek() {
+            Kind::Ident(s) | Kind::Number(s) | Kind::Str(s) => format!("`{s}`"),
+            Kind::CStr(s) => format!("`c{s}`"),
+            Kind::Punct(p) => format!("`{p}`"),
+            Kind::Eof => "the end of the file".to_owned(),
+        };
+        Err(Diag::new(
+            self.pos(),
+            format!("expected {what}, found {found}"),
+        ))
+    }
+
+    fn expect_punct(&mut self, p: &str) -> Result<()> {
+        if self.eat_punct(p) {
+            Ok(())
+        } else {
+            self.error(&format!("`{p}`"))
+        }
+    }
+
+    fn ident(&mut self) -> Result<String> {
+        if let Kind::Ident(s) = self.peek() {
+            let s = s.clone();
+            self.bump();
+            Ok(s)
+        } else {
+            self.error("a name")
+        }
+    }
+
+    // ---- the top level ----
+
+    fn module(&mut self) -> Result<Module> {
+        let mut m = Module::default();
+        if !self.eat_word("module") {
+            return self.error("`module` and the module's name");
+        }
+        m.name = self.ident()?;
+        self.expect_punct(";")?;
+        while *self.peek() != Kind::Eof {
+            if self.eat_word("cimport") {
+                let Kind::Str(h) = self.peek().clone() else {
+                    return self.error("a header name in quotes");
+                };
+                self.bump();
+                self.expect_punct(";")?;
+                m.cimports.push(h);
+                continue;
+            }
+            let mut private = false;
+            loop {
+                if self.eat_word("public") || self.eat_word("internal") {
+                } else if self.eat_word("private") {
+                    private = true;
+                } else {
+                    break;
+                }
+            }
+            if self.is_word("class") {
+                m.items.push(Item::Class(self.class()?));
+            } else if self.is_word("func") {
+                let pos = self.pos();
+                self.bump();
+                let name = self.ident()?;
+                let (params, ret) = self.signature()?;
+                let body = self.block()?;
+                m.items.push(Item::Func(Func {
+                    name,
+                    params,
+                    ret,
+                    body,
+                    private,
+                    pos,
+                }));
+            } else if self.is_type_start() {
+                let mut d = self.var_decl()?;
+                d.private = private;
+                m.items.push(Item::Var(d));
+            } else {
+                return self.error("a class, a function or a variable");
+            }
+        }
+        Ok(m)
+    }
+
+    fn class(&mut self) -> Result<Class> {
+        let pos = self.pos();
+        self.bump();
+        let name = self.ident()?;
+        let superclass = if self.eat_punct(":") {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        self.expect_punct("{")?;
+        let mut c = Class {
+            name,
+            superclass,
+            fields: Vec::new(),
+            methods: Vec::new(),
+            pos,
+        };
+        while !self.eat_punct("}") {
+            let (mut readonly, mut private) = (false, false);
+            loop {
+                if self.eat_word("public") || self.eat_word("internal") {
+                } else if self.eat_word("private") {
+                    private = true;
+                } else if self.eat_word("readonly") {
+                    readonly = true;
+                } else {
+                    break;
+                }
+            }
+            let pos = self.pos();
+            if self.eat_word("init") {
+                let (params, ret) = self.signature()?;
+                if ret.is_some() {
+                    return Err(Diag::new(pos, "an initializer has no result type"));
+                }
+                let body = self.block()?;
+                c.methods.push(Method {
+                    kind: MethodKind::Init,
+                    base: "init".into(),
+                    params,
+                    ret: None,
+                    body,
+                    pos,
+                });
+            } else if self.is_word("class") || self.is_word("func") {
+                let kind = if self.eat_word("class") {
+                    MethodKind::Class
+                } else {
+                    MethodKind::Instance
+                };
+                if !self.eat_word("func") {
+                    return self.error("`func`");
+                }
+                let base = self.ident()?;
+                let (params, ret) = self.signature()?;
+                let body = self.block()?;
+                c.methods.push(Method {
+                    kind,
+                    base,
+                    params,
+                    ret,
+                    body,
+                    pos,
+                });
+            } else {
+                let ty = self.ty()?;
+                let name = self.ident()?;
+                self.expect_punct(";")?;
+                c.fields.push(Field {
+                    ty,
+                    name,
+                    readonly,
+                    private,
+                    pos,
+                });
+            }
+        }
+        Ok(c)
+    }
+
+    /// `( params ) [-> T]`.
+    fn signature(&mut self) -> Result<(Vec<Param>, Option<Ty>)> {
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        if !self.eat_punct(")") {
+            loop {
+                let first = self.ident()?;
+                let (label, name) = if let Kind::Ident(_) = self.peek() {
+                    let name = self.ident()?;
+                    ((first != "_").then_some(first), name)
+                } else {
+                    (Some(first.clone()), first)
+                };
+                self.expect_punct(":")?;
+                let ty = self.ty()?;
+                params.push(Param { label, name, ty });
+                if self.eat_punct(")") {
+                    break;
+                }
+                self.expect_punct(",")?;
+            }
+        }
+        let ret = if self.eat_punct("->") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        Ok((params, ret))
+    }
+
+    // ---- types and declarations ----
+
+    fn is_class(&self, name: &str) -> bool {
+        self.classes.iter().any(|c| c == name)
+    }
+
+    fn is_type_word_at(&self, n: usize) -> bool {
+        match self.peek_at(n) {
+            Kind::Ident(s) => TYPE_WORDS.contains(&s.as_str()) || self.is_class(s),
+            _ => false,
+        }
+    }
+
+    /// Whether a declaration starts here (see the module's comment).
+    fn is_type_start(&self) -> bool {
+        // A class name followed by `.` or `(` is a receiver or a creation.
+        if matches!(self.peek_at(1), Kind::Punct("." | "(")) {
+            return false;
+        }
+        if self.is_type_word_at(0) {
+            return true;
+        }
+        if !matches!(self.peek(), Kind::Ident(_)) {
+            return false;
+        }
+        let mut n = 1;
+        while matches!(self.peek_at(n), Kind::Punct("*")) {
+            n += 1;
+        }
+        matches!(self.peek_at(n), Kind::Ident(_))
+            && (n == 1 || matches!(self.peek_at(n + 1), Kind::Punct("=" | ";" | "," | "[")))
+    }
+
+    fn ty(&mut self) -> Result<Ty> {
+        let pos = self.pos();
+        let mut words = Vec::new();
+        loop {
+            match self.peek().clone() {
+                Kind::Ident(s) if s == "struct" || s == "enum" => {
+                    self.bump();
+                    words.push(s);
+                    words.push(self.ident()?);
+                }
+                Kind::Ident(s) if TYPE_WORDS.contains(&s.as_str()) => {
+                    self.bump();
+                    words.push(s);
+                }
+                Kind::Ident(s) if words.iter().all(|w| w == "const" || w == "volatile") => {
+                    self.bump();
+                    words.push(s);
+                }
+                _ => break,
+            }
+        }
+        if words.is_empty() {
+            return self.error("a type");
+        }
+        let mut stars = 0;
+        while self.eat_punct("*") {
+            stars += 1;
+            while self.eat_word("const") {}
+        }
+        Ok(Ty { words, stars, pos })
+    }
+
+    fn var_decl(&mut self) -> Result<VarDecl> {
+        let ty = self.ty()?;
+        let mut vars = Vec::new();
+        loop {
+            let mut stars = 0;
+            while self.eat_punct("*") {
+                stars += 1;
+            }
+            let pos = self.pos();
+            let name = self.ident()?;
+            let mut dims = Vec::new();
+            while self.eat_punct("[") {
+                if self.eat_punct("]") {
+                    dims.push(None);
+                } else {
+                    dims.push(Some(self.expr()?));
+                    self.expect_punct("]")?;
+                }
+            }
+            let init = if self.eat_punct("=") {
+                Some(self.init()?)
+            } else {
+                None
+            };
+            vars.push(Declarator {
+                stars,
+                name,
+                dims,
+                init,
+                pos,
+            });
+            if self.eat_punct(";") {
+                break;
+            }
+            self.expect_punct(",")?;
+        }
+        Ok(VarDecl {
+            ty,
+            vars,
+            private: false,
+        })
+    }
+
+    fn init(&mut self) -> Result<Init> {
+        if self.eat_punct("{") {
+            let mut list = Vec::new();
+            while !self.eat_punct("}") {
+                list.push(self.init()?);
+                if !self.eat_punct(",") {
+                    self.expect_punct("}")?;
+                    break;
+                }
+            }
+            Ok(Init::List(list))
+        } else {
+            Ok(Init::Expr(self.assign()?))
+        }
+    }
+
+    // ---- statements ----
+
+    fn block(&mut self) -> Result<Vec<Stmt>> {
+        self.expect_punct("{")?;
+        let mut out = Vec::new();
+        while !self.eat_punct("}") {
+            if *self.peek() == Kind::Eof {
+                return self.error("`}`");
+            }
+            out.push(self.stmt()?);
+        }
+        Ok(out)
+    }
+
+    /// The body of `if` or `while`: a block, or any statement after a
+    /// condition in parentheses.
+    fn body(&mut self) -> Result<Box<Stmt>> {
+        if self.is_punct("{") {
+            Ok(Box::new(Stmt::Block(self.block()?)))
+        } else {
+            Ok(Box::new(self.stmt()?))
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one branch per kind of statement")]
+    fn stmt(&mut self) -> Result<Stmt> {
+        let pos = self.pos();
+        if self.is_punct("{") {
+            return Ok(Stmt::Block(self.block()?));
+        }
+        if self.eat_punct(";") {
+            return Ok(Stmt::Empty);
+        }
+        if let Kind::Ident(w) = self.peek().clone() {
+            match w.as_str() {
+                "if" => {
+                    self.bump();
+                    let cond = self.expr()?;
+                    let then = self.body()?;
+                    let els = if self.eat_word("else") {
+                        Some(self.body()?)
+                    } else {
+                        None
+                    };
+                    return Ok(Stmt::If(cond, then, els));
+                }
+                "while" => {
+                    self.bump();
+                    let cond = self.expr()?;
+                    return Ok(Stmt::While(cond, self.body()?));
+                }
+                "do" => {
+                    self.bump();
+                    let body = self.body()?;
+                    if !self.eat_word("while") {
+                        return self.error("`while`");
+                    }
+                    let cond = self.expr()?;
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Do(body, cond));
+                }
+                "for" => {
+                    self.bump();
+                    self.expect_punct("(")?;
+                    let init = if self.eat_punct(";") {
+                        None
+                    } else if self.is_type_start() {
+                        Some(Box::new(Stmt::Decl(self.var_decl()?)))
+                    } else {
+                        let e = self.expr()?;
+                        self.expect_punct(";")?;
+                        Some(Box::new(Stmt::Expr(e)))
+                    };
+                    let cond = if self.is_punct(";") {
+                        None
+                    } else {
+                        Some(self.expr()?)
+                    };
+                    self.expect_punct(";")?;
+                    let step = if self.is_punct(")") {
+                        None
+                    } else {
+                        Some(self.expr()?)
+                    };
+                    self.expect_punct(")")?;
+                    return Ok(Stmt::For(init, cond, step, self.body()?));
+                }
+                "switch" => {
+                    self.bump();
+                    let e = self.expr()?;
+                    return Ok(Stmt::Switch(e, self.body()?));
+                }
+                "case" => {
+                    self.bump();
+                    let e = self.expr()?;
+                    self.expect_punct(":")?;
+                    return Ok(Stmt::Case(e));
+                }
+                "default" => {
+                    self.bump();
+                    self.expect_punct(":")?;
+                    return Ok(Stmt::Default);
+                }
+                "break" => {
+                    self.bump();
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Break);
+                }
+                "continue" => {
+                    self.bump();
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Continue);
+                }
+                "return" => {
+                    self.bump();
+                    let e = if self.is_punct(";") {
+                        None
+                    } else {
+                        Some(self.expr()?)
+                    };
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Return(e, pos));
+                }
+                "goto" => {
+                    self.bump();
+                    let l = self.ident()?;
+                    self.expect_punct(";")?;
+                    return Ok(Stmt::Goto(l));
+                }
+                _ => {}
+            }
+            if matches!(self.peek_at(1), Kind::Punct(":")) {
+                self.bump();
+                self.bump();
+                return Ok(Stmt::Label(w, Box::new(self.stmt()?)));
+            }
+        }
+        if self.is_type_start() {
+            return Ok(Stmt::Decl(self.var_decl()?));
+        }
+        let e = self.expr()?;
+        self.expect_punct(";")?;
+        Ok(Stmt::Expr(e))
+    }
+
+    // ---- expressions ----
+
+    fn expr(&mut self) -> Result<Expr> {
+        self.assign()
+    }
+
+    fn assign(&mut self) -> Result<Expr> {
+        let lhs = self.cond()?;
+        if let Kind::Punct(p) = *self.peek()
+            && ASSIGN.contains(&p)
+        {
+            self.bump();
+            let rhs = self.assign()?;
+            let pos = lhs.pos;
+            return Ok(Expr {
+                kind: ExprKind::Binary(p, Box::new(lhs), Box::new(rhs)),
+                pos,
+            });
+        }
+        Ok(lhs)
+    }
+
+    fn cond(&mut self) -> Result<Expr> {
+        let c = self.binary(0)?;
+        if self.eat_punct("?") {
+            let a = self.expr()?;
+            self.expect_punct(":")?;
+            let b = self.cond()?;
+            let pos = c.pos;
+            return Ok(Expr {
+                kind: ExprKind::Cond(Box::new(c), Box::new(a), Box::new(b)),
+                pos,
+            });
+        }
+        Ok(c)
+    }
+
+    fn binary(&mut self, level: usize) -> Result<Expr> {
+        if level == LEVELS.len() {
+            return self.unary();
+        }
+        let mut lhs = self.binary(level + 1)?;
+        while let Kind::Punct(p) = *self.peek() {
+            if !LEVELS[level].contains(&p) {
+                break;
+            }
+            self.bump();
+            let rhs = self.binary(level + 1)?;
+            let pos = lhs.pos;
+            lhs = Expr {
+                kind: ExprKind::Binary(p, Box::new(lhs), Box::new(rhs)),
+                pos,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> Result<Expr> {
+        let pos = self.pos();
+        if let Kind::Punct(p) = *self.peek()
+            && ["-", "+", "!", "~", "*", "&", "++", "--"].contains(&p)
+        {
+            self.bump();
+            let e = self.unary()?;
+            return Ok(Expr {
+                kind: ExprKind::Unary(p, Box::new(e)),
+                pos,
+            });
+        }
+        if self.eat_word("sizeof") {
+            if self.is_punct("(") && self.type_in_parens() {
+                self.bump();
+                let ty = self.ty()?;
+                self.expect_punct(")")?;
+                return Ok(Expr {
+                    kind: ExprKind::SizeofTy(ty),
+                    pos,
+                });
+            }
+            let e = self.unary()?;
+            return Ok(Expr {
+                kind: ExprKind::SizeofExpr(Box::new(e)),
+                pos,
+            });
+        }
+        if self.is_punct("(") && self.is_cast() {
+            self.bump();
+            let ty = self.ty()?;
+            self.expect_punct(")")?;
+            let e = self.unary()?;
+            return Ok(Expr {
+                kind: ExprKind::Cast(ty, Box::new(e)),
+                pos,
+            });
+        }
+        self.postfix()
+    }
+
+    /// After `(`: a type keyword, a class name, or an identifier with stars
+    /// before the `)`.
+    fn type_in_parens(&self) -> bool {
+        if self.is_type_word_at(1) {
+            return true;
+        }
+        if !matches!(self.peek_at(1), Kind::Ident(_)) {
+            return false;
+        }
+        let mut n = 2;
+        while matches!(self.peek_at(n), Kind::Punct("*")) {
+            n += 1;
+        }
+        n > 2 && matches!(self.peek_at(n), Kind::Punct(")"))
+    }
+
+    /// Whether `(` starts a cast: a type in parentheses, or `(name)`
+    /// followed by the start of an operand (§5.1).
+    fn is_cast(&self) -> bool {
+        if self.type_in_parens() {
+            return true;
+        }
+        matches!(self.peek_at(1), Kind::Ident(s) if !is_value_word(s))
+            && matches!(self.peek_at(2), Kind::Punct(")"))
+            && matches!(
+                self.peek_at(3),
+                Kind::Ident(_)
+                    | Kind::Number(_)
+                    | Kind::Str(_)
+                    | Kind::CStr(_)
+                    | Kind::Punct("(" | "!" | "~")
+            )
+    }
+
+    fn postfix(&mut self) -> Result<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            let pos = e.pos;
+            if self.eat_punct("(") {
+                let mut args = Vec::new();
+                if !self.eat_punct(")") {
+                    loop {
+                        let label = if matches!(self.peek(), Kind::Ident(_))
+                            && matches!(self.peek_at(1), Kind::Punct(":"))
+                        {
+                            let l = self.ident()?;
+                            self.bump();
+                            Some(l)
+                        } else {
+                            None
+                        };
+                        let value = self.assign()?;
+                        args.push(Arg { label, value });
+                        if self.eat_punct(")") {
+                            break;
+                        }
+                        self.expect_punct(",")?;
+                    }
+                }
+                e = Expr {
+                    kind: ExprKind::Call(Box::new(e), args),
+                    pos,
+                };
+            } else if self.eat_punct("[") {
+                let i = self.expr()?;
+                self.expect_punct("]")?;
+                e = Expr {
+                    kind: ExprKind::Index(Box::new(e), Box::new(i)),
+                    pos,
+                };
+            } else if self.eat_punct(".") {
+                let name = self.ident()?;
+                e = Expr {
+                    kind: ExprKind::Dot(Box::new(e), name),
+                    pos,
+                };
+            } else if self.eat_punct("->") {
+                let name = self.ident()?;
+                e = Expr {
+                    kind: ExprKind::Arrow(Box::new(e), name),
+                    pos,
+                };
+            } else if self.is_punct("++") || self.is_punct("--") {
+                let Kind::Punct(p) = self.bump().kind else {
+                    unreachable!()
+                };
+                e = Expr {
+                    kind: ExprKind::Postfix(p, Box::new(e)),
+                    pos,
+                };
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let pos = self.pos();
+        let kind = match self.peek().clone() {
+            Kind::Number(s) => {
+                self.bump();
+                ExprKind::Number(s)
+            }
+            Kind::Str(s) => {
+                self.bump();
+                ExprKind::Str(s)
+            }
+            Kind::CStr(s) => {
+                self.bump();
+                ExprKind::CStr(s)
+            }
+            Kind::Punct("(") => {
+                self.bump();
+                let e = self.expr()?;
+                self.expect_punct(")")?;
+                ExprKind::Paren(Box::new(e))
+            }
+            Kind::Punct("[") => {
+                self.bump();
+                let receiver = self.unary()?;
+                let mut parts = Vec::new();
+                loop {
+                    // A part of a selector may have no keyword: `[a f: 1 : 2]`.
+                    let word = if !parts.is_empty() && self.is_punct(":") {
+                        String::new()
+                    } else {
+                        self.ident()?
+                    };
+                    if self.eat_punct(":") {
+                        parts.push((word, Some(self.assign()?)));
+                        if self.eat_punct("]") {
+                            break;
+                        }
+                    } else if parts.is_empty() {
+                        self.expect_punct("]")?;
+                        parts.push((word, None));
+                        break;
+                    } else {
+                        return self.error("`:`");
+                    }
+                }
+                ExprKind::Message(Box::new(receiver), parts)
+            }
+            Kind::Ident(s) => {
+                self.bump();
+                match s.as_str() {
+                    "nil" => ExprKind::Nil,
+                    "true" => ExprKind::Bool(true),
+                    "false" => ExprKind::Bool(false),
+                    "self" => ExprKind::SelfRef,
+                    "super" => ExprKind::Super,
+                    _ => ExprKind::Ident(s),
+                }
+            }
+            _ => return self.error("an expression"),
+        };
+        Ok(Expr { kind, pos })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lex::tokens;
+
+    fn module(text: &str) -> Module {
+        parse(tokens(text).unwrap(), &["TOObject", "TOString"]).unwrap()
+    }
+
+    #[test]
+    fn a_class_has_fields_and_methods() {
+        let m = module(
+            "module Zoo;\n\
+             class Dog : Animal { readonly long legs; private long n;\n\
+               init(name: TOString) { super.init(); }\n\
+               func move(to place: id, _ fast: bool) -> long { return 0; }\n\
+               class func count() -> long { return 1; } }",
+        );
+        assert_eq!(m.name, "Zoo");
+        let Item::Class(c) = &m.items[0] else {
+            panic!()
+        };
+        assert_eq!(c.superclass.as_deref(), Some("Animal"));
+        assert!(c.fields[0].readonly && c.fields[1].private);
+        let mv = &c.methods[1];
+        assert_eq!(mv.params[0].label.as_deref(), Some("to"));
+        assert_eq!(mv.params[0].name, "place");
+        assert_eq!(mv.params[1].label, None);
+        assert_eq!(c.methods[2].kind, MethodKind::Class);
+    }
+
+    #[test]
+    fn statements_tell_declarations_from_expressions() {
+        let m = module(
+            "module M; func f() { size_t n = 1; FILE *f = 0; a * b; x = y; Dog d = Dog(); \
+             if n > 0 { n--; } while (n) n++; }",
+        );
+        let Item::Func(f) = &m.items[0] else { panic!() };
+        assert!(matches!(f.body[0], Stmt::Decl(_)));
+        assert!(matches!(f.body[1], Stmt::Decl(_)));
+        assert!(matches!(f.body[2], Stmt::Decl(_)), "a * b; declares b");
+        assert!(matches!(f.body[3], Stmt::Expr(_)));
+        assert!(matches!(f.body[4], Stmt::Decl(_)), "a name and a name");
+        assert!(matches!(f.body[5], Stmt::If(..)));
+        assert!(matches!(f.body[6], Stmt::While(..)));
+    }
+
+    #[test]
+    fn messages_have_two_spellings() {
+        let m = module(
+            "module M; func f() { [w resizeWithWidth: 8 height: h + 1]; [[A alloc] init]; w.resize(width: 8); }",
+        );
+        let Item::Func(f) = &m.items[0] else { panic!() };
+        let Stmt::Expr(Expr {
+            kind: ExprKind::Message(_, parts),
+            ..
+        }) = &f.body[0]
+        else {
+            panic!()
+        };
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1].0, "height");
+        let Stmt::Expr(Expr {
+            kind: ExprKind::Call(_, args),
+            ..
+        }) = &f.body[2]
+        else {
+            panic!()
+        };
+        assert_eq!(args[0].label.as_deref(), Some("width"));
+    }
+
+    #[test]
+    fn casts_are_told_from_parentheses() {
+        let m = module(
+            "module M; func f() { x = (long)y; x = (FILE *)p; x = (n) - 1; x = (size_t)n; }",
+        );
+        let Item::Func(f) = &m.items[0] else { panic!() };
+        let casts: Vec<bool> = f
+            .body
+            .iter()
+            .map(|s| {
+                let Stmt::Expr(Expr {
+                    kind: ExprKind::Binary(_, _, rhs),
+                    ..
+                }) = s
+                else {
+                    panic!()
+                };
+                matches!(rhs.kind, ExprKind::Cast(..))
+            })
+            .collect();
+        assert_eq!(casts, [true, true, false, true]);
+    }
+}

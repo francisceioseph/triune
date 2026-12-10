@@ -1,0 +1,95 @@
+// zoo: the demo of Triune Objective-C (milestone M5, phase F2).
+//
+// Classes with properties, an initializer, overriding and super, a class
+// method, messages in both spellings, a message to nil, and reference
+// counts with dealloc.
+module Zoo;
+
+cimport "stdio.h";
+
+private long population = 0;
+
+class Animal {
+    TOString name;
+    readonly long legs;
+
+    init(name: TOString, legs: long) {
+        super.init();
+        self.name = name;
+        _legs = legs;
+        population++;
+    }
+
+    func speak() -> TOString {
+        return "...";
+    }
+
+    func introduce() {
+        printf(c"%s, %ld legs: ", _name.cString(), _legs);
+        self.speak().print();
+    }
+
+    class func population() -> long {
+        return population;
+    }
+
+    func dealloc() {
+        printf(c"%s leaves the zoo\n", [_name cString]);
+        population--;
+    }
+}
+
+class Dog : Animal {
+    private long tricks;
+
+    init(name: TOString) {
+        super.init(name: name, legs: 4);
+        tricks = 3;
+    }
+
+    func speak() -> TOString {
+        return "Woof";
+    }
+
+    func tricks() -> long {
+        return tricks;
+    }
+}
+
+class Bird : Animal {
+    init(name: TOString) {
+        super.init(name: name, legs: 2);
+    }
+
+    func speak() -> TOString {
+        printf(c"(an animal would say %s) ", [super speak].cString());
+        return "Tweet";
+    }
+}
+
+func main() -> int {
+    Dog rex = Dog(name: "Rex");
+    Bird kiwi = Bird(name: "Kiwi");
+    Animal snail = Animal(name: "Snail", legs: 0);
+    printf(c"%ld animals\n", Animal.population());
+
+    rex.introduce();
+    [kiwi introduce];
+    snail.introduce();
+    printf(c"Rex knows %ld tricks\n", rex.tricks());
+
+    snail.name = "Gary";
+    snail.introduce();
+
+    Animal nobody = nil;
+    printf(c"nobody has %ld legs\n", nobody.legs);
+
+    [rex retain];
+    rex.release();
+    printf(c"still %ld animals\n", [Animal population]);
+    rex.release();
+    kiwi.release();
+    snail.release();
+    printf(c"%ld animals\n", Animal.population());
+    return 0;
+}

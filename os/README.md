@@ -10,7 +10,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [posix.md](posix.md) | what Triune OS covers of POSIX |
 | [kernel/](kernel/) | the kernel |
 | [user/lib/](user/lib/), [user/include/](user/include/) | the C library and its headers |
-| [user/bin/](user/bin/) | the programs: `init`, `sh` and the utilities |
+| [user/bin/](user/bin/) | the programs: `init`, `sh` and the utilities, in Tri-C, and `zoo`, in [Triune Objective-C](../tobjc/README.md) |
 | [root/](root/) | files copied to the system disk, such as `/etc/motd` |
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |

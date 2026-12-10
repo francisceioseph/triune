@@ -58,7 +58,7 @@
 
 - [x] Decisions: the language, its compiler and the scope of the first version ([ADR-0030](../adr/0030-triune-objective-c.md)); the runtime ABI ([ADR-0031](../adr/0031-tobjc-runtime-abi.md)); the language definition ([tobjc/language.md](../../tobjc/language.md))
 - [x] `libtobjc`: classes, `to_msgSend` as a trampoline in TAS, reference counts, tested with hand-written C ([tobjc/README.md](../../tobjc/README.md))
-- [ ] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings
+- [x] `tobjc` core: classes, properties, methods, bracket and dot calls, `self`, `super`, `nil`, strings ([os/user/bin/zoo.to](../../os/user/bin/zoo.to) runs from the shell)
 - [ ] Types: nullability, protocols, extensions, modules and `.toi` interfaces
 - [ ] ARC: retain and release inserted by the compiler, `autoreleasepool`, `weak`, `unowned`
 - [ ] Ternary control flow (`branch`, `<=>`, `tribool`), literals, and the Foundation classes

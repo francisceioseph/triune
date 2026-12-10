@@ -1,0 +1,260 @@
+//! The syntax tree of a module (`tobjc/language.md`).
+
+use crate::diag::Pos;
+
+/// A module: one `.to` file.
+#[derive(Clone, Debug, Default)]
+pub struct Module {
+    /// The name after `module`.
+    pub name: String,
+    /// The headers of `cimport`, as written with their quotes.
+    pub cimports: Vec<String>,
+    /// The declarations, in order.
+    pub items: Vec<Item>,
+}
+
+/// A declaration at the top level.
+#[derive(Clone, Debug)]
+pub enum Item {
+    /// A class.
+    Class(Class),
+    /// A function.
+    Func(Func),
+    /// A variable.
+    Var(VarDecl),
+}
+
+/// A type as written: a C type, a class name, `id`, `SEL` or `Class`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ty {
+    /// The words before the stars, such as `unsigned long` or `Animal`.
+    pub words: Vec<String>,
+    /// The number of `*`.
+    pub stars: usize,
+    /// Where the type starts.
+    pub pos: Pos,
+}
+
+/// A class declaration (§4).
+#[derive(Clone, Debug)]
+pub struct Class {
+    /// The class's name.
+    pub name: String,
+    /// The superclass named after the colon.
+    pub superclass: Option<String>,
+    /// Properties and fields, in order.
+    pub fields: Vec<Field>,
+    /// Methods, in order.
+    pub methods: Vec<Method>,
+    /// Where `class` is.
+    pub pos: Pos,
+}
+
+/// A property or a field (§4.2).
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// Its type.
+    pub ty: Ty,
+    /// Its name.
+    pub name: String,
+    /// `readonly`: no setter.
+    pub readonly: bool,
+    /// `private`: a field without accessors.
+    pub private: bool,
+    /// Where it is declared.
+    pub pos: Pos,
+}
+
+/// What kind of method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    /// `func`.
+    Instance,
+    /// `class func`.
+    Class,
+    /// `init`.
+    Init,
+}
+
+/// A method (§4.3).
+#[derive(Clone, Debug)]
+pub struct Method {
+    /// Instance, class or initializer.
+    pub kind: MethodKind,
+    /// The base name: `init` for an initializer.
+    pub base: String,
+    /// The parameters.
+    pub params: Vec<Param>,
+    /// The result type, `None` for none.
+    pub ret: Option<Ty>,
+    /// The body.
+    pub body: Vec<Stmt>,
+    /// Where the method starts.
+    pub pos: Pos,
+}
+
+/// A parameter: `label name: T`.
+#[derive(Clone, Debug)]
+pub struct Param {
+    /// The label, `None` for `_`.
+    pub label: Option<String>,
+    /// The name inside the body.
+    pub name: String,
+    /// The type.
+    pub ty: Ty,
+}
+
+/// A function at the top level (§3).
+#[derive(Clone, Debug)]
+pub struct Func {
+    /// Its name.
+    pub name: String,
+    /// The parameters; labels are ignored.
+    pub params: Vec<Param>,
+    /// The result type.
+    pub ret: Option<Ty>,
+    /// The body.
+    pub body: Vec<Stmt>,
+    /// `private`: local to the file.
+    pub private: bool,
+    /// Where it starts.
+    pub pos: Pos,
+}
+
+/// A declaration of variables, `T a = e, b;`.
+#[derive(Clone, Debug)]
+pub struct VarDecl {
+    /// The base type.
+    pub ty: Ty,
+    /// Each declarator.
+    pub vars: Vec<Declarator>,
+    /// `private` at the top level.
+    pub private: bool,
+}
+
+/// One variable of a declaration.
+#[derive(Clone, Debug)]
+pub struct Declarator {
+    /// Stars beyond the base type's.
+    pub stars: usize,
+    /// The name.
+    pub name: String,
+    /// Array dimensions, as expressions; `None` for `[]`.
+    pub dims: Vec<Option<Expr>>,
+    /// The initializer.
+    pub init: Option<Init>,
+    /// Where the name is.
+    pub pos: Pos,
+}
+
+/// An initializer: an expression or a braced list.
+#[derive(Clone, Debug)]
+pub enum Init {
+    /// `= e`.
+    Expr(Expr),
+    /// `= { … }`.
+    List(Vec<Init>),
+}
+
+/// A statement (§6).
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    /// `e;`.
+    Expr(Expr),
+    /// A declaration.
+    Decl(VarDecl),
+    /// `if`.
+    If(Expr, Box<Stmt>, Option<Box<Stmt>>),
+    /// `while`.
+    While(Expr, Box<Stmt>),
+    /// `do … while`.
+    Do(Box<Stmt>, Expr),
+    /// `for (init; cond; step)`.
+    For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
+    /// `switch`.
+    Switch(Expr, Box<Stmt>),
+    /// `case e:`.
+    Case(Expr),
+    /// `default:`.
+    Default,
+    /// `break;`.
+    Break,
+    /// `continue;`.
+    Continue,
+    /// `return e;`, at a position.
+    Return(Option<Expr>, Pos),
+    /// `goto l;`.
+    Goto(String),
+    /// `l: s`.
+    Label(String, Box<Stmt>),
+    /// `{ … }`.
+    Block(Vec<Stmt>),
+    /// `;`.
+    Empty,
+}
+
+/// An argument of a call, with its label.
+#[derive(Clone, Debug)]
+pub struct Arg {
+    /// `l:` before the value.
+    pub label: Option<String>,
+    /// The value.
+    pub value: Expr,
+}
+
+/// An expression and where it starts.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    /// What it is.
+    pub kind: ExprKind,
+    /// Where it starts.
+    pub pos: Pos,
+}
+
+/// The kinds of expression (§5).
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// A name.
+    Ident(String),
+    /// A number or character literal.
+    Number(String),
+    /// A string literal: a `TOString`.
+    Str(String),
+    /// A C string literal.
+    CStr(String),
+    /// `nil`.
+    Nil,
+    /// `true` or `false`.
+    Bool(bool),
+    /// `self`.
+    SelfRef,
+    /// `super`, only as a receiver.
+    Super,
+    /// `( e )`.
+    Paren(Box<Expr>),
+    /// A prefix operator.
+    Unary(&'static str, Box<Expr>),
+    /// A postfix `++` or `--`.
+    Postfix(&'static str, Box<Expr>),
+    /// A binary operator, assignments included.
+    Binary(&'static str, Box<Expr>, Box<Expr>),
+    /// `a ? b : c`.
+    Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `(T)e`.
+    Cast(Ty, Box<Expr>),
+    /// `sizeof(T)`.
+    SizeofTy(Ty),
+    /// `sizeof e`.
+    SizeofExpr(Box<Expr>),
+    /// `f(args)`, `r.m(args)` or `C(args)`.
+    Call(Box<Expr>, Vec<Arg>),
+    /// `a[i]`.
+    Index(Box<Expr>, Box<Expr>),
+    /// `e.name`: a property or a C member.
+    Dot(Box<Expr>, String),
+    /// `e->name`.
+    Arrow(Box<Expr>, String),
+    /// `[r sel: a …]`: the receiver and the parts of the selector with
+    /// their arguments; one part without an argument for a unary selector.
+    Message(Box<Expr>, Vec<(String, Option<Expr>)>),
+}

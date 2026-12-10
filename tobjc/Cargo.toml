@@ -10,5 +10,8 @@ repository.workspace = true
 
 [dependencies]
 
+[dev-dependencies]
+tricc = { path = "../tricc" }
+
 [lints]
 workspace = true

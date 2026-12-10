@@ -75,3 +75,42 @@ fn a_message_nobody_answers_aborts() {
     assert_eq!(stop, Stop::Exit(134), "128 + SIGABRT, passed on by init");
 }
 
+/// The M5 demo so far: `zoo`, in Triune Objective-C, run from the shell.
+#[test]
+fn the_zoo_runs_from_the_shell() {
+    let image = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let firmware = tos::firmware().unwrap();
+    let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let config = Config { ram_size: RAM };
+    let mut system = System::boot(
+        config,
+        &firmware,
+        Some(&kernel),
+        &b"zoo\nzoo | wc -l\n"[..],
+        Vec::new(),
+    )
+    .expect("boots");
+    system.attach_disk(Disk::new(Box::new(Cursor::new(image))).expect("a disk"));
+    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let output = String::from_utf8_lossy(&system.into_output()).into_owned();
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let session = output.split_once("/ $ ").map_or("", |(_, s)| s);
+    assert_eq!(
+        session,
+        "zoo\n\
+         3 animals\n\
+         Rex, 4 legs: Woof\n\
+         Kiwi, 2 legs: (an animal would say ...) Tweet\n\
+         Snail, 0 legs: ...\n\
+         Rex knows 3 tricks\n\
+         Gary, 0 legs: ...\n\
+         nobody has 0 legs\n\
+         still 3 animals\n\
+         Rex leaves the zoo\n\
+         Kiwi leaves the zoo\n\
+         Gary leaves the zoo\n\
+         0 animals\n\
+         / $ zoo | wc -l\n     12\n\
+         / $ \n"
+    );
+}

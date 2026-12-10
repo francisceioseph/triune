@@ -7,6 +7,7 @@
 //! | [`firmware`] | the firmware, `firmware/firmware.s` |
 //! | [`kernel`] | the kernel image, from `os/kernel/`, linked at `0h2000` |
 //! | [`program`] | one program of `os/user/bin/`, with the C library of `os/user/lib/`, as an executable linked at `0h3000000` |
+//! | [`objc_program`] | a Triune Objective-C module, with `libtobjc`, as an executable |
 //! | [`objc_c_program`] | a C program that uses `libtobjc`, the runtime of Triune Objective-C (ADR-0031) |
 //! | [`system_disk`] | the disk image: every program in `/bin`, `/dev/console`, and the files of `os/root/` |
 //! | [`mkfs::Fs`] | any file system image |
@@ -227,22 +228,51 @@ pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
 ///
 /// Returns an error if the directory cannot be read.
 pub fn program_names() -> Result<Vec<String>, Vec<String>> {
-    Ok(files(&os_dir().join("user/bin"), "c")?
-        .iter()
+    let dir = os_dir().join("user/bin");
+    let mut names: Vec<String> = files(&dir, "c")?
+        .into_iter()
+        .chain(files(&dir, "to")?)
         .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .collect())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
-/// Program `name` of `os/user/bin`, as an executable.
+/// Program `name` of `os/user/bin`, as an executable: `NAME.c` in Tri-C,
+/// or `NAME.to` in Triune Objective-C.
 ///
 /// # Errors
 ///
 /// Returns the compiler's, assembler's or linker's messages.
 pub fn program(name: &str) -> Result<Executable, Vec<String>> {
+    let dir = os_dir().join("user/bin");
+    let objc = dir.join(format!("{name}.to"));
+    if objc.exists() {
+        return objc_program(&objc);
+    }
     let include = vec![os_dir().join("user/include")];
-    let path = os_dir().join("user/bin").join(format!("{name}.c"));
+    let path = dir.join(format!("{name}.c"));
     let mut inputs = library()?;
     inputs.insert(1, object(&path, &include)?);
+    tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
+}
+
+/// The Triune Objective-C module at `path`, as an executable: compiled by
+/// `tobjc` to C, then linked with the C library, `libtobjc` and the
+/// program module of its selectors (ADR-0031).
+///
+/// # Errors
+///
+/// Returns the messages of `tobjc`, the compiler, the assembler or the
+/// linker.
+pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
+    let file = path.display().to_string();
+    let out = tobjc::compile(&file, &read(path)?).map_err(|e| vec![e])?;
+    let c_name = format!("{}.c", file.strip_suffix(".to").unwrap_or(&file));
+    let mut inputs = library()?;
+    inputs.insert(1, object_from(&c_name, &out.c, &objc_include())?);
+    inputs.extend(objc_library()?);
+    inputs.push(program_module(out.selectors.iter().map(String::as_str))?);
     tld::link_exec(&inputs, USER_BASE).map_err(link_errors)
 }
 

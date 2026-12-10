@@ -1,0 +1,353 @@
+//! What the compiler knows of classes: their methods' types, their instance
+//! variables, and the rule that names selectors (`tobjc/language.md` §4).
+
+use std::collections::BTreeMap;
+
+use crate::ast::Ty;
+use crate::diag::Diag;
+
+/// The type of a value, as far as the compiler follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    /// No value.
+    Void,
+    /// An object: of a class, or any (`id`) for `None`.
+    Obj(Option<String>),
+    /// A class, `Class`.
+    Class,
+    /// Any C type, spelled as in C.
+    C(String),
+}
+
+impl Type {
+    /// The type in the generated C: every object is an `id`.
+    #[must_use]
+    pub fn c(&self) -> String {
+        match self {
+            Type::Void => "void".into(),
+            Type::Obj(_) => "id".into(),
+            Type::Class => "Class".into(),
+            Type::C(s) => s.clone(),
+        }
+    }
+
+    /// Whether the value is an object or a class, which can receive
+    /// messages.
+    #[must_use]
+    pub fn is_object(&self) -> bool {
+        matches!(self, Type::Obj(_) | Type::Class)
+    }
+}
+
+/// The type of a method: its parameters and result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sig {
+    /// The parameters after the receiver and the selector.
+    pub params: Vec<Type>,
+    /// The result.
+    pub ret: Type,
+}
+
+impl Sig {
+    /// The C type of a pointer to the implementation, with `receiver` as
+    /// the first parameter's type.
+    #[must_use]
+    pub fn c_pointer(&self, receiver: &str) -> String {
+        let mut params = vec![receiver.to_owned(), "SEL".to_owned()];
+        params.extend(self.params.iter().map(Type::c));
+        format!("{} (*)({})", self.ret.c(), params.join(", "))
+    }
+
+    /// Whether two methods have the same types in C.
+    #[must_use]
+    pub fn same_c(&self, other: &Sig) -> bool {
+        self.ret.c() == other.ret.c()
+            && self.params.len() == other.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|(a, b)| a.c() == b.c())
+    }
+}
+
+/// An instance variable.
+#[derive(Clone, Debug)]
+pub struct Ivar {
+    /// Its name in C and in methods.
+    pub name: String,
+    /// Its type.
+    pub ty: Type,
+}
+
+/// A class the compiler knows.
+#[derive(Clone, Debug)]
+pub struct ClassInfo {
+    /// The class's name.
+    pub name: String,
+    /// Its module.
+    pub module: String,
+    /// The superclass, `None` for the root.
+    pub superclass: Option<String>,
+    /// The instance structure, such as `struct Zoo_Dog`.
+    pub struct_name: String,
+    /// Instance methods by selector.
+    pub methods: BTreeMap<String, Sig>,
+    /// Class methods by selector.
+    pub class_methods: BTreeMap<String, Sig>,
+    /// The class's own instance variables, in order.
+    pub ivars: Vec<Ivar>,
+}
+
+impl ClassInfo {
+    /// The symbol of the class: `TO_cls_<M>_<C>` (ADR-0031).
+    #[must_use]
+    pub fn cls_symbol(&self) -> String {
+        format!("TO_cls_{}_{}", self.module, self.name)
+    }
+
+    /// The symbol of the metaclass.
+    #[must_use]
+    pub fn meta_symbol(&self) -> String {
+        format!("TO_meta_{}_{}", self.module, self.name)
+    }
+}
+
+/// The root class.
+pub const ROOT: &str = "TOObject";
+
+/// Every class the compiler knows, the Foundation's first.
+#[derive(Clone, Debug)]
+pub struct Classes {
+    list: Vec<ClassInfo>,
+}
+
+impl Default for Classes {
+    fn default() -> Self {
+        Self::foundation()
+    }
+}
+
+impl Classes {
+    /// The classes of `libtobjc` (§8).
+    #[must_use]
+    pub fn foundation() -> Self {
+        let obj = |c: Option<&str>| Type::Obj(c.map(str::to_owned));
+        let c = |s: &str| Type::C(s.to_owned());
+        let sig = |params: Vec<Type>, ret: Type| Sig { params, ret };
+        let object = ClassInfo {
+            name: ROOT.into(),
+            module: "Foundation".into(),
+            superclass: None,
+            struct_name: "struct TOObject".into(),
+            methods: BTreeMap::from([
+                ("init".into(), sig(vec![], obj(None))),
+                ("retain".into(), sig(vec![], obj(None))),
+                ("release".into(), sig(vec![], Type::Void)),
+                ("dealloc".into(), sig(vec![], Type::Void)),
+                ("class".into(), sig(vec![], Type::Class)),
+                ("respondsTo:".into(), sig(vec![c("SEL")], c("_Bool"))),
+                ("description".into(), sig(vec![], obj(Some("TOString")))),
+            ]),
+            class_methods: BTreeMap::from([("alloc".into(), sig(vec![], obj(None)))]),
+            ivars: Vec::new(),
+        };
+        let string = ClassInfo {
+            name: "TOString".into(),
+            module: "Foundation".into(),
+            superclass: Some(ROOT.into()),
+            struct_name: "struct TOString".into(),
+            methods: BTreeMap::from([
+                (
+                    "initWithCString:".into(),
+                    sig(vec![c("const char *")], obj(Some("TOString"))),
+                ),
+                ("length".into(), sig(vec![], c("long"))),
+                ("cString".into(), sig(vec![], c("const char *"))),
+                ("print".into(), sig(vec![], Type::Void)),
+            ]),
+            class_methods: BTreeMap::new(),
+            ivars: Vec::new(),
+        };
+        Classes {
+            list: vec![object, string],
+        }
+    }
+
+    /// The names of the known classes.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.list.iter().map(|c| c.name.as_str())
+    }
+
+    /// Adds a class.
+    pub fn add(&mut self, class: ClassInfo) {
+        self.list.push(class);
+    }
+
+    /// The class named `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&ClassInfo> {
+        self.list.iter().find(|c| c.name == name)
+    }
+
+    /// The class named `name`, to change.
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut ClassInfo> {
+        self.list.iter_mut().find(|c| c.name == name)
+    }
+
+    /// `name` and its superclasses, nearest first.
+    #[must_use]
+    pub fn chain(&self, name: &str) -> Vec<&ClassInfo> {
+        let mut out = Vec::new();
+        let mut next = self.get(name);
+        while let Some(c) = next {
+            out.push(c);
+            next = c.superclass.as_deref().and_then(|s| self.get(s));
+        }
+        out
+    }
+
+    /// The instance method `sel` of `class` or a superclass.
+    #[must_use]
+    pub fn instance_method(&self, class: &str, sel: &str) -> Option<&Sig> {
+        self.chain(class)
+            .into_iter()
+            .find_map(|c| c.methods.get(sel))
+    }
+
+    /// The class method `sel` of `class` or a superclass; then, as the root
+    /// metaclass inherits from the root class, the root's instance methods
+    /// (ADR-0031).
+    #[must_use]
+    pub fn class_method(&self, class: &str, sel: &str) -> Option<&Sig> {
+        self.chain(class)
+            .into_iter()
+            .find_map(|c| c.class_methods.get(sel))
+            .or_else(|| self.get(ROOT).and_then(|r| r.methods.get(sel)))
+    }
+
+    /// Every instance method named `sel`, in any class.
+    #[must_use]
+    pub fn any_instance_method(&self, sel: &str) -> Vec<&Sig> {
+        self.list
+            .iter()
+            .filter_map(|c| c.methods.get(sel))
+            .collect()
+    }
+
+    /// Every class method named `sel`, in any class, with the root's
+    /// instance methods.
+    #[must_use]
+    pub fn any_class_method(&self, sel: &str) -> Vec<&Sig> {
+        let mut out: Vec<&Sig> = self
+            .list
+            .iter()
+            .filter_map(|c| c.class_methods.get(sel))
+            .collect();
+        out.extend(self.get(ROOT).and_then(|r| r.methods.get(sel)));
+        out
+    }
+
+    /// The type that `ty` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a class name followed by `*`: a class type is
+    /// already a reference.
+    pub fn resolve(&self, ty: &Ty) -> Result<Type, Diag> {
+        let words: Vec<&str> = ty.words.iter().map(String::as_str).collect();
+        if let [name] = words.as_slice() {
+            let named = match *name {
+                "id" => Some(Type::Obj(None)),
+                "Class" => Some(Type::Class),
+                n if self.get(n).is_some() => Some(Type::Obj(Some(n.to_owned()))),
+                _ => None,
+            };
+            if let Some(t) = named {
+                if ty.stars > 0 {
+                    return Err(Diag::new(
+                        ty.pos,
+                        format!("`{name}` is already a reference: write it without `*`"),
+                    ));
+                }
+                return Ok(t);
+            }
+        }
+        if words == ["void"] && ty.stars == 0 {
+            return Ok(Type::Void);
+        }
+        let mut text: Vec<&str> = words
+            .iter()
+            .map(|w| match *w {
+                "trit" | "tribool" => "__trit",
+                "tryte" => "__tryte",
+                "tword" => "__tword",
+                "bool" => "_Bool",
+                w => w,
+            })
+            .collect();
+        let stars = "*".repeat(ty.stars);
+        if !stars.is_empty() {
+            text.push(&stars);
+        }
+        Ok(Type::C(text.join(" ")))
+    }
+}
+
+/// The selector of a method or message: Swift's rule (ADR-0030). `labels`
+/// are the arguments' labels, `None` for none.
+#[must_use]
+pub fn selector(base: &str, labels: &[Option<&str>]) -> String {
+    let mut out = base.to_owned();
+    for (i, label) in labels.iter().enumerate() {
+        match (i, label) {
+            (0, Some(l)) => {
+                out.push_str("With");
+                out.push_str(&capitalized(l));
+            }
+            (_, Some(l)) => out.push_str(l),
+            (_, None) => {}
+        }
+        out.push(':');
+    }
+    out
+}
+
+/// `name` with its first letter in upper case.
+#[must_use]
+pub fn capitalized(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map_or_else(String::new, |f| {
+        f.to_uppercase().collect::<String>() + c.as_str()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selectors_follow_swift() {
+        assert_eq!(selector("count", &[]), "count");
+        assert_eq!(selector("add", &[None]), "add:");
+        assert_eq!(
+            selector("resize", &[Some("width"), Some("height"), Some("animated")]),
+            "resizeWithWidth:height:animated:"
+        );
+        assert_eq!(
+            selector("init", &[Some("name"), Some("legs")]),
+            "initWithName:legs:"
+        );
+        assert_eq!(selector("respondsTo", &[None]), "respondsTo:");
+        assert_eq!(selector("init", &[Some("cString")]), "initWithCString:");
+    }
+
+    #[test]
+    fn classes_answer_the_root_s_instance_methods() {
+        let c = Classes::foundation();
+        assert!(c.class_method("TOString", "alloc").is_some());
+        assert!(c.class_method("TOString", "retain").is_some());
+        assert!(c.instance_method("TOString", "description").is_some());
+        assert!(c.instance_method("TOObject", "length").is_none());
+    }
+}

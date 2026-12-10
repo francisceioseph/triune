@@ -15,6 +15,41 @@
 
 The crate knows nothing of the operating system. [`tos`](../os/README.md) compiles the runtime with `tricc`, against the C library of Triune OS, and links programs with it.
 
+## The compiler
+
+`tobjc` reads a module in four passes:
+
+| Module | Pass |
+|--------|------|
+| [src/lex.rs](src/lex.rs) | tokens; literals keep their source text, which the C repeats |
+| [src/parse.rs](src/parse.rs) | the syntax tree of [src/ast.rs](src/ast.rs) |
+| [src/classes.rs](src/classes.rs) | the classes the compiler knows, their methods' types, and the rule that names selectors |
+| [src/lower.rs](src/lower.rs) | checks the module and writes the C |
+
+**Statements and expressions are C's**, with messages added. A statement begins a declaration when it starts with a type. A type is:
+
+- a keyword of a type;
+- a class name;
+- an identifier followed by a name (`size_t n`);
+- an identifier followed by stars and a name (`FILE *f =`).
+
+**Every object is an `id` in the C**, except `self` in an instance method. There `self` points to the class's instance structure, so instance variables are `self->_name`, or `self->super._name` for a superclass's.
+
+**A message is lowered from the receiver's static type.**
+
+1. The compiler finds the method's type from that static type.
+2. It casts `to_msgSend` to the method's type and calls it:
+
+   ```c
+   ((void (*)(id, SEL, id))to_msgSend)(snail, TO_sel_setName_, ((id)&TO_str_Zoo_6));
+   ```
+
+3. When the receiver is an `id`, the method is looked for in every class the compiler knows, and it must have one type.
+
+**Each method and function starts with a comment naming the line of the module** it comes from, `/* zoo.to:16 */`, since Tri-C has no `#line`.
+
+`tobjc FILE.to -o FILE.c` writes the C. [`tos`](../os/README.md) builds each `os/user/bin/NAME.to` as the program `/bin/NAME`. It compiles the module, links it with the C library and `libtobjc`, and adds the program module of its selectors. [`os/user/bin/zoo.to`](../os/user/bin/zoo.to) is the demo.
+
 ## The runtime
 
 A message is a call of `to_msgSend`, cast to the type of the method:
@@ -31,6 +66,12 @@ A message is a call of `to_msgSend`, cast to the type of the method:
 Selectors are unique strings. Every module refers to them as `TO_sel_…` symbols, and one generated module, the **program module**, defines each one once ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors)).
 
 ## Tests
+
+[`tests/lower.rs`](tests/lower.rs) compiles modules and checks:
+
+- what the C holds;
+- that `tricc` accepts it;
+- the errors the compiler reports.
 
 [`os/tests/objc.rs`](../os/tests/objc.rs) boots Triune OS with C programs that use the runtime, written by hand in the form the compiler emits. The programs are in [`os/tests/objc/`](../os/tests/objc/), and the cases they cover are:
 
