@@ -1,6 +1,6 @@
 # ADR-0028: Build Triune OS as a monolithic kernel in Tri-C, with Linux system call numbers and a split address space
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** a new `os/` directory, spec §11.7, `tricc`, the roadmap
 

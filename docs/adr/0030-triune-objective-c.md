@@ -1,6 +1,6 @@
 # ADR-0030: Add Triune Objective-C, compiled to Tri-C, as milestone M5, starting from a small core
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-09
 - **Affects:** the roadmap, a new `tobjc/` crate, a runtime library for Triune OS programs
 

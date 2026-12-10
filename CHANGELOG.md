@@ -59,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Spec chapter 1, §1.5, and ADR-0003: binary data is stored as one octet per tryte rather than in the smallest ternary container (ADR-0008), and 64-bit values are pairs of 32-bit halves rather than doublewords (ADR-0010).
 - Spec chapter 3, §3.3: the misalignment exceptions are named as in chapter 5.
 - ADR-0015 to ADR-0019 are accepted.
+- ADR-0028 (Triune OS kernel), ADR-0029 (its file system) and ADR-0030 (Triune Objective-C) are accepted.
 - Spec chapter 10: sections, `.global`, expressions with absolute and relocatable values, `.equ`, character literals, `.align n`, `.o64`, macros and `.include` (ADR-0020). `.org` sets an offset in the current section, and `LA` of an absolute value loads it with `LUI`/`ADDI`.
 - `tas`: writes objects with `-c`; an image is the object linked alone. The disassembler places segments with section offsets.
 - Open questions reviewed. Spec §1.6 closes the heptavintimal digit set as final and drops 16-bit packing (ruled out by ADR-0008). §11.7 keeps the `__tword` alignment deviation (ADR-0015). §6.14 waits for measurements from `tricc`. §10.10 is planned for M2. §3.5, §4.8 and §9.6 are deferred.
