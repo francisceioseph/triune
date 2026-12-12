@@ -6,9 +6,11 @@
 //! the disk keep host streams and remember the first host I/O error, which
 //! the platform reports after the instruction that caused it.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
@@ -129,13 +131,80 @@ impl Input for HostInput {
     }
 }
 
-/// The console: `TX` at offset 0, `RX` at offset 3 (spec §9.8). It is
-/// interrupt source 1.
+/// The size of the host's terminal, which the console shows in `ROWS` and
+/// `COLUMNS` (spec §9.8). The host may change it from another thread while
+/// the machine runs; 0 means unknown.
+#[derive(Debug, Default)]
+pub struct WindowSize {
+    rows: AtomicU16,
+    columns: AtomicU16,
+}
+
+impl WindowSize {
+    /// Sets the size.
+    pub fn set(&self, rows: u16, columns: u16) {
+        self.rows.store(rows, Ordering::Relaxed);
+        self.columns.store(columns, Ordering::Relaxed);
+    }
+
+    /// The rows and the columns.
+    #[must_use]
+    pub fn get(&self) -> (u16, u16) {
+        (
+            self.rows.load(Ordering::Relaxed),
+            self.columns.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// The rows and columns of the terminal the host process runs in, asked
+/// with `stty size` on `/dev/tty`; `None` without a terminal.
+#[must_use]
+pub fn terminal_size() -> Option<(u16, u16)> {
+    let tty = std::fs::File::open("/dev/tty").ok()?;
+    let out = std::process::Command::new("stty")
+        .arg("size")
+        .stdin(tty)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut words = text.split_whitespace();
+    let rows = words.next()?.parse().ok()?;
+    let columns = words.next()?.parse().ok()?;
+    Some((rows, columns))
+}
+
+/// Keeps `size` equal to the host's terminal size: sets it now, and starts
+/// a thread that asks again twice a second. Without a terminal, leaves it
+/// 0 and starts nothing.
+pub fn follow_terminal_size(size: &Arc<WindowSize>) {
+    let Some((rows, columns)) = terminal_size() else {
+        return;
+    };
+    size.set(rows, columns);
+    let weak = Arc::downgrade(size);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(std::time::Duration::from_millis(500));
+            let (Some(size), Some((rows, columns))) = (weak.upgrade(), terminal_size()) else {
+                return;
+            };
+            size.set(rows, columns);
+        }
+    });
+}
+
+/// The console: `TX` at offset 0, `RX` at offset 3, `ROWS` at 6 and
+/// `COLUMNS` at 9 (spec §9.8). It is interrupt source 1.
 #[derive(Debug)]
 pub struct Console<R, W> {
     input: RefCell<Pending<R>>,
     output: RefCell<W>,
     error: Option<io::Error>,
+    size: Arc<WindowSize>,
+    /// Output was written since the last flush.
+    unflushed: Cell<bool>,
 }
 
 /// The input stream and the octet `RX` shows, read only when first needed.
@@ -171,10 +240,14 @@ impl<R: Input> Pending<R> {
 pub const TX: Offset = 0;
 /// The offset of `RX`.
 pub const RX: Offset = 3;
+/// The offset of `ROWS`: the rows of the host's terminal, or 0.
+pub const ROWS: Offset = 6;
+/// The offset of `COLUMNS`: the columns of the host's terminal, or 0.
+pub const COLUMNS: Offset = 9;
 
 impl<R: Input, W: Write> Console<R, W> {
     /// A console that reads `input` and writes `output`.
-    pub const fn new(input: R, output: W) -> Self {
+    pub fn new(input: R, output: W) -> Self {
         Self {
             input: RefCell::new(Pending {
                 reader: input,
@@ -183,13 +256,24 @@ impl<R: Input, W: Write> Console<R, W> {
             }),
             output: RefCell::new(output),
             error: None,
+            size: Arc::new(WindowSize {
+                rows: AtomicU16::new(0),
+                columns: AtomicU16::new(0),
+            }),
+            unflushed: Cell::new(false),
         }
     }
 
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {
-        matches!(offset, TX | RX)
+        matches!(offset, TX | RX | ROWS | COLUMNS)
+    }
+
+    /// The size that `ROWS` and `COLUMNS` show, shared with the host.
+    #[must_use]
+    pub fn window_size(&self) -> Arc<WindowSize> {
+        Arc::clone(&self.size)
     }
 
     /// Reads a register.
@@ -202,6 +286,8 @@ impl<R: Input, W: Write> Console<R, W> {
                 let octet = self.input.borrow_mut().peek(true).unwrap_or(-1);
                 small(octet.into())
             }
+            ROWS => small(self.size.get().0.into()),
+            COLUMNS => small(self.size.get().1.into()),
             _ => Word::ZERO,
         }
     }
@@ -212,13 +298,11 @@ impl<R: Input, W: Write> Console<R, W> {
             TX => {
                 if let Ok(octet) = u8::try_from(value.value()) {
                     let output = self.output.get_mut();
-                    let result = output.write_all(&[octet]).and_then(|()| {
-                        if octet == b'\n' {
-                            output.flush()
-                        } else {
-                            Ok(())
-                        }
-                    });
+                    let line = octet == b'\n';
+                    let result = output
+                        .write_all(&[octet])
+                        .and_then(|()| if line { output.flush() } else { Ok(()) });
+                    self.unflushed.set(!line);
                     if let Err(e) = result {
                         self.error.get_or_insert(e);
                     }
@@ -234,9 +318,16 @@ impl<R: Input, W: Write> Console<R, W> {
     }
 
     /// Whether interrupt source 1 is pending: `RX` shows an octet or the end
-    /// of input (spec §9.8).
+    /// of input (spec §9.8). When nothing has arrived, output that does not
+    /// end a line is flushed, so that a prompt or a screen shows while the
+    /// machine waits for the user.
     pub fn pending(&self) -> bool {
-        self.input.borrow_mut().peek(false).is_some()
+        let arrived = self.input.borrow_mut().peek(false).is_some();
+        if !arrived && self.unflushed.replace(false) {
+            // A flush error shows on the next write.
+            let _ = self.output.borrow_mut().flush();
+        }
+        arrived
     }
 
     /// Flushes the output.
@@ -314,6 +405,14 @@ impl Timer {
     /// Advances `TIME` by one tick.
     pub const fn tick(&mut self) {
         self.time = self.time.wrapping_add(1);
+    }
+
+    /// Advances `TIME` to `time`, if it is later: how a timer that follows
+    /// the host's clock moves (spec §9.8).
+    pub fn advance_to(&mut self, time: Word) {
+        if time > self.time {
+            self.time = time;
+        }
     }
 
     /// Whether the M timer interrupt is pending: `TIME` ≥ `TIMECMP`.

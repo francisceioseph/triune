@@ -25,6 +25,15 @@ fn run(name: &str) -> (Stop, String) {
 /// Runs as `run` does, with the real-time clock at `epoch` seconds since
 /// 1970 at reset.
 fn run_at(name: &str, epoch: i64) -> (Stop, String) {
+    run_with(name, epoch, |system| system.run(Some(LIMIT)))
+}
+
+/// Runs as `run_at` does, with `drive` running the machine.
+fn run_with(
+    name: &str,
+    epoch: i64,
+    drive: impl FnOnce(&mut System<&[u8], Vec<u8>>) -> std::io::Result<Stop>,
+) -> (Stop, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/posix")
         .join(format!("{name}.c"));
@@ -42,7 +51,7 @@ fn run_at(name: &str, epoch: i64) -> (Stop, String) {
         System::boot(config, &firmware, Some(&kernel), &b""[..], Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
     system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
-    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let stop = drive(&mut system).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
     // the build.
@@ -157,5 +166,38 @@ fn signals_and_groups() {
          setpgid of a stranger: -1 No such process\n\
          foreground: 0\n\
          set foreground: 0, now 1\n"
+    );
+}
+
+/// The window size of the console and `SIGWINCH` (ADR-0046): the host's
+/// terminal is 30 by 100, then 40 by 120 once the program is ready.
+#[test]
+fn the_window_size() {
+    let (stop, output) = run_with("terminal", 0, |system| {
+        system.window_size().set(30, 100);
+        loop {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+            if String::from_utf8_lossy(system.board().console.output().as_slice()).contains("ready")
+            {
+                break;
+            }
+        }
+        system.window_size().set(40, 120);
+        system.run(Some(LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "host: 0 30x100 0 0, 0 SIGWINCH\n\
+         set: 0\n\
+         set: 0 10x40 0 0, 1 SIGWINCH\n\
+         set again: 0\n\
+         same: 0 10x40 0 0, 1 SIGWINCH\n\
+         ready\n\
+         resized: 0 40x120 0 0, 2 SIGWINCH\n\
+         bad request: -1\n"
     );
 }

@@ -45,6 +45,7 @@ cargo run --release -p tos -- run
 |--------|------|
 | `--fresh` | builds a new `disk.img`; without it, the disk of the last run is kept, with what the system wrote |
 | `--epoch SECONDS` | the clock's time at reset, in seconds since 1970; the host's time by default |
+| `--no-realtime` | let the clock count instructions, as the tests do; by default it follows the host's clock, so `sleep 1` lasts a second |
 | `--ram TRYTES` | the RAM size, a multiple of 19 683 |
 | `DIR` | builds and runs in DIR instead of `os/build/` |
 

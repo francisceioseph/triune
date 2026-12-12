@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <sys/utsname.h>
@@ -23,6 +24,10 @@ static long ret(word r) {
         return -1;
     }
     return (long)r;
+}
+
+int ioctl(int fd, int request, void *arg) {
+    return (int)ret(__syscall(29, (word)fd, (word)request, (word)arg, 0, 0));
 }
 
 ssize_t read(int fd, void *buf, size_t n) {

@@ -114,7 +114,7 @@ wait:   BEQ     s1, zero, wait
         LI      a1, 8
         CALL    check                   ; 17: store-access-fault
         ; An address in a device page that holds no register.
-        LW      t0, 6(a3)
+        LW      t0, 12(a3)
         MV      a0, s1
         LI      a1, 6
         CALL    check                   ; 18

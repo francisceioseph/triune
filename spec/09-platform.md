@@ -156,8 +156,12 @@ RAM is placed and sized as in §9.2, except that *S* MUST be at least 2 × 3⁹ 
 |-------:|----------|------|-------|
 | 0 | `TX` | 0 | a value in 0 … 255 sends that octet to the output; any other value is ignored |
 | 3 | `RX` | the next input octet, or −1 when input has ended | any value consumes the octet that `RX` shows |
+| 6 | `ROWS` | the rows of the terminal that shows the output, or 0 if unknown | ignored |
+| 9 | `COLUMNS` | the columns of that terminal, or 0 if unknown | ignored |
 
 The console is interrupt source 1: it is pending while `RX` shows an octet or the end of input. Input that has not arrived yet is not pending. An implementation that cannot tell whether input has arrived without waiting MAY treat it as arrived, and wait when `RX` is read.
+
+`ROWS` and `COLUMNS` MAY change while the machine runs, when the host's terminal changes size. No interrupt marks a change: software reads them again.
 
 > **Note.** A serial port usually consumes a byte when its data register is read. Here a read only looks, and a write to `RX` consumes, so reads never lose input.
 
@@ -170,11 +174,15 @@ The console is interrupt source 1: it is pending while `RX` shows an octet or th
 
 - The M timer interrupt is pending (`mip` trit 4, [§7.6](07-privileged.md#76-interrupts)) exactly when `TIME` ≥ `TIMECMP`. It stays pending until software writes a larger `TIMECMP`.
 - At reset `TIME` is 0 and `TIMECMP` is 3 812 798 742 493, the largest word.
-- On TVM, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes.
+- On TVM, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes, unless the real-time mode below is on.
 
 > **Note.** Counting instructions instead of host time makes every run repeat exactly, which tests need. `TIME` would take millions of years of instructions to wrap.
 
 `TIME` counts at a **nominal frequency**, the real-time clock's `FREQUENCY`: software takes that many ticks to be one second. On TVM the second is nominal; a host runs it faster or slower.
+
+TVM has a **real-time mode**, off unless the host turns it on. In it, `TIME` follows the host's clock at `FREQUENCY` ticks a second and never goes back, and a `WFI` waits for real until an interrupt is ready, for at most 10 ms.
+
+> **Rationale.** The default makes runs repeat exactly; the real-time mode makes a second last a second for a person at the keyboard, and lets an idle machine leave the host's processor alone. ADR-0046 explains the choice.
 
 ### Real-time clock
 

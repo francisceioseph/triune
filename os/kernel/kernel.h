@@ -215,6 +215,7 @@ word kexec(const char *path, char **argv, word argc, char **envp, word envc);
 /* console.c */
 void consoleinit(void);
 void consoleintr(void);
+void consoletick(void);
 word consoleread(word dst, word n);
 word consolewrite(word src, word n);
 

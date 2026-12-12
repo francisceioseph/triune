@@ -24,6 +24,7 @@ static word devintr(word cause) {
         sbi_set_timer(sbi_time() + QUANTUM);
         clocktick();
         signal_tick();
+        consoletick();
         return 2;
     }
     if (cause == CAUSE_EXTERNAL) {

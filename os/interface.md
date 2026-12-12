@@ -52,7 +52,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
-| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; else `ENOTTY` |
+| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
@@ -131,6 +131,8 @@ A directory can be opened only for reading. Files have no owners or permissions:
 - erases a character on backspace (8) or delete (127), and the line on Ctrl-U (21);
 - treats Ctrl-D (4) as the end of input when a line is empty, and the end of the host's input in the same way;
 - on Ctrl-C (3) or Ctrl-\\ (28), drops the line being typed, echoes `^C` or `^\` and a new line, and sends `SIGINT` or `SIGQUIT` to the **foreground group**, which `TIOCSPGRP` sets; none at first.
+
+The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
 
 ### Pipes
 

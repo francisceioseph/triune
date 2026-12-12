@@ -1,6 +1,7 @@
 /* signal.c: signals and process groups (ADR-0045). */
 #include <errno.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 typedef __tword word;
@@ -127,9 +128,6 @@ pid_t getpgid(pid_t pid) {
 pid_t getpgrp(void) {
     return getpgid(0);
 }
-
-#define TIOCGPGRP 0x540F
-#define TIOCSPGRP 0x5410
 
 pid_t tcgetpgrp(int fd) {
     int pgid = 0;

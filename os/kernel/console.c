@@ -4,7 +4,8 @@
    driver handles backspace (8 or 127), Ctrl-U (21) and Ctrl-D (4), and
    makes a line readable when it ends. When the buffer is full, or the
    host's input has ended, it disables the source, so that a pending source
-   cannot interrupt forever. Output goes straight to TX.
+   cannot interrupt forever. Output goes straight to TX. The size of the
+   terminal comes from ROWS and COLUMNS, read again at each timer tick.
 
    Input is echoed when a program waits for it. What is typed ahead, while
    no program reads, is echoed when it is read: so the transcript of a
@@ -13,6 +14,8 @@
 
 #define TX ((volatile word *)(word)-2187)
 #define RX ((volatile word *)(word)-2184)
+#define ROWS ((volatile word *)(word)-2181)
+#define COLUMNS ((volatile word *)(word)-2178)
 #define PENDING ((volatile word *)(word)-8748)
 #define ENABLE ((volatile word *)(word)-8745)
 #define SOURCE_CONSOLE 3
@@ -25,6 +28,9 @@
 #define CTRL_BACKSLASH 28
 #define TIOCGPGRP 21519           /* 0x540F */
 #define TIOCSPGRP 21520           /* 0x5410 */
+#define TIOCGWINSZ 21523          /* 0x5413 */
+#define TIOCSWINSZ 21524          /* 0x5414 */
+#define SIGWINCH 28
 
 static char buf[SIZE];
 static word r;            /* the next octet to read */
@@ -34,6 +40,23 @@ static word ended;        /* the host's input has ended */
 static word echoed;       /* the end of what has been echoed */
 static word waiting;      /* a process sleeps in consoleread */
 static word foreground;   /* the group that Ctrl-C signals, or 0 */
+static word rows;         /* the size that TIOCGWINSZ gives */
+static word columns;
+static word host_rows;    /* what ROWS and COLUMNS showed last */
+static word host_columns;
+
+/* Takes the size from ROWS and COLUMNS; 0 there means unknown, and gives
+   24 by 80 (ADR-0046). */
+static void size_from_host(void) {
+    host_rows = *ROWS;
+    host_columns = *COLUMNS;
+    rows = host_rows;
+    columns = host_columns;
+    if (rows <= 0)
+        rows = 24;
+    if (columns <= 0)
+        columns = 80;
+}
 
 void consoleinit(void) {
     r = 0;
@@ -42,6 +65,17 @@ void consoleinit(void) {
     ended = 0;
     echoed = 0;
     waiting = 0;
+    size_from_host();
+}
+
+/* At each timer tick: when the host's terminal has changed size, takes
+   the new size and sends SIGWINCH to the foreground group. */
+void consoletick(void) {
+    if (*ROWS == host_rows && *COLUMNS == host_columns)
+        return;
+    size_from_host();
+    if (foreground > 0)
+        signal_group(foreground, SIGWINCH);
 }
 
 static void echo(word c) {
@@ -198,21 +232,48 @@ word consolewrite(word src, word n) {
     return done;
 }
 
+/* Copies n octets of value v, least significant first, to user address
+   dst. */
+static word put_octets(struct proc *p, word dst, word v, word n) {
+    tryte o[4];
+    for (word i = 0; i < n; i++) {
+        o[i] = (tryte)(v % 256);
+        v = v / 256;
+    }
+    if (copyout(p->root, dst, o, n) < 0)
+        return -EFAULT;
+    return 0;
+}
+
 /* ioctl on the console: TIOCGPGRP writes the foreground group, and
-   TIOCSPGRP sets it, an int of 4 octets at arg (ADR-0045). */
+   TIOCSPGRP sets it, an int of 4 octets at arg (ADR-0045). TIOCGWINSZ
+   writes a struct winsize of 8 octets, four unsigned shorts: rows,
+   columns, and two pixel sizes, 0; TIOCSWINSZ sets the rows and columns
+   until the host's terminal changes size (ADR-0046). */
 word consoleioctl(word request, word arg) {
     struct proc *p = myproc();
     tryte o[4];
-    if (request == TIOCGPGRP) {
-        word v = foreground;
-        for (word i = 0; i < 4; i++) {
-            o[i] = (tryte)(v % 256);
-            v = v / 256;
-        }
-        if (copyout(p->root, arg, o, 4) < 0)
+    if (request == TIOCGWINSZ) {
+        if (put_octets(p, arg, rows, 2) < 0 || put_octets(p, arg + 2, columns, 2) < 0 ||
+            put_octets(p, arg + 4, 0, 4) < 0)
             return -EFAULT;
         return 0;
     }
+    if (request == TIOCSWINSZ) {
+        if (copyin(p->root, o, arg, 4) < 0)
+            return -EFAULT;
+        word r = (word)o[0] + 256 * (word)o[1];
+        word c = (word)o[2] + 256 * (word)o[3];
+        if (r != rows || c != columns) {
+            rows = r;
+            columns = c;
+            if (foreground > 0)
+                signal_group(foreground, SIGWINCH);
+        }
+        return 0;
+    }
+    if (request == TIOCGPGRP)
+        return put_octets(p, arg, foreground, 4);
     if (request == TIOCSPGRP) {
         if (copyin(p->root, o, arg, 4) < 0)
             return -EFAULT;

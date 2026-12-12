@@ -13,7 +13,7 @@ use tvm::platform::System;
 
 const USAGE: &str = "\
 Usage: tos [DIR]
-       tos run [--fresh] [--epoch SECONDS] [--ram TRYTES] [DIR]
+       tos run [--fresh] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 (firmware.tim), the kernel (kernel.tim) and the system disk (disk.img).
@@ -22,12 +22,15 @@ tos run builds the firmware and the kernel the same way, then boots the
 system on TVM, with the console in this terminal. It keeps the disk of
 an earlier run, so that files outlive a boot; --fresh builds it again.
 The shell's exit, or Ctrl-D on an empty line, stops the machine, and tos
-exits with its status.
+exits with its status. The machine's clock follows this computer's, and
+the console shows the size of this terminal.
 
 Options of run:
   --fresh            build a new disk.img even if one exists
   --epoch <SECONDS>  the clock's time at reset, in seconds since 1970
                      [default: the host's time]
+  --no-realtime      let the clock count instructions, as tests do, instead
+                     of following this computer's clock
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]";
 
 /// The status for a usage error, as `tvm` uses.
@@ -45,6 +48,7 @@ struct RunOptions {
     dir: PathBuf,
     fresh: bool,
     epoch: i64,
+    realtime: bool,
     config: Config,
 }
 
@@ -53,6 +57,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         dir: tos::os_dir().join("build"),
         fresh: false,
         epoch: now(),
+        realtime: true,
         config: Config::default(),
     };
     let mut dir = None;
@@ -65,6 +70,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         };
         match arg.as_str() {
             "--fresh" => options.fresh = true,
+            "--no-realtime" => options.realtime = false,
             "--epoch" => options.epoch = value("--epoch")?,
             "--ram" => {
                 let ram = value("--ram")?;
@@ -152,6 +158,8 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
     let epoch = tisa::Word::new(options.epoch.into())
         .ok_or_else(|| vec![format!("--epoch: {} is not a word", options.epoch)])?;
     system.set_epoch(epoch);
+    system.set_realtime(options.realtime);
+    tvm::device::follow_terminal_size(&system.window_size());
     let saved = raw_terminal();
     let stop = system.run(None);
     restore_terminal(saved);

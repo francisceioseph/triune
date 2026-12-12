@@ -38,7 +38,7 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
     let d = dir.to_str().expect("a UTF-8 path");
 
     let first = tos_run(
-        &["--epoch", "1765324800", d],
+        &["--epoch", "1765324800", "--no-realtime", d],
         "echo hi\ndate +%F\necho kept > /tmp/f\nexit 3\n",
     );
     assert_eq!(first.status.code(), Some(3), "{first:?}");

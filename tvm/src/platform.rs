@@ -8,14 +8,17 @@
 //! power controller's `EXIT`.
 
 use std::io::{self, Write};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tisa::privileged::Interrupt;
 use tisa::{Reg, Tryte, Word};
 
 use crate::bus::{Bus, Ram, Unbacked};
 use crate::device::{
-    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, Timer,
-    source_mask,
+    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, TVM_FREQUENCY,
+    Timer, WindowSize, source_mask,
 };
 use crate::hart::Hart;
 use crate::image::{self, Image};
@@ -170,7 +173,19 @@ pub struct System<R, W> {
     hart: Hart,
     board: Board<R, W>,
     steps: u64,
+    /// In real-time mode, when the machine started.
+    realtime: Option<Instant>,
+    /// Steps since `TIME` last looked at the host's clock.
+    since_sync: u32,
 }
+
+/// How many steps run between two looks at the host's clock in real-time
+/// mode.
+const SYNC_STEPS: u32 = 256;
+
+/// The longest a `WFI` waits in real-time mode, so that a machine that
+/// waits with every interrupt disabled still makes progress.
+const LONGEST_WAIT: Duration = Duration::from_millis(10);
 
 impl<R: Input, W: Write> System<R, W> {
     /// Builds the platform, loads `firmware` and `kernel` and puts the
@@ -216,7 +231,49 @@ impl<R: Input, W: Write> System<R, W> {
                 dma: false,
             },
             steps: 0,
+            realtime: None,
+            since_sync: 0,
         })
+    }
+
+    /// Turns real-time mode on or off. In it, `TIME` follows the host's
+    /// clock at `FREQUENCY` ticks a second instead of counting instructions,
+    /// and a `WFI` waits for real until an interrupt is ready. Runs no
+    /// longer repeat exactly, so tests leave it off (spec §9.8, ADR-0046).
+    pub fn set_realtime(&mut self, on: bool) {
+        self.realtime = on.then(Instant::now);
+    }
+
+    /// The size that the console's `ROWS` and `COLUMNS` show. The host
+    /// may set it at any time, from any thread (spec §9.8).
+    #[must_use]
+    pub fn window_size(&self) -> Arc<WindowSize> {
+        self.board.console.window_size()
+    }
+
+    /// The ticks of the host's clock since `start`.
+    fn host_ticks(start: Instant) -> Word {
+        let nanos = start.elapsed().as_nanos();
+        let ticks = nanos * u128::from(TVM_FREQUENCY.unsigned_abs()) / 1_000_000_000;
+        let max = i128::from(Word::MAX.value());
+        Word::new(i128::try_from(ticks).map_or(max, |t| t.min(max))).expect("within a word")
+    }
+
+    /// Waits for real after a `WFI`, until the timer or a source is pending,
+    /// or for [`LONGEST_WAIT`].
+    fn wait(&mut self, start: Instant) {
+        let limit = Instant::now() + LONGEST_WAIT;
+        loop {
+            self.board.timer.advance_to(Self::host_ticks(start));
+            if self.board.timer.pending() || self.board.external() {
+                return;
+            }
+            let now = Instant::now();
+            if now >= limit {
+                return;
+            }
+            thread::sleep((limit - now).min(Duration::from_millis(1)));
+        }
     }
 
     /// Attaches `disk` in place of the empty one (spec §9.8).
@@ -277,7 +334,19 @@ impl<R: Input, W: Write> System<R, W> {
         if core::mem::take(&mut self.board.dma) {
             self.hart.clear_reservation();
         }
-        self.board.timer.tick();
+        let waited = self.hart.take_wfi();
+        match self.realtime {
+            None => self.board.timer.tick(),
+            Some(start) => {
+                self.since_sync += 1;
+                if waited {
+                    self.wait(start);
+                } else if self.since_sync >= SYNC_STEPS {
+                    self.since_sync = 0;
+                    self.board.timer.advance_to(Self::host_ticks(start));
+                }
+            }
+        }
         if let Some(e) = self.board.console.take_error() {
             return Err(e);
         }
@@ -322,7 +391,9 @@ mod tests {
     fn registers_are_where_the_spec_puts_them() {
         assert_eq!(register(w(-2187)), Some(Register::Console(0)));
         assert_eq!(register(w(-2184)), Some(Register::Console(3)));
-        assert_eq!(register(w(-2181)), None);
+        assert_eq!(register(w(-2181)), Some(Register::Console(6)));
+        assert_eq!(register(w(-2178)), Some(Register::Console(9)));
+        assert_eq!(register(w(-2175)), None);
         assert_eq!(register(w(-4371)), Some(Register::Timer(3)));
         assert_eq!(register(w(-6561)), Some(Register::Power(0)));
         assert_eq!(register(w(-6558)), None);
@@ -383,5 +454,43 @@ mod tests {
         assert_eq!(regs.get(Reg::A1), w(39369));
         assert_eq!(regs.get(Reg::A2), w(59049));
         assert_eq!(regs.get(Reg::SP), Word::ZERO);
+    }
+
+    #[test]
+    fn the_console_shows_the_host_window_size() {
+        let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h91\n");
+        let config = Config {
+            ram_size: MIN_RAM_SIZE,
+        };
+        let system = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+        assert_eq!(system.board().read_word(w(-2181)), Ok(Word::ZERO));
+        system.window_size().set(30, 100);
+        assert_eq!(system.board().read_word(w(-2181)), Ok(w(30)));
+        assert_eq!(system.board().read_word(w(-2178)), Ok(w(100)));
+    }
+
+    #[test]
+    fn in_real_time_the_timer_follows_the_host_clock() {
+        // JAL zero, 0 (`0h41`) loops forever.
+        let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h41\n");
+        let config = Config {
+            ram_size: MIN_RAM_SIZE,
+        };
+        let time = |s: &System<io::Empty, io::Sink>| s.board().read_word(TIMER_BASE).unwrap();
+        let mut counted = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+        counted.run(Some(1000)).unwrap();
+        assert_eq!(time(&counted), w(1000));
+
+        let mut real = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+        real.set_realtime(true);
+        let start = Instant::now();
+        thread::sleep(Duration::from_millis(20));
+        real.run(Some(u64::from(SYNC_STEPS))).unwrap();
+        let ticks = time(&real).value();
+        let elapsed = i64::try_from(start.elapsed().as_micros()).unwrap();
+        assert!(
+            (20_000..=elapsed).contains(&ticks),
+            "{ticks} ticks in {elapsed} µs"
+        );
     }
 }

@@ -118,6 +118,7 @@ pub struct Hart {
     reservation: Option<Word>,
     decoded: DecodeCache,
     tlb: access::Tlb,
+    waited: bool,
 }
 
 impl Hart {
@@ -137,6 +138,7 @@ impl Hart {
             reservation: None,
             decoded: DecodeCache::new(),
             tlb: access::Tlb::new(),
+            waited: false,
         }
     }
 
@@ -304,6 +306,12 @@ impl Hart {
             .find(|i| chosen & (1 << i.number()) != 0)
     }
 
+    /// Whether the last instruction was a `WFI`, and forgets it. A platform
+    /// that waits for real uses it after each step.
+    pub const fn take_wfi(&mut self) -> bool {
+        core::mem::replace(&mut self.waited, false)
+    }
+
     /// Whether some interrupt is ready, taken or not: what ends a `WFI`
     /// (spec §7.8).
     #[must_use]
@@ -375,6 +383,9 @@ impl Hart {
                 self.require(Mode::Supervisor, &inst)?;
                 if matches!(inst, Instruction::SfenceVma { .. }) {
                     self.tlb.flush();
+                }
+                if matches!(inst, Instruction::Wfi) {
+                    self.waited = true;
                 }
                 self.pc = self.pc.wrapping_add(3);
             }
