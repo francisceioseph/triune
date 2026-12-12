@@ -1,0 +1,27 @@
+// date: writes the date and time, in UTC: now, or with -r SECONDS that
+// many seconds after 1970-01-01 00:00:00. +FORMAT writes it as strftime
+// does; the default is "%a %b %e %H:%M:%S %Z %Y" (ADR-0044).
+module Date;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TODate date = TODate.now();
+    TOString format = "%a %b %e %H:%M:%S %Z %Y";
+    long i = 1;
+    if (i + 1 < args.count() && args.at(i).isEqual("-r")) {
+        date = TODate(seconds: args.at(i + 1).longValue());
+        i += 2;
+    }
+    if (i < args.count() && args.at(i).hasPrefix("+")) {
+        format = args.at(i).substring(from: 1);
+        i++;
+    }
+    if (i < args.count()) {
+        try? TOFile.standardError().write("usage: date [-r SECONDS] [+FORMAT]\n");
+        return 2;
+    }
+    try? TOFile.standardOutput().write(date.formatted(format).appending("\n"));
+    return 0;
+}

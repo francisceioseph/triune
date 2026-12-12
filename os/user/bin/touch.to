@@ -1,4 +1,5 @@
-// touch: creates each file that does not exist, empty (ADR-0042).
+// touch: sets the time of the last change of each file to now, creating
+// the files that do not exist, empty (ADR-0042, ADR-0044).
 module Touch;
 
 import System;
@@ -11,9 +12,14 @@ func main(argc: int, argv: char **) -> int {
     }
     int status = 0;
     for (long i = 1; i < args.count(); i++) {
+        TOString path = args.at(i);
         do {
-            TOFile f = try TOFile.appending(args.at(i));
-            f.close();
+            if (TOFile.exists(path)) {
+                try TOFile.touch(path);
+            } else {
+                TOFile f = try TOFile.appending(path);
+                f.close();
+            }
         } catch let e {
             e.report(program: "touch");
             status = 1;

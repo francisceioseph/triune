@@ -464,14 +464,24 @@ fn build_objc_program(path: &Path) -> Result<Executable, Vec<String>> {
 
 /// The system disk: every program in `/bin`, `/bin/[` as a second name of
 /// `/bin/test`, `/dev/console`, an empty `/tmp`, and the files of
-/// `os/root/` at the same paths.
+/// `os/root/` at the same paths; their times are 0, 1970-01-01.
 ///
 /// # Errors
 ///
 /// Returns the messages of a program that does not build, or of the file
 /// system.
 pub fn system_disk() -> Result<Vec<u8>, Vec<String>> {
+    system_disk_at(0)
+}
+
+/// The system disk, its files' times `seconds` since 1970.
+///
+/// # Errors
+///
+/// As [`system_disk`].
+pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     let mut fs = mkfs::Fs::new(DISK_BLOCKS, DISK_INODES);
+    fs.set_time(seconds);
     let err = |e: mkfs::FsError| vec![e.to_string()];
     fs.add_device("/dev/console", 1).map_err(err)?;
     fs.mkdir("/tmp").map_err(err)?;

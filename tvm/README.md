@@ -14,6 +14,7 @@ prints `Hello, world!`. The program is a `TRIUNE-IMAGE 1` text file ([§9.5](../
 |--------|---------|
 | `--firmware <FILE>` | run the full platform with this firmware; the image argument, if given, is the kernel ([firmware/](../firmware/README.md)) |
 | `--disk <FILE>` | attach this disk image to the full platform ([§9.8](../spec/09-platform.md#disk-images)); its writes reach the file at once |
+| `--epoch <SECONDS>` | the real-time clock's time at reset, in seconds since 1970 ([§9.8](../spec/09-platform.md#real-time-clock)); the host's time by default |
 | `--ram <TRYTES>` | RAM size, a multiple of 19 683; default 14 348 907 |
 | `--max-steps <N>` | stop after *N* instructions |
 | `--trace` | print the address, word and disassembly of each instruction to standard error |
@@ -56,7 +57,7 @@ tas    syntax ─ assembler ─ disasm ─ main (CLI) ────────�
 | `tvm::hart` | registers, `pc`, mode, the reservation of `LR.W`, fetch–decode–execute, taking traps and interrupts | ch. 2, 5, 7, 8 |
 | `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
 | `tvm::image` | loading an image into RAM: entry point, bounds, overlaps | §9.5 |
-| `tvm::device` | the console, timer, power controller, interrupt controller and disk; `HostInput`, which reads standard input on a host thread | §9.8 |
+| `tvm::device` | the console, timer, power controller, interrupt controller, disk and real-time clock; `HostInput`, which reads standard input on a host thread | §9.8 |
 | `tvm::platform` | the full platform: RAM and devices on one bus, firmware and kernel loading, the timer interrupt and S external | §9.6–§9.9 |
 | `tvm::machine` | a hart, RAM and an environment, reset from an image; services `ECALL` from M and delivers other traps | §9.2–§9.4 |
 

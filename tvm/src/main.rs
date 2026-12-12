@@ -37,6 +37,8 @@ of 4374-octet blocks; the machine's writes reach it at once.
 Options:
   --firmware <FILE>  run the full platform with this firmware image
   --disk <FILE>      attach this disk image to the full platform
+  --epoch <SECONDS>  the real-time clock's time at reset, in seconds since
+                     1970 [default: the host's time]
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]
   --max-steps <N>    stop after N instructions
   --trace            print each instruction to standard error before it runs
@@ -52,6 +54,7 @@ struct Options {
     image: Option<String>,
     firmware: Option<String>,
     disk: Option<String>,
+    epoch: Option<i64>,
     config: Config,
     max_steps: Option<u64>,
     trace: bool,
@@ -75,6 +78,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut image = None;
     let mut firmware = None;
     let mut disk = None;
+    let mut epoch = None;
     let mut config = Config::default();
     let mut max_steps = None;
     let mut trace = false;
@@ -87,6 +91,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--trace" => trace = true,
             "--firmware" => firmware = Some(args.next().ok_or("--firmware needs a value")?),
             "--disk" => disk = Some(args.next().ok_or("--disk needs a value")?),
+            "--epoch" => epoch = Some(number("--epoch", args.next())?),
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(format!("unknown option {flag}"));
             }
@@ -100,10 +105,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     if disk.is_some() && firmware.is_none() {
         return Err("--disk needs --firmware".into());
     }
+    if epoch.is_some() && firmware.is_none() {
+        return Err("--epoch needs --firmware".into());
+    }
     Ok(Command::Run(Options {
         image,
         firmware,
         disk,
+        epoch,
         config,
         max_steps,
         trace,
@@ -173,6 +182,14 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
             io::stdout().lock(),
         )
         .map_err(|e| bad(&e))?;
+        let epoch = options.epoch.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+        });
+        let epoch = tisa::Word::new(epoch.into())
+            .ok_or((status::USAGE, format!("--epoch: {epoch} is not a word")))?;
+        system.set_epoch(epoch);
         if let Some(path) = &options.disk {
             let file = fs::OpenOptions::new()
                 .read(true)

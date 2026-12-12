@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -246,4 +247,8 @@ int remove(const char *path) {
     if (errno != EISDIR)
         return -1;
     return rmdir(path);
+}
+
+int utimensat(int dirfd, const char *path, const struct timespec *times, int flags) {
+    return (int)ret(__syscall(88, (word)dirfd, (word)path, (word)times, (word)flags, 0));
 }

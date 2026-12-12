@@ -23,7 +23,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
 | Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks; small blocks are kept in lists by size | `mmap`, `munmap`, `mprotect` |
 | Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
-| Time | | `TIME` counts instructions; there is no clock call | `time`, `clock_gettime`, `sleep`, `nanosleep` |
+| Time | `time`, `clock_gettime`, `nanosleep`, `sleep`, `gmtime`, `timegm`, `strftime`, `utimensat`, `st_mtime` | Every time is UTC; files keep only the time of their last change; sleeps end at the timer's ticks, every 20 000 ticks (20 ms) | `localtime`, time zones, `times`, `clock`, `setitimer` |
 | Terminals | a line discipline on `/dev/console` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
 | System | `uname` | | `sysconf`, `pathconf` |
 | Threads | | | `pthread_*` |
@@ -36,6 +36,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `getenv`, `setenv`, `unsetenv`, `putenv`; `environ` is in `<unistd.h>` |
 | `<string.h>` | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strdup`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp` |
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
+| `<time.h>` | `time`, `clock_gettime`, `nanosleep`, `gmtime`, `gmtime_r`, `timegm`, `strftime` (`%a %b %d %e %H %M %S %Y %y %m %j %s %F %T %D %Z %n %t %%`) |
 | `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
 
 ## Utilities
@@ -43,7 +44,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Utility | Options |
 |---------|---------|
 | `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `cd`, `exit`, `wait`, `export`, `unset` ([sh.md](sh.md)); no functions, `case`, `$(…)` or scripts in files |
-| `cat`, `cp`, `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`), `ln` (hard links), `ls` (`-a`, `-l`), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch` (creates only), `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`) | as listed |
+| `cat`, `cp`, `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`), `ln` (hard links), `ls` (`-a`, `-l`, with the day of the last change), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sleep`, `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`) | as listed |
 
 ## Tests
 

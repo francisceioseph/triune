@@ -1,5 +1,5 @@
 // ls: lists directories, sorted by name. -a shows names that begin with
-// '.'; -l shows the type, links and size of each.
+// '.'; -l shows the type, links, size and day of the last change of each.
 module Ls;
 
 import System;
@@ -15,13 +15,14 @@ func show(_ dir: TOString, _ name: TOString) throws {
         return;
     }
     guard let st = try? TOFileStatus.of(TOPath.joining(dir, name)) else {
-        try out.write("?          ? ".appending("?".padded(toWidth: 8)).appending(" ").appending(name).appending("\n"));
+        try out.write("?          ? ".appending("?".padded(toWidth: 8)).appending(" ?          ").appending(name).appending("\n"));
         return;
     }
     TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : "-";
     try out.write(type.appending(" ")
                   .appending(#(st.links).description().padded(toWidth: 3)).appending(" ")
                   .appending(#(st.size).description().padded(toWidth: 8)).appending(" ")
+                  .appending(TODate(seconds: st.modified).formatted("%Y-%m-%d")).appending(" ")
                   .appending(name).appending("\n"));
 }
 

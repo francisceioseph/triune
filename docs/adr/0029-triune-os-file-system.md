@@ -1,6 +1,6 @@
 # ADR-0029: Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page
 
-- **Status:** Accepted
+- **Status:** Accepted; the inode format superseded by [ADR-0044](0044-clock-and-time.md)
 - **Date:** 2026-12-09
 - **Affects:** `os/kernel/` (`bio.c`, `fs.c`), `os/src/mkfs.rs`, the system disk
 

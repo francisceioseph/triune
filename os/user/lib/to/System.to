@@ -17,6 +17,7 @@ cimport "sys/stat.h";
 cimport "sys/utsname.h";
 cimport "signal.h";
 cimport "sys/wait.h";
+cimport "time.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -320,6 +321,13 @@ public class TOFile {
         }
     }
 
+    // Sets the time of the last change of the file at path to now.
+    public class func touch(_ path: TOString) throws {
+        if (utimensat(-100, path.cString(), (const struct timespec *)0, 0) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
     // Whether a file or directory exists at path.
     public class func exists(_ path: TOString) -> bool {
         return access(path.cString(), F_OK) == 0;
@@ -373,19 +381,22 @@ public class TOProcessStatus {
     }
 }
 
-// What the file system says of a path: its kind, links and size.
+// What the file system says of a path: its kind, links, size and the time
+// of its last change, in seconds since 1970 (ADR-0044).
 public class TOFileStatus {
     public readonly bool isDirectory;
     public readonly bool isDevice;
     public readonly long links;
     public readonly long size;
+    public readonly long modified;
 
-    init(directory: bool, device: bool, links: long, size: long) {
+    init(directory: bool, device: bool, links: long, size: long, modified: long) {
         super.init();
         _isDirectory = directory;
         _isDevice = device;
         _links = links;
         _size = size;
+        _modified = modified;
     }
 
     // The status of path.
@@ -395,7 +406,40 @@ public class TOFileStatus {
             throw TOSystemError(code: errno, name: path);
         }
         return TOFileStatus(directory: S_ISDIR(st.st_mode), device: S_ISCHR(st.st_mode),
-                            links: st.st_nlink, size: st.st_size);
+                            links: st.st_nlink, size: st.st_size, modified: st.st_mtime);
+    }
+}
+
+// Calendar time, in UTC: Triune OS keeps no time zones (ADR-0044).
+public class TODate {
+    // The seconds since 1970-01-01 00:00:00 UTC.
+    public readonly long seconds;
+
+    public init(seconds s: long) {
+        super.init();
+        _seconds = s;
+    }
+
+    // Now.
+    public class func now() -> TODate {
+        return TODate(seconds: time(0));
+    }
+
+    // The date as strftime writes it in format, such as "%Y-%m-%d".
+    public func formatted(_ format: TOString) -> TOString {
+        time_t t = _seconds;
+        struct tm tm;
+        gmtime_r(&t, &tm);
+        char buf[256];
+        if (strftime(buf, 256, format.cString(), &tm) == 0) {
+            return "";
+        }
+        return TOString(cString: buf);
+    }
+
+    // Waits for seconds seconds.
+    public class func sleep(_ seconds: long) {
+        sleep((unsigned int)seconds);
     }
 }
 

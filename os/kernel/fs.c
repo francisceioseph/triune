@@ -7,10 +7,10 @@
    octet in each tryte. */
 #include "kernel.h"
 
-#define FSMAGIC 32157278481       /* the trytes 84, 70, 83: "TFS" */
+#define FSMAGIC 19372402344       /* the trytes 84, 70, 50: "TF2" */
 #define ROOTINO 1
-#define IPB 40                    /* inodes per block: 40 × 54 trytes */
-#define INODE_TRYTES 54           /* 18 words */
+#define IPB 38                    /* inodes per block: 38 × 57 trytes */
+#define INODE_TRYTES 57           /* 19 words */
 #define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */
 #define MAXFILE (NDIRECT + NINDIRECT)
 
@@ -114,6 +114,7 @@ void ilock(struct inode *ip) {
     ip->size = d[4];
     for (word i = 0; i <= NDIRECT; i++)
         ip->addrs[i] = d[5 + i];
+    ip->mtime = d[6 + NDIRECT];
     brelse(b);
     ip->valid = 1;
     if (ip->type == 0)
@@ -130,6 +131,7 @@ void iupdate(struct inode *ip) {
     d[4] = ip->size;
     for (word i = 0; i <= NDIRECT; i++)
         d[5 + i] = ip->addrs[i];
+    d[6 + NDIRECT] = ip->mtime;
     bwrite(b);
     brelse(b);
 }
@@ -154,6 +156,7 @@ struct inode *ialloc(word type) {
         if (d[0] == 0) {
             memset_t((tryte *)d, 0, INODE_TRYTES);
             d[0] = type;
+            d[6 + NDIRECT] = now_seconds();
             bwrite(b);
             brelse(b);
             struct inode *ip = iget(inum);
@@ -226,6 +229,7 @@ static void ifree_from(struct inode *ip, word n) {
 void itrunc(struct inode *ip) {
     ifree_from(ip, 0);
     ip->size = 0;
+    ip->mtime = now_seconds();
     iupdate(ip);
 }
 
@@ -239,6 +243,7 @@ word itruncate(struct inode *ip, word size) {
     if (size <= ip->size) {
         ifree_from(ip, (size + PAGE - 1) / PAGE);
         ip->size = size;
+        ip->mtime = now_seconds();
         iupdate(ip);
         return 0;
     }
@@ -332,6 +337,8 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
         if (off > ip->size)
             ip->size = off;
     }
+    if (done > 0)
+        ip->mtime = now_seconds();
     iupdate(ip);
     if (done == 0 && n > 0)
         return -ENOSPC;

@@ -329,6 +329,46 @@ impl Default for Timer {
     }
 }
 
+/// The real-time clock: `EPOCH` at offset 0, `FREQUENCY` at offset 3
+/// (spec §9.8). Both are read-only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rtc {
+    epoch: Word,
+}
+
+/// The offset of `EPOCH`: the seconds since 1970-01-01 00:00:00 UTC at
+/// reset.
+pub const EPOCH: Offset = 0;
+/// The offset of `FREQUENCY`: the nominal ticks of `TIME` in a second.
+pub const FREQUENCY: Offset = 3;
+/// `FREQUENCY` on TVM, whose `TIME` counts instructions: a nominal
+/// million a second.
+pub const TVM_FREQUENCY: i64 = 1_000_000;
+
+impl Rtc {
+    /// A clock whose `EPOCH` is `epoch`.
+    #[must_use]
+    pub const fn new(epoch: Word) -> Self {
+        Self { epoch }
+    }
+
+    /// Whether `offset` is a register.
+    #[must_use]
+    pub const fn has(offset: Offset) -> bool {
+        matches!(offset, EPOCH | FREQUENCY)
+    }
+
+    /// Reads a register.
+    #[must_use]
+    pub fn read(&self, offset: Offset) -> Word {
+        match offset {
+            EPOCH => self.epoch,
+            FREQUENCY => Word::new(TVM_FREQUENCY.into()).expect("a word"),
+            _ => Word::ZERO,
+        }
+    }
+}
+
 /// The power controller: `EXIT` at offset 0 (spec §9.8).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Power {

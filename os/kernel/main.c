@@ -13,6 +13,7 @@ void kmain(word hart, word base, word ram_end) {
     trapinit();
     binit();
     fsinit();
+    clockinit();
     kputs("memory: ");
     kputnum(kfree_pages());
     kputs(" free pages of 2187 trytes; disk: ");

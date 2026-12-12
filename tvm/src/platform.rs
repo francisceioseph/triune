@@ -14,7 +14,8 @@ use tisa::{Reg, Tryte, Word};
 
 use crate::bus::{Bus, Ram, Unbacked};
 use crate::device::{
-    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Source, Timer, source_mask,
+    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, Timer,
+    source_mask,
 };
 use crate::hart::Hart;
 use crate::image::{self, Image};
@@ -31,6 +32,8 @@ pub const POWER_BASE: Word = Word::new(-6561).expect("a word");
 pub const INTERRUPT_BASE: Word = Word::new(-8748).expect("a word");
 /// The base of the disk's page: `0hZC00` (= −10935).
 pub const DISK_BASE: Word = Word::new(-10_935).expect("a word");
+/// The base of the real-time clock's page: `0hZ900` (= −13122).
+pub const RTC_BASE: Word = Word::new(-13_122).expect("a word");
 /// The first address of the kernel region: `0h2000` (= 39366).
 pub const KERNEL_BASE: Word = Word::new(39_366).expect("a word");
 /// The smallest RAM of the full platform: the firmware region and one more
@@ -45,6 +48,7 @@ enum Register {
     Power(Offset),
     Interrupt(Offset),
     Disk(Offset),
+    Rtc(Offset),
 }
 
 /// The device register at `addr`, if one is there.
@@ -56,6 +60,7 @@ fn register(addr: Word) -> Option<Register> {
         -3 => Register::Power(at(POWER_BASE)),
         -4 => Register::Interrupt(at(INTERRUPT_BASE)),
         -5 => Register::Disk(at(DISK_BASE)),
+        -6 => Register::Rtc(at(RTC_BASE)),
         _ => return None,
     };
     let exists = match reg {
@@ -64,11 +69,12 @@ fn register(addr: Word) -> Option<Register> {
         Register::Power(o) => Power::has(o),
         Register::Interrupt(o) => InterruptController::has(o),
         Register::Disk(o) => Disk::has(o),
+        Register::Rtc(o) => Rtc::has(o),
     };
     exists.then_some(reg)
 }
 
-/// The bus of the full platform: RAM and the five devices (spec §9.7).
+/// The bus of the full platform: RAM and the six devices (spec §9.7).
 #[derive(Debug)]
 pub struct Board<R, W> {
     /// The RAM.
@@ -83,6 +89,8 @@ pub struct Board<R, W> {
     pub interrupts: InterruptController,
     /// The disk.
     pub disk: Disk,
+    /// The real-time clock.
+    pub rtc: Rtc,
     /// Whether the disk wrote RAM since the last instruction.
     dma: bool,
 }
@@ -137,6 +145,7 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
             Some(Register::Interrupt(PENDING)) => Ok(self.pending()),
             Some(Register::Interrupt(_)) => Ok(self.interrupts.enable()),
             Some(Register::Disk(o)) => Ok(self.disk.read(o)),
+            Some(Register::Rtc(o)) => Ok(self.rtc.read(o)),
             None => self.ram.read_word(addr),
         }
     }
@@ -148,6 +157,7 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
             Some(Register::Power(o)) => self.power.write(o, value),
             Some(Register::Interrupt(o)) => self.interrupts.write(o, value),
             Some(Register::Disk(o)) => self.dma |= self.disk.write(o, value, &mut self.ram),
+            Some(Register::Rtc(_)) => {}
             None => return self.ram.write_word(addr, value),
         }
         Ok(())
@@ -202,6 +212,7 @@ impl<R: Input, W: Write> System<R, W> {
                 power: Power::default(),
                 interrupts: InterruptController::default(),
                 disk: Disk::none(),
+                rtc: Rtc::default(),
                 dma: false,
             },
             steps: 0,
@@ -211,6 +222,13 @@ impl<R: Input, W: Write> System<R, W> {
     /// Attaches `disk` in place of the empty one (spec §9.8).
     pub fn attach_disk(&mut self, disk: Disk) {
         self.board.disk = disk;
+    }
+
+    /// Sets the real-time clock's `EPOCH`, the seconds since 1970 at
+    /// reset, which [`System::boot`] leaves 0 so that runs repeat exactly
+    /// (spec §9.8). The `tvm` command sets the host's time.
+    pub fn set_epoch(&mut self, seconds: Word) {
+        self.board.rtc = Rtc::new(seconds);
     }
 
     /// The hart.
@@ -312,11 +330,27 @@ mod tests {
         assert_eq!(register(w(-8742)), None);
         assert_eq!(register(w(-10923)), Some(Register::Disk(12)));
         assert_eq!(register(w(-10920)), None);
+        assert_eq!(register(w(-13122)), Some(Register::Rtc(0)));
+        assert_eq!(register(w(-13119)), Some(Register::Rtc(3)));
+        assert_eq!(register(w(-13116)), None);
         assert_eq!(register(w(0)), None);
     }
 
     fn image(text: &str) -> Image {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_clock_gives_its_epoch_and_frequency() {
+        let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h91\n");
+        let config = Config {
+            ram_size: MIN_RAM_SIZE,
+        };
+        let mut system = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+        assert_eq!(system.board().read_word(RTC_BASE), Ok(Word::ZERO));
+        system.set_epoch(w(1_765_324_800));
+        assert_eq!(system.board().read_word(RTC_BASE), Ok(w(1_765_324_800)));
+        assert_eq!(system.board().read_word(w(-13119)), Ok(w(1_000_000)));
     }
 
     #[test]

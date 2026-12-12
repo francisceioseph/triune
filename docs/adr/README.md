@@ -38,7 +38,7 @@ Rules:
 | [0026](0026-interrupt-controller-and-disk.md) | Add an interrupt controller, console interrupts and a disk with DMA to the full platform | Accepted |
 | [0027](0027-executable-format.md) | Store programs for Triune OS as binary executables of tryte pairs, with text and data on separate pages | Accepted |
 | [0028](0028-triune-os-kernel.md) | Build Triune OS as a monolithic kernel in Tri-C, with Linux system call numbers and a split address space | Accepted |
-| [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Accepted |
+| [0029](0029-triune-os-file-system.md) | Give Triune OS a file system of words, in the style of MINIX and Unix v6, with blocks of one page | Accepted; the inode format superseded by ADR-0044 |
 | [0030](0030-triune-objective-c.md) | Add Triune Objective-C, compiled to Tri-C, as milestone M5, starting from a small core | Accepted |
 | [0031](0031-tobjc-runtime-abi.md) | Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS | Accepted |
 | [0032](0032-tobjc-modules-and-types.md) | Share TObjC modules through text interfaces, and add extensions, protocols and non-null types at compile time | Accepted |
@@ -53,3 +53,4 @@ Rules:
 | [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Proposed |
 | [0042](0042-file-calls-and-utilities.md) | Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them | Proposed |
 | [0043](0043-shell-language.md) | Give the shell variables, expansion, `&&` and `\|\|`, and `if`, `while` and `for`, as POSIX defines them | Proposed |
+| [0044](0044-clock-and-time.md) | Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change | Proposed |

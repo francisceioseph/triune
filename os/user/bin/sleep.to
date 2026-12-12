@@ -1,0 +1,14 @@
+// sleep: waits for a number of seconds (ADR-0044).
+module Sleep;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() != 2 || args.at(1).longValue() < 0) {
+        try? TOFile.standardError().write("usage: sleep SECONDS\n");
+        return 2;
+    }
+    TODate.sleep(args.at(1).longValue());
+    return 0;
+}

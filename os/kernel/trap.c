@@ -22,6 +22,7 @@ void trapinit(void) {
 static word devintr(word cause) {
     if (cause == CAUSE_TIMER) {
         sbi_set_timer(sbi_time() + QUANTUM);
+        clocktick();
         return 2;
     }
     if (cause == CAUSE_EXTERNAL) {

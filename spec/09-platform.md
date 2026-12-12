@@ -119,7 +119,7 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 The full platform
 
-The **full platform** is a machine with one hart, RAM and five devices: a console, a timer, a power controller, an interrupt controller and a disk. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
+The **full platform** is a machine with one hart, RAM and six devices: a console, a timer, a power controller, an interrupt controller, a disk and a real-time clock. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
 
 > **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
 
@@ -127,6 +127,7 @@ The **full platform** is a machine with one hart, RAM and five devices: a consol
 
 | Physical addresses | Contents |
 |--------------------|----------|
+| `0hZ900` (= −13122) … −10 936 | real-time clock (§9.8), page −6 |
 | `0hZC00` (= −10935) … −8 749 | disk (§9.8), page −5 |
 | `0hM00` (= −8748) … −6 562 | interrupt controller (§9.8), page −4 |
 | `0hQ00` (= −6561) … −4 375 | power controller (§9.8), page −3 |
@@ -172,6 +173,22 @@ The console is interrupt source 1: it is pending while `RX` shows an octet or th
 - On TVM, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes.
 
 > **Note.** Counting instructions instead of host time makes every run repeat exactly, which tests need. `TIME` would take millions of years of instructions to wrap.
+
+`TIME` counts at a **nominal frequency**, the real-time clock's `FREQUENCY`: software takes that many ticks to be one second. On TVM the second is nominal; a host runs it faster or slower.
+
+### Real-time clock
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `EPOCH` | the seconds from 1970-01-01 00:00:00 UTC to reset | ignored |
+| 3 | `FREQUENCY` | the nominal ticks of `TIME` in a second | ignored |
+
+- The time is `EPOCH` + ⌊`TIME` / `FREQUENCY`⌋ seconds since 1970-01-01 00:00:00 UTC, leap seconds not counted.
+- `FREQUENCY` MUST be at least 1 and at most 1 000 000, and MUST divide 10⁹, so that a tick is a whole number of nanoseconds.
+- On TVM, `FREQUENCY` is 1 000 000. `EPOCH` is the host's time when the `tvm` command starts the machine, or the value of its option `--epoch`; a machine that a program builds with TVM's library starts at 0 unless that program sets it, so that runs repeat exactly.
+- The clock raises no interrupt.
+
+> **Rationale.** A clock that is read once and then advanced by `TIME` keeps the timer as the only source of change in the machine. ADR-0044 explains the choice.
 
 ### Power controller
 
@@ -290,5 +307,4 @@ A trap that reaches the firmware and is none of the above, such as an exception 
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.
 - A disk that takes time to finish a transfer, so that kernels must use its interrupt.
 - Physical memory protection, so that the firmware region cannot be written from S.
-- A timer that counts real time, and a way for the firmware to tell the kernel its frequency.
 - A way to pass the kernel arguments or a description of the machine.

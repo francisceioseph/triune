@@ -1,0 +1,186 @@
+/* time.c: clocks and calendar time (ADR-0044). Triune OS keeps no time
+   zones: every calendar time is UTC. */
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef __tword word;
+word __syscall(word n, word a, word b, word c, word d, word e);
+
+static int ret(word r) {
+    if (r < 0) {
+        errno = (int)-r;
+        return -1;
+    }
+    return (int)r;
+}
+
+int clock_gettime(clockid_t id, struct timespec *ts) {
+    return ret(__syscall(113, (word)id, (word)ts, 0, 0, 0));
+}
+
+int nanosleep(const struct timespec *req, struct timespec *rem) {
+    return ret(__syscall(101, (word)req, (word)rem, 0, 0, 0));
+}
+
+time_t time(time_t *t) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) < 0)
+        return -1;
+    if (t != NULL)
+        *t = ts.tv_sec;
+    return ts.tv_sec;
+}
+
+unsigned int sleep(unsigned int seconds) {
+    struct timespec ts;
+    ts.tv_sec = seconds;
+    ts.tv_nsec = 0;
+    return nanosleep(&ts, NULL) < 0 ? seconds : 0;
+}
+
+/* The days from 1970-01-01 to year-month-day, by Howard Hinnant's
+   algorithm for the proleptic Gregorian calendar; month is 1 … 12. In
+   words, which TRIUNE divides in one instruction (spec §11.1). */
+static word days_from_civil(word y, word m, word d) {
+    if (m <= 2)
+        y = y - 1;
+    word era = (y >= 0 ? y : y - 399) / 400;
+    word yoe = y - era * 400;
+    word mp = m > 2 ? m - 3 : m + 9;
+    word doy = (153 * mp + 2) / 5 + d - 1;
+    word doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+struct tm *gmtime_r(const time_t *t, struct tm *out) {
+    word secs = (word)*t;
+    word days = secs / 86400;
+    word rem = secs % 86400;
+    if (rem < 0) {
+        rem = rem + 86400;
+        days = days - 1;
+    }
+    out->tm_hour = (int)(rem / 3600);
+    out->tm_min = (int)(rem % 3600 / 60);
+    out->tm_sec = (int)(rem % 60);
+    word wday = (days + 4) % 7;   /* 1970-01-01 was a Thursday */
+    out->tm_wday = (int)(wday < 0 ? wday + 7 : wday);
+    word z = days + 719468;
+    word era = (z >= 0 ? z : z - 146096) / 146097;
+    word doe = z - era * 146097;
+    word yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    word y = yoe + era * 400;
+    word doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    word mp = (5 * doy + 2) / 153;
+    word d = doy - (153 * mp + 2) / 5 + 1;
+    word m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2)
+        y = y + 1;
+    out->tm_year = (int)(y - 1900);
+    out->tm_mon = (int)(m - 1);
+    out->tm_mday = (int)d;
+    out->tm_yday = (int)(days - days_from_civil(y, 1, 1));
+    out->tm_isdst = 0;
+    return out;
+}
+
+struct tm *gmtime(const time_t *t) {
+    static struct tm tm;
+    return gmtime_r(t, &tm);
+}
+
+time_t timegm(struct tm *tm) {
+    word days = days_from_civil((word)tm->tm_year + 1900, (word)tm->tm_mon + 1, (word)tm->tm_mday);
+    return (time_t)(days * 86400 + (word)tm->tm_hour * 3600 + (word)tm->tm_min * 60 + (word)tm->tm_sec);
+}
+
+static const char *const days[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+static const char *const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                       "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+/* Appends s to out, of size max, at *n; returns 0 if it does not fit. */
+static int put(char *out, size_t max, size_t *n, const char *s) {
+    while (*s != 0) {
+        if (*n + 1 >= max)
+            return 0;
+        out[(*n)++] = *s++;
+    }
+    return 1;
+}
+
+/* Appends v in decimal, at least width digits, padded with pad. */
+static int number(char *out, size_t max, size_t *n, long value, int width, char pad) {
+    word v = (word)value;
+    char buf[24];
+    int i = 23;
+    buf[i] = 0;
+    int neg = v < 0;
+    if (neg)
+        v = -v;
+    do {
+        buf[--i] = (char)('0' + v % 10);
+        v = v / 10;
+        width--;
+    } while (v != 0);
+    while (width-- > 0)
+        buf[--i] = pad;
+    if (neg)
+        buf[--i] = '-';
+    return put(out, max, n, buf + i);
+}
+
+/* Appends tm in format, for %F, %T and %D. */
+static int nested(char *out, size_t max, size_t *n, const char *format, const struct tm *tm) {
+    size_t k = strftime(out + *n, max - *n, format, tm);
+    *n = *n + k;
+    return k > 0;
+}
+
+/* Knows %a %b %d %e %H %M %S %Y %m %j %y %s %F %T %D %Z %n %t and %%. */
+size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
+    size_t n = 0;
+    int ok = 1;
+    for (const char *f = format; ok && *f != 0; f++) {
+        char one[2] = {*f, 0};
+        if (*f != '%') {
+            ok = put(s, max, &n, one);
+            continue;
+        }
+        f++;
+        switch (*f) {
+        case 'a': ok = put(s, max, &n, days[tm->tm_wday % 7]); break;
+        case 'b': ok = put(s, max, &n, months[tm->tm_mon % 12]); break;
+        case 'd': ok = number(s, max, &n, tm->tm_mday, 2, '0'); break;
+        case 'e': ok = number(s, max, &n, tm->tm_mday, 2, ' '); break;
+        case 'H': ok = number(s, max, &n, tm->tm_hour, 2, '0'); break;
+        case 'M': ok = number(s, max, &n, tm->tm_min, 2, '0'); break;
+        case 'S': ok = number(s, max, &n, tm->tm_sec, 2, '0'); break;
+        case 'Y': ok = number(s, max, &n, (long)tm->tm_year + 1900, 1, '0'); break;
+        case 'y': ok = number(s, max, &n, (tm->tm_year + 1900) % 100, 2, '0'); break;
+        case 'm': ok = number(s, max, &n, tm->tm_mon + 1, 2, '0'); break;
+        case 'j': ok = number(s, max, &n, tm->tm_yday + 1, 3, '0'); break;
+        case 's': {
+            struct tm copy = *tm;
+            ok = number(s, max, &n, timegm(&copy), 1, '0');
+            break;
+        }
+        case 'F': ok = nested(s, max, &n, "%Y-%m-%d", tm); break;
+        case 'T': ok = nested(s, max, &n, "%H:%M:%S", tm); break;
+        case 'D': ok = nested(s, max, &n, "%m/%d/%y", tm); break;
+        case 'Z': ok = put(s, max, &n, "UTC"); break;
+        case 'n': ok = put(s, max, &n, "\n"); break;
+        case 't': ok = put(s, max, &n, "\t"); break;
+        case '%': ok = put(s, max, &n, "%"); break;
+        case 0: f--; break;
+        default: {
+            char two[3] = {'%', *f, 0};
+            ok = put(s, max, &n, two);
+        }
+        }
+    }
+    if (!ok || n >= max)
+        return 0;
+    s[n] = 0;
+    return n;
+}

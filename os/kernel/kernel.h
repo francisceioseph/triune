@@ -213,6 +213,11 @@ struct buf *bread(word blockno);
 void bwrite(struct buf *b);
 void brelse(struct buf *b);
 
+/* time.c */
+void clockinit(void);
+word now_seconds(void);
+void clocktick(void);
+
 /* fs.c */
 #define T_DIR 1
 #define T_FILE 2
@@ -224,6 +229,7 @@ struct inode {
     word inum, ref, valid;
     word type, major, minor, nlink, size;
     word addrs[NDIRECT + 1];
+    word mtime;                   /* seconds since 1970 of the last change */
 };
 void fsinit(void);
 struct inode *iget(word inum);

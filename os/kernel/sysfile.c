@@ -572,8 +572,8 @@ word sys_fstat(void) {
     struct file *f = argfd(0, NULL);
     if (f == NULL)
         return -EBADF;
-    tryte st[32];
-    memset_t(st, 0, 32);
+    tryte st[40];
+    memset_t(st, 0, 40);
     if (f->type == FD_PIPE) {
         put_octets(st + 16, S_IFIFO, 4);
         put_octets(st + 20, 1, 4);
@@ -589,8 +589,9 @@ word sys_fstat(void) {
         put_octets(st + 16, mode, 4);
         put_octets(st + 20, ip->nlink, 4);
         put_octets(st + 24, ip->size, 8);
+        put_octets(st + 32, ip->mtime, 8);
     }
-    if (copyout(myproc()->root, arg(1), st, 32) < 0)
+    if (copyout(myproc()->root, arg(1), st, 40) < 0)
         return -EFAULT;
     return 0;
 }

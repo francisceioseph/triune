@@ -39,4 +39,5 @@ void *sbrk(long inc);
 int brk(void *addr);
 int isatty(int fd);
 int sched_yield(void);
+unsigned int sleep(unsigned int seconds);
 #endif

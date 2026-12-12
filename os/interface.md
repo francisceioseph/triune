@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) and [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) and [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -67,7 +67,10 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end |
 | 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255 |
 | 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
+| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
+| 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
+| 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, or 1 (`CLOCK_MONOTONIC`), the time since the machine started; `EINVAL` for any other clock |
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; the process ends with that signal |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
@@ -136,7 +139,7 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 
 Every field is binary, stored as octets, least significant first ([spec §11.1](../spec/11-c-abi.md#111-data-types)).
 
-`struct stat`, 32 octets:
+`struct stat`, 40 octets:
 
 | Octets | Field | Type | Value |
 |-------:|-------|------|-------|
@@ -145,8 +148,11 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | 16–19 | `st_mode` | `unsigned int` | `0040755` for a directory, `0100755` for a file, `0020666` for a device, `0010600` for a pipe (octal) |
 | 20–23 | `st_nlink` | `unsigned int` | the links |
 | 24–31 | `st_size` | `long` | the size in octets |
+| 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
 
 `struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device), then the name and a 0.
+
+`struct timespec`, 16 octets: `tv_sec` (8, `long`) and `tv_nsec` (8, `long`, 0 … 999 999 999).
 
 `struct utsname`: six fields of 65 octets, `sysname`, `nodename`, `release`, `version`, `machine` and `domainname`.
 

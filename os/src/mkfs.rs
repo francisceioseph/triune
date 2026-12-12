@@ -1,16 +1,17 @@
-//! The mkfs of Triune OS's file system (ADR-0029): builds a disk image from
-//! directories, files and devices.
+//! The mkfs of Triune OS's file system (ADR-0029, ADR-0044): builds a disk
+//! image from directories, files and devices.
 //!
 //! | Blocks | Contents |
 //! |--------|----------|
 //! | 0 | unused |
 //! | 1 | the superblock: `magic`, `size`, `ninodes`, `inodestart`, `bmapstart`, `datastart` |
-//! | `inodestart` … | inodes, 40 to a block, 18 words each |
+//! | `inodestart` … | inodes, 38 to a block, 19 words each |
 //! | `bmapstart` … | the map of blocks, one tryte each: 0 free, 1 used |
 //! | `datastart` … | data: directories and files |
 //!
-//! An inode holds `type`, `major`, `minor`, `nlink`, `size` and 13 block
-//! numbers: 12 direct, then one indirect block of 729. A directory entry
+//! An inode holds `type`, `major`, `minor`, `nlink`, `size`, 13 block
+//! numbers: 12 direct, then one indirect block of 729, and `mtime`, the
+//! seconds since 1970 of the last change. A directory entry
 //! is 27 trytes: an inode number and 24 octets of name. A file holds one
 //! octet in each tryte. The image is written as tryte pairs (spec §9.8).
 
@@ -18,14 +19,15 @@ use std::collections::BTreeMap;
 
 /// Trytes in a block: one page.
 pub const BLOCK: usize = 2187;
-/// The superblock's `magic`: the trytes 84, 70, 83, `TFS` in ASCII.
-pub const MAGIC: i64 = 32_157_278_481;
+/// The superblock's `magic`: the trytes 84, 70, 50, `TF2` in ASCII, the
+/// second format, whose inodes have a time (ADR-0044).
+pub const MAGIC: i64 = 19_372_402_344;
 /// The root directory's inode.
 pub const ROOT: usize = 1;
 /// Inodes in a block.
-pub const IPB: usize = 40;
-/// Trytes in an inode: 18 words.
-pub const INODE_TRYTES: usize = 54;
+pub const IPB: usize = 38;
+/// Trytes in an inode: 19 words.
+pub const INODE_TRYTES: usize = 57;
 /// Trytes in a directory entry.
 pub const DIRENT_TRYTES: usize = 27;
 /// Octets of a name.
@@ -62,6 +64,7 @@ pub struct Fs {
     size: usize,
     ninodes: usize,
     inodes: Vec<Option<Inode>>,
+    time: i64,
 }
 
 /// Why a file system could not be built.
@@ -106,6 +109,7 @@ impl Fs {
             size,
             ninodes,
             inodes: vec![None; ninodes],
+            time: 0,
         };
         fs.inodes[ROOT] = Some(Inode {
             kind: Kind::Dir,
@@ -118,6 +122,12 @@ impl Fs {
         fs.link(ROOT, ".", ROOT);
         fs.link(ROOT, "..", ROOT);
         fs
+    }
+
+    /// Sets the time of every file, in seconds since 1970: 0 unless set,
+    /// so that images repeat exactly.
+    pub const fn set_time(&mut self, seconds: i64) {
+        self.time = seconds;
     }
 
     fn inode(&mut self, inum: usize) -> &mut Inode {
@@ -317,7 +327,8 @@ impl Fs {
                 inode.nlink,
                 data.len() as i64,
             ];
-            for (i, v) in fields.iter().chain(addrs.iter()).enumerate() {
+            let time = [self.time];
+            for (i, v) in fields.iter().chain(&addrs).chain(&time).enumerate() {
                 put_word(&mut trytes, at + 3 * i, *v);
             }
         }
@@ -355,30 +366,32 @@ mod tests {
     }
 
     #[test]
-    fn the_magic_spells_tfs() {
-        assert_eq!(word_trytes(MAGIC), [84, 70, 83]);
+    fn the_magic_spells_tf2() {
+        assert_eq!(word_trytes(MAGIC), [84, 70, 50]);
     }
 
     #[test]
     fn an_image_has_a_superblock_root_and_files() {
         let mut fs = Fs::new(100, 80);
+        fs.set_time(1_765_324_800);
         fs.add_file("/etc/motd", b"hi\n").unwrap();
         fs.add_device("/dev/console", 1).unwrap();
         let image = fs.image().unwrap();
         assert_eq!(image.len(), 100 * BLOCK * 2);
         assert_eq!(word_at(&image, BLOCK), MAGIC);
-        // 80 inodes take 2 blocks: the map is block 4, data starts at 5.
+        // 80 inodes take 3 blocks: the map is block 5, data starts at 6.
         assert_eq!(word_at(&image, BLOCK + 9), 2);
-        assert_eq!(word_at(&image, BLOCK + 12), 4);
-        assert_eq!(word_at(&image, BLOCK + 15), 5);
+        assert_eq!(word_at(&image, BLOCK + 12), 5);
+        assert_eq!(word_at(&image, BLOCK + 15), 6);
         // The root is inode 1: a directory with 4 entries (., .., etc, dev)
         // and 4 links (., .. and the two subdirectories).
         let root = 2 * BLOCK + INODE_TRYTES;
         assert_eq!(word_at(&image, root), 1);
         assert_eq!(word_at(&image, root + 9), 4);
         assert_eq!(word_at(&image, root + 12), 4 * 27);
+        assert_eq!(word_at(&image, root + 3 * 18), 1_765_324_800);
         let root_block = word_at(&image, root + 15) as usize;
-        assert_eq!(root_block, 5);
+        assert_eq!(root_block, 6);
         // Its third entry is "etc": an inode number, then the name.
         assert_eq!(word_at(&image, root_block * BLOCK + 2 * 27), 2);
         assert_eq!(

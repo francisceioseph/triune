@@ -1,0 +1,144 @@
+/* time.c: the clocks of Triune OS (ADR-0044). The real-time clock gives
+   the seconds since 1970 at reset and the nominal frequency of TIME
+   (spec §9.8); the time is EPOCH + TIME / FREQUENCY. */
+#include "kernel.h"
+
+#define EPOCH ((volatile word *)(word)-13122)
+#define FREQUENCY ((volatile word *)(word)-13119)
+#define BILLION 1000000000
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define UTIME_NOW 1073741823
+#define UTIME_OMIT 1073741822
+
+static word epoch;
+static word frequency;
+static word per_tick;             /* nanoseconds in a tick */
+static word clock_chan;           /* what sleepers on time wait for */
+
+void clockinit(void) {
+    epoch = *EPOCH;
+    frequency = *FREQUENCY;
+    if (frequency <= 0 || frequency > 1000000 || BILLION % frequency != 0)
+        panic("the clock's frequency must divide 10^9 and be at most 10^6");
+    per_tick = BILLION / frequency;
+}
+
+word now_seconds(void) {
+    return epoch + sbi_time() / frequency;
+}
+
+/* Wakes the processes that sleep on time: the timer calls it. */
+void clocktick(void) {
+    wakeup(&clock_chan);
+}
+
+/* Writes v at dst as n octets, least significant first, in two's
+   complement. */
+static void octets_of(tryte *dst, word v, word n) {
+    for (word i = 0; i < n; i++) {
+        word o = v % 256;
+        if (o < 0)
+            o = o + 256;
+        dst[i] = (tryte)o;
+        v = (v - o) / 256;
+    }
+}
+
+/* The value of n octets at src, least significant first, signed; the
+   high octets of a long beyond what a word holds must be its sign. */
+static word value_of(const tryte *src, word n) {
+    word v = 0;
+    for (word i = n - 1; i >= 0; i--) {
+        word o = (word)src[i];
+        if (i == n - 1 && o > 127)
+            o = o - 256;
+        v = v * 256 + o;
+    }
+    return v;
+}
+
+/* Reads the struct timespec at user address addr: 16 octets, tv_sec and
+   tv_nsec. Returns 0, or −errno. */
+static word fetch_timespec(word addr, word *sec, word *nsec) {
+    tryte ts[16];
+    if (copyin(myproc()->root, ts, addr, 16) < 0)
+        return -EFAULT;
+    if (value_of(ts + 5, 3) != 0 && value_of(ts + 5, 3) != -1)
+        return -EINVAL;
+    *sec = value_of(ts, 8);
+    *nsec = value_of(ts + 8, 8);
+    return 0;
+}
+
+/* clock_gettime(clockid, ts): CLOCK_REALTIME, from the real-time clock,
+   or CLOCK_MONOTONIC, since the machine started. */
+word sys_clock_gettime(void) {
+    word id = arg(0);
+    if (id != CLOCK_REALTIME && id != CLOCK_MONOTONIC)
+        return -EINVAL;
+    word t = sbi_time();
+    word sec = t / frequency;
+    if (id == CLOCK_REALTIME)
+        sec = sec + epoch;
+    tryte ts[16];
+    octets_of(ts, sec, 8);
+    octets_of(ts + 8, t % frequency * per_tick, 8);
+    if (copyout(myproc()->root, arg(1), ts, 16) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+/* nanosleep(req, rem): sleeps for at least req, in steps of the timer's
+   interrupts. rem is not written: no signal can wake a sleeper early. */
+word sys_nanosleep(void) {
+    word sec, nsec;
+    word r = fetch_timespec(arg(0), &sec, &nsec);
+    if (r < 0)
+        return r;
+    if (sec < 0 || nsec < 0 || nsec >= BILLION)
+        return -EINVAL;
+    if (sec > 3000000)
+        sec = 3000000;            /* 34 days: the ticks still fit a word */
+    word deadline = sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick;
+    struct proc *p = myproc();
+    while (sbi_time() < deadline) {
+        if (p->killed)
+            return -EINTR;
+        sleep(&clock_chan);
+    }
+    return 0;
+}
+
+/* utimensat(dirfd, path, times, flags): sets a file's time of last
+   change, times[1], to now if times is NULL or its tv_nsec is UTIME_NOW;
+   UTIME_OMIT leaves it. times[0], the time of last access, is not kept. */
+word sys_utimensat(void) {
+    char path[MAXPATH];
+    if (arg(1) == 0)
+        return -EINVAL;
+    if (fetchstr(arg(1), path, MAXPATH) < 0)
+        return -EFAULT;
+    if (arg(0) != -100 && path[0] != '/')
+        return -EINVAL;
+    word sec = now_seconds();
+    word nsec = 0;
+    if (arg(2) != 0) {
+        word r = fetch_timespec(arg(2) + 16, &sec, &nsec);
+        if (r < 0)
+            return r;
+        if (nsec == UTIME_OMIT)
+            return 0;
+        if (nsec == UTIME_NOW)
+            sec = now_seconds();
+        else if (nsec < 0 || nsec >= BILLION)
+            return -EINVAL;
+    }
+    struct inode *ip = namei(path);
+    if (ip == NULL)
+        return -ENOENT;
+    ip->mtime = sec;
+    iupdate(ip);
+    iput(ip);
+    return 0;
+}

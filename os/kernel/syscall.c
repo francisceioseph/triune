@@ -30,6 +30,9 @@ word sys_renameat(void);
 word sys_linkat(void);
 word sys_faccessat(void);
 word sys_ftruncate(void);
+word sys_clock_gettime(void);
+word sys_nanosleep(void);
+word sys_utimensat(void);
 word sys_wait4(void);
 
 /* Argument n, in 0 … 4. */
@@ -76,8 +79,11 @@ void syscall(void) {
     case 63: r = sys_read(); break;
     case 64: r = sys_write(); break;
     case 80: r = sys_fstat(); break;
+    case 88: r = sys_utimensat(); break;
     case 93: r = sys_exit(); break;
     case 94: r = sys_exit(); break;
+    case 101: r = sys_nanosleep(); break;
+    case 113: r = sys_clock_gettime(); break;
     case 124: r = sys_yield(); break;
     case 129: r = sys_kill(); break;
     case 160: r = sys_uname(); break;

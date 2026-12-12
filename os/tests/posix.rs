@@ -19,6 +19,12 @@ const RAM: usize = 4_782_969;
 /// that `init` starts; returns how the machine stopped and what the program
 /// wrote.
 fn run(name: &str) -> (Stop, String) {
+    run_at(name, 0)
+}
+
+/// Runs as `run` does, with the real-time clock at `epoch` seconds since
+/// 1970 at reset.
+fn run_at(name: &str, epoch: i64) -> (Stop, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/posix")
         .join(format!("{name}.c"));
@@ -35,6 +41,7 @@ fn run(name: &str) -> (Stop, String) {
     let mut system =
         System::boot(config, &firmware, Some(&kernel), &b""[..], Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
+    system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
@@ -90,5 +97,36 @@ fn files_and_the_environment() {
          ftruncate -1: -1 Invalid argument\n\
          execve 17 arguments: -1 Argument list too long\n\
          execve 299 octets: -1 Argument list too long\n"
+    );
+}
+
+/// The clocks, sleeping and calendar time, and the times of files
+/// (ADR-0044).
+#[test]
+fn clocks_and_times() {
+    let (stop, output) = run_at("time", 1_765_324_800);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "0: Thu Jan  1 00:00:00 UTC 1970|1970-01-01 00:00:00|001|0|01/01/70\n\
+         -1: Wed Dec 31 23:59:59 UTC 1969|1969-12-31 23:59:59|365|-1|12/31/69\n\
+         951782400: Tue Feb 29 00:00:00 UTC 2000|2000-02-29 00:00:00|060|951782400|02/29/00\n\
+         1765324800: Wed Dec 10 00:00:00 UTC 2025|2025-12-10 00:00:00|344|1765324800|12/10/25\n\
+         4102444799: Thu Dec 31 23:59:59 UTC 2099|2099-12-31 23:59:59|365|4102444799|12/31/99\n\
+         timegm: 1\n\
+         now is today: 1\n\
+         nanoseconds in range: 1\n\
+         bad clock: -1 Invalid argument\n\
+         nanosleep: 0, slept a quarter: 1\n\
+         sleep: 0\n\
+         slept a second: 1\n\
+         bad nanosleep: -1 Invalid argument\n\
+         new file is from today: 1\n\
+         utimensat: 0\n\
+         mtime: 951782400\n\
+         omitted: 951782400\n\
+         touched today: 1\n\
+         missing: -1 No such file or directory\n\
+         console from 1970: 0\n"
     );
 }

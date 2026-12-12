@@ -24,7 +24,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `cp`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sort`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc` | TObjC | the utilities, which show the language |
+| `cat`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc` | TObjC | the utilities, which show the language |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with variables and control flow, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md)) |
@@ -60,6 +60,7 @@ The disk keeps what the system writes. `exit` leaves the shell, and the machine 
 | `trap.c` | traps from U and S, the timer, the interrupt controller |
 | `syscall.c`, `sysproc.c`, `sysfile.c` | the system calls |
 | `exec.c` | loading executables |
+| `time.c` | the clocks: `clock_gettime`, `nanosleep` and `utimensat` |
 | `console.c`, `disk.c` | the console's line discipline and the disk driver |
 | `bio.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the file system, open files, pipes |
 | `printf.c`, `string.c` | output and memory routines |

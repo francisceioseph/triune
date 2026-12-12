@@ -30,7 +30,10 @@ fn main() -> ExitCode {
     let result = (|| {
         let firmware = tos::firmware()?;
         let kernel = tos::kernel()?;
-        let disk = tos::system_disk()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let disk = tos::system_disk_at(now)?;
         let io = |e: std::io::Error| vec![format!("{}: {e}", out.display())];
         fs::create_dir_all(&out).map_err(io)?;
         fs::write(out.join("firmware.tim"), firmware.to_string()).map_err(io)?;

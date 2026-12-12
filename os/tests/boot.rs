@@ -66,12 +66,19 @@ fn system_disk() -> SharedDisk {
 /// machine stopped and what it wrote after the kernel's two lines of boot
 /// messages, which give sizes that depend on the build.
 fn boot(disk: &SharedDisk, input: &[u8]) -> (Stop, String) {
+    boot_at(disk, input, 0)
+}
+
+/// Boots as `boot` does, with the real-time clock at `epoch` seconds since
+/// 1970 at reset.
+fn boot_at(disk: &SharedDisk, input: &[u8], epoch: i64) -> (Stop, String) {
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let config = Config { ram_size: RAM };
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
+    system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     let mut lines = output.splitn(3, '\n');
@@ -125,7 +132,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nzoo\n\
+         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -135,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          binary is not\n\
          /home $ grep balanced notes.txt | wc -c\n     20\n\
          /home $ ls -l\n\
-         -   1       34 notes.txt\n\
+         -   1       34 1970-01-01 notes.txt\n\
          /home $ cp notes.txt copy.txt\n\
          /home $ rm copy.txt\n\
          /home $ ls\n\
@@ -277,8 +284,8 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ echo hidden > /tmp/.b\n\
          / $ ls /tmp\na\n\
          / $ ls -a /tmp\n.\n..\n.b\na\n\
-         / $ ls -l /tmp /dev\n-   1       27 a\nc   1        0 console\n\
-         / $ ls -al /tmp/a\n-   1       27 /tmp/a\n\
+         / $ ls -l /tmp /dev\n-   1       27 1970-01-01 a\nc   1        0 1970-01-01 console\n\
+         / $ ls -al /tmp/a\n-   1       27 1970-01-01 /tmp/a\n\
          / $ ls /\nbin\ndev\ntmp\n\
          / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\
          / $ ls -z\nls: unknown option -z\n\
@@ -595,9 +602,9 @@ fn files_move_link_and_sort() {
          /w $ ln m l\n\
          /w $ touch t\n\
          /w $ ls -l\n\
-         -   2        7 l\n\
-         -   2        7 m\n\
-         -   1        0 t\n\
+         -   2        7 1970-01-01 l\n\
+         -   2        7 1970-01-01 m\n\
+         -   1        0 1970-01-01 t\n\
          /w $ ln m l\n\
          ln: l: File exists\n\
          /w $ mkdir d\n\
@@ -744,6 +751,50 @@ fn the_shell_has_variables_and_control_flow() {
          / $ ls |\n\
          > fi\n\
          sh: syntax error: a command is missing\n\
+         / $ exit\n"
+    );
+}
+
+/// The clock and the times of files (ADR-0044): the machine starts at
+/// 2025-12-10 00:00:00 UTC.
+#[test]
+fn the_clock_dates_files() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/date", "date"),
+        ("/bin/sleep", "sleep"),
+        ("/bin/touch", "touch"),
+        ("/bin/ls", "ls"),
+        ("/bin/mkdir", "mkdir"),
+    ]);
+    let input = "date -r 0\n\
+                 date -r 951782400 +%F\n\
+                 date +%Y-%m-%d\n\
+                 mkdir /w\n\
+                 touch /w/a\n\
+                 ls -l /w\n\
+                 sleep 1 && date +%F\n\
+                 date -x\n\
+                 exit\n";
+    let (stop, output) = boot_at(&disk, input.as_bytes(), 1_765_324_800);
+    assert_eq!(stop, Stop::Exit(2), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ date -r 0\n\
+         Thu Jan  1 00:00:00 UTC 1970\n\
+         / $ date -r 951782400 +%F\n\
+         2000-02-29\n\
+         / $ date +%Y-%m-%d\n\
+         2025-12-10\n\
+         / $ mkdir /w\n\
+         / $ touch /w/a\n\
+         / $ ls -l /w\n\
+         -   1        0 2025-12-10 a\n\
+         / $ sleep 1 && date +%F\n\
+         2025-12-10\n\
+         / $ date -x\n\
+         usage: date [-r SECONDS] [+FORMAT]\n\
          / $ exit\n"
     );
 }

@@ -1,4 +1,4 @@
-/* <sys/stat.h>: struct stat of os/interface.md, 32 octets. */
+/* <sys/stat.h>: struct stat of os/interface.md, 40 octets. */
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H
 #include <sys/types.h>
@@ -8,6 +8,7 @@ struct stat {
     mode_t st_mode;
     nlink_t st_nlink;
     off_t st_size;
+    time_t st_mtime;
 };
 #define S_IFMT 0170000
 #define S_IFDIR 0040000
@@ -20,4 +21,8 @@ struct stat {
 int stat(const char *path, struct stat *st);
 int fstat(int fd, struct stat *st);
 int mkdir(const char *path, mode_t mode);
+struct timespec;
+#define UTIME_NOW 1073741823
+#define UTIME_OMIT 1073741822
+int utimensat(int dirfd, const char *path, const struct timespec *times, int flags);
 #endif
