@@ -486,6 +486,15 @@ public class TOTerminal {
         return ws.ws_col;
     }
 
+    // Whether the terminal echoes what is typed (ECHO).
+    public func isEchoing() -> bool {
+        struct termios t;
+        if (tcgetattr(fd, &t) < 0) {
+            return false;
+        }
+        return (t.c_lflag & ECHO) != 0;
+    }
+
     // Raw mode: each key arrives as typed, unechoed and untranslated. With
     // signals, Ctrl-C and Ctrl-\ still send SIGINT and SIGQUIT. The first
     // change keeps the modes that restore() brings back.

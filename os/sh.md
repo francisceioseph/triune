@@ -9,6 +9,25 @@
 - At the end of input it exits with the status of the last command, or 2 if a command was left incomplete.
 - `#` at the start of a word begins a comment, which runs to the end of the line.
 
+## Editing the line
+
+When standard input is a terminal that echoes, the shell reads each line in raw mode, key by key, and edits it itself ([ADR-0048](../docs/adr/0048-tui-library.md)). Otherwise, as with `stty -echo` or a pipe, it reads lines as the console gives them.
+
+| Key | Does |
+|-----|------|
+| Left, Right (Ctrl-B, Ctrl-F) | move the cursor |
+| Home, End (Ctrl-A, Ctrl-E) | go to the start or the end of the line |
+| Backspace, Delete | erase before or under the cursor |
+| Up, Down (Ctrl-P, Ctrl-N) | go through the history: the last 100 lines, without repeats in a row |
+| Tab | complete the word before the cursor: a program of `PATH` in the first word, else a name of a file; with one match, all of it, then a space or `/`; with several, what they share, or a list of them |
+| Ctrl-U | empty the line |
+| Ctrl-L | clear the screen and draw the line again |
+| Ctrl-C | drop the line, show `^C`, and prompt again |
+| Ctrl-D | the end of input on an empty line, else delete under the cursor |
+| Enter | run the line |
+
+The shell gives the terminal its modes back before it runs the command.
+
 ## Grammar
 
 ```

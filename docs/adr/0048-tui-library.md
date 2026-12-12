@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-12
-- **Affects:** [os/tui.md](../../os/tui.md), the library module `TUI`, the new program `more`, the boot tests
+- **Affects:** [os/tui.md](../../os/tui.md), the library module `TUI`, the new program `more`, `sh`, the boot tests
 
 ## Context
 
@@ -38,7 +38,8 @@ Two costs bound the design. A TObjC message costs tens of instructions, and an e
    - it pages through files or standard input, with search;
    - it reads keys from `/dev/console` when its input is a pipe;
    - it copies its input when its output is not a terminal.
-7. **Testing:**
+7. **The shell edits its lines** with `TOKeyboard` (not `TOScreen`, so that `sh` stays smaller) when standard input is a terminal that echoes: cursor keys, a history of 100 lines, completion with Tab, and Ctrl-C, Ctrl-D, Ctrl-U and Ctrl-L ([os/sh.md](../../os/sh.md#editing-the-line)). It draws with backspaces and blanks only, which every terminal understands. With echo off, as after `stty -echo`, it reads lines as before.
+8. **Testing:**
    - The boot tests play a program's output into a small VT100 written for the tests ([os/tests/screen/mod.rs](../../os/tests/screen/mod.rs)). They compare screens, not escape sequences.
    - The VT100 records the alternate screen each time a program leaves it.
    - The kernel's console echoes input typed ahead only once echo is back on, so the keys a test types for a full-screen program do not show in the shell's transcript.

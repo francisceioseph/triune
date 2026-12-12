@@ -28,6 +28,9 @@ public int keyPageDown = 1007;
 public int keyInsert = 1008;
 public int keyDelete = 1009;
 public int keyUnknown = 1010;
+// The end of the terminal's input: the host's, as when tos run's own
+// input ends.
+public int keyEndOfInput = 1011;
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -333,20 +336,29 @@ public class TOKeyboard {
         }
     }
 
-    // The next octet, waiting as set; −1 if none came.
+    // The next octet, waiting as set; −1 if none came, −2 at the end of
+    // input.
     private func octet() -> int {
         char c;
-        if (read(0, &c, 1) != 1) {
+        ssize_t n = read(0, &c, 1);
+        if (n == 0 && waiting == 0) {
+            return -2;
+        }
+        if (n != 1) {
             return -1;
         }
         return (int)(unsigned char)c;
     }
 
     // The next key, waiting at most tenths tenths of a second, or for
-    // ever if tenths is 0; keyNone if none came.
+    // ever if tenths is 0; keyNone if none came, keyEndOfInput at the end
+    // of input.
     public func next(timeout tenths: int) -> int {
         self.wait(tenths);
         int c = self.octet();
+        if (c == -2) {
+            return keyEndOfInput;
+        }
         if (c != 27) {
             return c;
         }

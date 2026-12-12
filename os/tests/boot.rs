@@ -1029,3 +1029,164 @@ fn more_shows_a_screen_at_a_time() {
          / $ exit"
     );
 }
+
+/// Output that a test can read while the machine runs.
+#[derive(Clone, Default)]
+struct SharedOutput(Rc<RefCell<Vec<u8>>>);
+
+impl Write for SharedOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Lines typed at the shell's prompts, as a person types: line i arrives
+/// whole once the output holds i + 1 prompts ("$ " or "> ") and the
+/// shell has had a moment to read keys, so that the shell's line editor,
+/// and not the kernel, sees each key.
+struct AtPrompts {
+    lines: Vec<Vec<u8>>,
+    line: usize,
+    at: usize,
+    output: SharedOutput,
+    clock: Rc<Cell<u64>>,
+    /// When the prompt for the current line was first seen.
+    seen: Option<u64>,
+    /// The prompts in the output so far, and how much of it was searched.
+    prompts: usize,
+    searched: usize,
+}
+
+impl AtPrompts {
+    fn prompts(&mut self) -> usize {
+        let out = self.output.0.borrow();
+        let from = self.searched.saturating_sub(1);
+        self.prompts += out[from..]
+            .windows(2)
+            .filter(|w| *w == b"$ " || *w == b"> ")
+            .count();
+        self.searched = out.len().max(1);
+        self.prompts
+    }
+}
+
+impl Input for AtPrompts {
+    fn next(&mut self, _wait: bool) -> io::Result<Arrival> {
+        if self.line >= self.lines.len() {
+            return Ok(Arrival::End);
+        }
+        if self.at == 0 {
+            if self.seen.is_none() && self.prompts() > self.line {
+                self.seen = Some(self.clock.get());
+            }
+            match self.seen {
+                Some(when) if self.clock.get() >= when + 200_000 => {}
+                _ => return Ok(Arrival::NotYet),
+            }
+        }
+        let octets = &self.lines[self.line];
+        self.at += 1;
+        let octet = octets[self.at - 1];
+        if self.at == octets.len() {
+            self.line += 1;
+            self.at = 0;
+            self.seen = None;
+        }
+        Ok(Arrival::Octet(octet))
+    }
+}
+
+/// Boots the system on `disk` and types `lines` at the shell's prompts;
+/// returns how the machine stopped and what it wrote after the kernel's
+/// two lines.
+fn boot_at_prompts(disk: &SharedDisk, lines: &[&[u8]]) -> (Stop, String) {
+    let firmware = tos::firmware().unwrap();
+    let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let output = SharedOutput::default();
+    let clock = Rc::new(Cell::new(0));
+    let input = AtPrompts {
+        lines: lines.iter().map(|l| l.to_vec()).collect(),
+        line: 0,
+        at: 0,
+        output: output.clone(),
+        clock: Rc::clone(&clock),
+        seen: None,
+        prompts: 0,
+        searched: 0,
+    };
+    let config = Config { ram_size: RAM };
+    let mut system =
+        System::boot(config, &firmware, Some(&kernel), input, output.clone()).expect("boots");
+    system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
+    let stop = loop {
+        let stop = system
+            .run(Some(system.steps() + 10_000))
+            .expect("no host I/O error");
+        clock.set(system.steps());
+        if stop != Stop::StepLimit || system.steps() >= LIMIT {
+            break stop;
+        }
+    };
+    let text = String::from_utf8_lossy(&output.0.borrow()).into_owned();
+    (stop, text.splitn(3, '\n').nth(2).unwrap_or("").to_owned())
+}
+
+#[test]
+fn the_shell_edits_lines() {
+    let disk = disk_with(
+        &[
+            ("/bin/init", "init"),
+            ("/bin/sh", "sh"),
+            ("/bin/echo", "echo"),
+            ("/bin/cat", "cat"),
+        ],
+        &[("/f", "hello\n")],
+    );
+    // Up recalls a line; Backspace erases; Tab completes a path, then a
+    // command, and lists the names it cannot choose between; Ctrl-U
+    // empties the line; Ctrl-C drops it; Left, Home, End and Right move;
+    // Up three times and Down once come back to the line before last.
+    let lines: [&[u8]; 10] = [
+        b"echo one\n",
+        b"\x1b[A\n",
+        b"echx\x7fo two\n",
+        b"/bin/ca\t/f\n",
+        b"ec\thi\n",
+        b"/bin/\t\x15echo x\n",
+        b"abc\x03",
+        b"echo 3\x1b[D2\x1b[H\x1b[F\x1b[D\x1b[C4\n",
+        b"\x1b[A\x1b[A\x1b[A\x1b[B\n",
+        b"exit\n",
+    ];
+    let (stop, output) = boot_at_prompts(&disk, &lines);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(40, 80);
+    screen.play(&output);
+    assert_eq!(
+        screen.text(),
+        "/ $ echo one\n\
+         one\n\
+         / $ echo one\n\
+         one\n\
+         / $ echo two\n\
+         two\n\
+         / $ /bin/cat /f\n\
+         hello\n\
+         / $ echo hi\n\
+         hi\n\
+         / $ /bin/\n\
+         /bin/cat  /bin/echo  /bin/init  /bin/sh\n\
+         / $ echo x\n\
+         x\n\
+         / $ abc^C\n\
+         / $ echo 234\n\
+         234\n\
+         / $ echo x\n\
+         x\n\
+         / $ exit"
+    );
+}
