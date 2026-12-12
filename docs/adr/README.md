@@ -50,8 +50,8 @@ Rules:
 | [0038](0038-tobjc-string-interpolation.md) | Interpolate values into string literals with `\( … )`, described by the runtime | Accepted |
 | [0039](0039-tobjc-processes-and-the-shell.md) | Give the system layer processes, pipes and redirection, and write `sh` in TObjC | Accepted |
 | [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Accepted |
-| [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Proposed |
-| [0042](0042-file-calls-and-utilities.md) | Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them | Proposed |
-| [0043](0043-shell-language.md) | Give the shell variables, expansion, `&&` and `\|\|`, and `if`, `while` and `for`, as POSIX defines them | Proposed |
-| [0044](0044-clock-and-time.md) | Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change | Proposed |
-| [0045](0045-signals-and-process-groups.md) | Deliver signals to handlers on the user's stack, group processes, and let Ctrl-C signal the foreground group | Proposed |
+| [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Accepted |
+| [0042](0042-file-calls-and-utilities.md) | Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them | Accepted |
+| [0043](0043-shell-language.md) | Give the shell variables, expansion, `&&` and `\|\|`, and `if`, `while` and `for`, as POSIX defines them | Accepted |
+| [0044](0044-clock-and-time.md) | Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change | Accepted |
+| [0045](0045-signals-and-process-groups.md) | Deliver signals to handlers on the user's stack, group processes, and let Ctrl-C signal the foreground group | Accepted |

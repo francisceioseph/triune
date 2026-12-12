@@ -1,6 +1,6 @@
 # ADR-0042: Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** [os/interface.md](../../os/interface.md) §2, the kernel, the C library, `System`, the utilities of `/bin`, `tos`
 

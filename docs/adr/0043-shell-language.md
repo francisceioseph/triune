@@ -1,6 +1,6 @@
 # ADR-0043: Give the shell variables, expansion, `&&` and `||`, and `if`, `while` and `for`, as POSIX defines them
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Affects:** `os/user/bin/sh`, [os/sh.md](../../os/sh.md), the TObjC runtime, the C library and the kernel's `fork`
 
