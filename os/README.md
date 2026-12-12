@@ -25,7 +25,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
 | `calc`, `edit`, `more`, `snake` | TObjC, over `TUI` | full-screen programs in the terminal (milestone M11), over the library of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |

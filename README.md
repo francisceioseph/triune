@@ -41,10 +41,11 @@ cargo run --release -p tos -- run
 
 ```
 / $ ls /bin | wc -l
-     39
+     40
 / $ for f in /bin/c*; do echo found $f; done
 found /bin/calc
 found /bin/cat
+found /bin/clear
 found /bin/cp
 / $ date
 Sat Dec 12 20:04:32 UTC 2026

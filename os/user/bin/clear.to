@@ -1,0 +1,10 @@
+// clear: clears the terminal's screen and puts the cursor at the top left,
+// with ANSI escape sequences, as Ctrl-L does in sh.
+module Clear;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    try? TOFile.standardOutput().write("\x1b[H\x1b[2J");
+    return 0;
+}

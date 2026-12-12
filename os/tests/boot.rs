@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncalc\ncat\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1314,4 +1314,19 @@ fn snake_plays_until_it_hits_the_wall() {
     assert_eq!(lines[21].find('o'), Some(40));
     assert_eq!(lines[22].find('@'), Some(40));
     assert_eq!(lines[23].len(), 80);
+}
+
+#[test]
+fn clear_clears_the_screen() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/clear", "clear"),
+        ("/bin/echo", "echo"),
+    ]);
+    let (stop, output) = boot(&disk, b"echo before\nclear\necho after\nexit\n");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    assert_eq!(screen.text(), "/ $ echo after\nafter\n/ $ exit");
 }
