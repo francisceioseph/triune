@@ -9,9 +9,10 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [interface.md](interface.md) | the system interface: programs, system calls, files, errors, structures (normative) |
 | [posix.md](posix.md) | what Triune OS covers of POSIX |
 | [sh.md](sh.md) | the language of the shell |
+| [tui.md](tui.md) | the library of full-screen programs |
 | [kernel/](kernel/) | the kernel |
 | [user/lib/](user/lib/), [user/include/](user/include/) | the C library and its headers |
-| [user/lib/to/](user/lib/to/) | library modules of [Triune Objective-C](../tobjc/README.md), which programs import: `System`, the system layer ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)), and `Shapes` |
+| [user/lib/to/](user/lib/to/) | library modules of [Triune Objective-C](../tobjc/README.md), which programs import: `System`, the system layer ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)), `TUI`, for full-screen programs ([tui.md](tui.md)), and `Shapes` |
 | [user/bin/](user/bin/) | the programs: `init` in Tri-C, `sh` and the utilities in Triune Objective-C, the demos `zoo` and `shapes` ([below](#the-programs)) |
 | [root/](root/) | files copied to the system disk, such as `/etc/motd` |
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
@@ -24,7 +25,8 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `tail`, `stty`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `cat`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `more` | TObjC, over `TUI` | full-screen programs in the terminal (milestone M11), over the library of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with variables and control flow, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md)) |

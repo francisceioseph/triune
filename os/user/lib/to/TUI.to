@@ -1,0 +1,546 @@
+// TUI: full-screen programs in the terminal (milestone M11, ADR-0048).
+//
+// TOScreen keeps two grids of cells, what the program wants and what the
+// terminal shows, and refresh() sends only the difference, with ANSI
+// escape sequences. TOKeyboard reads keys in raw mode and decodes the
+// sequences of the cursor keys. TOView, TOLabel and TOApplication are a
+// small kernel of a user-interface kit in the style of NeXTSTEP: views
+// draw themselves and handle keys, and the application runs the loop of
+// events. See os/tui.md.
+module TUI;
+
+cimport "signal.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "unistd.h";
+import System;
+
+// The keys that are not octets. An octet key is its value: 'a', 13, 27.
+public int keyNone = -1;
+public int keyUp = 1000;
+public int keyDown = 1001;
+public int keyRight = 1002;
+public int keyLeft = 1003;
+public int keyHome = 1004;
+public int keyEnd = 1005;
+public int keyPageUp = 1006;
+public int keyPageDown = 1007;
+public int keyInsert = 1008;
+public int keyDelete = 1009;
+public int keyUnknown = 1010;
+
+// The attributes of a cell: styles, ored with a foreground color times
+// 16 and a background color times 256. Colors are 1 + the ANSI color:
+// 0 is the terminal's default.
+public int styleBold = 1;
+public int styleUnderline = 2;
+public int styleReverse = 4;
+public int colorBlack = 1;
+public int colorRed = 2;
+public int colorGreen = 3;
+public int colorYellow = 4;
+public int colorBlue = 5;
+public int colorMagenta = 6;
+public int colorCyan = 7;
+public int colorWhite = 8;
+
+// An attribute with foreground fg and background bg.
+public func colors(_ fg: int, _ bg: int) -> int {
+    return fg * 16 + bg * 256;
+}
+
+// Set by SIGWINCH, cleared by TOApplication.
+private volatile int resized = 0;
+
+private func onResize(_ s: int) {
+    resized = 1;
+}
+
+// SIGTERM, SIGHUP and SIGQUIT end a full-screen program: it leaves the
+// alternate screen first, and the shell restores the terminal's modes
+// (ADR-0047).
+private func onTerminate(_ s: int) {
+    const char *leave = c"\x1b[0m\x1b[?25h\x1b[?1049l";
+    write(1, leave, strlen(leave));
+    _exit(128 + s);
+}
+
+// The screen of the terminal.
+public class TOScreen {
+    public readonly int rows;
+    public readonly int columns;
+    private char *wanted;
+    private int *wantedStyle;
+    private char *shown;
+    private int *shownStyle;
+    private char *out;
+    private tword used;
+    private tword capacity;
+    private int cursorRow;
+    private int cursorColumn;
+    private bool cursorShown;
+    private TOTerminal terminal;
+
+    // Takes the terminal on standard input: raw mode, where Ctrl-C is a
+    // key, the alternate screen, a hidden cursor.
+    public init() {
+        super.init();
+        terminal = TOTerminal.standardInput();
+        try? terminal.makeRaw(signals: false);
+        wanted = (char *)0;
+        wantedStyle = (int *)0;
+        shown = (char *)0;
+        shownStyle = (int *)0;
+        capacity = 4096;
+        out = (char *)malloc((size_t)capacity);
+        used = 0;
+        cursorShown = false;
+        self.emit(c"\x1b[?1049h\x1b[?25l");
+        self.resize();
+    }
+
+    func dealloc() {
+        free(wanted);
+        free(wantedStyle);
+        free(shown);
+        free(shownStyle);
+        free(out);
+    }
+
+    // Takes the terminal's size again, and redraws everything at the next
+    // refresh.
+    public func resize() {
+        _rows = terminal.rows();
+        _columns = terminal.columns();
+        tword n = (tword)_rows * (tword)_columns;
+        free(wanted);
+        free(wantedStyle);
+        free(shown);
+        free(shownStyle);
+        wanted = (char *)malloc((size_t)n);
+        wantedStyle = (int *)malloc((size_t)n * sizeof(int));
+        shown = (char *)malloc((size_t)n);
+        shownStyle = (int *)malloc((size_t)n * sizeof(int));
+        for (tword i = 0; i < n; i++) {
+            shown[i] = ' ';
+            shownStyle[i] = 0;
+        }
+        self.clear();
+        cursorRow = 0;
+        cursorColumn = 0;
+        self.emit(c"\x1b[0m\x1b[2J");
+    }
+
+    // Blanks every cell.
+    public func clear() {
+        tword n = (tword)_rows * (tword)_columns;
+        for (tword i = 0; i < n; i++) {
+            wanted[i] = ' ';
+            wantedStyle[i] = 0;
+        }
+    }
+
+    // Writes text at row and column, with style, cut at the right edge.
+    public func put(_ text: TOString, row: int, column: int, style: int) {
+        if (row < 0 || row >= _rows) {
+            return;
+        }
+        const char *s = text.cString();
+        tword at = (tword)row * (tword)_columns;
+        tword c = (tword)column;
+        for (tword i = 0; s[i] != 0; i++) {
+            if (c >= 0 && c < (tword)_columns) {
+                wanted[at + c] = s[i];
+                wantedStyle[at + c] = style;
+            }
+            c++;
+        }
+    }
+
+    // Fills a rectangle with the octet ch, with style.
+    public func fill(row: int, column: int, height: int, width: int, octet ch: int, style: int) {
+        for (tword r = (tword)row; r < (tword)row + (tword)height; r++) {
+            if (r < 0 || r >= (tword)_rows) {
+                continue;
+            }
+            for (tword c = (tword)column; c < (tword)column + (tword)width; c++) {
+                if (c >= 0 && c < (tword)_columns) {
+                    wanted[r * (tword)_columns + c] = (char)ch;
+                    wantedStyle[r * (tword)_columns + c] = style;
+                }
+            }
+        }
+    }
+
+    // Draws a box with lines of ASCII: + - |.
+    public func box(row: int, column: int, height: int, width: int, style: int) {
+        self.fill(row: row, column: column, height: 1, width: width, octet: '-', style: style);
+        self.fill(row: row + height - 1, column: column, height: 1, width: width, octet: '-',
+                  style: style);
+        self.fill(row: row, column: column, height: height, width: 1, octet: '|', style: style);
+        self.fill(row: row, column: column + width - 1, height: height, width: 1, octet: '|',
+                  style: style);
+        self.fill(row: row, column: column, height: 1, width: 1, octet: '+', style: style);
+        self.fill(row: row, column: column + width - 1, height: 1, width: 1, octet: '+',
+                  style: style);
+        self.fill(row: row + height - 1, column: column, height: 1, width: 1, octet: '+',
+                  style: style);
+        self.fill(row: row + height - 1, column: column + width - 1, height: 1, width: 1,
+                  octet: '+', style: style);
+    }
+
+    // Shows the cursor at row and column after the next refresh.
+    public func showCursor(row: int, column: int) {
+        cursorRow = row;
+        cursorColumn = column;
+        cursorShown = true;
+    }
+
+    public func hideCursor() {
+        cursorShown = false;
+    }
+
+    private func emit(_ s: const char *) {
+        for (tword i = 0; s[i] != 0; i++) {
+            self.emitOctet((int)s[i]);
+        }
+    }
+
+    private func emitOctet(_ c: int) {
+        if (used == capacity) {
+            self.flush();
+        }
+        out[used] = (char)c;
+        used++;
+    }
+
+    private func emitNumber(_ n: int) {
+        if (n >= 10) {
+            self.emitNumber(n / 10);
+        }
+        self.emitOctet('0' + n % 10);
+    }
+
+    private func flush() {
+        tword done = 0;
+        while (done < used) {
+            ssize_t w = write(1, out + done, (size_t)(used - done));
+            if (w <= 0) {
+                break;
+            }
+            done = done + (tword)w;
+        }
+        used = 0;
+    }
+
+    private func moveTo(_ row: tword, _ column: tword) {
+        self.emit(c"\x1b[");
+        self.emitNumber((int)row + 1);
+        self.emitOctet(';');
+        self.emitNumber((int)column + 1);
+        self.emitOctet('H');
+    }
+
+    private func setStyle(_ style: int) {
+        self.emit(c"\x1b[0");
+        if (style % 2 == 1) {
+            self.emit(c";1");
+        }
+        if ((style / 2) % 2 == 1) {
+            self.emit(c";4");
+        }
+        if ((style / 4) % 2 == 1) {
+            self.emit(c";7");
+        }
+        int fg = (style / 16) % 16;
+        if (fg > 0) {
+            self.emit(c";3");
+            self.emitNumber(fg - 1);
+        }
+        int bg = (style / 256) % 16;
+        if (bg > 0) {
+            self.emit(c";4");
+            self.emitNumber(bg - 1);
+        }
+        self.emitOctet('m');
+    }
+
+    // Sends what changed since the last refresh.
+    public func refresh() {
+        self.emit(c"\x1b[?25l");
+        tword cols = (tword)_columns;
+        tword n = (tword)_rows * cols;
+        tword at = -1;              // where the terminal's cursor is, or −1
+        int style = -1;
+        for (tword i = 0; i < n; i++) {
+            if (wanted[i] == shown[i] && wantedStyle[i] == shownStyle[i]) {
+                continue;
+            }
+            if (at != i) {
+                self.moveTo(i / cols, i % cols);
+            }
+            if (wantedStyle[i] != style) {
+                style = wantedStyle[i];
+                self.setStyle(style);
+            }
+            self.emitOctet((int)wanted[i]);
+            shown[i] = wanted[i];
+            shownStyle[i] = wantedStyle[i];
+            at = i + 1;
+            if (at % cols == 0) {
+                at = -1;            // the terminal may wrap, or not
+            }
+        }
+        if (style != 0) {
+            self.emit(c"\x1b[0m");
+        }
+        if (cursorShown) {
+            self.moveTo((tword)cursorRow, (tword)cursorColumn);
+            self.emit(c"\x1b[?25h");
+        }
+        self.flush();
+    }
+
+    // Gives the terminal back: the normal screen, the cursor, the modes.
+    public func end() {
+        self.emit(c"\x1b[0m\x1b[?25h\x1b[?1049l");
+        self.flush();
+        terminal.restore();
+    }
+}
+
+// Keys from the terminal on standard input, which must be in raw mode.
+public class TOKeyboard {
+    private TOTerminal terminal;
+    private int waiting;      // the tenths the terminal waits now, or −1
+
+    public init() {
+        super.init();
+        terminal = TOTerminal.standardInput();
+        waiting = -2;
+    }
+
+    // Sets how long a read waits: 0 for ever, else tenths of a second.
+    private func wait(_ tenths: int) {
+        if (tenths == waiting) {
+            return;
+        }
+        waiting = tenths;
+        if (tenths == 0) {
+            try? terminal.waitFor(octets: 1, tenths: 0);
+        } else {
+            try? terminal.waitFor(octets: 0, tenths: tenths);
+        }
+    }
+
+    // The next octet, waiting as set; −1 if none came.
+    private func octet() -> int {
+        char c;
+        if (read(0, &c, 1) != 1) {
+            return -1;
+        }
+        return (int)(unsigned char)c;
+    }
+
+    // The next key, waiting at most tenths tenths of a second, or for
+    // ever if tenths is 0; keyNone if none came.
+    public func next(timeout tenths: int) -> int {
+        self.wait(tenths);
+        int c = self.octet();
+        if (c != 27) {
+            return c;
+        }
+        // An escape alone, or the start of a sequence: what follows comes
+        // at once, so a tenth of a second tells them apart.
+        self.wait(1);
+        int k = self.octet();
+        if (k != '[' && k != 'O') {
+            return 27;
+        }
+        int number = 0;
+        int f = self.octet();
+        while (f >= '0' && f <= '9' || f == ';') {
+            if (f != ';') {
+                number = number * 10 + (f - '0');
+            } else {
+                number = 0;
+            }
+            f = self.octet();
+        }
+        if (f == 'A') {
+            return keyUp;
+        }
+        if (f == 'B') {
+            return keyDown;
+        }
+        if (f == 'C') {
+            return keyRight;
+        }
+        if (f == 'D') {
+            return keyLeft;
+        }
+        if (f == 'H') {
+            return keyHome;
+        }
+        if (f == 'F') {
+            return keyEnd;
+        }
+        if (f == '~') {
+            if (number == 1 || number == 7) {
+                return keyHome;
+            }
+            if (number == 4 || number == 8) {
+                return keyEnd;
+            }
+            if (number == 2) {
+                return keyInsert;
+            }
+            if (number == 3) {
+                return keyDelete;
+            }
+            if (number == 5) {
+                return keyPageUp;
+            }
+            if (number == 6) {
+                return keyPageDown;
+            }
+        }
+        return keyUnknown;
+    }
+}
+
+// A rectangle of the screen that draws itself and may handle keys.
+public class TOView {
+    public int row;
+    public int column;
+    public int height;
+    public int width;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init();
+        _row = r;
+        _column = c;
+        _height = h;
+        _width = w;
+    }
+
+    // Draws the view; a subclass overrides it.
+    public func draw(on screen: TOScreen) {
+    }
+
+    // Handles key; returns whether it did. A subclass overrides it.
+    public func handle(key k: int) -> bool {
+        return false;
+    }
+}
+
+// A line of text.
+public class TOLabel : TOView {
+    public TOString text;
+    public int style;
+
+    public init(text t: TOString, row r: int, column c: int, width w: int) {
+        super.init(row: r, column: c, height: 1, width: w);
+        _text = t;
+        _style = 0;
+    }
+
+    public func draw(on screen: TOScreen) {
+        screen.fill(row: _row, column: _column, height: 1, width: _width, octet: ' ',
+                    style: _style);
+        TOString shown = _text;
+        if (shown.length() > (long)_width) {
+            shown = shown.substring(from: 0, to: (long)_width);
+        }
+        screen.put(shown, row: _row, column: _column, style: _style);
+    }
+}
+
+// A full-screen program: a screen, a keyboard, views, and the loop that
+// draws them and gives them keys. A subclass overrides layout(),
+// handle(key:) and tick() as it needs.
+public class TOApplication {
+    public readonly TOScreen screen;
+    public readonly TOKeyboard keyboard;
+    private TOArray<TOView> views;
+    public TOView? focus;
+    // Tenths of a second between ticks; 0 for no ticks.
+    public int interval;
+    private bool running;
+
+    public init() {
+        super.init();
+        _screen = TOScreen();
+        _keyboard = TOKeyboard();
+        views = TOArray();
+        _interval = 0;
+        running = false;
+        resized = 0;
+        signal(SIGWINCH, onResize);
+        signal(SIGTERM, onTerminate);
+        signal(SIGHUP, onTerminate);
+        signal(SIGQUIT, onTerminate);
+    }
+
+    public func add(_ view: TOView) {
+        views.add(view);
+    }
+
+    // Places the views for the screen's size; called at start and after a
+    // resize.
+    public func layout() {
+    }
+
+    // Called every interval tenths of a second while no key comes.
+    public func tick() {
+    }
+
+    // A key that the focused view did not handle. q and Ctrl-C quit by
+    // default.
+    public func handle(key k: int) -> bool {
+        if (k == 'q' || k == 3) {
+            self.stop();
+            return true;
+        }
+        return false;
+    }
+
+    // Draws every view and refreshes the screen.
+    public func draw() {
+        _screen.clear();
+        for (long i = 0; i < views.count(); i++) {
+            views.at(i).draw(on: _screen);
+        }
+        _screen.refresh();
+    }
+
+    public func stop() {
+        running = false;
+    }
+
+    // Runs until stop(), then gives the terminal back.
+    public func run() {
+        running = true;
+        self.layout();
+        while (running) {
+            if (resized != 0) {
+                resized = 0;
+                _screen.resize();
+                self.layout();
+            }
+            self.draw();
+            int k = _keyboard.next(timeout: _interval);
+            if (k == keyNone) {
+                if (_interval > 0) {
+                    self.tick();
+                }
+                continue;
+            }
+            bool handled = _focus?.handle(key: k);
+            if (!handled) {
+                self.handle(key: k);
+            }
+        }
+        _screen.end();
+    }
+}

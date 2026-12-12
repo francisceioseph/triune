@@ -57,3 +57,4 @@ Rules:
 | [0045](0045-signals-and-process-groups.md) | Deliver signals to handlers on the user's stack, group processes, and let Ctrl-C signal the foreground group | Accepted |
 | [0046](0046-console-size-and-real-time.md) | Show the terminal's size in two console registers, and let TVM follow the host's clock in a real-time mode | Proposed |
 | [0047](0047-termios.md) | Give the console a line discipline that follows `termios`, with Linux's layout and numbers | Proposed |
+| [0048](0048-tui-library.md) | Write full-screen programs over a TObjC library that diffs the screen, decodes keys, and runs views in an application's loop | Proposed |

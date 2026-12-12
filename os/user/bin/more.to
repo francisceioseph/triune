@@ -1,0 +1,266 @@
+// more: shows files, or standard input, a screen at a time (ADR-0048).
+//   more [FILE...]
+// Keys: space, f or Page Down, a screen on; Enter, j or Down, a line on;
+// b, Page Up, a screen back; k or Up, a line back; g or Home, the top;
+// G or End, the bottom; /TEXT and Enter, the next line holding TEXT, and
+// n, the one after; q or Ctrl-C, quit. Without a terminal on standard
+// output, more copies its input, as cat does. When standard input is a
+// pipe, more reads the keys from /dev/console.
+module More;
+
+cimport "fcntl.h";
+cimport "unistd.h";
+import System;
+import TUI;
+
+// The lines of the text, cut to the width of the screen.
+class Page : TOView {
+    private TOArray<TOString> text;
+    TOArray<TOString> lines;
+    long top;
+
+    init(text t: TOArray<TOString>) {
+        super.init(row: 0, column: 0, height: 1, width: 1);
+        text = t;
+        _lines = TOArray();
+        _top = 0;
+    }
+
+    // Cuts the text to the width again.
+    func wrap() {
+        _lines = TOArray();
+        long w = (long)self.width;
+        for (long i = 0; i < text.count(); i++) {
+            TOString line = text.at(i);
+            if (line.length() <= w) {
+                _lines.add(line);
+                continue;
+            }
+            long at = 0;
+            while (at < line.length()) {
+                long end = at + w;
+                if (end > line.length()) {
+                    end = line.length();
+                }
+                _lines.add(line.substring(from: at, to: end));
+                at = end;
+            }
+        }
+        self.scroll(by: 0);
+    }
+
+    // The first line shown when the last line is at the bottom.
+    func last() -> long {
+        long l = _lines.count() - (long)self.height;
+        if (l < 0) {
+            return 0;
+        }
+        return l;
+    }
+
+    func scroll(by n: long) {
+        _top = _top + n;
+        if (_top > self.last()) {
+            _top = self.last();
+        }
+        if (_top < 0) {
+            _top = 0;
+        }
+    }
+
+    func draw(on screen: TOScreen) {
+        for (long i = 0; i < (long)self.height; i++) {
+            long l = _top + i;
+            if (l < _lines.count()) {
+                screen.put(_lines.at(l), row: self.row + (int)i, column: self.column, style: 0);
+            } else {
+                screen.put("~", row: self.row + (int)i, column: self.column, style: styleBold);
+            }
+        }
+    }
+}
+
+class Pager : TOApplication {
+    private Page page;
+    private TOLabel status;
+    private TOString name;
+    // Whether a search is being typed, and what has been typed.
+    private bool searching;
+    private TOString typed;
+    private TOString pattern;
+    private TOString message;
+
+    init(text: TOArray<TOString>, name n: TOString) {
+        super.init();
+        page = Page(text: text);
+        status = TOLabel(text: "", row: 0, column: 0, width: 1);
+        status.style = styleReverse;
+        name = n;
+        searching = false;
+        typed = "";
+        pattern = "";
+        message = "";
+        self.add(page);
+        self.add(status);
+    }
+
+    func layout() {
+        int rows = self.screen.rows;
+        int columns = self.screen.columns;
+        page.row = 0;
+        page.column = 0;
+        page.height = rows - 1;
+        page.width = columns;
+        page.wrap();
+        status.row = rows - 1;
+        status.column = 0;
+        status.width = columns;
+    }
+
+    func draw() {
+        if (searching) {
+            status.text = "/".appending(typed);
+            self.screen.showCursor(row: status.row, column: (int)typed.length() + 1);
+        } else {
+            self.screen.hideCursor();
+            long count = page.lines.count();
+            long shown = page.top + (long)page.height;
+            if (shown > count) {
+                shown = count;
+            }
+            TOString where = "(END)";
+            if (shown < count) {
+                where = "--More-- (\(shown * 100 / count)%)";
+            }
+            status.text = " \(name) \(where) \(message)";
+        }
+        super.draw();
+    }
+
+    // Moves to the next line from start that holds the pattern.
+    func search(from start: long) {
+        for (long l = start; l < page.lines.count(); l++) {
+            if (page.lines.at(l).contains(pattern)) {
+                page.top = l;
+                page.scroll(by: 0);
+                message = "";
+                return;
+            }
+        }
+        message = "Pattern not found";
+    }
+
+    func handle(key k: int) -> bool {
+        message = "";
+        if (searching) {
+            if (k == 13 || k == 10) {
+                searching = false;
+                if (typed.length() > 0) {
+                    pattern = typed;
+                }
+                self.search(from: page.top + 1);
+            } else if (k == 27 || k == 3) {
+                searching = false;
+            } else if (k == 127 || k == 8) {
+                if (typed.length() == 0) {
+                    searching = false;
+                } else {
+                    typed = typed.substring(from: 0, to: typed.length() - 1);
+                }
+            } else if (k >= 32 && k < 127) {
+                char s[2];
+                s[0] = (char)k;
+                s[1] = 0;
+                typed = typed.appending(TOString(cString: s));
+            }
+            return true;
+        }
+        long screen = (long)page.height;
+        if (k == ' ' || k == 'f' || k == keyPageDown) {
+            page.scroll(by: screen);
+        } else if (k == 13 || k == 10 || k == 'j' || k == keyDown) {
+            page.scroll(by: 1);
+        } else if (k == 'b' || k == keyPageUp) {
+            page.scroll(by: -screen);
+        } else if (k == 'k' || k == keyUp) {
+            page.scroll(by: -1);
+        } else if (k == 'g' || k == keyHome) {
+            page.top = 0;
+        } else if (k == 'G' || k == keyEnd) {
+            page.top = page.last();
+        } else if (k == '/') {
+            searching = true;
+            typed = "";
+        } else if (k == 'n') {
+            if (pattern.length() > 0) {
+                self.search(from: page.top + 1);
+            }
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+// The lines of f, appended to lines.
+func gather(_ f: TOFile, _ lines: TOArray<TOString>) throws {
+    while (true) {
+        guard let line = try f.readLine() else {
+            return;
+        }
+        if (line.length() > 0 && line.octet(at: line.length() - 1) == 10) {
+            lines.add(line.substring(from: 0, to: line.length() - 1));
+        } else {
+            lines.add(line);
+        }
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOArray<TOString> lines = TOArray();
+    TOString name = "stdin";
+    int status = 0;
+    if (args.count() == 1) {
+        try? gather(TOFile.standardInput(), lines);
+    }
+    for (long i = 1; i < args.count(); i++) {
+        TOString path = args.at(i);
+        if (args.count() > 2) {
+            lines.add("::::::::::::::");
+            lines.add(path);
+            lines.add("::::::::::::::");
+        }
+        name = path;
+        do {
+            TOFile f = try TOFile.reading(path);
+            try gather(f, lines);
+            f.close();
+        } catch let e {
+            e.report(program: "more");
+            status = 1;
+        }
+    }
+    if (args.count() > 2) {
+        name = "\(args.count() - 1) files";
+    }
+    if (!TOTerminal(descriptor: 1).isTerminal()) {
+        TOFile out = TOFile.standardOutput();
+        for (long i = 0; i < lines.count(); i++) {
+            try? out.write(lines.at(i).appending("\n"));
+        }
+        return status;
+    }
+    if (!TOTerminal.standardInput().isTerminal()) {
+        int fd = open(c"/dev/console", O_RDONLY);
+        if (fd < 0) {
+            try? TOFile.standardError().write("more: no terminal to read keys from\n");
+            return 1;
+        }
+        dup2(fd, 0);
+        close(fd);
+    }
+    Pager pager = Pager(text: lines, name: name);
+    pager.run();
+    return status;
+}

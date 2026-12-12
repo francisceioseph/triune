@@ -239,10 +239,13 @@ void consoleintr(void) {
 }
 
 /* Echoes what was typed ahead, up to the end of the line that starts at
-   r, or all of it if no line is complete. */
+   r, or all of it if no line is complete. Without ECHO, it echoes
+   nothing and keeps the rest to echo when it is read. */
 static void echo_ahead(void) {
     if (echoed < r)
         echoed = r;
+    if (!echoing)
+        return;                 /* echoed when read, if echo comes back */
     word stop = e;
     for (word i = r; i < w; i++) {
         if (buf[i % SIZE] == '\n' || is_eof((word)buf[i % SIZE])) {

@@ -4,6 +4,8 @@
 //! `cargo test -p tos --test boot -- --ignored --nocapture profile` runs a
 //! session while sampling `pc`, and prints where the kernel spends its time.
 
+mod screen;
+
 use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
@@ -46,12 +48,20 @@ impl Seek for SharedDisk {
 
 /// A disk with `/dev/console`, `/tmp` and the given programs, `(path, program)`.
 fn disk(programs: &[(&str, &str)]) -> SharedDisk {
+    disk_with(programs, &[])
+}
+
+/// A disk as `disk` makes it, with the given files too, `(path, text)`.
+fn disk_with(programs: &[(&str, &str)], files: &[(&str, &str)]) -> SharedDisk {
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.mkdir("/tmp").unwrap();
     for (path, name) in programs {
         let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
         fs.add_file(path, &exec.to_octets()).unwrap();
+    }
+    for (path, text) in files {
+        fs.add_file(path, text.as_bytes()).unwrap();
     }
     SharedDisk(Rc::new(RefCell::new(Cursor::new(fs.image().unwrap()))))
 }
@@ -132,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -962,5 +972,60 @@ fn stty_shows_and_changes_the_terminal() {
          / $ echo visible\n\
          visible\n\
          / $ exit\n"
+    );
+}
+
+/// The lines "line FROM" to "line TO", each ending in a new line.
+fn numbered(from: usize, to: usize) -> String {
+    (from..=to)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+#[test]
+fn more_shows_a_screen_at_a_time() {
+    let text = numbered(1, 40);
+    let disk = disk_with(
+        &[
+            ("/bin/init", "init"),
+            ("/bin/sh", "sh"),
+            ("/bin/more", "more"),
+            ("/bin/echo", "echo"),
+            ("/bin/cat", "cat"),
+            ("/bin/grep", "grep"),
+        ],
+        &[("/f", &text)],
+    );
+    let input = "more /f\n qecho back\n\
+                 more /f\n/7\rnq\
+                 cat /f | more\nGq\
+                 more /f | grep 40\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // A screen on from the top reaches the end, which stays at the bottom.
+    // A search for 7 finds line 7, and n line 17. G goes to the end.
+    assert_eq!(
+        screen.left,
+        [
+            format!("{} /f (END)", numbered(18, 40)),
+            format!("{} /f --More-- (97%)", numbered(17, 39)),
+            format!("{} stdin (END)", numbered(18, 40)),
+        ]
+    );
+    assert_eq!(
+        screen.text(),
+        "/ $ more /f\n\
+         / $ echo back\n\
+         back\n\
+         / $ more /f\n\
+         / $ cat /f | more\n\
+         / $ more /f | grep 40\n\
+         line 40\n\
+         / $ exit"
     );
 }

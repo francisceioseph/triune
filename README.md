@@ -41,7 +41,7 @@ cargo run --release -p tos -- run
 
 ```
 / $ ls /bin | wc -l
-     35
+     36
 / $ for f in /bin/c*; do echo found $f; done
 found /bin/cat
 found /bin/cp
