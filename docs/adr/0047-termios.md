@@ -1,6 +1,6 @@
 # ADR-0047: Give the console a line discipline that follows `termios`, with Linux's layout and numbers
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** [os/interface.md](../../os/interface.md) §2 and §3, the kernel's console, the C library, `System`, `sh`, the new utility `stty`, `tos run`
 

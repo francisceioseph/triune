@@ -1,6 +1,6 @@
 # ADR-0046: Show the terminal's size in two console registers, and let TVM follow the host's clock in a real-time mode
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** [spec §9.8](../../spec/09-platform.md#98-devices), TVM, `tos run`, [os/interface.md](../../os/interface.md) §2 and §3, the C library
 
