@@ -17,14 +17,14 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Area | Implemented | Differs | Missing |
 |------|-------------|---------|---------|
-| Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid` | | `vfork`, `posix_spawn`, process groups, sessions, `nice` |
-| Signals | `kill` | Any signal ends the process | handlers, `sigaction`, masks, `alarm`, `pause`, job control |
+| Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid`, process groups (`setpgid`, `getpgid`, `getpgrp`, `killpg`) | | `vfork`, `posix_spawn`, sessions, `nice` |
+| Signals | `kill`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `pause`, `alarm`, the `sigset_t` functions, `SIGPIPE`, `EINTR` | Signals 1 … 31; stop and continue signals do nothing; calls are never restarted; a fault always ends the process | job control, `sigqueue`, real-time signals, `SA_SIGINFO`, `setitimer` intervals |
 | Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat`, `rename`, `link`, `access`, `ftruncate`, `truncate`, `remove` | `open` with a directory descriptor other than `AT_FDCWD` is refused; `access` only tells whether a file exists | `symlink`, `fcntl`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
 | Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks; small blocks are kept in lists by size | `mmap`, `munmap`, `mprotect` |
 | Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
 | Time | `time`, `clock_gettime`, `nanosleep`, `sleep`, `gmtime`, `timegm`, `strftime`, `utimensat`, `st_mtime` | Every time is UTC; files keep only the time of their last change; sleeps end at the timer's ticks, every 20 000 ticks (20 ms) | `localtime`, time zones, `times`, `clock`, `setitimer` |
-| Terminals | a line discipline on `/dev/console` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
+| Terminals | a line discipline on `/dev/console`; Ctrl-C and Ctrl-\\ signal the foreground group; `tcgetpgrp`, `tcsetpgrp` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
 | System | `uname` | | `sysconf`, `pathconf` |
 | Threads | | | `pthread_*` |
 
@@ -37,6 +37,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<string.h>` | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strdup`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp` |
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
 | `<time.h>` | `time`, `clock_gettime`, `nanosleep`, `gmtime`, `gmtime_r`, `timegm`, `strftime` (`%a %b %d %e %H %M %S %Y %y %m %j %s %F %T %D %Z %n %t %%`) |
+| `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |
 | `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
 
 ## Utilities
@@ -44,7 +45,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Utility | Options |
 |---------|---------|
 | `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `cd`, `exit`, `wait`, `export`, `unset` ([sh.md](sh.md)); no functions, `case`, `$(…)` or scripts in files |
-| `cat`, `cp`, `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`), `ln` (hard links), `ls` (`-a`, `-l`, with the day of the last change), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sleep`, `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`) | as listed |
+| `cat`, `cp`, `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`, `-NAME`, `-s NAME`, `-l`, groups), `ln` (hard links), `ls` (`-a`, `-l`, with the day of the last change), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sleep`, `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`), `yes` | as listed |
 
 ## Tests
 

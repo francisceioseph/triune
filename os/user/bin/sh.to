@@ -46,6 +46,11 @@ class Shell {
     private TOArray<TOString> names;
     private TOArray<TOString> values;
     private TOArray<TONumber> exported;
+    // The shell's process group, which holds the terminal between jobs.
+    int group;
+    // Whether this process manages groups and the terminal: the shell
+    // itself, and not the children it starts (ADR-0045).
+    bool jobControl;
     int status;
     int background;
     readonly int identifier;
@@ -56,6 +61,11 @@ class Shell {
         values = TOArray();
         exported = TOArray();
         _identifier = TOProcess.identifier();
+        TOProcess.setGroup(of: 0, to: 0);
+        _group = TOProcess.group();
+        _jobControl = true;
+        TOProcess.setForeground(_group);
+        TOProcess.setInterruptible(false);
         TOArray<TOString> env = TOProcess.variables();
         for (long i = 0; i < env.count(); i++) {
             TOString v = env.at(i);
@@ -186,17 +196,49 @@ func say(_ s: TOString) {
     try? TOFile.standardError().write(s);
 }
 
-// The status of a child that ended, said if a signal killed it.
+// The status of a child that ended, said if a signal killed it: not
+// SIGINT, whose ^C the terminal shows, nor SIGPIPE, which ends a writer
+// whose reader has gone, as in yes | head.
 func report(_ st: TOProcessStatus) -> int {
     if (st.signal == 0) {
         return st.exitStatus;
     }
     if (st.signal == 11) {
         say("sh: process \(st.identifier): segmentation fault\n");
-    } else {
+    } else if (st.signal != 2 && st.signal != 13) {
         say("sh: process \(st.identifier): killed by signal \(st.signal)\n");
     }
     return 128 + st.signal;
+}
+
+// In a child the shell starts: joins group leader, 0 for a group of its
+// own, unless the shell does not manage groups, and takes back Ctrl-C.
+func enter(_ sh: Shell, _ leader: int) {
+    if (sh.jobControl) {
+        TOProcess.setGroup(of: 0, to: leader);
+    }
+    sh.jobControl = false;
+    TOProcess.setInterruptible(true);
+}
+
+// In the shell, after starting child pid: puts it in group leader too, so
+// that it does not matter which of the two runs first, and gives a
+// foreground job the terminal.
+func adopt(_ sh: Shell, _ pid: int, _ leader: int, _ foreground: bool) {
+    if (!sh.jobControl) {
+        return;
+    }
+    TOProcess.setGroup(of: pid, to: leader);
+    if (foreground) {
+        TOProcess.setForeground(leader);
+    }
+}
+
+// Takes the terminal back after a foreground job.
+func resume(_ sh: Shell) {
+    if (sh.jobControl) {
+        TOProcess.setForeground(sh.group);
+    }
 }
 
 // Makes f, if there is one, the descriptor d.
@@ -657,8 +699,10 @@ class Node {
             return;
         }
         if (pid == 0) {
+            enter(sh, 0);
             self.spawn(sh);
         }
+        adopt(sh, pid, pid, false);
         sh.background = pid;
         try? TOFile.standardOutput().write("[\(pid)]\n");
     }
@@ -771,12 +815,16 @@ class Simple : Node {
             return 1;
         }
         if (pid == 0) {
+            enter(sh, 0);
             self.execute(sh, fields);
         }
-        guard let st = try? TOProcess.wait(for: pid) else {
+        adopt(sh, pid, pid, true);
+        TOProcessStatus? st = try? TOProcess.wait(for: pid);
+        resume(sh);
+        guard let ended = st else {
             return 1;
         }
-        return report(st);
+        return report(ended);
     }
 
     func spawn(_ sh: Shell) {
@@ -929,12 +977,14 @@ class Pipeline : Node {
                 return 1;
             }
             if (pid == 0) {
+                enter(sh, i == 0 ? 0 : pids[0]);
                 attach(input, 0);
                 attach(writeEnd, 1);
                 shut(readEnd);
                 _commands.at(i).spawn(sh);
             }
             pids[i] = pid;
+            adopt(sh, pid, pids[0], !background && i == 0);
             shut(input);
             shut(writeEnd);
             input = readEnd;
@@ -954,6 +1004,7 @@ class Pipeline : Node {
                 status = report(st);
             }
         }
+        resume(sh);
         return status;
     }
 }

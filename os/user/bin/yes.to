@@ -1,0 +1,29 @@
+// yes: writes its arguments, or "y", on a line, again and again, until
+// writing fails: SIGPIPE ends it when its reader goes (ADR-0045).
+module Yes;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOString line = "y";
+    if (args.count() > 1) {
+        line = args.at(1);
+        for (long i = 2; i < args.count(); i++) {
+            line = line.appending(" ").appending(args.at(i));
+        }
+    }
+    line = line.appending("\n");
+    TOString block = "";
+    for (long i = 0; i < 64; i++) {
+        block = block.appending(line);
+    }
+    TOFile out = TOFile.standardOutput();
+    for (;;) {
+        do {
+            try out.write(block);
+        } catch {
+            return 1;
+        }
+    }
+}

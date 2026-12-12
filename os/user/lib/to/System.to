@@ -633,6 +633,36 @@ public class TOProcess {
         return SIGTERM;
     }
 
+    // The process group of this process (ADR-0045).
+    public class func group() -> int {
+        return getpgrp();
+    }
+
+    // Puts process pid, 0 for this one, in group pgid, 0 for a group of
+    // its own; does nothing if it cannot.
+    public class func setGroup(of pid: int, to pgid: int) {
+        setpgid(pid, pgid);
+    }
+
+    // Makes pgid the foreground group of the terminal on standard input,
+    // which Ctrl-C and Ctrl-\ signal; does nothing if standard input is
+    // not a terminal.
+    public class func setForeground(_ pgid: int) {
+        tcsetpgrp(0, pgid);
+    }
+
+    // Whether Ctrl-C and Ctrl-\ end this process, as they do by default:
+    // a shell ignores them, and its children take them back.
+    public class func setInterruptible(_ yes: bool) {
+        if (yes) {
+            signal(SIGINT, SIG_DFL);
+            signal(SIGQUIT, SIG_DFL);
+        } else {
+            signal(SIGINT, SIG_IGN);
+            signal(SIGQUIT, SIG_IGN);
+        }
+    }
+
     // The system's names, as uname gives them: the system, the node, the
     // release, the version and the machine.
     public class func systemNames() throws -> TOArray<TOString> {

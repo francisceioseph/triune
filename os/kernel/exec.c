@@ -189,6 +189,7 @@ word kexec(const char *path, char **argv, word argc, char **envp, word envc) {
     p->tf.a0 = argc;
     p->tf.a1 = sp;
     p->tf.a2 = sp + 8 * (argc + 1);
+    signal_exec(p);
     const char *last = path;
     for (const char *s = path; *s; s++) {
         if (*s == '/')

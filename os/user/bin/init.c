@@ -3,6 +3,7 @@
    PATH=/bin and HOME=/, and ends with the shell's status, which stops the
    machine (os/interface.md). */
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +21,9 @@ int main(void) {
             write(1, buf, (size_t)n);
         close(motd);
     }
+    /* Ctrl-C and Ctrl-\ never end the first process (ADR-0045). */
+    signal(SIGINT, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
     char *argv[2];
     argv[0] = "sh";
     argv[1] = NULL;

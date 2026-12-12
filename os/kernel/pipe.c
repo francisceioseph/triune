@@ -52,9 +52,11 @@ word pipewrite(struct pipe *pi, word src, word n) {
     struct proc *p = myproc();
     word done = 0;
     while (done < n) {
-        if (!pi->readopen)
+        if (!pi->readopen) {
+            signal_pipe();
             return done > 0 ? done : -EPIPE;
-        if (p->killed)
+        }
+        if (interrupted(p))
             return -EINTR;
         if (pi->nwrite == pi->nread + PIPESIZE) {
             wakeup(&pi->nread);
@@ -89,7 +91,7 @@ word pipewrite(struct pipe *pi, word src, word n) {
 word piperead(struct pipe *pi, word dst, word n) {
     struct proc *p = myproc();
     while (pi->nread == pi->nwrite && pi->writeopen) {
-        if (p->killed)
+        if (interrupted(p))
             return -EINTR;
         sleep(&pi->nread);
     }

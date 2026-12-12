@@ -1,0 +1,144 @@
+/* signal.c: signals and process groups (ADR-0045). */
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+
+typedef __tword word;
+word __syscall(word n, word a, word b, word c, word d, word e);
+void __restore_rt(void);
+
+static int ret(word r) {
+    if (r < 0) {
+        errno = (int)-r;
+        return -1;
+    }
+    return (int)r;
+}
+
+int killpg(pid_t pgid, int sig) {
+    if (pgid <= 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    return kill(-pgid, sig);
+}
+
+int raise(int sig) {
+    return kill(getpid(), sig);
+}
+
+/* A handler runs with ra at __restore_rt (sys.s), which calls
+   rt_sigreturn when it returns. */
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    struct sigaction k;
+    const struct sigaction *give = act;
+    if (act != NULL && act->sa_handler != SIG_DFL && act->sa_handler != SIG_IGN) {
+        k = *act;
+        k.sa_flags = k.sa_flags | SA_RESTORER;
+        k.sa_restorer = __restore_rt;
+        give = &k;
+    }
+    return ret(__syscall(134, (word)sig, (word)give, (word)old, 8, 0));
+}
+
+sighandler_t signal(int sig, sighandler_t handler) {
+    struct sigaction act, old;
+    act.sa_handler = handler;
+    act.sa_flags = 0;
+    act.sa_restorer = NULL;
+    act.sa_mask = 0;
+    if (sigaction(sig, &act, &old) < 0)
+        return SIG_ERR;
+    return old.sa_handler;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
+    return ret(__syscall(135, (word)how, (word)set, (word)old, 8, 0));
+}
+
+int sigsuspend(const sigset_t *set) {
+    return ret(__syscall(133, (word)set, 8, 0, 0, 0));
+}
+
+int pause(void) {
+    sigset_t now;
+    sigprocmask(SIG_BLOCK, NULL, &now);
+    return sigsuspend(&now);
+}
+
+struct itimerval_k {
+    long interval_sec, interval_usec, value_sec, value_usec;
+};
+
+unsigned int alarm(unsigned int seconds) {
+    struct itimerval_k next = {0, 0, (long)seconds, 0};
+    struct itimerval_k old;
+    if (__syscall(103, 0, (word)&next, (word)&old, 0, 0) < 0)
+        return 0;
+    return (unsigned int)(old.value_sec + (old.value_usec > 0));
+}
+
+static int valid(int sig) {
+    if (sig <= 0 || sig >= NSIG) {
+        errno = EINVAL;
+        return 0;
+    }
+    return 1;
+}
+
+int sigemptyset(sigset_t *set) {
+    *set = 0;
+    return 0;
+}
+
+int sigfillset(sigset_t *set) {
+    *set = 0x7fffffff;
+    return 0;
+}
+
+int sigaddset(sigset_t *set, int sig) {
+    if (!valid(sig))
+        return -1;
+    *set = *set | (1UL << (sig - 1));
+    return 0;
+}
+
+int sigdelset(sigset_t *set, int sig) {
+    if (!valid(sig))
+        return -1;
+    *set = *set & ~(1UL << (sig - 1));
+    return 0;
+}
+
+int sigismember(const sigset_t *set, int sig) {
+    if (!valid(sig))
+        return -1;
+    return (int)((*set >> (sig - 1)) & 1);
+}
+
+int setpgid(pid_t pid, pid_t pgid) {
+    return ret(__syscall(154, (word)pid, (word)pgid, 0, 0, 0));
+}
+
+pid_t getpgid(pid_t pid) {
+    return (pid_t)ret(__syscall(155, (word)pid, 0, 0, 0, 0));
+}
+
+pid_t getpgrp(void) {
+    return getpgid(0);
+}
+
+#define TIOCGPGRP 0x540F
+#define TIOCSPGRP 0x5410
+
+pid_t tcgetpgrp(int fd) {
+    int pgid = 0;
+    if (ret(__syscall(29, (word)fd, TIOCGPGRP, (word)&pgid, 0, 0)) < 0)
+        return -1;
+    return (pid_t)pgid;
+}
+
+int tcsetpgrp(int fd, pid_t pgid) {
+    int v = (int)pgid;
+    return ret(__syscall(29, (word)fd, TIOCSPGRP, (word)&v, 0, 0));
+}

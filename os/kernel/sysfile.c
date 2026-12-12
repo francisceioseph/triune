@@ -669,3 +669,14 @@ word sys_lseek(void) {
     f->off = off;
     return off;
 }
+
+/* ioctl(fd, request, arg): only the console answers, about its
+   foreground group; anything else is ENOTTY. */
+word sys_ioctl(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != FD_DEVICE || f->ip->major != 1)
+        return -ENOTTY;
+    return consoleioctl(arg(1), arg(2));
+}

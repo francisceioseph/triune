@@ -23,6 +23,7 @@ static word devintr(word cause) {
     if (cause == CAUSE_TIMER) {
         sbi_set_timer(sbi_time() + QUANTUM);
         clocktick();
+        signal_tick();
         return 2;
     }
     if (cause == CAUSE_EXTERNAL) {
@@ -34,13 +35,11 @@ static word devintr(word cause) {
 }
 
 /* A trap from U: a system call, an interrupt, or a fault that ends the
-   process with SIGSEGV. */
+   process with SIGSEGV. On the way back the process takes its signals. */
 void usertrap(void) {
     struct proc *p = myproc();
     word cause = r_scause();
     if (cause == CAUSE_ECALL_U) {
-        if (p->killed)
-            kexit(p->killed);
         p->tf.epc = p->tf.epc + 3;
         syscall();
     } else if (cause < 0) {
@@ -65,10 +64,9 @@ void usertrap(void) {
         kputs(" at address ");
         kputnum(r_stval());
         kputs("\n");
-        p->killed = SIGSEGV;
+        kexit(SIGSEGV);
     }
-    if (p->killed)
-        kexit(p->killed);
+    signal_deliver(p);
     usertrapret();
 }
 

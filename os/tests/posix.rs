@@ -130,3 +130,32 @@ fn clocks_and_times() {
          console from 1970: 0\n"
     );
 }
+
+/// Handlers, masks, alarms, interrupted calls, `SIGPIPE`, process groups
+/// and the console's foreground group (ADR-0045).
+#[test]
+fn signals_and_groups() {
+    let (stop, output) = run("signals");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "handled: 10, count 1\n\
+         blocked: count 1\n\
+         unblocked: count 2\n\
+         ignored: alive\n\
+         SIGKILL cannot be caught: 1 Invalid argument\n\
+         alarm: 14\n\
+         read interrupted: -1 Interrupted system call, by 14\n\
+         broken pipe: -1 Broken pipe, signal 13\n\
+         terminated: signal 15\n\
+         ignoring TERM: exit 3\n\
+         group of me: 1\n\
+         same group: 1\n\
+         group a: signal 15\n\
+         group b: signal 15\n\
+         no such group: -1 No such process\n\
+         setpgid of a stranger: -1 No such process\n\
+         foreground: 0\n\
+         set foreground: 0, now 1\n"
+    );
+}

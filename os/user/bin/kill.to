@@ -1,19 +1,68 @@
-// kill: ends processes: kill [-SIGNAL] PID...
+// kill: sends a signal to processes, or with a negative id to a process
+// group: kill [-SIGNAL | -s SIGNAL] [--] ID..., where SIGNAL is a number
+// or a name such as INT or SIGINT. kill -l lists the names (ADR-0045).
 module Kill;
 
 import System;
 
+// The names of signals 1 … 31, by number; "" where there is none.
+func names() -> TOArray<TOString> {
+    return ["HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+            "USR2", "PIPE", "ALRM", "TERM", "", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+            "URG", "", "", "", "", "WINCH", "", "", ""];
+}
+
+// The number of the signal s names, or −1.
+func number(_ s: TOString) -> int {
+    if (s.length() > 0 && s.octet(at: 0) >= '0' && s.octet(at: 0) <= '9') {
+        return (int)s.longValue();
+    }
+    TOString name = s.hasPrefix("SIG") ? s.substring(from: 3) : s;
+    TOArray<TOString> all = names();
+    for (long i = 0; i < all.count(); i++) {
+        if (all.at(i).length() > 0 && all.at(i).isEqual(name)) {
+            return (int)(i + 1);
+        }
+    }
+    return -1;
+}
+
+func usage() -> int {
+    try? TOFile.standardError().write("usage: kill [-SIGNAL | -s SIGNAL] [--] ID..., or kill -l\n");
+    return 2;
+}
+
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() == 2 && args.at(1).isEqual("-l")) {
+        TOArray<TOString> all = names();
+        TOString out = "";
+        for (long i = 0; i < all.count(); i++) {
+            if (all.at(i).length() > 0) {
+                out = out.appending(#(i + 1).description()).appending(") ").appending(all.at(i)).appending("\n");
+            }
+        }
+        try? TOFile.standardOutput().write(out);
+        return 0;
+    }
     int signal = TOProcess.terminate();
     long i = 1;
-    if (args.count() > 1 && args.at(1).hasPrefix("-")) {
-        signal = (int)args.at(1).substring(from: 1).longValue();
-        i = 2;
+    if (i + 1 < args.count() && args.at(i).isEqual("-s")) {
+        signal = number(args.at(i + 1));
+        i += 2;
+    } else if (i < args.count() && args.at(i).hasPrefix("-") && !args.at(i).isEqual("--")) {
+        signal = number(args.at(i).substring(from: 1));
+        i++;
+    }
+    if (i < args.count() && args.at(i).isEqual("--")) {
+        i++;
+    }
+    if (signal < 0) {
+        try? TOFile.standardError().write("kill: unknown signal\n");
+        return 2;
     }
     if (i == args.count()) {
-        try? TOFile.standardError().write("usage: kill [-SIGNAL] PID...\n");
-        return 2;
+        return usage();
     }
     int status = 0;
     for (; i < args.count(); i++) {

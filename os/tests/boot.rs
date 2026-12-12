@@ -4,12 +4,12 @@
 //! `cargo test -p tos --test boot -- --ignored --nocapture profile` runs a
 //! session while sampling `pc`, and prints where the kernel spends its time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
 use tos::mkfs::Fs;
-use tvm::device::Disk;
+use tvm::device::{Arrival, Disk, Input};
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
 
@@ -132,7 +132,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nzoo\n\
+         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -494,7 +494,7 @@ fn the_process_utilities_in_tobjc_behave_as_in_c() {
          argv[1] = one\n\
          argv[2] = two three\n\
          / $ kill\n\
-         usage: kill [-SIGNAL] PID...\n\
+         usage: kill [-SIGNAL | -s SIGNAL] [--] ID..., or kill -l\n\
          / $ kill 99\n\
          kill: 99: No such process\n\
          / $ kill -9 99 98\n\
@@ -795,6 +795,110 @@ fn the_clock_dates_files() {
          2025-12-10\n\
          / $ date -x\n\
          usage: date [-r SECONDS] [+FORMAT]\n\
+         / $ exit\n"
+    );
+}
+
+/// Console input typed in parts: each part arrives once the machine has
+/// run its number of instructions, as a person types while programs run.
+struct Typed {
+    parts: Vec<(u64, Vec<u8>)>,
+    part: usize,
+    at: usize,
+    clock: Rc<Cell<u64>>,
+}
+
+impl Input for Typed {
+    fn next(&mut self, _wait: bool) -> io::Result<Arrival> {
+        while self.part < self.parts.len() && self.at == self.parts[self.part].1.len() {
+            self.part += 1;
+            self.at = 0;
+        }
+        let Some((when, octets)) = self.parts.get(self.part) else {
+            return Ok(Arrival::End);
+        };
+        if self.clock.get() < *when {
+            return Ok(Arrival::NotYet);
+        }
+        self.at += 1;
+        Ok(Arrival::Octet(octets[self.at - 1]))
+    }
+}
+
+/// Ctrl-C ends the foreground job and not the shell; signals by name; and
+/// `SIGPIPE` ends a writer whose reader has gone, silently (ADR-0045).
+#[test]
+fn ctrl_c_interrupts_the_foreground_job() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/spin", "spin"),
+        ("/bin/echo", "echo"),
+        ("/bin/kill", "kill"),
+        ("/bin/yes", "yes"),
+        ("/bin/head", "head"),
+    ]);
+    let clock = Rc::new(Cell::new(0));
+    let input = Typed {
+        parts: vec![
+            (0, b"spin\n".to_vec()),
+            (30_000_000, b"\x03".to_vec()),
+            (
+                30_000_000,
+                b"echo back $?\n\
+                  spin &\n\
+                  kill -s INT -- -$!\n\
+                  wait\n\
+                  yes | head -n 2\n\
+                  echo $?\n\
+                  kill -l | head -n 3\n\
+                  kill -NOPE 1\n\
+                  exit\n"
+                    .to_vec(),
+            ),
+        ],
+        part: 0,
+        at: 0,
+        clock: Rc::clone(&clock),
+    };
+    let firmware = tos::firmware().unwrap();
+    let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let config = Config { ram_size: RAM };
+    let mut system =
+        System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
+    system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
+    let stop = loop {
+        if let Some(stop) = system.step().expect("no host I/O error") {
+            break stop;
+        }
+        clock.set(system.steps());
+        assert!(system.steps() < LIMIT, "the session did not end");
+    };
+    let output = String::from_utf8_lossy(&system.into_output()).into_owned();
+    let output = output.splitn(3, '\n').nth(2).unwrap_or("").to_owned();
+    assert_eq!(stop, Stop::Exit(2), "{output}");
+    assert_eq!(
+        output,
+        "/ $ spin\n\
+         ^C\n\
+         / $ echo back $?\n\
+         back 130\n\
+         / $ spin &\n\
+         [5]\n\
+         / $ kill -s INT -- -$!\n\
+         [5] done\n\
+         / $ wait\n\
+         / $ yes | head -n 2\n\
+         y\n\
+         y\n\
+         / $ echo $?\n\
+         0\n\
+         / $ kill -l | head -n 3\n\
+         1) HUP\n\
+         2) INT\n\
+         3) QUIT\n\
+         / $ kill -NOPE 1\n\
+         kill: unknown signal\n\
          / $ exit\n"
     );
 }

@@ -116,9 +116,9 @@ Triune OS moves toward POSIX ([ADR-0003](../adr/0003-posix-and-binary-interop.md
 - [x] Files: `rename`, `link`, `access`, `ftruncate`; the utilities `mv`, `ln`, `touch`, `head`, `tail`, `sort`, `uniq`, `tee` and `test` ([ADR-0042](../adr/0042-file-calls-and-utilities.md))
 - [x] The shell: variables, `export`, `$?`, globbing, `&&`, `||`, `if`, `while` and `for` ([ADR-0043](../adr/0043-shell-language.md), [os/sh.md](../../os/sh.md))
 - [x] Time: a real-time clock on the full platform, `clock_gettime`, `nanosleep`, file times, `date` and `sleep` ([ADR-0044](../adr/0044-clock-and-time.md))
-- [ ] Signals: handlers, masks, `alarm`, `pause`, process groups, and Ctrl-C to the foreground job
+- [x] Signals: handlers, masks, `alarm`, `pause`, process groups, and Ctrl-C to the foreground job ([ADR-0045](../adr/0045-signals-and-process-groups.md))
 
-**Demo:** a session that uses variables, a `for` over a glob, `sort | uniq -c`, `date`, `sleep`, and a Ctrl-C that stops a program and leaves the shell running.
+**Demo:** a session that uses variables, a `for` over a glob, `sort | uniq -c`, `date`, `sleep`, and a Ctrl-C that stops a program and leaves the shell running: the boot tests of `os/tests/boot.rs` run each of these. Done.
 
 ## M11: The terminal
 

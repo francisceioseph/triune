@@ -14,3 +14,11 @@ __syscall:
         MV      a5, t0
         ECALL
         RET
+
+; __restore_rt: where a signal handler returns (ADR-0045). The kernel puts
+; its address in ra before the handler runs; it asks the kernel, through
+; rt_sigreturn, for the registers the handler interrupted.
+        .global __restore_rt
+__restore_rt:
+        LI      a5, 139
+        ECALL

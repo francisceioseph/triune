@@ -147,8 +147,9 @@ word satp_of(word root);
 #define ZOMBIE 5
 struct file;
 struct inode;
+#define NSIG 32                   /* signals 1 … 31 */
 struct proc {
-    word state, pid, killed, xstate, chan_set;
+    word state, pid, xstate, chan_set;
     void *chan;
     struct proc *parent;
     word root;                    /* the root page table's address */
@@ -161,6 +162,11 @@ struct proc {
     struct inode *cwd;
     char cwdpath[MAXPATH];
     char name[16];
+    word pgid;                    /* the process group */
+    word sigpending, sigblocked;  /* sets of signals: digit s − 1 is signal s */
+    word sigsaved, sigsuspended;  /* the blocked set rt_sigsuspend replaced */
+    word sighandler[NSIG], sigflags[NSIG], sigrestorer[NSIG], sigmask[NSIG];
+    word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
 };
 struct proc *myproc(void);
 void procinit(void);
@@ -176,7 +182,21 @@ word kfork(void);
 _Noreturn void kexit(word status);
 word kwait(word pid, word status_addr, word options);
 word kkill(word pid, word sig);
-word killed(struct proc *p);
+struct proc *proc_at(word i);
+
+word consoleioctl(word request, word arg);
+
+/* signal.c */
+word interrupted(struct proc *p);
+void signal_send(struct proc *p, word s);
+word signal_group(word pgid, word s);
+void signal_reset(struct proc *p);
+void signal_fork(struct proc *from, struct proc *to);
+void signal_exec(struct proc *p);
+void signal_deliver(struct proc *p);
+void signal_tick(void);
+void signal_pipe(void);
+void signal_keyboard(word pgid, word quit);
 
 /* trap.c */
 void trapinit(void);
@@ -216,6 +236,7 @@ void brelse(struct buf *b);
 /* time.c */
 void clockinit(void);
 word now_seconds(void);
+word clock_frequency(void);
 void clocktick(void);
 
 /* fs.c */

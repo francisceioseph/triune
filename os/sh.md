@@ -1,6 +1,6 @@
 # The shell of Triune OS
 
-**Status:** Draft. Informative: what `/bin/sh` understands, a part of the language of POSIX's shell. Decided in [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md) (the shell in TObjC) and [ADR-0043](../docs/adr/0043-shell-language.md) (variables and control flow). The program is [user/bin/sh.to](user/bin/sh.to).
+**Status:** Draft. Informative: what `/bin/sh` understands, a part of the language of POSIX's shell. Decided in [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md) (the shell in TObjC), [ADR-0043](../docs/adr/0043-shell-language.md) (variables and control flow) and [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (jobs and Ctrl-C). The program is [user/bin/sh.to](user/bin/sh.to).
 
 ## Reading commands
 
@@ -40,6 +40,7 @@ for       := "for" NAME [newline* "in" word* (";" | newline)] newline* "do" list
 
 - A program is found in the directories of `PATH` ([ADR-0041](../docs/adr/0041-environment.md)).
 - After each line, the shell writes `[pid] done` for each background job that has ended.
+- Each job, a pipeline or a command in the background, is a process group of its own, led by its first process ([ADR-0045](../docs/adr/0045-signals-and-process-groups.md)). A job in the foreground gets the console's foreground group, so Ctrl-C and Ctrl-\\ reach it and not the shell, which ignores them; the shell takes the console back when the job ends. A job that a signal ended is reported, except for `SIGINT` and `SIGPIPE`.
 
 ## Variables
 

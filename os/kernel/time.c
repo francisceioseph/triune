@@ -24,6 +24,10 @@ void clockinit(void) {
     per_tick = BILLION / frequency;
 }
 
+word clock_frequency(void) {
+    return frequency;
+}
+
 word now_seconds(void) {
     return epoch + sbi_time() / frequency;
 }
@@ -90,7 +94,8 @@ word sys_clock_gettime(void) {
 }
 
 /* nanosleep(req, rem): sleeps for at least req, in steps of the timer's
-   interrupts. rem is not written: no signal can wake a sleeper early. */
+   interrupts. A signal that acts ends it early with EINTR; rem is not
+   written. */
 word sys_nanosleep(void) {
     word sec, nsec;
     word r = fetch_timespec(arg(0), &sec, &nsec);
@@ -103,7 +108,7 @@ word sys_nanosleep(void) {
     word deadline = sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick;
     struct proc *p = myproc();
     while (sbi_time() < deadline) {
-        if (p->killed)
+        if (interrupted(p))
             return -EINTR;
         sleep(&clock_chan);
     }

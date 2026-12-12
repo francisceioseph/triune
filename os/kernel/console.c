@@ -21,6 +21,10 @@
 #define DEL 127
 #define CTRL_D 4
 #define CTRL_U 21
+#define CTRL_C 3
+#define CTRL_BACKSLASH 28
+#define TIOCGPGRP 21519           /* 0x540F */
+#define TIOCSPGRP 21520           /* 0x5410 */
 
 static char buf[SIZE];
 static word r;            /* the next octet to read */
@@ -29,6 +33,7 @@ static word e;            /* the end of what has been typed */
 static word ended;        /* the host's input has ended */
 static word echoed;       /* the end of what has been echoed */
 static word waiting;      /* a process sleeps in consoleread */
+static word foreground;   /* the group that Ctrl-C signals, or 0 */
 
 void consoleinit(void) {
     r = 0;
@@ -83,6 +88,16 @@ void consoleintr(void) {
                     echo(c);
                 }
             }
+        } else if (c == CTRL_C || c == CTRL_BACKSLASH) {
+            /* The line typed so far is dropped, and the foreground group
+               gets SIGINT or SIGQUIT (ADR-0045). */
+            e = w;
+            if (echoed > e)
+                echoed = e;
+            kputc('^');
+            kputc(c == CTRL_C ? (word)'C' : (word)'\\');
+            kputc('\n');
+            signal_keyboard(foreground, (word)(c == CTRL_BACKSLASH));
         } else if (c == CTRL_U) {
             while (e != w && buf[(e - 1) % SIZE] != '\n') {
                 e--;
@@ -134,7 +149,7 @@ word consoleread(word dst, word n) {
         while (r == w) {
             if (ended)
                 return want - n;
-            if (p->killed)
+            if (interrupted(p))
                 return -EINTR;
             echo_ahead();
             waiting = 1;
@@ -181,4 +196,33 @@ word consolewrite(word src, word n) {
         }
     }
     return done;
+}
+
+/* ioctl on the console: TIOCGPGRP writes the foreground group, and
+   TIOCSPGRP sets it, an int of 4 octets at arg (ADR-0045). */
+word consoleioctl(word request, word arg) {
+    struct proc *p = myproc();
+    tryte o[4];
+    if (request == TIOCGPGRP) {
+        word v = foreground;
+        for (word i = 0; i < 4; i++) {
+            o[i] = (tryte)(v % 256);
+            v = v / 256;
+        }
+        if (copyout(p->root, arg, o, 4) < 0)
+            return -EFAULT;
+        return 0;
+    }
+    if (request == TIOCSPGRP) {
+        if (copyin(p->root, o, arg, 4) < 0)
+            return -EFAULT;
+        word v = 0;
+        for (word i = 3; i >= 0; i--)
+            v = v * 256 + (word)o[i];
+        if (v <= 0 || v >= (word)2147483648)
+            return -EINVAL;
+        foreground = v;
+        return 0;
+    }
+    return -ENOTTY;
 }

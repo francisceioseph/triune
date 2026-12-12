@@ -46,7 +46,8 @@ struct proc *allocproc(void) {
     p->pid = nextpid;
     nextpid++;
     p->state = USED;
-    p->killed = 0;
+    p->pgid = 0;
+    signal_reset(p);
     p->xstate = 0;
     p->chan = NULL;
     p->parent = NULL;
@@ -98,6 +99,7 @@ void userinit(void) {
     if (p == NULL)
         panic("userinit");
     initproc = p;
+    p->pgid = p->pid;
     strncpy_k(p->name, "init", 16);
     p->state = RUNNABLE;
 }
@@ -154,8 +156,8 @@ void wakeup(void *chan) {
     }
 }
 
-word killed(struct proc *p) {
-    return p->killed;
+struct proc *proc_at(word i) {
+    return &procs[i];
 }
 
 /* fork: a copy of the current process. Returns the child's pid to the
@@ -181,6 +183,7 @@ word kfork(void) {
     strncpy_k(np->cwdpath, p->cwdpath, MAXPATH);
     strncpy_k(np->name, p->name, 16);
     np->parent = p;
+    signal_fork(p, np);
     np->state = RUNNABLE;
     return np->pid;
 }
@@ -217,6 +220,8 @@ _Noreturn void kexit(word status) {
     wakeup(p->parent);
     p->xstate = status;
     p->state = ZOMBIE;
+    if (p->parent != NULL)
+        signal_send(p->parent, 17);   /* SIGCHLD, which does nothing by default */
     sched();
     panic("zombie exit");
 }
@@ -255,24 +260,8 @@ word kwait(word pid, word status_addr, word options) {
             return -ECHILD;
         if (options == 1)
             return 0;
-        if (p->killed)
+        if (interrupted(p))
             return -EINTR;
         sleep(p);
     }
-}
-
-/* kill: ends process pid with signal sig, when it next leaves the kernel. */
-word kkill(word pid, word sig) {
-    if (sig <= 0 || sig > 64)
-        return -EINVAL;
-    for (word i = 0; i < NPROC; i++) {
-        struct proc *p = &procs[i];
-        if (p->pid == pid && p->state != UNUSED && p->state != ZOMBIE) {
-            p->killed = sig;
-            if (p->state == SLEEPING)
-                p->state = RUNNABLE;
-            return 0;
-        }
-    }
-    return -ESRCH;
 }

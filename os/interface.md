@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) and [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) and [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -52,6 +52,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
+| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
@@ -70,9 +71,16 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
+| 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
 | 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, or 1 (`CLOCK_MONOTONIC`), the time since the machine started; `EINVAL` for any other clock |
 | 124 | `sched_yield` | | 0 |
-| 129 | `kill` | pid, signal | 0; the process ends with that signal |
+| 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31 |
+| 133 | `rt_sigsuspend` | set, size | `EINTR`, once a signal acts, with set blocked meanwhile; size MUST be 8 |
+| 134 | `rt_sigaction` | signal, act, oldact, size | 0; `struct sigaction` (§5); a handler MUST come with `SA_RESTORER` (0x04000000) and a restorer that calls `rt_sigreturn`; `EINVAL` for `SIGKILL` and `SIGSTOP`; size MUST be 8 |
+| 135 | `rt_sigprocmask` | how, set, oldset, size | 0; how 0 blocks, 1 unblocks, 2 sets; `SIGKILL` and `SIGSTOP` cannot be blocked; size MUST be 8 |
+| 139 | `rt_sigreturn` | | returns from a handler, through the frame the kernel left at `sp` |
+| 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid, 0 for its own id; `EPERM` if no process is in group pgid |
+| 155 | `getpgid` | pid | the group of pid, 0 for the caller |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
 | 172 | `getpid` | | the process's id |
 | 173 | `getppid` | | its parent's id, or 0 |
@@ -84,6 +92,15 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 Any other number returns `ENOSYS`.
 
 > **Note.** `execve` returns `argc` in `a0` to the new program, so that the system call's result and the start state of §1 agree.
+
+### Signals
+
+Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending until the process returns to mode U without blocking it, and then acts:
+
+- its handler runs, on the process's stack, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
+- or its default action ends the process, except for `SIGCHLD`, `SIGURG` and `SIGWINCH`, and for `SIGCONT`, `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which do nothing: there is no job control.
+
+A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return `EINTR`; calls are not restarted. A fault ends the process with `SIGSEGV`, even if it has a handler. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
 
 ### Wait status
 
@@ -112,11 +129,12 @@ A directory can be opened only for reading. Files have no owners or permissions:
 
 - echoes input when a program waits for it, and input typed ahead when it is read;
 - erases a character on backspace (8) or delete (127), and the line on Ctrl-U (21);
-- treats Ctrl-D (4) as the end of input when a line is empty, and the end of the host's input in the same way.
+- treats Ctrl-D (4) as the end of input when a line is empty, and the end of the host's input in the same way;
+- on Ctrl-C (3) or Ctrl-\\ (28), drops the line being typed, echoes `^C` or `^\` and a new line, and sends `SIGINT` or `SIGQUIT` to the **foreground group**, which `TIOCSPGRP` sets; none at first.
 
 ### Pipes
 
-A pipe holds 2100 octets. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and returns `EPIPE` once every reader has closed it.
+A pipe holds 2100 octets. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
 
 ## 4. Errors
 
@@ -151,6 +169,8 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
 
 `struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device), then the name and a 0.
+
+`struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
 
 `struct timespec`, 16 octets: `tv_sec` (8, `long`) and `tv_nsec` (8, `long`, 0 … 999 999 999).
 
