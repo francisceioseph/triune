@@ -65,6 +65,6 @@ NeXTSTEP's kit has them, but target and action needs closures or selectors as va
 ## Consequences
 
 - `more`, and the editor, calculator and game of M11, share drawing, keys and the loop. Each program is mostly its own logic.
-- A redraw costs the program's drawing plus a pass over the cells. Its price per key will be measured with the editor.
+- A redraw costs the program's drawing plus a pass over the cells. In `edit`, a key costs about 360 000 instructions, a few milliseconds on TVM built for release.
 - The library speaks ANSI escape sequences and assumes the host's terminal understands them, as every terminal emulator in use does.
 - `TOApplication` catches `SIGTERM`, `SIGHUP` and `SIGQUIT`: it leaves the alternate screen and ends, and the shell restores the modes ([ADR-0047](0047-termios.md)). `SIGKILL` cannot be caught, and leaves the alternate screen on until a program leaves it.

@@ -26,7 +26,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | Programs | Language | Why |
 |----------|----------|-----|
 | `cat`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
-| `more` | TObjC, over `TUI` | full-screen programs in the terminal (milestone M11), over the library of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md)) |
+| `edit`, `more` | TObjC, over `TUI` | full-screen programs in the terminal (milestone M11), over the library of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with variables and control flow, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md)) |

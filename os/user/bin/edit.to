@@ -1,0 +1,453 @@
+// edit: a full-screen text editor, in the style of nano (ADR-0048).
+//   edit FILE
+// Type to insert. The cursor keys, Home, End, Page Up and Page Down move;
+// Backspace and Delete erase; Enter splits the line. Ctrl-S saves;
+// Ctrl-Q quits, and asks again if there are unsaved changes; Ctrl-F finds
+// text, and Enter on an empty search finds the same text again; Ctrl-K
+// cuts the line. A tab shows as one blank.
+module Edit;
+
+cimport "stdlib.h";
+cimport "string.h";
+import System;
+import TUI;
+
+// The text: lines of octets, each ending in a 0 that is not part of it.
+class Text {
+    private char **lines;
+    private tword *lengths;
+    private tword *capacities;
+    private tword used;
+    private tword room;
+
+    init() {
+        super.init();
+        room = 64;
+        used = 0;
+        lines = (char **)malloc((size_t)room * sizeof(char *));
+        lengths = (tword *)malloc((size_t)room * sizeof(tword));
+        capacities = (tword *)malloc((size_t)room * sizeof(tword));
+    }
+
+    func dealloc() {
+        for (tword i = 0; i < used; i++) {
+            free(lines[i]);
+        }
+        free(lines);
+        free(lengths);
+        free(capacities);
+    }
+
+    func count() -> tword {
+        return used;
+    }
+
+    func length(_ l: tword) -> tword {
+        return lengths[l];
+    }
+
+    func octets(_ l: tword) -> char * {
+        return lines[l];
+    }
+
+    func octet(_ l: tword, _ c: tword) -> int {
+        return (int)(unsigned char)lines[l][c];
+    }
+
+    // Makes line l able to hold n octets.
+    func reserve(_ l: tword, _ n: tword) {
+        if (n + 1 <= capacities[l]) {
+            return;
+        }
+        tword c = capacities[l] * 2;
+        if (c < n + 1) {
+            c = n + 1;
+        }
+        lines[l] = (char *)realloc(lines[l], (size_t)c);
+        capacities[l] = c;
+    }
+
+    // Inserts a line of n octets from s before line l.
+    func insertLine(_ l: tword, _ s: const char *, _ n: tword) {
+        if (used == room) {
+            room = room * 2;
+            lines = (char **)realloc(lines, (size_t)room * sizeof(char *));
+            lengths = (tword *)realloc(lengths, (size_t)room * sizeof(tword));
+            capacities = (tword *)realloc(capacities, (size_t)room * sizeof(tword));
+        }
+        for (tword i = used; i > l; i--) {
+            lines[i] = lines[i - 1];
+            lengths[i] = lengths[i - 1];
+            capacities[i] = capacities[i - 1];
+        }
+        used++;
+        tword c = n + 16;
+        lines[l] = (char *)malloc((size_t)c);
+        capacities[l] = c;
+        memcpy(lines[l], s, (size_t)n);
+        lines[l][n] = 0;
+        lengths[l] = n;
+    }
+
+    func removeLine(_ l: tword) {
+        free(lines[l]);
+        for (tword i = l; i + 1 < used; i++) {
+            lines[i] = lines[i + 1];
+            lengths[i] = lengths[i + 1];
+            capacities[i] = capacities[i + 1];
+        }
+        used--;
+    }
+
+    // Inserts octet ch in line l before column c.
+    func insert(_ l: tword, _ c: tword, _ ch: int) {
+        self.reserve(l, lengths[l] + 1);
+        char *s = lines[l];
+        memmove(s + c + 1, s + c, (size_t)(lengths[l] - c + 1));
+        s[c] = (char)ch;
+        lengths[l]++;
+    }
+
+    // Erases the octet of line l at column c.
+    func erase(_ l: tword, _ c: tword) {
+        char *s = lines[l];
+        memmove(s + c, s + c + 1, (size_t)(lengths[l] - c));
+        lengths[l]--;
+    }
+
+    // Splits line l at column c: the rest becomes the next line.
+    func split(_ l: tword, _ c: tword) {
+        self.insertLine(l + 1, lines[l] + c, lengths[l] - c);
+        lengths[l] = c;
+        lines[l][c] = 0;
+    }
+
+    // Joins line l + 1 to the end of line l.
+    func join(_ l: tword) {
+        tword n = lengths[l + 1];
+        self.reserve(l, lengths[l] + n);
+        memcpy(lines[l] + lengths[l], lines[l + 1], (size_t)(n + 1));
+        lengths[l] = lengths[l] + n;
+        self.removeLine(l + 1);
+    }
+
+    // The first column at or after from in line l where needle starts, or
+    // −1.
+    func find(_ needle: const char *, line l: tword, from: tword) -> tword {
+        tword n = (tword)strlen(needle);
+        for (tword c = from; c + n <= lengths[l]; c++) {
+            if (memcmp(lines[l] + c, needle, (size_t)n) == 0) {
+                return c;
+            }
+        }
+        return -1;
+    }
+}
+
+// What the last line of the screen asks for.
+private int askingNothing = 0;
+private int askingFind = 1;
+private int askingQuit = 2;
+
+class Editor : TOApplication {
+    private Text text;
+    private TOString path;
+    private bool modified;
+    private tword row;          // the cursor, in the text
+    private tword column;
+    private tword top;          // the first line and column shown
+    private tword left;
+    private TOString message;
+    private int mode;
+    private TOString answer;    // what is typed after "Find: "
+    private TOString pattern;
+
+    init(path p: TOString) {
+        super.init();
+        text = Text();
+        path = p;
+        modified = false;
+        row = 0;
+        column = 0;
+        top = 0;
+        left = 0;
+        mode = askingNothing;
+        answer = "";
+        pattern = "";
+        message = "";
+        self.load();
+    }
+
+    func load() {
+        TOFile? f = try? TOFile.reading(path);
+        guard let file = f else {
+            text.insertLine(0, c"", 0);
+            message = "New file";
+            return;
+        }
+        while (true) {
+            guard let line = try? file.readLine() else {
+                break;
+            }
+            tword n = (tword)line.length();
+            if (n > 0 && line.octet(at: (long)n - 1) == 10) {
+                n--;
+            }
+            text.insertLine(text.count(), line.cString(), n);
+        }
+        file.close();
+        if (text.count() == 0) {
+            text.insertLine(0, c"", 0);
+        }
+        message = "Read \(text.count()) lines";
+    }
+
+    func save() {
+        do {
+            TOFile f = try TOFile.writing(path);
+            for (tword l = 0; l < text.count(); l++) {
+                try f.write(TOString(cString: text.octets(l)).appending("\n"));
+            }
+            f.close();
+            modified = false;
+            message = "Wrote \(text.count()) lines";
+        } catch let e {
+            message = e.description();
+        }
+    }
+
+    // The rows of the screen that show text.
+    func height() -> tword {
+        tword h = (tword)self.screen.rows - 2;
+        if (h < 1) {
+            return 1;
+        }
+        return h;
+    }
+
+    // Keeps the cursor in the text and on the screen.
+    func settle() {
+        if (row >= text.count()) {
+            row = text.count() - 1;
+        }
+        if (row < 0) {
+            row = 0;
+        }
+        if (column > text.length(row)) {
+            column = text.length(row);
+        }
+        if (column < 0) {
+            column = 0;
+        }
+        tword h = self.height();
+        tword w = (tword)self.screen.columns;
+        if (row < top) {
+            top = row;
+        }
+        if (row >= top + h) {
+            top = row - h + 1;
+        }
+        if (column < left) {
+            left = column;
+        }
+        if (column >= left + w) {
+            left = column - w + 1;
+        }
+    }
+
+    func draw() {
+        self.settle();
+        TOScreen s = self.screen;
+        s.clear();
+        tword h = self.height();
+        tword w = (tword)s.columns;
+        for (tword i = 0; i < h && top + i < text.count(); i++) {
+            tword l = top + i;
+            if (left < text.length(l)) {
+                s.put(octets: text.octets(l) + left, count: text.length(l) - left,
+                      row: (int)i, column: 0, style: 0);
+            }
+        }
+        TOString name = path;
+        if (modified) {
+            name = name.appending(" (modified)");
+        }
+        TOString place = "line \(row + 1)/\(text.count()), column \(column + 1)";
+        s.fill(row: (int)h, column: 0, height: 1, width: (int)w, octet: ' ', style: styleReverse);
+        s.put(" edit: ".appending(name), row: (int)h, column: 0, style: styleReverse);
+        s.put(place, row: (int)h, column: (int)w - (int)place.length() - 1, style: styleReverse);
+        if (mode == askingFind) {
+            TOString prompt = "Find: ".appending(answer);
+            s.put(prompt, row: (int)h + 1, column: 0, style: 0);
+            s.showCursor(row: (int)h + 1, column: (int)prompt.length());
+        } else {
+            TOString bottom = message;
+            if (bottom.length() == 0) {
+                bottom = "^S save  ^Q quit  ^F find  ^K cut line";
+            }
+            s.put(bottom, row: (int)h + 1, column: 0, style: 0);
+            s.showCursor(row: (int)(row - top), column: (int)(column - left));
+        }
+        s.refresh();
+    }
+
+    // Finds the pattern after the cursor, going round to the top.
+    func find() {
+        if (pattern.length() == 0) {
+            return;
+        }
+        const char *p = pattern.cString();
+        tword n = text.count();
+        for (tword i = 0; i <= n; i++) {
+            tword l = (row + i) % n;
+            tword from = 0;
+            if (i == 0) {
+                from = column + 1;
+            }
+            tword c = text.find(p, line: l, from: from);
+            if (c >= 0) {
+                row = l;
+                column = c;
+                message = "";
+                return;
+            }
+        }
+        message = "Not found: ".appending(pattern);
+    }
+
+    func handleFind(_ k: int) {
+        if (k == 13 || k == 10) {
+            mode = askingNothing;
+            if (answer.length() > 0) {
+                pattern = answer;
+            }
+            self.find();
+        } else if (k == 27 || k == 3 || k == 6) {
+            mode = askingNothing;
+            message = "";
+        } else if (k == 127 || k == 8) {
+            if (answer.length() > 0) {
+                answer = answer.substring(from: 0, to: answer.length() - 1);
+            }
+        } else if (k >= 32 && k < 127) {
+            char s[2];
+            s[0] = (char)k;
+            s[1] = 0;
+            answer = answer.appending(TOString(cString: s));
+        }
+    }
+
+    func handle(key k: int) -> bool {
+        if (mode == askingFind) {
+            self.handleFind(k);
+            return true;
+        }
+        bool quitting = mode == askingQuit;
+        mode = askingNothing;
+        message = "";
+        tword h = self.height();
+        if (k == 17) {
+            if (modified && !quitting) {
+                mode = askingQuit;
+                message = "Unsaved changes: ^Q again to quit, ^S to save";
+                return true;
+            }
+            self.stop();
+        } else if (k == 19) {
+            self.save();
+        } else if (k == 6) {
+            mode = askingFind;
+            answer = "";
+        } else if (k == 11) {
+            if (text.count() > 1) {
+                text.removeLine(row);
+            } else {
+                text.removeLine(0);
+                text.insertLine(0, c"", 0);
+            }
+            column = 0;
+            modified = true;
+        } else if (k == keyUp) {
+            row--;
+        } else if (k == keyDown) {
+            row++;
+        } else if (k == keyLeft) {
+            if (column > 0) {
+                column--;
+            } else if (row > 0) {
+                row--;
+                column = text.length(row);
+            }
+        } else if (k == keyRight) {
+            if (column < text.length(row)) {
+                column++;
+            } else if (row + 1 < text.count()) {
+                row++;
+                column = 0;
+            }
+        } else if (k == keyHome || k == 1) {
+            column = 0;
+        } else if (k == keyEnd || k == 5) {
+            column = text.length(row);
+        } else if (k == keyPageUp) {
+            row = row - h;
+            top = top - h;
+            if (top < 0) {
+                top = 0;
+            }
+        } else if (k == keyPageDown) {
+            row = row + h;
+            top = top + h;
+        } else if (k == 13 || k == 10) {
+            text.split(row, column);
+            row++;
+            column = 0;
+            modified = true;
+        } else if (k == 127 || k == 8) {
+            if (column > 0) {
+                column--;
+                text.erase(row, column);
+                modified = true;
+            } else if (row > 0) {
+                row--;
+                column = text.length(row);
+                text.join(row);
+                modified = true;
+            }
+        } else if (k == keyDelete) {
+            if (column < text.length(row)) {
+                text.erase(row, column);
+                modified = true;
+            } else if (row + 1 < text.count()) {
+                text.join(row);
+                modified = true;
+            }
+        } else if (k == 9 || (k >= 32 && k < 127)) {
+            text.insert(row, column, k);
+            column++;
+            modified = true;
+        }
+        if (row >= text.count()) {
+            row = text.count() - 1;
+        }
+        if (row < 0) {
+            row = 0;
+        }
+        return true;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() != 2) {
+        try? TOFile.standardError().write("usage: edit FILE\n");
+        return 2;
+    }
+    if (!TOTerminal.standardInput().isTerminal()) {
+        try? TOFile.standardError().write("edit: standard input is not a terminal\n");
+        return 1;
+    }
+    Editor editor = Editor(path: args.at(1));
+    editor.run();
+    return 0;
+}

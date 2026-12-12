@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncat\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1044,43 +1044,45 @@ impl Write for SharedOutput {
     }
 }
 
-/// Lines typed at the shell's prompts, as a person types: line i arrives
-/// whole once the output holds i + 1 prompts ("$ " or "> ") and the
-/// shell has had a moment to read keys, so that the shell's line editor,
-/// and not the kernel, sees each key.
-struct AtPrompts {
-    lines: Vec<Vec<u8>>,
-    line: usize,
+/// Keys typed as a person types them: each part arrives whole once the
+/// output, since the previous part arrived, shows its marker, and the
+/// program has had a moment to read keys. With the marker "$ ", a part is
+/// a line typed at the shell's prompt, which the shell's line editor and
+/// not the kernel sees.
+struct AtMarkers {
+    parts: Vec<(Vec<u8>, Vec<u8>)>,
+    part: usize,
     at: usize,
     output: SharedOutput,
     clock: Rc<Cell<u64>>,
-    /// When the prompt for the current line was first seen.
+    /// Where the output stood when the previous part arrived.
+    from: usize,
+    /// When the marker of the current part was first seen.
     seen: Option<u64>,
-    /// The prompts in the output so far, and how much of it was searched.
-    prompts: usize,
-    searched: usize,
 }
 
-impl AtPrompts {
-    fn prompts(&mut self) -> usize {
+impl AtMarkers {
+    /// Whether the marker shows in the output since `from`. Each call
+    /// searches only what is new, and moves `from` on.
+    fn marked(&mut self) -> bool {
         let out = self.output.0.borrow();
-        let from = self.searched.saturating_sub(1);
-        self.prompts += out[from..]
-            .windows(2)
-            .filter(|w| *w == b"$ " || *w == b"> ")
-            .count();
-        self.searched = out.len().max(1);
-        self.prompts
+        let marker = &self.parts[self.part].0;
+        let start = self.from.min(out.len());
+        let found = out[start..]
+            .windows(marker.len())
+            .any(|w| w == marker.as_slice());
+        self.from = out.len().saturating_sub(marker.len() - 1).max(start);
+        found
     }
 }
 
-impl Input for AtPrompts {
+impl Input for AtMarkers {
     fn next(&mut self, _wait: bool) -> io::Result<Arrival> {
-        if self.line >= self.lines.len() {
+        if self.part >= self.parts.len() {
             return Ok(Arrival::End);
         }
         if self.at == 0 {
-            if self.seen.is_none() && self.prompts() > self.line {
+            if self.seen.is_none() && self.marked() {
                 self.seen = Some(self.clock.get());
             }
             match self.seen {
@@ -1088,35 +1090,38 @@ impl Input for AtPrompts {
                 _ => return Ok(Arrival::NotYet),
             }
         }
-        let octets = &self.lines[self.line];
+        let keys = &self.parts[self.part].1;
         self.at += 1;
-        let octet = octets[self.at - 1];
-        if self.at == octets.len() {
-            self.line += 1;
+        let octet = keys[self.at - 1];
+        if self.at == keys.len() {
+            self.part += 1;
             self.at = 0;
             self.seen = None;
+            self.from = self.output.0.borrow().len();
         }
         Ok(Arrival::Octet(octet))
     }
 }
 
-/// Boots the system on `disk` and types `lines` at the shell's prompts;
-/// returns how the machine stopped and what it wrote after the kernel's
-/// two lines.
-fn boot_at_prompts(disk: &SharedDisk, lines: &[&[u8]]) -> (Stop, String) {
+/// Boots the system on `disk` and types `parts`, each `(marker, keys)`,
+/// as `AtMarkers` does; returns how the machine stopped and what it wrote
+/// after the kernel's two lines.
+fn boot_typing(disk: &SharedDisk, parts: &[(&str, &[u8])]) -> (Stop, String) {
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let output = SharedOutput::default();
     let clock = Rc::new(Cell::new(0));
-    let input = AtPrompts {
-        lines: lines.iter().map(|l| l.to_vec()).collect(),
-        line: 0,
+    let input = AtMarkers {
+        parts: parts
+            .iter()
+            .map(|(m, k)| (m.as_bytes().to_vec(), k.to_vec()))
+            .collect(),
+        part: 0,
         at: 0,
         output: output.clone(),
         clock: Rc::clone(&clock),
+        from: 0,
         seen: None,
-        prompts: 0,
-        searched: 0,
     };
     let config = Config { ram_size: RAM };
     let mut system =
@@ -1133,6 +1138,12 @@ fn boot_at_prompts(disk: &SharedDisk, lines: &[&[u8]]) -> (Stop, String) {
     };
     let text = String::from_utf8_lossy(&output.0.borrow()).into_owned();
     (stop, text.splitn(3, '\n').nth(2).unwrap_or("").to_owned())
+}
+
+/// Boots as `boot_typing` does, typing each of `lines` at a prompt.
+fn boot_at_prompts(disk: &SharedDisk, lines: &[&[u8]]) -> (Stop, String) {
+    let parts: Vec<(&str, &[u8])> = lines.iter().map(|l| ("$ ", *l)).collect();
+    boot_typing(disk, &parts)
 }
 
 #[test]
@@ -1187,6 +1198,58 @@ fn the_shell_edits_lines() {
          234\n\
          / $ echo x\n\
          x\n\
+         / $ exit"
+    );
+}
+
+#[test]
+fn edit_edits_and_saves_a_file() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/edit", "edit"),
+        ("/bin/cat", "cat"),
+    ]);
+    // Write two lines, go up and to the end, add "!", save and quit. Then
+    // find "sec", cut its line, quit, and quit again without saving.
+    let parts: [(&str, &[u8]); 7] = [
+        ("$ ", b"edit /n\n"),
+        ("?25h", b"hello world\rsecond\x1b[A\x1b[F!\x13\x11"),
+        ("$ ", b"cat /n\n"),
+        ("$ ", b"edit /n\n"),
+        ("?25h", b"\x06sec\r\x0b\x11\x11"),
+        ("$ ", b"cat /n\n"),
+        ("$ ", b"exit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    let blank = "\n".repeat(20);
+    assert_eq!(
+        screen.left,
+        [
+            format!(
+                "hello world!\nsecond{blank}\n edit: /n{:>70}\nWrote 2 lines",
+                "line 1/2, column 13"
+            ),
+            format!(
+                "hello world!{blank}\n\n edit: /n (modified){:>59}\n\
+                 Unsaved changes: ^Q again to quit, ^S to save",
+                "line 1/1, column 1"
+            ),
+        ]
+    );
+    assert_eq!(
+        screen.text(),
+        "/ $ edit /n\n\
+         / $ cat /n\n\
+         hello world!\n\
+         second\n\
+         / $ edit /n\n\
+         / $ cat /n\n\
+         hello world!\n\
+         second\n\
          / $ exit"
     );
 }

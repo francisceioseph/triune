@@ -160,6 +160,27 @@ public class TOScreen {
         }
     }
 
+    // Writes the n octets at s at row and column, with style, cut at the
+    // right edge. A control octet, such as a tab, shows as a blank.
+    public func put(octets s: const char *, count n: tword, row: int, column: int, style: int) {
+        if (row < 0 || row >= _rows) {
+            return;
+        }
+        tword at = (tword)row * (tword)_columns;
+        tword c = (tword)column;
+        for (tword i = 0; i < n && c < (tword)_columns; i++) {
+            if (c >= 0) {
+                char ch = s[i];
+                if ((unsigned char)ch < 32) {
+                    ch = ' ';
+                }
+                wanted[at + c] = ch;
+                wantedStyle[at + c] = style;
+            }
+            c++;
+        }
+    }
+
     // Fills a rectangle with the octet ch, with style.
     public func fill(row: int, column: int, height: int, width: int, octet ch: int, style: int) {
         for (tword r = (tword)row; r < (tword)row + (tword)height; r++) {

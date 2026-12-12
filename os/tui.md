@@ -1,6 +1,6 @@
 # Full-screen programs: the `TUI` library
 
-**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which `more` and the other full-screen programs of milestone M11 are written. Decided in [ADR-0048](../docs/adr/0048-tui-library.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
+**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which `more`, `edit` and the other full-screen programs of milestone M11 are written. Decided in [ADR-0048](../docs/adr/0048-tui-library.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
 
 A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047-termios.md)), draws on the whole window, whose size the console knows ([ADR-0046](../docs/adr/0046-console-size-and-real-time.md)), and reads keys one at a time. `TUI` does these three things, and adds a small kernel of a user-interface kit in the style of NeXTSTEP.
 
@@ -28,6 +28,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 - **Drawing:**
   - `clear()` blanks the cells;
   - `put(_:row:column:style:)` writes text, cut at the right edge;
+  - `put(octets:count:row:column:style:)` writes octets from C, showing a control octet such as a tab as a blank;
   - `fill(row:column:height:width:octet:style:)` fills a rectangle;
   - `box(row:column:height:width:style:)` draws a frame with `+`, `-` and `|`.
 - **The cursor:** `showCursor(row:column:)` places it after the next refresh, and `hideCursor()` hides it.

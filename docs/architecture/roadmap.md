@@ -128,7 +128,7 @@ Full-screen programs on Triune OS, in the terminal of `tos run`.
 - [x] `termios`: canonical and raw input, echo, signals, `VMIN` and `VTIME`; `tcgetattr`, `tcsetattr`, `isatty`, and `stty` ([ADR-0047](../adr/0047-termios.md))
 - [x] A text user interface in TObjC: a screen that sends only what changed, keys, and views; the pager `more` ([ADR-0048](../adr/0048-tui-library.md), [os/tui.md](../../os/tui.md))
 - [x] Line editing in `sh`: the cursor keys, history and completion with Tab ([os/sh.md](../../os/sh.md#editing-the-line))
-- [ ] `edit`, a full-screen text editor
+- [x] `edit`, a full-screen text editor
 - [ ] `calc`, a calculator that shows decimal, balanced ternary and heptavintimal, and `snake`, a game
 
 ## Beyond
