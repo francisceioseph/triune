@@ -1,0 +1,64 @@
+//! Runs the `tos` command: `tos run` builds the system, boots it with the
+//! console on standard input and output, keeps the disk between runs, and
+//! exits with the machine's status.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+/// Runs `tos run` with `args` and `input` on standard input.
+fn tos_run(args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tos"))
+        .arg("run")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tos runs");
+    child
+        .stdin
+        .take()
+        .expect("a pipe")
+        .write_all(input.as_bytes())
+        .expect("input written");
+    child.wait_with_output().expect("tos ends")
+}
+
+/// What the session wrote after the kernel's two lines and the motd.
+fn session(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.splitn(5, '\n').nth(4).unwrap_or("").to_owned()
+}
+
+#[test]
+fn tos_run_boots_the_system_and_keeps_its_disk() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("tos-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = dir.to_str().expect("a UTF-8 path");
+
+    let first = tos_run(
+        &["--epoch", "1765324800", d],
+        "echo hi\ndate +%F\necho kept > /tmp/f\nexit 3\n",
+    );
+    assert_eq!(first.status.code(), Some(3), "{first:?}");
+    assert_eq!(
+        session(&first),
+        "/ $ echo hi\nhi\n/ $ date +%F\n2025-12-10\n/ $ echo kept > /tmp/f\n/ $ exit 3\n"
+    );
+
+    let second = tos_run(&[d], "cat /tmp/f\n");
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert_eq!(session(&second), "/ $ cat /tmp/f\nkept\n/ $ \n");
+
+    let fresh = tos_run(&["--fresh", d], "cat /tmp/f\n");
+    assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
+    assert_eq!(
+        session(&fresh),
+        "/ $ cat /tmp/f\ncat: /tmp/f: No such file or directory\n/ $ \n"
+    );
+
+    let bad = tos_run(&["--nope"], "");
+    assert_eq!(bad.status.code(), Some(64));
+    let _ = std::fs::remove_dir_all(&dir);
+}

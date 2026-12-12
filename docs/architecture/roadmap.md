@@ -131,3 +131,5 @@ Triune OS moves toward POSIX ([ADR-0003](../adr/0003-posix-and-binary-interop.md
 - Ternary floating point extension
 - A native ternary text encoding
 - An FPGA implementation, emulating trits in binary logic
+- A graphical front end for TVM once the platform has a framebuffer, for example through FFI or TVM compiled to WebAssembly in a web page; it needs its own ADR
+- A user interface kit in TObjC in the style of NeXTSTEP (`TOApplication`, `TOWindow`, `TOView`, a responder chain, target and action), first over the terminal of M11, then over a framebuffer

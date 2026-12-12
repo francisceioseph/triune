@@ -6,23 +6,25 @@
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  User programs (C, assembly)         sh, coreutils, …    │
+│  Programs: sh and the utilities (TObjC), C programs      │
 ├─────────────────────────────────────────────────────────┤
-│  libc (POSIX API, BiT model)                             │
+│  System (TObjC) · Foundation · libtobjc · libc (Tri-C)   │
 ├─────────────────────────────────────────────────────────┤
 │  Triune OS kernel                                        │
-│  processes · virtual memory · file system · drivers      │
+│  processes · signals · virtual memory · files · clocks   │
+├─────────────────────────────────────────────────────────┤
+│  Firmware: the services of the full platform, in M       │
 ├─────────────────────────────────────────────────────────┤
 │  TISA: the architecture contract                         │
 │  base ISA · extension "B" · privileged architecture      │
 ├─────────────────────────────────────────────────────────┤
 │  TVM: the virtual machine         (or, someday, silicon) │
-│  CPU core · memory · console · timer · disk · network    │
+│  hart · RAM · console · timer · disk · real-time clock   │
 ├─────────────────────────────────────────────────────────┤
 │  Host: Linux / macOS / Windows on binary hardware        │
 └─────────────────────────────────────────────────────────┘
 
-  Toolchain (runs on the host): TAS assembler · linker · C compiler
+  On the host: TAS · TLD · tricc · tobjc · tos, which builds and runs it all
 ```
 
 ## Components
@@ -33,10 +35,11 @@ The contract between hardware and software: data types, registers, encodings, in
 
 ### TVM: the virtual machine
 
-A software implementation of TISA plus a minimal **platform**: memory-mapped console, timer, block device and, later, network. Design notes:
+A software implementation of TISA and of two platforms ([spec/09](../../spec/09-platform.md)): a minimal environment for bare programs, and the full platform, with firmware in mode M, a console, a timer, a power controller, an interrupt controller, a disk and a real-time clock. Design notes:
 
 - Values held as host integers for speed ([ADR-0004](../adr/0004-emulator-value-representation.md)).
-- A built-in debugger: single-step, breakpoints, register and memory dumps in `0t` / `0h` notation.
+- `TIME` counts instructions, at a nominal million a second, so that every run repeats exactly; the clock's epoch comes from the host or from a test ([ADR-0044](../adr/0044-clock-and-time.md)).
+- `--trace` prints each instruction as it runs.
 - A slow, trit-by-trit **reference model** used as a test oracle ([tref](../../tref/README.md)).
 - A [conformance test suite](../../conformance/README.md) derived from the specification.
 
@@ -45,12 +48,20 @@ A software implementation of TISA plus a minimal **platform**: memory-mapped con
 | Tool | Role |
 |------|------|
 | **TAS** | Assembler and disassembler |
-| **TLD** | Linker: combines TRIUNE objects into program images ([spec/12](../../spec/12-objects-and-linking.md), [tld/](../../tld/README.md)) |
+| **TLD** | Linker: combines TRIUNE objects into program images, and leaves out the sections a program cannot reach ([spec/12](../../spec/12-objects-and-linking.md), [ADR-0040](../adr/0040-sections-collection-and-method-pruning.md), [tld/](../../tld/README.md)) |
 | **tricc** | The Tri-C compiler, written in Rust, implementing the BiT model and the C ABI of [spec/11](../../spec/11-c-abi.md) ([ADR-0018](../adr/0018-tricc-compiler.md), [ADR-0022](../adr/0022-tricc-design.md), [tricc/](../../tricc/README.md)) |
+| **tobjc** | The compiler of Triune Objective-C to Tri-C, and its runtime `libtobjc` ([tobjc/language.md](../../tobjc/language.md), [ADR-0030](../adr/0030-triune-objective-c.md)) |
+| **tos** | Builds the kernel, the programs and the disk image, and boots them on TVM with `tos run` ([os/README.md](../../os/README.md)) |
 
 ### Triune OS
 
-A Unix-like kernel. Expected features, in order of arrival: console I/O, processes and system calls, a simple file system, virtual memory with negative (supervisor) and positive (user) address halves, signals, pipes, and then a POSIX-compatible libc.
+A Unix-like system ([os/README.md](../../os/README.md)), whose interface is normative in [os/interface.md](../../os/interface.md) and follows Linux's system calls:
+
+- **Kernel**, in Tri-C: processes with `fork` and `exec`, virtual memory with the kernel in the negative half and programs in the positive one, a file system of words, pipes, signals and process groups, and clocks.
+- **C library**, in Tri-C: the POSIX interfaces that [os/posix.md](../../os/posix.md) lists, with the environment, `<time.h>` and `<signal.h>`.
+- **Userland**, in TObjC over the system layer `System`: the shell, with variables, globbing and control flow ([os/sh.md](../../os/sh.md)), and some thirty utilities.
+
+Each program carries only the code it reaches: the linker drops unreachable sections, and TObjC classes keep only the methods whose selectors the program names.
 
 ## Design principles
 

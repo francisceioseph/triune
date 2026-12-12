@@ -31,22 +31,31 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-A TObjC utility is about 50 000 octets, and `sh` 97 852, against 1 580 for `true`. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+A TObjC utility is about 50 000 to 80 000 octets, and `sh` 245 154, against 1 706 for `true`. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 ## Running it
+
+```bash
+cargo run --release -p tos -- run
+```
+
+`tos run` builds the firmware, the kernel and, the first time, the system disk into `os/build/`, then boots them on TVM with the console in the terminal. It sets the terminal so that each key goes straight to the kernel, which echoes and edits lines itself, and restores it afterwards.
+
+| Option | Does |
+|--------|------|
+| `--fresh` | builds a new `disk.img`; without it, the disk of the last run is kept, with what the system wrote |
+| `--epoch SECONDS` | the clock's time at reset, in seconds since 1970; the host's time by default |
+| `--ram TRYTES` | the RAM size, a multiple of 19 683 |
+| `DIR` | builds and runs in DIR instead of `os/build/` |
+
+`exit`, or Ctrl-D on an empty line, stops the machine, and `tos` exits with its status. Ctrl-C interrupts the program in the foreground, not the shell. Since Ctrl-C goes to Triune OS, a machine that no longer answers is stopped from another terminal, by killing `tos`.
+
+`tos DIR` only builds, and `tvm` runs what it built:
 
 ```bash
 cargo run --release -p tos
 cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim
 ```
-
-The first command builds the firmware, the kernel and a disk image into `os/build/`; the second boots it. The kernel echoes what is typed, so a terminal's own echo doubles each character; turn it off around the session:
-
-```bash
-stty -icanon -echo; cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim; stty sane
-```
-
-The disk keeps what the system writes. `exit` leaves the shell, and the machine stops with its status.
 
 ## The kernel
 

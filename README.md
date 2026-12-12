@@ -2,7 +2,7 @@
 
 **A balanced-ternary computer architecture, virtual machine and operating system: specified in the open, built from first principles.**
 
-> **Status:** Draft 0.1, the specification is being written. Nothing here is stable yet; expect breaking changes until version 1.0.
+> **Status:** TISA 0.1-draft. The specification, the emulator, the toolchain and a Unix-like system that boots to a shell all work: milestones M0 to M10 are done. Nothing is stable yet; expect breaking changes until version 1.0.
 
 ---
 
@@ -19,14 +19,42 @@ Balanced ternary is not a curiosity. It has properties binary lacks:
 
 The Soviet *Setun* (1958) proved a balanced-ternary machine could be practical. TRIUNE asks what one would look like today, with virtual memory, a C compiler and a POSIX-style operating system.
 
-The project has four parts, layered on top of one another:
+The project has five parts, layered on top of one another:
 
 | Layer | Name | What it is |
 |-------|------|------------|
-| Architecture | **TISA**, the TRIUNE Instruction Set Architecture | The normative specification: data types, registers, instructions, memory and privilege model. *This repository.* |
-| Emulator | **TVM**, the TRIUNE Virtual Machine | A software implementation of TISA plus a set of virtual devices. |
-| Toolchain | **TAS / tricc** | Assembler, linker, and the Tri-C compiler targeting TISA. |
-| System | **Triune OS** | A Unix-like, POSIX-oriented operating system for TVM. |
+| Architecture | **TISA**, the TRIUNE Instruction Set Architecture | The normative specification: data types, registers, instructions, memory, privilege model and platform. |
+| Emulator | **TVM**, the TRIUNE Virtual Machine | A software implementation of TISA and its full platform: console, timer, disk, real-time clock. |
+| Toolchain | **TAS / TLD / tricc** | The assembler, the linker, and the compiler of Tri-C, C for a ternary machine. |
+| Language | **TObjC**, Triune Objective-C | An object-oriented language with ARC, errors and ternary control flow, compiled to Tri-C. |
+| System | **Triune OS** | A Unix-like, POSIX-oriented operating system for TVM: kernel and C library in Tri-C, shell and utilities in TObjC. |
+
+## Quick start
+
+You need a stable [Rust](https://www.rust-lang.org/tools/install) toolchain; the crates use only Rust's standard library. From the repository's root:
+
+```bash
+cargo run --release -p tos -- run
+```
+
+`tos run` builds the firmware, the kernel and a disk image into `os/build/`, then boots Triune OS on TVM with the console in your terminal. A short session:
+
+```
+/ $ ls /bin | wc -l
+     34
+/ $ for f in /bin/c*; do echo found $f; done
+found /bin/cat
+found /bin/cp
+/ $ date
+Sat Dec 12 20:04:32 UTC 2026
+/ $ spin
+^C
+/ $ echo $?
+130
+/ $ exit
+```
+
+`spin` loops until Ctrl-C interrupts it; the shell goes on. `exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
 
 ## TISA at a glance
 
@@ -60,7 +88,7 @@ triune/
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
 ├── conformance/           Self-checking assembly programs for every base instruction
 ├── firmware/              The firmware of the full platform, in TAS, and example kernels
-├── os/                    Triune OS: kernel, C library, shell and utilities, in Tri-C
+├── os/                    Triune OS: kernel and C library in Tri-C, shell and utilities in TObjC; tos builds and runs it
 ├── tobjc/                 Triune Objective-C: language, compiler to Tri-C and runtime
 ├── scripts/check.py       Checks numeric examples and links (run before committing)
 ├── AGENTS.md              Rules for AI agents working in this repository
@@ -82,17 +110,20 @@ New to ternary computing? Read in this order:
 4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
 5. The [specification](spec/README.md) itself.
 6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
-7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt.
+7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt with `tos run`.
 
 ## Roadmap
 
 See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 
-1. **TISA 0.x:** settle the specification (data types → registers → encoding → privilege model).
-2. **TVM:** an emulator for the unprivileged ISA, plus an assembler.
-3. **Toolchain:** a C compiler backend.
-4. **Privileged architecture:** traps, MMU, devices.
-5. **Triune OS:** a monitor first, then a Unix-like kernel, then POSIX userland.
+| Milestones | Done |
+|------------|------|
+| M0–M2 | the foundations; TVM, TAS and the reference model; binary interoperability, TLD and the Tri-C compiler |
+| M3–M4 | the privileged architecture and the full platform; Triune OS boots to a shell |
+| M5–M9 | Triune Objective-C, the userland and the shell rewritten in it, errors, smaller programs |
+| M10 | POSIX: the environment, file calls and utilities, a shell with variables and control flow, clocks, signals and Ctrl-C |
+
+Next is **M11, the terminal**: `termios` and a text user interface.
 
 ## Contributing
 
@@ -100,4 +131,4 @@ Ideas, corrections and design arguments are welcome. Read [CONTRIBUTING.md](CONT
 
 ## License
 
-The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY-4.0). Source code (TVM, TAS and the scripts) is licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. See [LICENSE](LICENSE) for which files fall under which license ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)).
+The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY-4.0). Source code (the Rust crates, the firmware, Triune OS, TObjC and the scripts) is licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. See [LICENSE](LICENSE) for which files fall under which license ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)).
