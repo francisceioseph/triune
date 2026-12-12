@@ -41,8 +41,9 @@ cargo run --release -p tos -- run
 
 ```
 / $ ls /bin | wc -l
-     37
+     39
 / $ for f in /bin/c*; do echo found $f; done
+found /bin/calc
 found /bin/cat
 found /bin/cp
 / $ date
@@ -54,7 +55,16 @@ Sat Dec 12 20:04:32 UTC 2026
 / $ exit
 ```
 
-`spin` loops until Ctrl-C interrupts it; the shell goes on. `exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
+`spin` loops until Ctrl-C interrupts it; the shell goes on. The shell edits its line: the cursor keys, a history with Up and Down, and Tab to complete names. Full-screen programs fill the terminal:
+
+| Command | What it is |
+|---------|------------|
+| `edit notes.txt` | a text editor: Ctrl-S saves, Ctrl-Q quits, Ctrl-F finds |
+| `ls /bin \| more` | a pager: space, `b`, `/text`, `q` |
+| `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
+| `snake` | a game: the cursor keys turn the snake |
+
+`exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
 
 ## TISA at a glance
 

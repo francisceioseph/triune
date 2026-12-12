@@ -129,7 +129,9 @@ Full-screen programs on Triune OS, in the terminal of `tos run`.
 - [x] A text user interface in TObjC: a screen that sends only what changed, keys, and views; the pager `more` ([ADR-0048](../adr/0048-tui-library.md), [os/tui.md](../../os/tui.md))
 - [x] Line editing in `sh`: the cursor keys, history and completion with Tab ([os/sh.md](../../os/sh.md#editing-the-line))
 - [x] `edit`, a full-screen text editor
-- [ ] `calc`, a calculator that shows decimal, balanced ternary and heptavintimal, and `snake`, a game
+- [x] `calc`, a calculator that shows decimal, balanced ternary and heptavintimal, and `snake`, a game
+
+**Demo:** in `tos run`, `edit` writes a file, `more` pages through it, the shell recalls and completes commands, `calc` shows 36 as `0t1100`, and `snake` runs at a real-time pace and redraws when the window changes size. The boot tests check each program's screens. Done.
 
 ## Beyond
 

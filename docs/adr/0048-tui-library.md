@@ -34,7 +34,7 @@ Two costs bound the design. A TObjC message costs tens of instructions, and an e
    - `TOLabel` shows a line;
    - `TOApplication` owns the screen, the keyboard and the views, and its `run()` loops: resize on `SIGWINCH`, draw, wait for a key or a tick, give the key to the focused view, then to itself.
    A program subclasses `TOApplication`. Raw mode leaves `ISIG` off, so Ctrl-C is a key, and `q` and Ctrl-C quit unless a program says otherwise.
-6. **`more`**, the first program over it:
+6. **Programs over it:** `edit`, a text editor in the style of nano; `calc`, a calculator whose results show in decimal, balanced ternary and heptavintimal; and `snake`, a game whose ticks come from `interval`, with a seed for tests. And **`more`**, the first of them:
    - it pages through files or standard input, with search;
    - it reads keys from `/dev/console` when its input is a pipe;
    - it copies its input when its output is not a terminal.

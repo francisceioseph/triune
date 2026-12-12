@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncalc\ncat\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1252,4 +1252,66 @@ fn edit_edits_and_saves_a_file() {
          second\n\
          / $ exit"
     );
+}
+
+#[test]
+fn calc_shows_ternary() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/calc", "calc"),
+    ]);
+    let parts: [(&str, &[u8]); 3] = [
+        ("$ ", b"calc\n"),
+        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\rq"),
+        ("$ ", b"exit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // 36 = `0t1100` = `0h19`; `0t1T0` + `0h1Z` = 6 + 26 = 32. A division
+    // by zero is reported and left out of the history.
+    assert_eq!(screen.left.len(), 1);
+    let lines: Vec<&str> = screen.left[0].lines().collect();
+    assert!(lines[4].starts_with("|   12*3  "), "{lines:?}");
+    assert!(lines[6].starts_with("|   decimal        36  "), "{lines:?}");
+    assert!(
+        lines[7].starts_with("|   ternary        0t1100  "),
+        "{lines:?}"
+    );
+    assert!(
+        lines[8].starts_with("|   heptavintimal  0h19  "),
+        "{lines:?}"
+    );
+    assert_eq!(lines[13..], [" 0t1T0+0h1Z = 32", " 12*3 = 36"]);
+}
+
+#[test]
+fn snake_plays_until_it_hits_the_wall() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/snake", "snake"),
+    ]);
+    let parts: [(&str, &[u8]); 4] = [
+        ("$ ", b"snake -s 1\n"),
+        ("@", b"\x1b[B"),
+        ("Game over", b"q"),
+        ("$ ", b"exit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // The snake starts in the middle going right, turns down, and hits the
+    // bottom wall: its head is on the last row of the field, its body above.
+    assert_eq!(screen.left.len(), 1);
+    let lines: Vec<&str> = screen.left[0].lines().collect();
+    assert_eq!(lines[0], " snake  score 0");
+    assert!(lines[12].contains(" Game over: 0 points. q quits, n plays again. "));
+    assert_eq!(lines[20].find('o'), Some(40));
+    assert_eq!(lines[21].find('o'), Some(40));
+    assert_eq!(lines[22].find('@'), Some(40));
+    assert_eq!(lines[23].len(), 80);
 }

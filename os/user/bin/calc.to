@@ -1,0 +1,339 @@
+// calc: a full-screen calculator that shows each result in decimal, in
+// balanced ternary and in heptavintimal (ADR-0048).
+// Type an expression and Enter: + - * / %, parentheses, a minus sign, and
+// numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z).
+// Values are words of 27 trits. Backspace erases; Escape empties the
+// line; Up brings back the last expression; q or Ctrl-C quits.
+module Calc;
+
+import System;
+import TUI;
+
+// The largest word: (3^27 − 1) / 2.
+private tword largest = 3812798742493;
+
+// An expression, read as it is evaluated.
+class Reader {
+    private TOString text;
+    private long at;
+    TOString? problem;
+
+    init(_ t: TOString) {
+        super.init();
+        text = t;
+        at = 0;
+        _problem = nil;
+    }
+
+    func fail(_ why: TOString) -> tword {
+        if (_problem == nil) {
+            _problem = why;
+        }
+        return 0;
+    }
+
+    func peek() -> int {
+        while (at < text.length() && text.octet(at: at) == ' ') {
+            at++;
+        }
+        if (at >= text.length()) {
+            return 0;
+        }
+        return text.octet(at: at);
+    }
+
+    // Checks that v fits a word.
+    func fits(_ v: tword) -> tword {
+        if (v > largest || v < -largest) {
+            return self.fail("overflow");
+        }
+        return v;
+    }
+
+    // The value of a balanced-ternary or heptavintimal digit, or 99.
+    func digit(_ c: int, base: tword) -> tword {
+        if (base == 3) {
+            if (c == 'T') {
+                return -1;
+            }
+            if (c == '0' || c == '1') {
+                return (tword)(c - '0');
+            }
+            return 99;
+        }
+        if (c >= '0' && c <= '9') {
+            return (tword)(c - '0');
+        }
+        if (c >= 'A' && c <= 'D') {
+            return (tword)(c - 'A' + 10);
+        }
+        TOString negatives = "ZYXWVUSRQPNML";
+        for (long i = 0; i < negatives.length(); i++) {
+            if (negatives.octet(at: i) == c) {
+                return -1 - (tword)i;
+            }
+        }
+        return 99;
+    }
+
+    func number() -> tword {
+        tword base = 10;
+        if (text.octet(at: at) == '0' && at + 1 < text.length()) {
+            int p = text.octet(at: at + 1);
+            if (p == 't') {
+                base = 3;
+            } else if (p == 'h') {
+                base = 27;
+            }
+        }
+        tword v = 0;
+        bool any = false;
+        if (base != 10) {
+            at = at + 2;
+            while (at < text.length()) {
+                tword d = self.digit(text.octet(at: at), base: base);
+                if (d == 99) {
+                    break;
+                }
+                v = self.fits(v * base + d);
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        } else {
+            while (at < text.length() && text.octet(at: at) >= '0' &&
+                   text.octet(at: at) <= '9') {
+                v = self.fits(v * 10 + (tword)(text.octet(at: at) - '0'));
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        }
+        if (!any) {
+            return self.fail("a number has no digits");
+        }
+        return v;
+    }
+
+    func primary() -> tword {
+        int c = self.peek();
+        if (c == '(') {
+            at++;
+            tword v = self.sum();
+            if (self.peek() != ')') {
+                return self.fail("a ( is not closed");
+            }
+            at++;
+            return v;
+        }
+        if (c == '-') {
+            at++;
+            return -self.primary();
+        }
+        if (c >= '0' && c <= '9') {
+            return self.number();
+        }
+        if (c == 0) {
+            return self.fail("the expression ends too soon");
+        }
+        return self.fail("unexpected character");
+    }
+
+    func product() -> tword {
+        tword v = self.primary();
+        for (;;) {
+            int c = self.peek();
+            if (c != '*' && c != '/' && c != '%') {
+                return v;
+            }
+            at++;
+            tword w = self.primary();
+            if (_problem != nil) {
+                return 0;
+            }
+            if (c == '*') {
+                tword a = v < 0 ? -v : v;
+                tword b = w < 0 ? -w : w;
+                if (b != 0 && a > largest / b) {
+                    return self.fail("overflow");
+                }
+                v = v * w;
+            } else if (w == 0) {
+                return self.fail("division by zero");
+            } else if (c == '/') {
+                v = v / w;
+            } else {
+                v = v % w;
+            }
+        }
+    }
+
+    func sum() -> tword {
+        tword v = self.product();
+        for (;;) {
+            int c = self.peek();
+            if (c != '+' && c != '-') {
+                return v;
+            }
+            at++;
+            tword w = self.product();
+            if (c == '+') {
+                v = self.fits(v + w);
+            } else {
+                v = self.fits(v - w);
+            }
+        }
+    }
+
+    // The value of the whole expression; problem says why if it has none.
+    func value() -> tword {
+        tword v = self.sum();
+        if (_problem == nil && self.peek() != 0) {
+            return self.fail("unexpected character");
+        }
+        return v;
+    }
+}
+
+// v in decimal.
+func decimal(_ v: tword) -> TOString {
+    return "\((long)v)";
+}
+
+// v in base 3 or 27, with balanced digits.
+func balanced(_ v: tword, _ base: tword) -> TOString {
+    if (v == 0) {
+        return "0";
+    }
+    TOString positives = "0123456789ABCD";
+    TOString negatives = "ZYXWVUSRQPNML";
+    char out[40];
+    int n = 0;
+    while (v != 0) {
+        tword r = v % base;
+        v = v / base;
+        if (r > base / 2) {
+            r = r - base;
+            v++;
+        } else if (r < -(base / 2)) {
+            r = r + base;
+            v--;
+        }
+        if (base == 3 && r < 0) {
+            out[n] = 'T';
+        } else if (r >= 0) {
+            out[n] = (char)positives.octet(at: (long)r);
+        } else {
+            out[n] = (char)negatives.octet(at: (long)(-r - 1));
+        }
+        n++;
+    }
+    char text[41];
+    for (int i = 0; i < n; i++) {
+        text[i] = out[n - 1 - i];
+    }
+    text[n] = 0;
+    return TOString(cString: text);
+}
+
+class Calculator : TOApplication {
+    private TOString line;
+    private TOString last;
+    private TOString shown;     // the expression whose result shows
+    private tword result;
+    private TOString? problem;
+    private TOArray<TOString> history;
+
+    init() {
+        super.init();
+        line = "";
+        last = "";
+        shown = "";
+        result = 0;
+        problem = nil;
+        history = TOArray();
+    }
+
+    func evaluate() {
+        if (line.length() == 0) {
+            return;
+        }
+        Reader r = Reader(line);
+        tword v = r.value();
+        shown = line;
+        last = line;
+        problem = r.problem;
+        if (problem == nil) {
+            result = v;
+            history.add(line.appending(" = ").appending(decimal(v)));
+        }
+        line = "";
+    }
+
+    func draw() {
+        TOScreen s = self.screen;
+        s.clear();
+        int w = s.columns;
+        if (w > 60) {
+            w = 60;
+        }
+        s.box(row: 0, column: 0, height: 11, width: w, style: 0);
+        s.put(" Triune calculator ", row: 0, column: 2, style: styleBold);
+        s.put("> ".appending(line), row: 2, column: 2, style: 0);
+        if (shown.length() > 0) {
+            s.put(shown, row: 4, column: 4, style: 0);
+        }
+        if (problem != nil) {
+            s.put(problem ?? "", row: 6, column: 4, style: styleBold);
+        } else if (shown.length() > 0) {
+            s.put("decimal        \(decimal(result))", row: 6, column: 4, style: 0);
+            s.put("ternary        0t\(balanced(result, 3))", row: 7, column: 4,
+                  style: 0);
+            s.put("heptavintimal  0h\(balanced(result, 27))", row: 8, column: 4,
+                  style: 0);
+        }
+        s.put("+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Esc  q", row: 11, column: 1,
+              style: 0);
+        int first = (int)history.count() - (s.rows - 13);
+        if (first < 0) {
+            first = 0;
+        }
+        for (int i = first; i < (int)history.count(); i++) {
+            s.put(history.at((long)i), row: 13 + i - first, column: 1, style: 0);
+        }
+        s.showCursor(row: 2, column: 4 + (int)line.length());
+        s.refresh();
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 13 || k == 10) {
+            self.evaluate();
+        } else if (k == 127 || k == 8) {
+            if (line.length() > 0) {
+                line = line.substring(from: 0, to: line.length() - 1);
+            }
+        } else if (k == 27) {
+            line = "";
+        } else if (k == keyUp) {
+            line = last;
+        } else if (k == 'q' || k == 3) {
+            self.stop();
+        } else if (k >= 32 && k < 127) {
+            char s[2];
+            s[0] = (char)k;
+            s[1] = 0;
+            line = line.appending(TOString(cString: s));
+        }
+        return true;
+    }
+}
+
+
+func main() -> int {
+    Calculator().run();
+    return 0;
+}

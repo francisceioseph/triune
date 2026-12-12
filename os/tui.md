@@ -1,6 +1,6 @@
 # Full-screen programs: the `TUI` library
 
-**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which `more`, `edit` and the other full-screen programs of milestone M11 are written. Decided in [ADR-0048](../docs/adr/0048-tui-library.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
+**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which the full-screen programs of milestone M11 are written: `more`, `edit`, `calc` and `snake`. Decided in [ADR-0048](../docs/adr/0048-tui-library.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
 
 A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047-termios.md)), draws on the whole window, whose size the console knows ([ADR-0046](../docs/adr/0046-console-size-and-real-time.md)), and reads keys one at a time. `TUI` does these three things, and adds a small kernel of a user-interface kit in the style of NeXTSTEP.
 

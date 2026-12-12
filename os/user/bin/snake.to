@@ -1,0 +1,208 @@
+// snake: a game in the terminal (ADR-0048). The snake moves on its own;
+// the cursor keys turn it. Each * it eats makes it longer, scores a point
+// and makes it faster. It ends when the snake hits the wall or itself.
+//   snake [-s SEED]
+// The seed places the food; by default it is the time. q or Ctrl-C quits.
+module Snake;
+
+cimport "stdlib.h";
+import System;
+import TUI;
+
+class Game : TOApplication {
+    // The body, head first, as rows and columns inside the box.
+    private int *rows;
+    private int *columns;
+    private int length;
+    private int room;
+    private int dr;             // the step of each move
+    private int dc;
+    private int foodRow;
+    private int foodColumn;
+    private int score;
+    private bool over;
+    private tword seed;
+    // The size of the field inside the box.
+    private int height;
+    private int width;
+
+    init(seed s: tword) {
+        super.init();
+        seed = s % 2147483648;
+        if (seed < 0) {
+            seed = seed + 2147483648;
+        }
+        room = 0;
+        rows = (int *)0;
+        columns = (int *)0;
+        self.interval = 2;
+    }
+
+    func dealloc() {
+        free(rows);
+        free(columns);
+    }
+
+    // A number from 0 to n − 1, from a linear congruential generator
+    // whose products fit a word.
+    func random(_ n: int) -> int {
+        seed = (seed * 1103 + 12345) % 2147483648;
+        if (seed < 0) {
+            seed = seed + 2147483648;
+        }
+        return (int)((seed / 65536) % (tword)n);
+    }
+
+    func occupied(_ r: int, _ c: int) -> bool {
+        for (int i = 0; i < length; i++) {
+            if (rows[i] == r && columns[i] == c) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    func placeFood() {
+        for (int tries = 0; tries < 1000; tries++) {
+            foodRow = self.random(height);
+            foodColumn = self.random(width);
+            if (!self.occupied(foodRow, foodColumn)) {
+                return;
+            }
+        }
+    }
+
+    // A new game for the screen's size: at the start, after n, and after
+    // the window changes size.
+    func layout() {
+        height = self.screen.rows - 3;
+        width = self.screen.columns - 2;
+        if (height < 3) {
+            height = 3;
+        }
+        if (width < 6) {
+            width = 6;
+        }
+        free(rows);
+        free(columns);
+        room = height * width;
+        rows = (int *)malloc((size_t)room * sizeof(int));
+        columns = (int *)malloc((size_t)room * sizeof(int));
+        length = 3;
+        for (int i = 0; i < length; i++) {
+            rows[i] = height / 2;
+            columns[i] = width / 2 - i;
+        }
+        dr = 0;
+        dc = 1;
+        score = 0;
+        over = false;
+        self.interval = 2;
+        self.placeFood();
+    }
+
+    func tick() {
+        if (over) {
+            return;
+        }
+        int r = rows[0] + dr;
+        int c = columns[0] + dc;
+        bool eats = r == foodRow && c == foodColumn;
+        // The tail moves away, unless the snake grows.
+        int keep = length;
+        if (!eats) {
+            keep = length - 1;
+        }
+        bool hit = r < 0 || r >= height || c < 0 || c >= width;
+        for (int i = 0; i < keep && !hit; i++) {
+            if (rows[i] == r && columns[i] == c) {
+                hit = true;
+            }
+        }
+        if (hit) {
+            over = true;
+            self.interval = 0;
+            return;
+        }
+        if (eats && length < room) {
+            length++;
+        }
+        for (int i = length - 1; i > 0; i--) {
+            rows[i] = rows[i - 1];
+            columns[i] = columns[i - 1];
+        }
+        rows[0] = r;
+        columns[0] = c;
+        if (eats) {
+            score++;
+            if (score % 3 == 0 && self.interval > 1) {
+                self.interval = self.interval - 1;
+            }
+            self.placeFood();
+        }
+    }
+
+    func draw() {
+        TOScreen s = self.screen;
+        s.clear();
+        s.put(" snake  score \(score)", row: 0, column: 0, style: styleBold);
+        s.box(row: 1, column: 0, height: height + 2, width: width + 2, style: 0);
+        s.put("*", row: foodRow + 2, column: foodColumn + 1,
+              style: styleBold + colors(colorRed, 0));
+        for (int i = length - 1; i >= 0; i--) {
+            TOString part = "o";
+            if (i == 0) {
+                part = "@";
+            }
+            s.put(part, row: rows[i] + 2, column: columns[i] + 1, style: colors(colorGreen, 0));
+        }
+        if (over) {
+            TOString end = " Game over: \(score) points. q quits, n plays again. ";
+            int at = (width + 2 - (int)end.length()) / 2;
+            if (at < 0) {
+                at = 0;
+            }
+            s.put(end, row: height / 2 + 2, column: at, style: styleReverse);
+        }
+        s.refresh();
+    }
+
+    func turn(_ r: int, _ c: int) {
+        // The snake cannot turn back on itself.
+        if (r == -dr && c == -dc) {
+            return;
+        }
+        dr = r;
+        dc = c;
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == keyUp) {
+            self.turn(-1, 0);
+        } else if (k == keyDown) {
+            self.turn(1, 0);
+        } else if (k == keyLeft) {
+            self.turn(0, -1);
+        } else if (k == keyRight) {
+            self.turn(0, 1);
+        } else if (k == 'n' && over) {
+            self.layout();
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    tword seed = (tword)TODate.now().seconds;
+    if (args.count() == 3 && args.at(1).isEqual("-s")) {
+        seed = (tword)args.at(2).longValue();
+    } else if (args.count() != 1) {
+        try? TOFile.standardError().write("usage: snake [-s SEED]\n");
+        return 2;
+    }
+    Game(seed: seed).run();
+    return 0;
+}
