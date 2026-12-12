@@ -39,7 +39,7 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
         k.sa_restorer = __restore_rt;
         give = &k;
     }
-    return ret(__syscall(134, (word)sig, (word)give, (word)old, 8, 0));
+    return ret(__syscall(134, sig, (word)give, (word)old, 8, 0));
 }
 
 sighandler_t signal(int sig, sighandler_t handler) {
@@ -54,7 +54,7 @@ sighandler_t signal(int sig, sighandler_t handler) {
 }
 
 int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
-    return ret(__syscall(135, (word)how, (word)set, (word)old, 8, 0));
+    return ret(__syscall(135, how, (word)set, (word)old, 8, 0));
 }
 
 int sigsuspend(const sigset_t *set) {
@@ -118,11 +118,11 @@ int sigismember(const sigset_t *set, int sig) {
 }
 
 int setpgid(pid_t pid, pid_t pgid) {
-    return ret(__syscall(154, (word)pid, (word)pgid, 0, 0, 0));
+    return ret(__syscall(154, pid, pgid, 0, 0, 0));
 }
 
 pid_t getpgid(pid_t pid) {
-    return (pid_t)ret(__syscall(155, (word)pid, 0, 0, 0, 0));
+    return (pid_t)ret(__syscall(155, pid, 0, 0, 0, 0));
 }
 
 pid_t getpgrp(void) {
@@ -131,12 +131,12 @@ pid_t getpgrp(void) {
 
 pid_t tcgetpgrp(int fd) {
     int pgid = 0;
-    if (ret(__syscall(29, (word)fd, TIOCGPGRP, (word)&pgid, 0, 0)) < 0)
+    if (ret(__syscall(29, fd, TIOCGPGRP, (word)&pgid, 0, 0)) < 0)
         return -1;
     return (pid_t)pgid;
 }
 
 int tcsetpgrp(int fd, pid_t pgid) {
     int v = (int)pgid;
-    return ret(__syscall(29, (word)fd, TIOCSPGRP, (word)&v, 0, 0));
+    return ret(__syscall(29, fd, TIOCSPGRP, (word)&v, 0, 0));
 }

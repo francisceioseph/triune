@@ -467,6 +467,48 @@ fn ternary_conversions() {
 }
 
 #[test]
+fn binary_values_become_words() {
+    // ADR-0049: a binary value of at most 32 bits converts to a word
+    // without a cast, keeping its value.
+    let out = output(
+        r#"
+        static __tword less(__tword a, int b) { return a < b; }
+        static __tword pick(int c, int i, __tword w) { return c ? i : w; }
+        int main(void) {
+            int i = -2147483647 - 1;
+            unsigned u = 4294967295u;
+            __tword w = i;
+            w += u;
+            unsigned char c = 200;
+            __tword x = c * 2;
+            print("%t %d %d %d\n", w, (int)less(3, 4), (int)pick(0, 1, 7), (int)x);
+            return 0;
+        }"#,
+    );
+    // -2147483648 + 4294967295 = 2147483647, beyond an int but not a word.
+    assert_eq!(out, format!("{} 1 7 400\n", trits(2_147_483_647)));
+}
+
+/// The balanced-ternary digits of `v`, as `%t` prints them.
+fn trits(mut v: i64) -> String {
+    let mut digits = Vec::new();
+    while v != 0 {
+        let r = v.rem_euclid(3);
+        let (d, carry) = match r {
+            0 => ('0', 0),
+            1 => ('1', 0),
+            _ => ('T', 1),
+        };
+        digits.push(d);
+        v = v.div_euclid(3) + carry;
+    }
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    digits.iter().rev().collect()
+}
+
+#[test]
 fn pointers_to_pointers_and_strings() {
     let out = output(
         r#"

@@ -27,19 +27,19 @@ static long ret(word r) {
 }
 
 int ioctl(int fd, int request, void *arg) {
-    return (int)ret(__syscall(29, (word)fd, (word)request, (word)arg, 0, 0));
+    return (int)ret(__syscall(29, fd, (word)request, (word)arg, 0, 0));
 }
 
 ssize_t read(int fd, void *buf, size_t n) {
-    return ret(__syscall(63, (word)fd, (word)buf, (word)n, 0, 0));
+    return ret(__syscall(63, fd, (word)buf, (word)n, 0, 0));
 }
 
 ssize_t write(int fd, const void *buf, size_t n) {
-    return ret(__syscall(64, (word)fd, (word)buf, (word)n, 0, 0));
+    return ret(__syscall(64, fd, (word)buf, (word)n, 0, 0));
 }
 
 int open(const char *path, int flags, ...) {
-    return (int)ret(__syscall(56, -100, (word)path, (word)flags, 0, 0));
+    return (int)ret(__syscall(56, -100, (word)path, flags, 0, 0));
 }
 
 int creat(const char *path, mode_t mode) {
@@ -48,21 +48,21 @@ int creat(const char *path, mode_t mode) {
 }
 
 int close(int fd) {
-    return (int)ret(__syscall(57, (word)fd, 0, 0, 0, 0));
+    return (int)ret(__syscall(57, fd, 0, 0, 0, 0));
 }
 
 off_t lseek(int fd, off_t off, int whence) {
-    return ret(__syscall(62, (word)fd, (word)off, (word)whence, 0, 0));
+    return ret(__syscall(62, fd, (word)off, whence, 0, 0));
 }
 
 int dup(int fd) {
-    return (int)ret(__syscall(23, (word)fd, 0, 0, 0, 0));
+    return (int)ret(__syscall(23, fd, 0, 0, 0, 0));
 }
 
 int dup2(int fd, int to) {
     if (fd == to)
         return to;
-    return (int)ret(__syscall(24, (word)fd, (word)to, 0, 0, 0));
+    return (int)ret(__syscall(24, fd, (word)to, 0, 0, 0));
 }
 
 int pipe(int fds[2]) {
@@ -116,7 +116,7 @@ int execvp(const char *file, char *const argv[]) {
 }
 
 _Noreturn void _exit(int status) {
-    __syscall(93, (word)status, 0, 0, 0, 0);
+    __syscall(93, status, 0, 0, 0, 0);
     for (;;) {
     }
 }
@@ -126,7 +126,7 @@ pid_t wait(int *status) {
 }
 
 pid_t waitpid(pid_t pid, int *status, int options) {
-    return (pid_t)ret(__syscall(260, (word)pid, (word)status, (word)options, 0, 0));
+    return (pid_t)ret(__syscall(260, pid, (word)status, options, 0, 0));
 }
 
 pid_t getpid(void) {
@@ -138,7 +138,7 @@ pid_t getppid(void) {
 }
 
 int kill(pid_t pid, int sig) {
-    return (int)ret(__syscall(129, (word)pid, (word)sig, 0, 0, 0));
+    return (int)ret(__syscall(129, pid, sig, 0, 0, 0));
 }
 
 int sched_yield(void) {
@@ -156,7 +156,7 @@ char *getcwd(char *buf, size_t size) {
 }
 
 int mkdir(const char *path, mode_t mode) {
-    return (int)ret(__syscall(34, -100, (word)path, (word)mode, 0, 0));
+    return (int)ret(__syscall(34, -100, (word)path, mode, 0, 0));
 }
 
 int unlink(const char *path) {
@@ -176,11 +176,11 @@ int link(const char *old, const char *new) {
 }
 
 int access(const char *path, int mode) {
-    return (int)ret(__syscall(48, -100, (word)path, (word)mode, 0, 0));
+    return (int)ret(__syscall(48, -100, (word)path, mode, 0, 0));
 }
 
 int ftruncate(int fd, off_t length) {
-    return (int)ret(__syscall(46, (word)fd, (word)length, 0, 0, 0));
+    return (int)ret(__syscall(46, fd, (word)length, 0, 0, 0));
 }
 
 int truncate(const char *path, off_t length) {
@@ -195,7 +195,7 @@ int truncate(const char *path, off_t length) {
 }
 
 int fstat(int fd, struct stat *st) {
-    return (int)ret(__syscall(80, (word)fd, (word)st, 0, 0, 0));
+    return (int)ret(__syscall(80, fd, (word)st, 0, 0, 0));
 }
 
 int stat(const char *path, struct stat *st) {
@@ -212,7 +212,7 @@ int uname(struct utsname *u) {
 }
 
 long __getdents(int fd, void *buf, size_t n) {
-    return ret(__syscall(61, (word)fd, (word)buf, (word)n, 0, 0));
+    return ret(__syscall(61, fd, (word)buf, (word)n, 0, 0));
 }
 
 static word current_brk;
@@ -248,5 +248,5 @@ int remove(const char *path) {
 }
 
 int utimensat(int dirfd, const char *path, const struct timespec *times, int flags) {
-    return (int)ret(__syscall(88, (word)dirfd, (word)path, (word)times, (word)flags, 0));
+    return (int)ret(__syscall(88, dirfd, (word)path, (word)times, flags, 0));
 }

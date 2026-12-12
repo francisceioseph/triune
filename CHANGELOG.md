@@ -90,6 +90,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M11f: `calc`, a full-screen calculator over words of 27 trits, with `+ - * / %`, parentheses and literals in decimal, `0t` and `0h`, that shows each result in decimal, balanced ternary and heptavintimal, with a history; and `snake`, a game that moves on the ticks of `TOApplication` and takes a seed (`-s`) so that tests repeat. The root README's Quick start lists the full-screen programs. Milestone M11 is done.
 - ADR-0046 to ADR-0048 reviewed and accepted: `tos run` keeps the real-time mode on by default, and tests and `tvm` keep counting instructions; `OPOST` and `ONLCR` stay kept but inert, since the host's terminal starts a new line; full-screen programs keep Ctrl-C as a key, with `ISIG` off.
 - `tos run` builds a new `disk.img`, with a warning, when the one it finds is not of this version's file system, such as a disk from before ADR-0044; the kernel refused such a disk with a panic. `tos::mkfs` gains `holds_this_format`.
+- ADR-0049 (proposed): a binary value of at most 32 bits becomes a `__tword` without a cast (M12a). This applies in operators, `?:`, assignments, arguments and `return`, so `return a < b;` works in a function that returns a word. A word to a binary type, a `long` to a word, and `&`, `|` and `^` on mixed operands still need a cast. Spec §11.7 changes, and ADR-0019's mixing rule is superseded.
 
 ### Changed
 

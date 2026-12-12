@@ -162,13 +162,15 @@ The result of an arithmetic operator on a `__tryte` or `__trit` MUST be wrapped 
 
 A conversion between a ternary type and a binary type MUST keep the value when the target type can represent it. Otherwise the result is wrapped: modulo 2ⁿ for an *n*-bit binary type, or to the low trits of a ternary type.
 
-- Such a conversion MUST be written as a cast. A compiler MUST reject an implicit one, in an assignment, an argument or a `return`, and MUST reject an operator whose operands mix a binary and a ternary type.
+- A value of a binary integer type of at most 32 bits (`_Bool`, the `char` types, `short`, `int`, their unsigned forms and enumerated types) MUST convert to `__tword` implicitly, keeping its value ([ADR-0049](../docs/adr/0049-binary-values-become-words.md)). This applies in an assignment, an initialization, an argument and a `return`. It also applies to an operator with one such operand and one ternary operand, whose common type is then `__tword`, or the wider ternary type if both are ternary.
+- Every other conversion between a binary and a ternary type MUST be written as a cast, and a compiler MUST reject an implicit one. This covers a ternary value to a binary type, a `long`, `unsigned long`, `long long` or `unsigned long long` value to a ternary type, and a binary value to `__tryte` or `__trit`.
+- A compiler MUST reject `&`, `|` and `^`, and `&=`, `|=` and `^=`, when one operand is binary and the other ternary, unless the binary one is an integer constant.
 - An integer constant whose value the ternary type can represent is converted implicitly.
 - When both operands of an operator are ternary, the narrower converts to the wider type.
 - A pointer MUST convert to and from `__tword` by a cast, keeping its address, since both are one word ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)). A cast between a pointer and `__trit` or `__tryte` MUST be rejected.
 - The right operand of `<<` and `>>` may be binary or ternary, as C does not convert it with the left one.
 
-> **Rationale.** A cast at every crossing keeps the boundary between the binary and the ternary world visible in the source ([ADR-0003](../docs/adr/0003-posix-and-binary-interop.md)). Without it, `i & t` with an `int` and a `__tword` would silently mean either binary AND or Kleene AND.
+> **Rationale.** A cast marks each crossing between the binary and the ternary world that can lose a value ([ADR-0003](../docs/adr/0003-posix-and-binary-interop.md)). A 32-bit value always fits a word, so its conversion needs none. Without a cast, `i & t` with an `int` and a `__tword` would silently mean either binary AND or Kleene AND, so that mix stays an error.
 
 ### Built-in functions
 

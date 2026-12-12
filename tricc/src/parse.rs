@@ -2339,14 +2339,23 @@ mod tests {
 
     #[test]
     fn ternary_rules() {
-        assert!(
-            ast("__tword f(__tword a, int b) { return a + b; }")
-                .unwrap_err()
-                .message
-                .contains("explicit cast")
-        );
+        // A binary value of at most 32 bits becomes a word (ADR-0049).
+        assert!(ast("__tword f(__tword a, int b) { return a + b; }").is_ok());
+        assert!(ast("__tword f(__tword a, int b) { return a < b; }").is_ok());
+        assert!(ast("__tword f(int c, int i, __tword w) { return c ? i : w; }").is_ok());
+        assert!(ast("void f(__tword w, unsigned i) { w += i; }").is_ok());
+        assert!(ast("__tword f(int i) { __tword w = i; return w; }").is_ok());
+        assert!(ast("__tword f(__tryte t, int i) { return t + i; }").is_ok());
         assert!(ast("__tword f(__tword a) { return a + 5 + 0t1T; }").is_ok());
+        // The other way, a long, a narrower ternary type and a mixed
+        // bitwise operator still need a cast.
         assert!(ast("int f(__tword a) { return a; }").is_err());
+        assert!(ast("void f(int i, __tword w) { i += w; }").is_err());
+        assert!(ast("__tword f(long l) { return l; }").is_err());
+        assert!(ast("__tryte f(int i) { __tryte t = i; return t; }").is_err());
+        let e = ast("__tword f(__tword w, int i) { return w & i; }").unwrap_err();
+        assert!(e.message.contains("tritwise"), "{}", e.message);
+        assert!(ast("__tword f(__tword w) { return w & 1; }").is_ok());
         assert!(ast("int f(__tword a) { return (int)a & 3; }").is_ok());
         assert!(ast("__tryte f(__tryte a, __trit t) { return a & t; }").is_ok());
     }

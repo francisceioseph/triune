@@ -28,7 +28,7 @@ Rules:
 | [0016](0016-c-calling-convention.md) | Adopt the draft register roles as the C calling convention | Accepted |
 | [0017](0017-object-format.md) | Define a TRIUNE object format and link into program images | Accepted |
 | [0018](0018-tricc-compiler.md) | Write the Tri-C compiler, tricc, in Rust, starting from a subset of C | Accepted |
-| [0019](0019-tri-c-ternary-operators.md) | Give Tri-C's ternary types the C operators and `0t`/`0h` literals | Accepted |
+| [0019](0019-tri-c-ternary-operators.md) | Give Tri-C's ternary types the C operators and `0t`/`0h` literals | Accepted (mixing rule superseded by [0049](0049-binary-values-become-words.md)) |
 | [0020](0020-assembly-sections-and-expressions.md) | Add sections, expressions, constants, macros and inclusion to the assembly language | Accepted |
 | [0021](0021-text-objects-and-fixed-layout.md) | Write objects as text and link them with a fixed layout | Accepted |
 | [0022](0022-tricc-design.md) | Build tricc as an SSA compiler driver with a hand-written runtime, variadic functions included | Accepted |
@@ -58,3 +58,4 @@ Rules:
 | [0046](0046-console-size-and-real-time.md) | Show the terminal's size in two console registers, and let TVM follow the host's clock in a real-time mode | Accepted |
 | [0047](0047-termios.md) | Give the console a line discipline that follows `termios`, with Linux's layout and numbers | Accepted |
 | [0048](0048-tui-library.md) | Write full-screen programs over a TObjC library that diffs the screen, decodes keys, and runs views in an application's loop | Accepted |
+| [0049](0049-binary-values-become-words.md) | Let a binary value of at most 32 bits become a `__tword` without a cast | Proposed |

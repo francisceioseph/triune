@@ -85,15 +85,16 @@ impl Parser {
     }
 
     /// The common type of two arithmetic operands (C11 §6.3.1.8), and the
-    /// operands converted to it. Binary and ternary operands do not mix,
-    /// except an integer constant that the ternary type can represent
-    /// (spec §11.7).
+    /// operands converted to it. When one operand is ternary, the result is
+    /// ternary: a binary operand converts to it if it is a constant that
+    /// fits, or if it has at most 32 bits, and then the result is at least
+    /// `__tword`, which holds every such value (spec §11.7, ADR-0049).
     pub(crate) fn usual(a: Expr, b: Expr, pos: &Pos) -> Result<(Expr, Expr, Ty)> {
         if !a.ty.is_integer() || !b.ty.is_integer() {
             return Err(Diagnostic::error(pos, "operands must have arithmetic type"));
         }
         if a.ty.is_ternary() || b.ty.is_ternary() {
-            let ty = match (a.ty.is_ternary(), b.ty.is_ternary()) {
+            let mut ty = match (a.ty.is_ternary(), b.ty.is_ternary()) {
                 (true, true) => {
                     if a.ty.rank() >= b.ty.rank() {
                         a.ty.clone()
@@ -104,6 +105,10 @@ impl Parser {
                 (true, false) => a.ty.clone(),
                 _ => b.ty.clone(),
             };
+            let widens = |e: &Expr| !e.ty.is_ternary() && e.int().is_none() && fits_word(&e.ty);
+            if widens(&a) || widens(&b) {
+                ty = basic::tword();
+            }
             let a = Self::to_ternary(a, &ty)?;
             let b = Self::to_ternary(b, &ty)?;
             return Ok((a, b, ty));
@@ -115,7 +120,8 @@ impl Parser {
     }
 
     /// Converts an operand to the ternary type `ty`: a ternary operand
-    /// directly, a binary one only if it is a constant that fits.
+    /// directly; a binary one if it is a constant that fits, or if it has
+    /// at most 32 bits and `ty` is `__tword` (ADR-0049).
     fn to_ternary(e: Expr, ty: &Ty) -> Result<Expr> {
         if e.ty.is_ternary() {
             return Ok(Self::convert(e, ty));
@@ -126,10 +132,15 @@ impl Parser {
                 &e.pos,
                 format!("the constant {v} does not fit {ty}"),
             )),
+            None if fits_word(&e.ty) && matches!(**ty, Type::Tword) => Ok(Self::convert(e, ty)),
+            None if fits_word(&e.ty) => Err(Diagnostic::error(
+                &e.pos,
+                format!("{} to {ty} may not fit: write a cast", e.ty),
+            )),
             None => Err(Diagnostic::error(
                 &e.pos,
                 format!(
-                    "{} mixes with {ty}: binary and ternary values need an explicit cast",
+                    "{} to {ty} may not fit: write a cast, such as ({ty})x",
                     e.ty
                 ),
             )),
@@ -149,7 +160,10 @@ impl Parser {
                 if e.int().is_none() {
                     return Err(Diagnostic::error(
                         &pos,
-                        format!("{what}: {} to {ty} needs an explicit cast", e.ty),
+                        format!(
+                            "{what}: {} to {ty} may lose its value: write a cast, ({ty})x",
+                            e.ty
+                        ),
                     ));
                 }
             }
@@ -307,6 +321,25 @@ impl Parser {
                 ));
             }
             _ => {}
+        }
+        if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
+            && a.ty.is_integer()
+            && b.ty.is_integer()
+            && a.ty.is_ternary() != b.ty.is_ternary()
+            && (if a.ty.is_ternary() { &b } else { &a }).int().is_none()
+        {
+            let sym = match op {
+                BinOp::And => "&",
+                BinOp::Or => "|",
+                _ => "^",
+            };
+            return Err(Diagnostic::error(
+                pos,
+                format!(
+                    "{sym} means one thing for binary values and another for ternary ones, and {} mixes with {}: cast one side, to (__tword) for the tritwise operation or to (int) for the bitwise one",
+                    a.ty, b.ty
+                ),
+            ));
         }
         let (a, b, ty) = Self::usual(a, b, pos)?;
         if matches!(op, BinOp::Tmul | BinOp::Tcons) && !ty.is_ternary() {
@@ -589,6 +622,12 @@ fn address(e: &Expr) -> Option<Const> {
         ExprKind::Deref(p) => const_value(p),
         _ => None,
     }
+}
+
+/// Whether every value of the binary integer type `t` fits a `__tword`:
+/// the types of at most 32 bits (ADR-0049).
+fn fits_word(t: &Type) -> bool {
+    t.is_binary() && !t.is_pair()
 }
 
 #[cfg(test)]

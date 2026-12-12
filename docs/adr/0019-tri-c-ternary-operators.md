@@ -1,6 +1,6 @@
 # ADR-0019: Give Tri-C's ternary types the C operators and `0t`/`0h` literals
 
-- **Status:** Accepted
+- **Status:** Accepted; its rule on mixing binary and ternary values is superseded by [ADR-0049](0049-binary-values-become-words.md)
 - **Date:** 2026-12-09
 - **Affects:** spec chapter 11, C compiler
 
