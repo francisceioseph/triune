@@ -18,6 +18,8 @@ cimport "sys/utsname.h";
 cimport "signal.h";
 cimport "sys/wait.h";
 cimport "time.h";
+cimport "termios.h";
+cimport "sys/ioctl.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -440,6 +442,107 @@ public class TODate {
     // Waits for seconds seconds.
     public class func sleep(_ seconds: long) {
         sleep((unsigned int)seconds);
+    }
+}
+
+// The terminal behind a descriptor: its size, and the modes of its line
+// discipline (ADR-0046, ADR-0047). A program that changes the modes
+// restores them before it ends.
+public class TOTerminal {
+    private int fd;
+    private struct termios *saved;
+
+    public init(descriptor d: int) {
+        super.init();
+        fd = d;
+        saved = (struct termios *)0;
+    }
+
+    // The terminal of standard input.
+    public class func standardInput() -> TOTerminal {
+        return TOTerminal(descriptor: 0);
+    }
+
+    // Whether the descriptor is a terminal.
+    public func isTerminal() -> bool {
+        return isatty(fd) != 0;
+    }
+
+    // The rows of the window, 24 if unknown.
+    public func rows() -> int {
+        struct winsize ws;
+        if (ioctl(fd, TIOCGWINSZ, &ws) < 0 || ws.ws_row == 0) {
+            return 24;
+        }
+        return ws.ws_row;
+    }
+
+    // The columns of the window, 80 if unknown.
+    public func columns() -> int {
+        struct winsize ws;
+        if (ioctl(fd, TIOCGWINSZ, &ws) < 0 || ws.ws_col == 0) {
+            return 80;
+        }
+        return ws.ws_col;
+    }
+
+    // Raw mode: each key arrives as typed, unechoed and untranslated. With
+    // signals, Ctrl-C and Ctrl-\ still send SIGINT and SIGQUIT. The first
+    // change keeps the modes that restore() brings back.
+    public func makeRaw(signals: bool) throws {
+        struct termios t;
+        if (tcgetattr(fd, &t) < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        if (!saved) {
+            saved = (struct termios *)malloc(sizeof(struct termios));
+            *saved = t;
+        }
+        cfmakeraw(&t);
+        if (signals) {
+            t.c_lflag = t.c_lflag | ISIG;
+        }
+        if (tcsetattr(fd, TCSANOW, &t) < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+    }
+
+    // How long a read waits in raw mode: until min octets have come, or,
+    // with min 0, at most tenths tenths of a second (VMIN and VTIME).
+    public func waitFor(octets min: int, tenths: int) throws {
+        struct termios t;
+        if (tcgetattr(fd, &t) < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        t.c_cc[VMIN] = (cc_t)min;
+        t.c_cc[VTIME] = (cc_t)tenths;
+        if (tcsetattr(fd, TCSANOW, &t) < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+    }
+
+    // Keeps the modes as they are now, for restore() to bring back.
+    public func save() {
+        struct termios t;
+        if (tcgetattr(fd, &t) < 0) {
+            return;
+        }
+        if (!saved) {
+            saved = (struct termios *)malloc(sizeof(struct termios));
+        }
+        *saved = t;
+    }
+
+    // Brings back the modes from before the first change, or from the
+    // last save(), if any.
+    public func restore() {
+        if (saved) {
+            tcsetattr(fd, TCSANOW, saved);
+        }
+    }
+
+    func dealloc() {
+        free(saved);
     }
 }
 

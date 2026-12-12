@@ -54,6 +54,8 @@ class Shell {
     int status;
     int background;
     readonly int identifier;
+    // The terminal, whose modes the shell keeps between jobs.
+    TOTerminal terminal;
 
     init() {
         super.init();
@@ -66,6 +68,8 @@ class Shell {
         _jobControl = true;
         TOProcess.setForeground(_group);
         TOProcess.setInterruptible(false);
+        _terminal = TOTerminal.standardInput();
+        _terminal.save();
         TOArray<TOString> env = TOProcess.variables();
         for (long i = 0; i < env.count(); i++) {
             TOString v = env.at(i);
@@ -234,10 +238,18 @@ func adopt(_ sh: Shell, _ pid: int, _ leader: int, _ foreground: bool) {
     }
 }
 
-// Takes the terminal back after a foreground job.
-func resume(_ sh: Shell) {
+// Takes the terminal back after a foreground job. If a signal killed
+// the job, the terminal's modes go back to those from before it, since a
+// program killed in raw mode cannot restore them; else the shell keeps
+// them, as after stty (ADR-0047).
+func resume(_ sh: Shell, _ killed: bool) {
     if (sh.jobControl) {
         TOProcess.setForeground(sh.group);
+        if (killed) {
+            sh.terminal.restore();
+        } else {
+            sh.terminal.save();
+        }
     }
 }
 
@@ -820,10 +832,11 @@ class Simple : Node {
         }
         adopt(sh, pid, pid, true);
         TOProcessStatus? st = try? TOProcess.wait(for: pid);
-        resume(sh);
         guard let ended = st else {
+            resume(sh, false);
             return 1;
         }
+        resume(sh, ended.signal != 0);
         return report(ended);
     }
 
@@ -996,15 +1009,19 @@ class Pipeline : Node {
             return 0;
         }
         int status = 0;
+        bool killed = false;
         for (long i = 0; i < n; i++) {
             guard let st = try? TOProcess.wait(for: pids[i]) else {
                 continue;
+            }
+            if (st.signal != 0) {
+                killed = true;
             }
             if (i == n - 1) {
                 status = report(st);
             }
         }
-        resume(sh);
+        resume(sh, killed);
         return status;
     }
 }

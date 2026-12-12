@@ -56,3 +56,4 @@ Rules:
 | [0044](0044-clock-and-time.md) | Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change | Accepted |
 | [0045](0045-signals-and-process-groups.md) | Deliver signals to handlers on the user's stack, group processes, and let Ctrl-C signal the foreground group | Accepted |
 | [0046](0046-console-size-and-real-time.md) | Show the terminal's size in two console registers, and let TVM follow the host's clock in a real-time mode | Proposed |
+| [0047](0047-termios.md) | Give the console a line discipline that follows `termios`, with Linux's layout and numbers | Proposed |

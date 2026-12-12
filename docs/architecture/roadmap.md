@@ -125,7 +125,7 @@ Triune OS moves toward POSIX ([ADR-0003](../adr/0003-posix-and-binary-interop.md
 Full-screen programs on Triune OS, in the terminal of `tos run`.
 
 - [x] The size of the terminal in the console's `ROWS` and `COLUMNS`, `TIOCGWINSZ` and `SIGWINCH`; a real-time mode in TVM, on in `tos run` ([ADR-0046](../adr/0046-console-size-and-real-time.md))
-- [ ] `termios`: canonical and raw input, echo, signals, `VMIN` and `VTIME`; `tcgetattr`, `tcsetattr`, `isatty`, and `stty`
+- [x] `termios`: canonical and raw input, echo, signals, `VMIN` and `VTIME`; `tcgetattr`, `tcsetattr`, `isatty`, and `stty` ([ADR-0047](../adr/0047-termios.md))
 - [ ] A text user interface in TObjC: a screen that sends only what changed, keys, and views; the pager `more`
 - [ ] Line editing in `sh`: the cursor keys, history and completion with Tab
 - [ ] `edit`, a full-screen text editor

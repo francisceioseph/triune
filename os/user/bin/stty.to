@@ -1,0 +1,266 @@
+// stty: shows or changes the modes of the terminal on standard input
+// (ADR-0047).
+//   stty [-a]           the size, the special characters and the flags
+//   stty size           the rows and the columns
+//   stty SETTING...     raw, -raw, cooked, sane; [-]FLAG; rows N, cols N;
+//                       min N, time N; intr, quit, erase, kill, eof C
+module Stty;
+
+cimport "termios.h";
+cimport "sys/ioctl.h";
+import System;
+
+// The flags stty knows, in the order it shows them.
+func flagNames() -> TOArray<TOString> {
+    return "icrnl ixon opost onlcr isig icanon echo echoe echok iexten"
+        .components(separatedBy: " ");
+}
+
+// The field of flag i: 0 c_iflag, 1 c_oflag, 3 c_lflag.
+func flagField(_ i: long) -> int {
+    if (i < 2) {
+        return 0;
+    }
+    if (i < 4) {
+        return 1;
+    }
+    return 3;
+}
+
+// The bit of flag i.
+func flagBit(_ i: long) -> unsigned int {
+    unsigned int bits[10];
+    bits[0] = ICRNL;
+    bits[1] = IXON;
+    bits[2] = OPOST;
+    bits[3] = ONLCR;
+    bits[4] = ISIG;
+    bits[5] = ICANON;
+    bits[6] = ECHO;
+    bits[7] = ECHOE;
+    bits[8] = ECHOK;
+    bits[9] = IEXTEN;
+    return bits[i];
+}
+
+func field(_ t: struct termios *, _ f: int) -> tcflag_t * {
+    if (f == 0) {
+        return &t->c_iflag;
+    }
+    if (f == 1) {
+        return &t->c_oflag;
+    }
+    return &t->c_lflag;
+}
+
+func setFlag(_ t: struct termios *, _ i: long, _ on: bool) {
+    tcflag_t *f = field(t, flagField(i));
+    if (on) {
+        *f = *f | flagBit(i);
+    } else {
+        *f = *f & ~flagBit(i);
+    }
+}
+
+// The special characters stty knows, and their places in c_cc.
+func characterNames() -> TOArray<TOString> {
+    return "intr quit erase kill eof".components(separatedBy: " ");
+}
+
+// A control character as ^C, ^? or <undef>.
+func shown(_ c: int) -> TOString {
+    if (c == 0) {
+        return "<undef>";
+    }
+    if (c == 127) {
+        return "^?";
+    }
+    if (c < 32) {
+        char s[3];
+        s[0] = '^';
+        s[1] = (char)(c + 64);
+        s[2] = 0;
+        return TOString(cString: s);
+    }
+    char s[2];
+    s[0] = (char)c;
+    s[1] = 0;
+    return TOString(cString: s);
+}
+
+// The character that text names: ^X, ^?, undef, or the character
+// itself; -1 if it names none.
+func parsed(_ text: TOString) -> int {
+    if (text.isEqual("undef") || text.isEqual("^-")) {
+        return 0;
+    }
+    if (text.isEqual("^?")) {
+        return 127;
+    }
+    if (text.length() == 2 && text.octet(at: 0) == '^') {
+        int c = text.octet(at: 1);
+        if (c >= 'a' && c <= 'z') {
+            c = c - 32;
+        }
+        if (c >= '@' && c <= '_') {
+            return c - 64;
+        }
+        return -1;
+    }
+    if (text.length() == 1) {
+        return text.octet(at: 0);
+    }
+    return -1;
+}
+
+func show(_ t: struct termios *) -> TOString {
+    TOTerminal term = TOTerminal.standardInput();
+    TOString out = "rows \(term.rows()); columns \(term.columns());\n";
+    TOArray<TOString> chars = characterNames();
+    for (long i = 0; i < chars.count(); i++) {
+        out = out.appending("\(chars.at(i)) = \(shown(t->c_cc[i])); ");
+    }
+    out = out.appending("min = \((int)t->c_cc[VMIN]); time = \((int)t->c_cc[VTIME]);\n");
+    TOArray<TOString> flags = flagNames();
+    for (long i = 0; i < flags.count(); i++) {
+        tcflag_t *f = field(t, flagField(i));
+        if (i > 0) {
+            out = out.appending(" ");
+        }
+        if ((*f & flagBit(i)) == 0) {
+            out = out.appending("-");
+        }
+        out = out.appending(flags.at(i));
+    }
+    return out.appending("\n");
+}
+
+// Linux's modes at boot.
+func sane(_ t: struct termios *) {
+    t->c_iflag = ICRNL | IXON;
+    t->c_oflag = OPOST | ONLCR;
+    t->c_cflag = CS8 | CREAD | B38400;
+    t->c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN;
+    for (int i = 0; i < NCCS; i++) {
+        t->c_cc[i] = 0;
+    }
+    t->c_cc[VINTR] = 3;
+    t->c_cc[VQUIT] = 28;
+    t->c_cc[VERASE] = 127;
+    t->c_cc[VKILL] = 21;
+    t->c_cc[VEOF] = 4;
+    t->c_cc[VMIN] = 1;
+}
+
+func fail(_ message: TOString) -> int {
+    try? TOFile.standardError().write("stty: \(message)\n");
+    return 1;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    struct termios t;
+    if (tcgetattr(0, &t) < 0) {
+        return fail("standard input: Not a terminal");
+    }
+    TOFile out = TOFile.standardOutput();
+    if (args.count() == 1 || (args.count() == 2 && args.at(1).isEqual("-a"))) {
+        try? out.write(show(&t));
+        return 0;
+    }
+    TOTerminal term = TOTerminal.standardInput();
+    if (args.count() == 2 && args.at(1).isEqual("size")) {
+        try? out.write("\(term.rows()) \(term.columns())\n");
+        return 0;
+    }
+    struct winsize ws;
+    ws.ws_row = (unsigned short)term.rows();
+    ws.ws_col = (unsigned short)term.columns();
+    ws.ws_xpixel = 0;
+    ws.ws_ypixel = 0;
+    bool resized = false;
+    TOArray<TOString> flags = flagNames();
+    TOArray<TOString> chars = characterNames();
+    long i = 1;
+    while (i < args.count()) {
+        TOString a = args.at(i);
+        i++;
+        if (a.isEqual("raw")) {
+            cfmakeraw(&t);
+            continue;
+        }
+        if (a.isEqual("-raw") || a.isEqual("cooked")) {
+            t.c_iflag = t.c_iflag | ICRNL | IXON;
+            t.c_oflag = t.c_oflag | OPOST;
+            t.c_lflag = t.c_lflag | ISIG | ICANON;
+            t.c_cc[VMIN] = 1;
+            t.c_cc[VTIME] = 0;
+            continue;
+        }
+        if (a.isEqual("sane")) {
+            sane(&t);
+            continue;
+        }
+        bool on = !a.hasPrefix("-");
+        TOString name = on ? a : a.substring(from: 1);
+        bool known = false;
+        for (long f = 0; f < flags.count(); f++) {
+            if (flags.at(f).isEqual(name)) {
+                setFlag(&t, f, on);
+                known = true;
+            }
+        }
+        if (known) {
+            continue;
+        }
+        if (!on) {
+            return fail("invalid argument '\(a)'");
+        }
+        long c = -1;
+        for (long k = 0; k < chars.count(); k++) {
+            if (chars.at(k).isEqual(a)) {
+                c = k;
+            }
+        }
+        bool numeric = a.isEqual("rows") || a.isEqual("cols") || a.isEqual("columns") ||
+                       a.isEqual("min") || a.isEqual("time");
+        if (c < 0 && !numeric) {
+            return fail("invalid argument '\(a)'");
+        }
+        if (i >= args.count()) {
+            return fail("missing argument to '\(a)'");
+        }
+        TOString v = args.at(i);
+        i++;
+        if (c >= 0) {
+            int ch = parsed(v);
+            if (ch < 0) {
+                return fail("invalid character '\(v)'");
+            }
+            t.c_cc[c] = (cc_t)ch;
+            continue;
+        }
+        long n = v.longValue();
+        if (n < 0 || n > 255 && (a.isEqual("min") || a.isEqual("time")) || n > 9999) {
+            return fail("invalid number '\(v)'");
+        }
+        if (a.isEqual("rows")) {
+            ws.ws_row = (unsigned short)n;
+            resized = true;
+        } else if (a.isEqual("min")) {
+            t.c_cc[VMIN] = (cc_t)n;
+        } else if (a.isEqual("time")) {
+            t.c_cc[VTIME] = (cc_t)n;
+        } else {
+            ws.ws_col = (unsigned short)n;
+            resized = true;
+        }
+    }
+    if (tcsetattr(0, TCSADRAIN, &t) < 0) {
+        return fail("standard input: cannot set the modes");
+    }
+    if (resized && ioctl(0, TIOCSWINSZ, &ws) < 0) {
+        return fail("standard input: cannot set the size");
+    }
+    return 0;
+}

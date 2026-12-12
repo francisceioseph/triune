@@ -1,11 +1,14 @@
 //! Checks the POSIX calls of milestone M10 from C programs, each run as the
 //! shell that `init` starts, with the environment `init` gives it.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::Path;
+use std::rc::Rc;
 
 use tos::mkfs::Fs;
-use tvm::device::Disk;
+use tvm::device::{Arrival, Disk, Input};
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
 
@@ -32,8 +35,41 @@ fn run_at(name: &str, epoch: i64) -> (Stop, String) {
 fn run_with(
     name: &str,
     epoch: i64,
-    drive: impl FnOnce(&mut System<&[u8], Vec<u8>>) -> std::io::Result<Stop>,
+    drive: impl FnOnce(&mut System<Typed, Vec<u8>>) -> std::io::Result<Stop>,
 ) -> (Stop, String) {
+    run_typing(name, epoch, b"", |system, _| drive(system))
+}
+
+/// Console input that a test types, as on a terminal: when nothing is
+/// left, nothing more arrives. The test keeps a handle to type more.
+#[derive(Clone)]
+struct Typed(Rc<RefCell<VecDeque<u8>>>);
+
+impl Typed {
+    fn type_in(&self, octets: &[u8]) {
+        self.0.borrow_mut().extend(octets);
+    }
+}
+
+impl Input for Typed {
+    fn next(&mut self, _wait: bool) -> std::io::Result<Arrival> {
+        Ok(self
+            .0
+            .borrow_mut()
+            .pop_front()
+            .map_or(Arrival::NotYet, Arrival::Octet))
+    }
+}
+
+/// Runs as `run_with` does, with `typed` as the console's input.
+fn run_typing(
+    name: &str,
+    epoch: i64,
+    typed: &[u8],
+    drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
+) -> (Stop, String) {
+    let input = Typed(Rc::default());
+    input.type_in(typed);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/posix")
         .join(format!("{name}.c"));
@@ -48,10 +84,10 @@ fn run_with(
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let config = Config { ram_size: RAM };
     let mut system =
-        System::boot(config, &firmware, Some(&kernel), &b""[..], Vec::new()).expect("boots");
+        System::boot(config, &firmware, Some(&kernel), input.clone(), Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
     system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
-    let stop = drive(&mut system).expect("no host I/O error");
+    let stop = drive(&mut system, &input).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
     // the build.
@@ -169,6 +205,20 @@ fn signals_and_groups() {
     );
 }
 
+/// Runs `system` until its output contains `text`; returns how it
+/// stopped if it stopped first.
+fn run_until(system: &mut System<Typed, Vec<u8>>, text: &str) -> std::io::Result<Option<Stop>> {
+    loop {
+        let stop = system.run(Some(system.steps() + 100_000))?;
+        if stop != Stop::StepLimit || system.steps() >= LIMIT {
+            return Ok(Some(stop));
+        }
+        if String::from_utf8_lossy(system.board().console.output().as_slice()).contains(text) {
+            return Ok(None);
+        }
+    }
+}
+
 /// The window size of the console and `SIGWINCH` (ADR-0046): the host's
 /// terminal is 30 by 100, then 40 by 120 once the program is ready.
 #[test]
@@ -199,5 +249,38 @@ fn the_window_size() {
          ready\n\
          resized: 0 40x120 0 0, 2 SIGWINCH\n\
          bad request: -1\n"
+    );
+}
+
+/// The line discipline and `termios` (ADR-0047).
+#[test]
+fn the_line_discipline() {
+    let typed = b"hex\x7fllo\nsecret\n\x04";
+    let (stop, output) = run_typing("termios", 0, typed, |system, input| {
+        if let Some(stop) = run_until(system, "raw mode")? {
+            return Ok(stop);
+        }
+        input.type_in(b"ab\x03c\r");
+        system.run(Some(LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "tcgetattr: 0\n\
+         flags: 2400 5 277 100073\n\
+         cc: 3 28 127 21 4 0 1\n\
+         isatty: 1 0\n\
+         hello\n\
+         canonical: 6 104 101 108 108 111 10\n\
+         no echo: 7 115 101 99 114 101 116 10\n\
+         end of file: 0\n\
+         raw mode\n\
+         raw: 5 97 98 3 99 13\n\
+         nothing waiting: 0\n\
+         timed out: 0\n\
+         waited 300 ms: 1\n\
+         tcflush: 0\n\
+         bad when: -1\n\
+         restored: 1\n"
     );
 }

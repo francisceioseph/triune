@@ -52,7 +52,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
-| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; else `ENOTTY` |
+| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
@@ -125,12 +125,37 @@ A directory can be opened only for reading. Files have no owners or permissions:
 
 ### The console
 
-`/dev/console` is the device with major number 1. Reading it returns at most one line, up to and including its new line. Its line discipline:
+`/dev/console` is the device with major number 1. Its **line discipline** follows a `struct termios` (ADR-0047), which `TCGETS` gives and `TCSETS` sets. The layout and the numbers are Linux's:
 
-- echoes input when a program waits for it, and input typed ahead when it is read;
-- erases a character on backspace (8) or delete (127), and the line on Ctrl-U (21);
-- treats Ctrl-D (4) as the end of input when a line is empty, and the end of the host's input in the same way;
-- on Ctrl-C (3) or Ctrl-\\ (28), drops the line being typed, echoes `^C` or `^\` and a new line, and sends `SIGINT` or `SIGQUIT` to the **foreground group**, which `TIOCSPGRP` sets; none at first.
+| Octets | Field | |
+|-------:|-------|-|
+| 0–3 | `c_iflag` | `ICRNL` (0o400): a carriage return arrives as a new line. `BRKINT`, `INPCK`, `ISTRIP`, `INLCR`, `IGNCR` and `IXON` are kept, and change nothing |
+| 4–7 | `c_oflag` | `OPOST` (1) and `ONLCR` (4) are kept, and change nothing: output is never changed, and the host's terminal starts a line on a new line |
+| 8–11 | `c_cflag` | kept, and changes nothing |
+| 12–15 | `c_lflag` | `ISIG` (1), `ICANON` (2), `ECHO` (0o10); `ECHOE`, `ECHOK`, `ECHONL` and `IEXTEN` are kept, and change nothing |
+| 16 | `c_line` | 0 |
+| 17–35 | `c_cc[19]` | `VINTR` 0, `VQUIT` 1, `VERASE` 2, `VKILL` 3, `VEOF` 4, `VTIME` 5, `VMIN` 6; a character of 0 is disabled |
+
+At boot, `c_iflag` is `ICRNL|IXON`, `c_oflag` is `OPOST|ONLCR`, `c_cflag` is `CS8|CREAD|B38400`, and `c_lflag` is `ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN`. The characters are Ctrl-C (3), Ctrl-\\ (28), delete (127), Ctrl-U (21) and Ctrl-D (4), with `VTIME` 0 and `VMIN` 1.
+
+The line discipline takes each octet as it arrives:
+
+- with `ICRNL`, a carriage return (13) becomes a new line (10);
+- with `ISIG`, `VINTR` or `VQUIT` drops the line being typed, echoes `^C` or `^\` and a new line if `ECHO` is set, and sends `SIGINT` or `SIGQUIT` to the **foreground group**, which `TIOCSPGRP` sets; none at first;
+- with `ICANON`, `VERASE` or backspace (8) erases a character, and `VKILL` the line; `VEOF` on an empty line is the end of input, and the end of the host's input is the same.
+
+With `ECHO`, input is echoed when a program waits for it, and input typed ahead when it is read.
+
+A read in **canonical** mode (`ICANON`) returns at most one line, up to and including its new line. In **noncanonical** mode each octet can be read once it has arrived, and `VMIN` and `VTIME` say how long a read waits, in tenths of a second:
+
+| `VMIN` | `VTIME` | A read returns |
+|-------:|--------:|----------------|
+| 0 | 0 | what has arrived, perhaps nothing |
+| 0 | *t* | once one octet arrives, or after *t* tenths with nothing |
+| *m* | 0 | once *m* octets arrive, or the size asked if smaller |
+| *m* | *t* | once *m* octets arrive, or *t* tenths after the last one; it waits for the first without a limit |
+
+Every read returns early at the end of the host's input, and with `EINTR` for a signal if nothing was read.
 
 The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
 

@@ -132,7 +132,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncat\ncp\ndate\necho\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmv\npwd\nrm\nsh\nshapes\nsleep\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -899,6 +899,68 @@ fn ctrl_c_interrupts_the_foreground_job() {
          3) QUIT\n\
          / $ kill -NOPE 1\n\
          kill: unknown signal\n\
+         / $ exit\n"
+    );
+}
+
+#[test]
+fn stty_shows_and_changes_the_terminal() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/stty", "stty"),
+        ("/bin/echo", "echo"),
+        ("/bin/fault", "fault"),
+    ]);
+    let input = "stty\n\
+                 stty size\n\
+                 stty -echo\n\
+                 echo hidden\n\
+                 stty echo\n\
+                 stty rows 30 cols 100 intr ^x -isig\n\
+                 stty -a\n\
+                 stty sane\n\
+                 stty -a\n\
+                 stty bogus\n\
+                 stty min\n\
+                 stty < /dev/console > /dev/null; stty size < /bin/echo\n\
+                 stty -echo | fault\n\
+                 echo visible\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "the status of the last command");
+    assert_eq!(
+        output,
+        "/ $ stty\n\
+         rows 24; columns 80;\n\
+         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr isig icanon echo echoe echok iexten\n\
+         / $ stty size\n\
+         24 80\n\
+         / $ stty -echo\n\
+         / $ hidden\n\
+         / $ / $ stty rows 30 cols 100 intr ^x -isig\n\
+         / $ stty -a\n\
+         rows 30; columns 100;\n\
+         intr = ^X; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr -isig icanon echo echoe echok iexten\n\
+         / $ stty sane\n\
+         / $ stty -a\n\
+         rows 30; columns 100;\n\
+         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr isig icanon echo echoe echok iexten\n\
+         / $ stty bogus\n\
+         stty: invalid argument 'bogus'\n\
+         / $ stty min\n\
+         stty: missing argument to 'min'\n\
+         / $ stty < /dev/console > /dev/null; stty size < /bin/echo\n\
+         stty: standard input: Not a terminal\n\
+         / $ stty -echo | fault\n\
+         writing to address 0...\n\
+         [kernel] pid 17 (fault): store-page-fault at address 0\n\
+         sh: process 17: segmentation fault\n\
+         / $ echo visible\n\
+         visible\n\
          / $ exit\n"
     );
 }

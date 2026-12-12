@@ -24,7 +24,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | `free` never merges blocks; small blocks are kept in lists by size | `mmap`, `munmap`, `mprotect` |
 | Users | | One user: no owners or permissions | `getuid`, `setuid`, groups |
 | Time | `time`, `clock_gettime`, `nanosleep`, `sleep`, `gmtime`, `timegm`, `strftime`, `utimensat`, `st_mtime` | Every time is UTC; files keep only the time of their last change; sleeps end at the timer's ticks, every 20 000 ticks (20 ms) | `localtime`, time zones, `times`, `clock`, `setitimer` |
-| Terminals | a line discipline on `/dev/console`; Ctrl-C and Ctrl-\\ signal the foreground group; `tcgetpgrp`, `tcsetpgrp`; the window size with `TIOCGWINSZ` and `TIOCSWINSZ`, and `SIGWINCH` | Always canonical, always echoing | `termios`, `isatty` through `ioctl` (the library uses `fstat`) |
+| Terminals | a line discipline on `/dev/console` with `termios`: `tcgetattr`, `tcsetattr`, `tcflush`, `cfmakeraw`, canonical and noncanonical input, `ECHO`, `ISIG`, `ICRNL`, `VMIN` and `VTIME`; `isatty`; `ioctl`; Ctrl-C and Ctrl-\\ signal the foreground group; `tcgetpgrp`, `tcsetpgrp`; the window size with `TIOCGWINSZ` and `TIOCSWINSZ`, and `SIGWINCH` | Output is never processed: `OPOST` and `ONLCR` are kept but change nothing; one terminal; `ioctl` takes one pointer argument | `tcdrain`, `tcsendbreak`, `tcflow`, speeds other than 38400, `VEOL`, `VSTART`, `VSTOP`, `VSUSP`, pseudo-terminals |
 | System | `uname` | | `sysconf`, `pathconf` |
 | Threads | | | `pthread_*` |
 

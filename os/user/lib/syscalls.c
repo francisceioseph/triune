@@ -207,13 +207,6 @@ int stat(const char *path, struct stat *st) {
     return r;
 }
 
-int isatty(int fd) {
-    struct stat st;
-    if (fstat(fd, &st) < 0)
-        return 0;
-    return S_ISCHR(st.st_mode);
-}
-
 int uname(struct utsname *u) {
     return (int)ret(__syscall(160, (word)u, 0, 0, 0, 0));
 }

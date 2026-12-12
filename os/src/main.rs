@@ -116,10 +116,14 @@ fn raw_terminal() -> Option<String> {
         .output()
         .ok()
         .filter(|o| o.status.success())?;
-    // The kernel's console echoes and edits lines itself, and Ctrl-C and
-    // Ctrl-\ must reach it: the terminal passes every key on as it comes.
+    // The kernel's console echoes and edits lines itself, as its termios
+    // says, and Ctrl-C, Ctrl-\, Ctrl-S, Ctrl-Q, Ctrl-V and a carriage
+    // return must reach it as typed: the terminal passes every key on as it
+    // comes. Output processing stays, so a new line starts a line.
     let set = Command::new("stty")
-        .args(["-icanon", "-echo", "-isig", "min", "1"])
+        .args([
+            "-icanon", "-echo", "-isig", "-icrnl", "-ixon", "-iexten", "min", "1",
+        ])
         .stdin(Stdio::inherit())
         .status()
         .ok()?;
