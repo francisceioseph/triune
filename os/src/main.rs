@@ -1,7 +1,7 @@
 //! The `tos` command: builds Triune OS into a directory, ready for TVM, and
 //! with `run`, boots it there on TVM with the session in the terminal.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
@@ -20,7 +20,8 @@ Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 
 tos run builds the firmware and the kernel the same way, then boots the
 system on TVM, with the console in this terminal. It keeps the disk of
-an earlier run, so that files outlive a boot; --fresh builds it again.
+an earlier run, so that files outlive a boot; --fresh builds it again,
+as does a disk of an older format, with a warning.
 The shell's exit, or Ctrl-D on an empty line, stops the machine, and tos
 exits with its status. The machine's clock follows this computer's, and
 the console shows the size of this terminal.
@@ -97,7 +98,18 @@ fn build(out: &Path, fresh: bool, seconds: i64) -> Result<(Image, Image), Vec<St
     fs::create_dir_all(out).map_err(io)?;
     fs::write(out.join("firmware.tim"), firmware.to_string()).map_err(io)?;
     fs::write(out.join("kernel.tim"), kernel.to_string()).map_err(io)?;
-    if fresh || !out.join("disk.img").exists() {
+    let path = out.join("disk.img");
+    let current = fs::File::open(&path).is_ok_and(|mut f| {
+        let mut start = vec![0; tos::mkfs::MAGIC_END];
+        f.read_exact(&mut start).is_ok() && tos::mkfs::holds_this_format(&start)
+    });
+    if !fresh && path.exists() && !current {
+        eprintln!(
+            "tos: {} is not a disk of this version of Triune OS; building a new one",
+            path.display()
+        );
+    }
+    if fresh || !current {
         let disk = tos::system_disk_at(seconds)?;
         fs::write(out.join("disk.img"), disk).map_err(io)?;
     }

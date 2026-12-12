@@ -58,6 +58,17 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
         "/ $ cat /tmp/f\ncat: /tmp/f: No such file or directory\n/ $ \n"
     );
 
+    // A disk of another format, as one from before ADR-0044, is built
+    // again, with a warning.
+    std::fs::write(dir.join("disk.img"), b"not a disk").expect("written");
+    let old = tos_run(&[d], "echo new\n");
+    assert_eq!(old.status.code(), Some(0), "{old:?}");
+    assert!(
+        String::from_utf8_lossy(&old.stderr).contains("is not a disk of this version"),
+        "{old:?}"
+    );
+    assert_eq!(session(&old), "/ $ echo new\nnew\n/ $ \n");
+
     let bad = tos_run(&["--nope"], "");
     assert_eq!(bad.status.code(), Some(64));
     let _ = std::fs::remove_dir_all(&dir);

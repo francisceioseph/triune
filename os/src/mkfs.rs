@@ -351,18 +351,40 @@ impl Fs {
     }
 }
 
+fn tryte_at(image: &[u8], at: usize) -> i16 {
+    i16::from_le_bytes([image[2 * at], image[2 * at + 1]])
+}
+
+fn word_at(image: &[u8], at: usize) -> i64 {
+    (0..3).rev().fold(0, |acc, i| {
+        acc * 19_683 + i64::from(tryte_at(image, at + i))
+    })
+}
+
+/// The octets of an image that [`holds_this_format`] needs: those of the
+/// superblock's `magic`.
+pub const MAGIC_END: usize = 2 * (BLOCK + 3);
+
+/// Whether `image`, or its first [`MAGIC_END`] octets, holds a file system
+/// of this format: its superblock's `magic` is [`MAGIC`]. A disk of an
+/// older format, or no disk image at all, does not.
+#[must_use]
+pub fn holds_this_format(image: &[u8]) -> bool {
+    image.len() >= MAGIC_END && word_at(image, BLOCK) == MAGIC
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tryte_at(image: &[u8], at: usize) -> i16 {
-        i16::from_le_bytes([image[2 * at], image[2 * at + 1]])
-    }
-
-    fn word_at(image: &[u8], at: usize) -> i64 {
-        (0..3).rev().fold(0, |acc, i| {
-            acc * 19_683 + i64::from(tryte_at(image, at + i))
-        })
+    #[test]
+    fn only_this_format_is_recognized() {
+        let image = Fs::new(100, 80).image().unwrap();
+        assert!(holds_this_format(&image));
+        assert!(!holds_this_format(&image[..2 * BLOCK]));
+        let mut old = image.clone();
+        old[2 * BLOCK + 4] = 49; // `TF1`: the format before ADR-0044
+        assert!(!holds_this_format(&old));
     }
 
     #[test]
