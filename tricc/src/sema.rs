@@ -384,7 +384,8 @@ impl Parser {
             let size = elem(&a.ty)?;
             return Ok(Expr::new(
                 ExprKind::PtrDiff(Box::new(a), Box::new(b), size),
-                basic::long(),
+                // `ptrdiff_t` is `int` (spec §11.1, ADR-0050).
+                basic::int(),
                 pos.clone(),
             ));
         }

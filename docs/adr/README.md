@@ -24,7 +24,7 @@ Rules:
 | [0012](0012-access-fault-exceptions.md) | Raise access faults for addresses with no memory behind them | Accepted |
 | [0013](0013-minimal-tvm-environment.md) | Define a minimal TVM environment for programs without an OS | Accepted |
 | [0014](0014-assembly-language.md) | Define a GNU-style assembly language with instruction-relative branch offsets | Accepted |
-| [0015](0015-c-data-model.md) | Use an LP64 data model with unsigned `char` and natural alignment for C | Accepted |
+| [0015](0015-c-data-model.md) | Use an LP64 data model with unsigned `char` and natural alignment for C | Accepted (`size_t` rule superseded by [0050](0050-32-bit-sizes.md)) |
 | [0016](0016-c-calling-convention.md) | Adopt the draft register roles as the C calling convention | Accepted |
 | [0017](0017-object-format.md) | Define a TRIUNE object format and link into program images | Accepted |
 | [0018](0018-tricc-compiler.md) | Write the Tri-C compiler, tricc, in Rust, starting from a subset of C | Accepted |
@@ -59,3 +59,4 @@ Rules:
 | [0047](0047-termios.md) | Give the console a line discipline that follows `termios`, with Linux's layout and numbers | Accepted |
 | [0048](0048-tui-library.md) | Write full-screen programs over a TObjC library that diffs the screen, decodes keys, and runs views in an application's loop | Accepted |
 | [0049](0049-binary-values-become-words.md) | Let a binary value of at most 32 bits become a `__tword` without a cast | Proposed |
+| [0050](0050-32-bit-sizes.md) | Make `size_t` and `ptrdiff_t` 32 bits wide | Proposed |

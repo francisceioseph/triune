@@ -1,10 +1,11 @@
 /* <stddef.h>: common definitions (C11 §7.19), for Tri-C on TRIUNE.
-   The types follow the LP64 data model of spec §11.1. */
+   The types follow the data model of spec §11.1: LP64, with 32-bit sizes
+   (ADR-0050). */
 #ifndef __STDDEF_H
 #define __STDDEF_H
 
-typedef unsigned long size_t;
-typedef long ptrdiff_t;
+typedef unsigned int size_t;
+typedef int ptrdiff_t;
 typedef int wchar_t;
 typedef long max_align_t;
 

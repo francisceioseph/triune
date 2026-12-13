@@ -29,7 +29,7 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 | `__tword` | 3 | 3 | ±3 812 798 742 493 | the value |
 
 - Plain `char` MUST be unsigned.
-- `size_t` and `uintptr_t` MUST be `unsigned long`. `ptrdiff_t` and `intptr_t` MUST be `long`.
+- `size_t` MUST be `unsigned int` and `ptrdiff_t` MUST be `int` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)). `uintptr_t` MUST be `unsigned long` and `intptr_t` MUST be `long`.
 - A value held in a register MUST be within the range of its type. Code that computes a value outside it wraps it first, with `WRAPU` or `WRAPS` ([§6.7](06-binary-extension.md#67-wrapping)).
 - A `__trit` or `__tryte` is stored as one tryte holding its value, and a `__tword` as a word ([§3.2](03-memory-model.md#32-multi-tryte-values)).
 - Floating-point types are not supported.
@@ -204,7 +204,7 @@ Each argument read by `__builtin_va_arg` takes as many words as the registers it
 | `__tric__` | 1 |
 | `__LP64__` | 1 |
 | `__CHAR_UNSIGNED__` | 1 |
-| `__SIZEOF_SHORT__`, `__SIZEOF_INT__`, `__SIZEOF_LONG__`, `__SIZEOF_LONG_LONG__`, `__SIZEOF_POINTER__`, `__SIZEOF_SIZE_T__` | 2, 4, 8, 8, 8, 8 |
+| `__SIZEOF_SHORT__`, `__SIZEOF_INT__`, `__SIZEOF_LONG__`, `__SIZEOF_LONG_LONG__`, `__SIZEOF_POINTER__`, `__SIZEOF_SIZE_T__`, `__SIZEOF_PTRDIFF_T__` | 2, 4, 8, 8, 8, 4, 4 |
 
 ## 11.8 Open questions
 

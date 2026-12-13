@@ -1866,7 +1866,8 @@ impl Parser {
                 ));
             }
             let v = if align { ty.align() } else { ty.size() };
-            return Ok(Expr::new(ExprKind::Int(v.into()), basic::ulong(), pos));
+            // `size_t` is `unsigned int` (spec §11.1, ADR-0050).
+            return Ok(Expr::new(ExprKind::Int(v.into()), basic::uint(), pos));
         }
         self.postfix()
     }

@@ -509,6 +509,25 @@ fn trits(mut v: i64) -> String {
 }
 
 #[test]
+fn sizes_and_differences_are_32_bits() {
+    // ADR-0050: size_t is unsigned int and ptrdiff_t is int.
+    let out = output(
+        r#"
+        #include <stddef.h>
+        #include <stdint.h>
+        int a[100];
+        int main(void) {
+            size_t n = sizeof a;
+            ptrdiff_t d = &a[3] - &a[90];
+            unsigned u = sizeof(long) - 9;   /* unsigned int arithmetic wraps at 2^32 */
+            print("%u %d %d %u %d\n", n, d, (int)sizeof(size_t), u, (int)(SIZE_MAX == 4294967295u));
+            return 0;
+        }"#,
+    );
+    assert_eq!(out, "400 -87 4 4294967295 1\n");
+}
+
+#[test]
 fn pointers_to_pointers_and_strings() {
     let out = output(
         r#"

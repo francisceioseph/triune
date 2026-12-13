@@ -842,7 +842,7 @@ impl Gen {
                 } else {
                     self.bin(Alu::Div(DivMode::Truncate), d, Operand::K((*size).into()))
                 };
-                self.word_to_pair(q, true, false)
+                Val::W(self.wrap(q, 32, true))
             }
             ExprKind::LogAnd(..) | ExprKind::LogOr(..) => {
                 let var = self.new_var();

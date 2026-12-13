@@ -278,6 +278,10 @@ static int format(struct sink *k, const char *fmt, va_list ap) {
             lng = 1;
             fmt++;
         }
+        /* 'z': a size_t or ssize_t, which has the width of an int
+           (ADR-0050). */
+        if (*fmt == 'z' && !lng)
+            fmt++;
         char c = *fmt;
         if (c == 0)
             break;

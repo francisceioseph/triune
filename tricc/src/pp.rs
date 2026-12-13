@@ -38,7 +38,8 @@ const PREDEFINED: &[(&str, &str)] = &[
     ("__SIZEOF_LONG__", "8"),
     ("__SIZEOF_LONG_LONG__", "8"),
     ("__SIZEOF_POINTER__", "8"),
-    ("__SIZEOF_SIZE_T__", "8"),
+    ("__SIZEOF_SIZE_T__", "4"),
+    ("__SIZEOF_PTRDIFF_T__", "4"),
 ];
 
 /// How the preprocessor reads a file.

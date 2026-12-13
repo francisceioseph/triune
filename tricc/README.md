@@ -26,7 +26,7 @@ Errors are reported as `file:line:column: error: message`. `tricc` stops at the 
 
 The first version accepts the subset of ADR-0022:
 
-- every integer type of the LP64 model of [spec §11.1](../spec/11-c-abi.md#111-data-types), 64-bit arithmetic included, and the ternary types `__trit`, `__tryte` and `__tword` with their operators, literals and built-ins;
+- every integer type of the LP64 model of [spec §11.1](../spec/11-c-abi.md#111-data-types), with 32-bit `size_t` and `ptrdiff_t` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)), 64-bit arithmetic included, and the ternary types `__trit`, `__tryte` and `__tword` with their operators, literals and built-ins;
 - pointers, arrays (of any dimension), structures, `enum` and `typedef`;
 - functions, pointers to functions and variadic functions (`<stdarg.h>`);
 - every statement: `if`, `while`, `do`, `for`, `switch`, `goto`, `break`, `continue` and `return`;

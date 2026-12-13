@@ -1,6 +1,6 @@
 # ADR-0015: Use an LP64 data model with unsigned `char` and natural alignment for C
 
-- **Status:** Accepted
+- **Status:** Accepted; its rule for `size_t` and `ptrdiff_t` is superseded by [ADR-0050](0050-32-bit-sizes.md)
 - **Date:** 2026-12-09
 - **Affects:** spec chapters 6 and 11, C compiler, libc, Triune OS
 
