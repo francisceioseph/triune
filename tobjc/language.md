@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`) and [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation). It stays a Draft while closures are to come.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation) and [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12). It stays a Draft while closures are to come.
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -97,6 +97,7 @@ There is no floating point, as in Tri-C.
 
 - **Variables**, as in C: `long count = 0;`. A variable marked `private` is local to the file.
 - **Functions:** `func name(p: T, …) -> R { … }`. A function is a C function: it is called by its name, with its arguments in order and no labels. Without `-> R` it returns nothing.
+- **M12.** In C, a function of module `M` is named `TO_fn_M_name`, so it cannot clash with a C function such as `read` ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)). `main` keeps its name. C code that calls a TObjC function uses that name.
 - **`main`:** `func main() -> int` or `func main(argc: int, argv: char **) -> int` is the program's entry, as in C.
 
 ## 4. Classes
@@ -207,6 +208,7 @@ class Dog : Animal, Named { … }
 - `public` before a class, an extension, a function, a variable, a method, an initializer or a property puts it in the module's interface.
 - Other declarations are `internal`: only their own module can name them. A module is one file, so `internal` is also private to the file.
 - `private` keeps its meaning of §3 and §4.2.
+- **M12.** An initializer written without `public`, `internal` or `private` is public. In a class that is not public, the class itself keeps it out of the interface. `internal init` or `private init` keeps an initializer in its module ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)).
 - A property that is not public has no accessors outside its module.
 - A method cannot name the instance variables of a class of another module, even inherited ones. It uses their accessors.
 
@@ -274,6 +276,7 @@ window.resize(width: 800, height: 600)
 - **M8.** ([ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md))
   - `"pid \(pid): \(name)"` interpolates: `\(` starts an expression, which ends at the `)` that matches it, and the string holds its description. `\\(` is a backslash and `(`.
   - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
+  - **M12.** The element of a C array or pointer, `a[i]` or `*p`, has the type it is declared with, so `"\(pids[n - 1])"` needs no cast ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)).
   - A string that interpolates is a new, owned `TOString`, not an immortal one.
 
 ### 5.5 Ternary operators
@@ -358,6 +361,7 @@ do {
 - An initializer and `main` MUST NOT be declared `throws`.
 - `throw e;` throws `e`, which MUST be of class `TOError` or a subclass, and not optional.
 - A call of something that may throw MUST be marked with `try`, `try?` or `try!`, and the mark MUST begin one of these statements: `try e;`, a declaration of one variable `T x = try e;`, an assignment `x = try e;`, `return try e;`, or `guard let x = try e else { … }`.
+- **M12.** In the last three, the mark MAY instead begin a branch of a conditional that is the whole value: `T x = c ? try f() : y;`, `x = c ? y : try f();`, `return c ? try f() : y;`. Only the branch chosen runs, and a `try` there acts as in the statement it stands for. On the left of such an assignment MUST be a variable or a property ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)).
 - In the expression after the mark, only the outermost call may throw; its receiver and arguments MUST NOT. A mark whose expression holds no call that may throw is an error. The call runs before anything else in the statement, and the statement's target is written only if it does not throw.
 - After `try`, an error leaves the scopes between the call and the innermost `do` that holds it, running their exits, and goes to that `do`'s clauses; outside a `do`, it leaves the function, which MUST be declared `throws`. The function then returns zero.
 - `try?` gives `nil` on an error, and drops the error; its call MUST give an object, unless the statement is `try? e;`. `try!` writes `fatal error: ` and the error's description to standard error on an error, and aborts.

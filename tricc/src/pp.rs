@@ -74,6 +74,48 @@ struct Pp<'a> {
     /// The directory of each file being read, for `#include "…"`.
     dirs: Vec<Option<PathBuf>>,
     out: Vec<Token>,
+    /// What is known of each file read, for diagnostics.
+    sources: Sources,
+}
+
+/// The files of a translation unit: for each, where it was included and
+/// its text, so that a diagnostic can show the line and the chain of
+/// `#include`s.
+#[derive(Clone, Debug, Default)]
+pub struct Sources {
+    files: HashMap<Rc<str>, Source>,
+}
+
+/// Where a file was included, if it was, and its text, if it was read.
+type Source = (Option<Pos>, Option<Rc<str>>);
+
+impl Sources {
+    /// Adds the include chain and the source line to `d`. A file known
+    /// only by name, as `#line` gives one, is read with `read`.
+    pub fn explain(&self, d: &mut Diagnostic, read: Reader<'_>) {
+        let Some(pos) = d.pos.clone() else {
+            return;
+        };
+        let text = if let Some((_, Some(text))) = self.files.get(&pos.file) {
+            Some(text.to_string())
+        } else {
+            d.column_known = false;
+            read(Path::new(&*pos.file)).ok()
+        };
+        d.source = text.and_then(|t| {
+            t.lines()
+                .nth(pos.line.saturating_sub(1) as usize)
+                .map(str::to_owned)
+        });
+        let mut file = pos.file;
+        while let Some((Some(at), _)) = self.files.get(&file) {
+            if d.included_from.len() > 200 {
+                break;
+            }
+            d.included_from.push(at.to_string());
+            file = at.file.clone();
+        }
+    }
 }
 
 /// Preprocesses the file `name` with contents `text`.
@@ -87,6 +129,21 @@ pub fn preprocess(
     include_dirs: &[PathBuf],
     read: Reader<'_>,
 ) -> Result<Vec<Token>> {
+    preprocess_sources(name, text, include_dirs, read).map(|(toks, _)| toks)
+}
+
+/// As [`preprocess`], also returning the files read. An error comes with
+/// its source line and include chain.
+///
+/// # Errors
+///
+/// Returns the first lexical or preprocessing error.
+pub fn preprocess_sources(
+    name: &str,
+    text: &str,
+    include_dirs: &[PathBuf],
+    read: Reader<'_>,
+) -> Result<(Vec<Token>, Sources)> {
     let mut pp = Pp {
         macros: HashMap::new(),
         include_dirs,
@@ -96,6 +153,7 @@ pub fn preprocess(
         file_depths: Vec::new(),
         dirs: Vec::new(),
         out: Vec::new(),
+        sources: Sources::default(),
     };
     let builtin: Rc<str> = "<built-in>".into();
     for (n, v) in PREDEFINED {
@@ -109,19 +167,31 @@ pub fn preprocess(
         );
     }
     let dir = Path::new(name).parent().map(Path::to_path_buf);
-    pp.push_file(name, text, dir)?;
-    pp.run()?;
-    Ok(pp.out)
+    let done = pp.push_file(name, text, dir, None).and_then(|()| pp.run());
+    if let Err(mut d) = done {
+        pp.sources.explain(&mut d, read);
+        return Err(d);
+    }
+    Ok((pp.out, pp.sources))
 }
 
 impl Pp<'_> {
-    fn push_file(&mut self, name: &str, text: &str, dir: Option<PathBuf>) -> Result<()> {
+    fn push_file(
+        &mut self,
+        name: &str,
+        text: &str,
+        dir: Option<PathBuf>,
+        at: Option<&Pos>,
+    ) -> Result<()> {
         if self.dirs.len() > 200 {
             return Err(Diagnostic::general(format!(
                 "{name}: #include nested too deeply"
             )));
         }
         let file: Rc<str> = name.into();
+        self.sources
+            .files
+            .insert(file.clone(), (at.cloned(), Some(text.into())));
         let toks = tokenize(&file, text)?;
         self.input.extend(toks.into_iter().rev());
         self.file_depths.push(self.conds.len());
@@ -245,7 +315,8 @@ impl Pp<'_> {
                     format!("#error {}", text.join(" ")),
                 ))
             }
-            "line" | "pragma" => Err(Diagnostic::error(
+            "line" => self.line_directive(&name_tok),
+            "pragma" => Err(Diagnostic::error(
                 &name_tok.pos,
                 format!("#{name} is not supported by this version of tricc"),
             )),
@@ -331,6 +402,66 @@ impl Pp<'_> {
         }
     }
 
+    /// `#line N` or `#line N "file"` (C11 §6.10.4): the next line of the
+    /// file is line N, of the file named. The tokens still to read from this
+    /// file get the new positions.
+    fn line_directive(&mut self, at: &Token) -> Result<()> {
+        let line = self.line();
+        let (n, name) = match line.as_slice() {
+            [n] => (n, None),
+            [n, s] => match &s.kind {
+                Kind::Str(s) => (n, Some(String::from_utf8_lossy(s).into_owned())),
+                _ => {
+                    return Err(Diagnostic::error(
+                        &at.pos,
+                        "#line expects a number and a \"file\"",
+                    ));
+                }
+            },
+            _ => {
+                return Err(Diagnostic::error(
+                    &at.pos,
+                    "#line expects a number and a \"file\"",
+                ));
+            }
+        };
+        let number = match &n.kind {
+            Kind::Number(s) => s.parse::<u32>().ok().filter(|&v| v > 0),
+            _ => None,
+        };
+        let Some(number) = number else {
+            return Err(Diagnostic::error(
+                &n.pos,
+                "#line expects a line number from 1",
+            ));
+        };
+        let here = at.pos.file.clone();
+        let file: Rc<str> = match name {
+            Some(name) => {
+                let file: Rc<str> = name.into();
+                self.sources
+                    .files
+                    .entry(file.clone())
+                    .or_insert((None, None));
+                file
+            }
+            None => here.clone(),
+        };
+        // The directive's own line is `at.pos.line`; the next one becomes
+        // `number`.
+        let delta = i64::from(number) - i64::from(at.pos.line) - 1;
+        for t in self.input.iter_mut().rev() {
+            if t.kind == Kind::FileEnd {
+                break;
+            }
+            if Rc::ptr_eq(&t.pos.file, &here) {
+                t.pos.line = u32::try_from(i64::from(t.pos.line) + delta).unwrap_or(1);
+                t.pos.file = file.clone();
+            }
+        }
+        Ok(())
+    }
+
     fn include(&mut self, at: &Token) -> Result<()> {
         let line = self.line();
         let (name, angled) = match line.as_slice() {
@@ -367,11 +498,16 @@ impl Pp<'_> {
         for path in &candidates {
             if let Ok(text) = (self.read)(path) {
                 let shown = path.to_string_lossy().into_owned();
-                return self.push_file(&shown, &text, path.parent().map(Path::to_path_buf));
+                return self.push_file(
+                    &shown,
+                    &text,
+                    path.parent().map(Path::to_path_buf),
+                    Some(&at.pos),
+                );
             }
         }
         if let Some((_, text)) = BUILTIN_HEADERS.iter().find(|(n, _)| *n == name) {
-            return self.push_file(&format!("<{name}>"), text, None);
+            return self.push_file(&format!("<{name}>"), text, None, Some(&at.pos));
         }
         Err(Diagnostic::error(
             &at.pos,
@@ -867,10 +1003,42 @@ mod tests {
     }
 
     #[test]
+    fn line_directives_renumber_and_rename() {
+        let none = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let toks = preprocess("t.c", "a\n#line 40 \"x.to\"\nb\nc\n#line 7\nd", &[], &none).unwrap();
+        let at: Vec<String> = toks
+            .iter()
+            .filter(|t| t.kind != Kind::FileEnd)
+            .map(|t| t.pos.to_string())
+            .collect();
+        assert_eq!(at, ["t.c:1:1", "x.to:40:1", "x.to:41:1", "x.to:7:1"]);
+        assert!(pp("#line 0\n").is_err());
+        assert!(pp("#line x\n").is_err());
+    }
+
+    #[test]
+    fn an_error_in_a_header_shows_where_it_was_included() {
+        let read = |p: &Path| {
+            if p.ends_with("h.h") {
+                Ok("int x;\n#error in the header\n".to_owned())
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        };
+        let e = preprocess("t.c", "int a;\n#include \"h.h\"\n", &[], &read).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "in file included from t.c:2:2:\n\
+             h.h:2:1: error: #error in the header\n   \
+             2 | #error in the header\n     | ^"
+        );
+    }
+
+    #[test]
     fn errors() {
         assert_eq!(
             pp("#error stop here").unwrap_err().to_string(),
-            "t.c:1:1: error: #error stop here"
+            "t.c:1:1: error: #error stop here\n   1 | #error stop here\n     | ^"
         );
         assert!(pp("#if 1\n").is_err());
         assert!(pp("#endif\n").is_err());

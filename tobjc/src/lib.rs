@@ -48,7 +48,7 @@ pub fn compile_keeping(
     loader: Loader<'_>,
     keep: Option<&BTreeSet<String>>,
 ) -> Result<Output, String> {
-    let render = |d: diag::Diag| d.render(file);
+    let render = |d: diag::Diag| d.render(file, text);
     let tokens = lex::tokens(text).map_err(render)?;
     let name = match (tokens.first(), tokens.get(1)) {
         (

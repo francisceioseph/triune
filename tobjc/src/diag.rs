@@ -29,18 +29,49 @@ impl Diag {
         }
     }
 
-    /// The diagnostic as `file:line:col: error: message`.
+    /// The diagnostic as `file:line:col: error: message`, followed by the
+    /// line of `text` it is about, with a `^` under the column.
     #[must_use]
-    pub fn render(&self, file: &str) -> String {
-        format!(
+    pub fn render(&self, file: &str, text: &str) -> String {
+        let head = format!(
             "{file}:{}:{}: error: {}",
             self.pos.line, self.pos.col, self.message
-        )
+        );
+        match text.lines().nth(self.pos.line.saturating_sub(1) as usize) {
+            Some(line) if self.pos.line > 0 => format!("{head}\n{}", caret(line, self.pos)),
+            _ => head,
+        }
     }
 }
 
 impl fmt::Display for Diag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}: {}", self.pos.line, self.pos.col, self.message)
+    }
+}
+
+/// `line` with a `^` under the column of `pos`, as `tricc` shows it.
+fn caret(line: &str, pos: Pos) -> String {
+    let number = pos.line.to_string();
+    let gutter = " ".repeat(number.len().max(4));
+    let pad: String = line
+        .chars()
+        .take(pos.col.saturating_sub(1) as usize)
+        .map(|c| if c == '\t' { '\t' } else { ' ' })
+        .collect();
+    format!("{number:>4} | {line}\n{gutter} | {pad}^")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caret_marks_the_column() {
+        let d = Diag::new(Pos { line: 2, col: 5 }, "no");
+        assert_eq!(
+            d.render("m.to", "module M;\nfunc f() {}\n"),
+            "m.to:2:5: error: no\n   2 | func f() {}\n     |     ^"
+        );
     }
 }

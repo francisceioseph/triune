@@ -296,16 +296,25 @@ impl Parser {
     /// `public`, `internal` and `private`, in any order: whether the
     /// declaration is public, and whether it is private.
     fn visibility(&mut self) -> (bool, bool) {
-        let (mut public, mut private) = (false, false);
+        let (public, private, _) = self.visibility_written();
+        (public, private)
+    }
+
+    /// As [`Self::visibility`], and whether any of the words was written.
+    fn visibility_written(&mut self) -> (bool, bool, bool) {
+        let (mut public, mut private, mut written) = (false, false, false);
         loop {
             if self.eat_word("public") {
                 public = true;
+                written = true;
             } else if self.eat_word("internal") {
                 public = false;
+                written = true;
             } else if self.eat_word("private") {
+                written = true;
                 private = true;
             } else {
-                return (public, private);
+                return (public, private, written);
             }
         }
     }
@@ -381,7 +390,7 @@ impl Parser {
             if *self.peek() == Kind::Eof {
                 return self.error("`}`");
             }
-            let (mut public, mut private) = self.visibility();
+            let (mut public, mut private, written) = self.visibility_written();
             let readonly = self.eat_word("readonly");
             if readonly {
                 let (p, q) = self.visibility();
@@ -389,7 +398,13 @@ impl Parser {
                 private |= q;
             }
             let reference = self.reference();
-            if let Some(m) = self.method(public, Body::Required)? {
+            if let Some(mut m) = self.method(public, Body::Required)? {
+                // An initializer with no word of visibility is public, so a
+                // public class can be created outside its module (ADR-0051).
+                // In a class that is not public, the class itself hides it.
+                if m.kind == MethodKind::Init && !written && !self.interface {
+                    m.public = true;
+                }
                 c.methods.push(m);
             } else {
                 let pos = self.pos();

@@ -108,7 +108,18 @@ pub fn compile_with(
     stop: Stage,
     read: pp::Reader<'_>,
 ) -> Result<Output> {
-    let toks = pp::preprocess(name, source, &options.include_dirs, read)?;
+    let (toks, sources) = pp::preprocess_sources(name, source, &options.include_dirs, read)?;
+    let explain = |mut d: Diagnostic| {
+        sources.explain(&mut d, read);
+        d
+    };
+    let mut out = stages(toks, name, stop).map_err(explain)?;
+    out.warnings = out.warnings.into_iter().map(explain).collect();
+    Ok(out)
+}
+
+/// The stages after preprocessing.
+fn stages(toks: Vec<Token>, name: &str, stop: Stage) -> Result<Output> {
     match stop {
         Stage::Preprocessed => return Ok(plain(text_of(&toks))),
         Stage::Tokens => return Ok(plain(dump_tokens(&toks))),

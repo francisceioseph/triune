@@ -20,7 +20,7 @@ cargo run -p tvm -- demo.tim
 | `tricc --emit=STAGE FILE.c` | write one stage: `tokens`, `ast`, `ir`, `ir-opt` or `asm` |
 | `tricc -I DIR …` | search `DIR` for `#include` files |
 
-Errors are reported as `file:line:column: error: message`. `tricc` stops at the first error in a file. Warnings use the same form, with `warning:`. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
+Errors are reported as `file:line:column: error: message`, followed by the source line with a `^` under the column. An error in a header first names the chain of `#include`s that led to it, innermost first. `tricc` stops at the first error in a file. Warnings use the same form, with `warning:`. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
 
 ## The language
 
@@ -31,9 +31,9 @@ The first version accepts the subset of ADR-0022:
 - functions, pointers to functions and variadic functions (`<stdarg.h>`);
 - every statement: `if`, `while`, `do`, `for`, `switch`, `goto`, `break`, `continue` and `return`;
 - constant initializers for objects with static storage, brace lists for locals, and string literals;
-- the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (no `#` or `##`), `#undef`, the conditional directives with `defined`, and `#error`.
+- the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (no `#` or `##`), `#undef`, the conditional directives with `defined`, `#error`, and `#line` (C11 §6.10.4).
 
-Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas`, `__VA_ARGS__`, `#line` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced. `volatile` is accepted and needs no tracking: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
+Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas`, `__VA_ARGS__` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced. `volatile` is accepted and needs no tracking: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
 
 ### Headers and runtime
 

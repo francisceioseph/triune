@@ -37,7 +37,24 @@ func main() -> int {
 ";
 
 fn c_of(text: &str) -> tobjc::Output {
-    tobjc::compile("t.to", text, &tobjc::no_imports).unwrap_or_else(|e| panic!("{e}"))
+    let out = tobjc::compile("t.to", text, &tobjc::no_imports).unwrap_or_else(|e| panic!("{e}"));
+    without_lines(out)
+}
+
+/// The output with its `#line` directives left out, so that the tests can
+/// look for runs of C code.
+fn without_lines(mut out: tobjc::Output) -> tobjc::Output {
+    let mut c = String::new();
+    for l in out
+        .c
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("#line "))
+    {
+        c.push_str(l);
+        c.push('\n');
+    }
+    out.c = c;
+    out
 }
 
 fn error_of(text: &str) -> String {
@@ -56,6 +73,29 @@ fn a_module_lowers_to_c_that_tricc_compiles() {
     if let Err(e) = tricc::compile("zoo.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);
     }
+}
+
+#[test]
+fn tricc_reports_at_the_tobjc_source() {
+    // The C carries `#line`s, so an error that only tricc finds names the
+    // line of the module.
+    let text = "module M;\ncimport \"stdio.h\";\n\nfunc f() {\n    int x = 1;\n    puts(x);\n}\n";
+    let out = tobjc::compile("m.to", text, &tobjc::no_imports).unwrap_or_else(|e| panic!("{e}"));
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    let read = |p: &std::path::Path| {
+        if p == std::path::Path::new("m.to") {
+            Ok(text.to_owned())
+        } else {
+            std::fs::read_to_string(p)
+        }
+    };
+    let e = tricc::compile_with("m.c", &out.c, &options, tricc::Stage::Asm, &read)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("m.to:6:"), "{e}");
+    assert!(e.ends_with("\n   6 |     puts(x);"), "{e}");
 }
 
 #[test]
@@ -214,7 +254,7 @@ fn with_libs(libs: &[&str], text: &str) -> Result<tobjc::Output, String> {
         map.insert(name, out.interface);
     }
     let loader = tobjc::interface::from_map(&map);
-    tobjc::compile("t.to", text, &loader)
+    tobjc::compile("t.to", text, &loader).map(without_lines)
 }
 
 #[test]
@@ -274,7 +314,7 @@ fn an_imported_class_is_subclassed_and_extended() {
         "((struct Main_Square_ivars *)((char *)self + TO_cls_Main_Square.ivar_base))->edge",
         "    0, 2, TO_methods_Main_Square, NULL, NULL, 0, 0, sizeof(struct Main_Square_ivars),\n",
         "extern long made;",
-        "long twice(long);",
+        "long TO_fn_Shapes_twice(long);",
         "static long TO_imp_Main_Shape_area(id self, SEL _cmd)",
         "struct TOExtension TO_ext_Main_Shape = {&TO_cls_Shapes_Shape, 1, TO_xmethods_Main_Shape, NULL};",
         "struct TOExtension TO_cext_Main_Shape = {&TO_meta_Shapes_Shape, 1, TO_cxmethods_Main_Shape, NULL};",
@@ -527,7 +567,7 @@ fn nil_is_checked() {
         "    id TO_tmp_0 = 0;\n",
         "id x = to_retain(((TO_tmp_0 = a) ? TO_tmp_0 : (id)(b)));",
         "id n = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_name);",
-        "    id z = pick(a);\n    if (!z)\n    {\n        {\n            TO_ret = 0;\n            to_clear(&z);",
+        "    id z = TO_fn_M_pick(a);\n    if (!z)\n    {\n        {\n            TO_ret = 0;\n            to_clear(&z);",
         "to_created(((id (*)(id, SEL))to_msgSend)(((id (*)(id, SEL))to_msgSend)((id)&TO_cls_M_A, TO_sel_alloc), TO_sel_init), &TO_cls_M_A)",
     ] {
         if part.starts_with("to_created") {
@@ -674,8 +714,8 @@ fn arc_retains_releases_and_stores() {
         // Locals.
         "    id x = to_retain(a);\n",
         "    to_release(((id (*)(id, SEL))to_msgSend)((TO_tmp_0 = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_me)), TO_sel_name));\n    to_clear(&TO_tmp_0);\n",
-        "    to_release(make());\n",
-        "    to_store(&x, make());\n",
+        "    to_release(TO_fn_M_make());\n",
+        "    to_store(&x, TO_fn_M_make());\n",
         // Conditions release their temporaries once evaluated.
         ", to_clear(&TO_tmp_1), TO_cond))\n",
         // continue and break release the locals of the scopes they leave.
@@ -683,7 +723,7 @@ fn arc_retains_releases_and_stores() {
         "            to_clear(&v);\n            break;\n",
         "        to_clear(&w);\n    }\n",
         // A for that declares an object holds it in a block of its own.
-        "    {\n        id y = make();\n        for (; 0; )\n",
+        "    {\n        id y = TO_fn_M_make();\n        for (; 0; )\n",
         // return releases every local, after computing its value.
         "        to_clear(&x);\n        return TO_ret;\n",
     ] {
@@ -772,7 +812,7 @@ fn defer_runs_at_every_exit() {
         "        {\n            printf(\"step\\n\");\n        }\n    }\n",
         // return runs the defers and releases, last first, after computing
         // its value; a defer's own locals are released inside it.
-        "            TO_ret = n;\n            {\n                printf(\"two\\n\");\n                id c = make();\n                to_clear(&c);\n            }\n            to_clear(&b);\n            {\n                printf(\"one\\n\");\n            }\n            to_clear(&a);\n            return TO_ret;\n",
+        "            TO_ret = n;\n            {\n                printf(\"two\\n\");\n                id c = TO_fn_M_make();\n                to_clear(&c);\n            }\n            to_clear(&b);\n            {\n                printf(\"one\\n\");\n            }\n            to_clear(&a);\n            return TO_ret;\n",
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }
@@ -868,10 +908,10 @@ fn errors_travel_in_a_slot() {
         // A try keeps the result until the slot is tested; an error leaves
         // through the defers and releases, and the variable is declared
         // after the test.
-        "    TO_tmp_0 = find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_clear(&a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
+        "    TO_tmp_0 = TO_fn_M_find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_clear(&a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
         // Scalars wait in values of their own type; a void function returns.
         "    long TO_val_0;\n",
-        "    TO_val_1 = count(k);\n    if (to_error)\n    {\n        return;\n    }\n    (k = TO_val_1);\n",
+        "    TO_val_1 = TO_fn_M_count(k);\n    if (to_error)\n    {\n        return;\n    }\n    (k = TO_val_1);\n",
         // In a do, an error goes to the catch clauses, tried in order.
         "            goto TO_catch_0;\n",
         "    goto TO_done_0;\nTO_catch_0:\n    {\n        id TO_err = to_caught();\n        if (to_is_kind(TO_err, &TO_cls_M_Missing))\n        {\n            id e = TO_err;\n",
@@ -1183,7 +1223,7 @@ func f(a: long, b: long, ready: tribool, done: bool) -> trit {
 fn ternary_control_flow() {
     let c = c_of(TERNARY).c;
     for part in [
-        "__trit f(long a, long b, __trit ready, _Bool done) {\n    long TO_l_0, TO_r_0;\n",
+        "__trit TO_fn_M_f(long a, long b, __trit ready, _Bool done) {\n    long TO_l_0, TO_r_0;\n",
         "    __trit t = ((__trit)((done) ? 1 : -1));\n",
         "    __trit u = 1;\n",
         "(t = __builtin_tmin(((__trit)((done) ? 1 : -1)), 0));",
@@ -1449,4 +1489,83 @@ fn only_the_methods_of_named_selectors_go_into_the_tables() {
     assert_eq!(kept.interface, out.interface);
     // Without `keep`, every method stays.
     assert!(out.c.contains("{TO_sel_dead, (IMP)TO_imp_P_A_dead},"));
+}
+
+/// The fixes of ADR-0051: a `try` in a branch of `?:`, the type of a C
+/// array's element, the C names of functions, and public initializers.
+#[test]
+fn try_in_a_branch_runs_only_when_chosen() {
+    let c = c_of(
+        "module M;\n\
+         func f(_ x: int) throws -> int { if (x < 0) { throw TOError(message: \"no\"); } return x; }\n\
+         func g(_ c: int) throws -> int { int y = c != 0 ? try f(c) : 0; return y; }\n\
+         func h(_ c: int) throws -> int { return c != 0 ? 5 : try f(c); }\n",
+    )
+    .c;
+    for part in [
+        "    int y = 0;\n    if ((c != 0))\n    {\n        TO_val_0 = TO_fn_M_f(c);\n        if (to_error)\n",
+        "    else\n    {\n        (y = 0);\n    }\n",
+        "    if ((c != 0))\n    {\n        return 5;\n    }\n    else\n    {\n        TO_val_0 = TO_fn_M_f(c);\n",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    assert!(error_of("module M; func f() throws -> int { return 1; } func g(_ a: int*) throws { a[0] = 1 ? try f() : 2; }")
+        .contains("needs a variable or a property"));
+}
+
+#[test]
+fn elements_of_c_arrays_have_types() {
+    let c = c_of(
+        "module M;\n\
+         func f() -> TOString { int pids[3]; pids[2] = 7; int n = 3; char *p = \"ab\"; return \"\\(pids[n-1]) \\(*p) \\(p)\"; }\n",
+    )
+    .c;
+    assert!(
+        c.contains("to_string_of_long((long)(pids[(n - 1)]))"),
+        "{c}"
+    );
+    assert!(c.contains("to_string_of_long((long)(*(p)))"), "{c}");
+    assert!(c.contains("to_string_of_cstring(p)"), "{c}");
+}
+
+#[test]
+fn functions_have_names_of_their_own_in_c() {
+    // `read` would clash with the C library's `read` of <unistd.h>.
+    let out = c_of(
+        "module M;\ncimport \"unistd.h\";\n\
+         func read(_ x: int) -> int { return x + 1; }\n\
+         private func twice(_ x: int) -> int { return read(x) * 2; }\n\
+         func main() -> int { return twice(1); }\n",
+    );
+    for part in [
+        "int TO_fn_M_read(int x)",
+        "static int TO_fn_M_twice(int x)",
+        "return (TO_fn_M_read(x) * 2);",
+        "int main(void)",
+    ] {
+        assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
+    }
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("m.c", &out.c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{}", out.c);
+    }
+}
+
+#[test]
+fn an_initializer_of_a_public_class_is_public() {
+    let out = c_of(
+        "module M;\n\
+         public class K { int v; init(v: int) { super.init(); _v = v; } \
+         internal init(w: int) { super.init(); _v = w; } \
+         private init(z: int) { super.init(); _v = z; } }\n",
+    );
+    assert!(
+        out.interface.contains("public init(v: int);"),
+        "{}",
+        out.interface
+    );
+    assert!(!out.interface.contains("init(w"), "{}", out.interface);
+    assert!(!out.interface.contains("init(z"), "{}", out.interface);
 }

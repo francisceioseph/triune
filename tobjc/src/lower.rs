@@ -83,6 +83,8 @@ struct Imported {
     globals: HashMap<String, Type>,
     /// The parameters' types of their visible functions.
     funcs: HashMap<String, Vec<Type>>,
+    /// The C symbol of each of their visible functions (ADR-0051).
+    symbols: HashMap<String, String>,
     /// Their visible functions that throw (ADR-0037).
     throwing: HashSet<String>,
     /// The C declarations of those functions and variables.
@@ -121,6 +123,7 @@ pub fn lower_keeping(
         mut classes,
         mut globals,
         mut funcs,
+        mut symbols,
         mut throwing,
         externs,
         mut cimports,
@@ -200,6 +203,7 @@ pub fn lower_keeping(
                     .as_ref()
                     .map_or(Ok(Type::Void), |t| classes.resolve(t))?;
                 globals.insert(f.name.clone(), ret);
+                symbols.insert(f.name.clone(), function_symbol(&m.name, &f.name));
                 if f.throws {
                     throwing.insert(f.name.clone());
                 }
@@ -231,6 +235,7 @@ pub fn lower_keeping(
         bracket: false,
         optional_send: false,
         funcs,
+        symbols,
         throwing,
         tried: None,
         f: FnCtx::default(),
@@ -321,19 +326,15 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
                         types.push(t);
                     }
                     out.funcs.insert(f.name.clone(), types);
+                    let symbol = function_symbol(&im.name, &f.name);
+                    out.symbols.insert(f.name.clone(), symbol.clone());
                     if f.throws {
                         out.throwing.insert(f.name.clone());
                     }
                     if params.is_empty() {
                         params.push("void".into());
                     }
-                    let _ = writeln!(
-                        out.externs,
-                        "{} {}({});",
-                        ret.c(),
-                        f.name,
-                        params.join(", ")
-                    );
+                    let _ = writeln!(out.externs, "{} {symbol}({});", ret.c(), params.join(", "));
                     out.globals.insert(f.name.clone(), ret);
                 }
                 Item::Var(d) => {
@@ -790,7 +791,31 @@ fn declared_type(base: &Type, v: &Declarator) -> Result<Type> {
             "an object type is already a reference: write it without `*`",
         ));
     }
-    Ok(unknown())
+    // A C array is followed as the pointer it decays to, so that its
+    // elements have a type (ADR-0051).
+    match base {
+        Type::C(c) if !c.is_empty() => Ok(Type::C(format!(
+            "{c} {}",
+            "*".repeat(v.stars + v.dims.len())
+        ))),
+        _ => Ok(unknown()),
+    }
+}
+
+/// The type of what a C pointer of type `t` points to, if the compiler
+/// follows it: `int` for `int *` (ADR-0051).
+fn pointee(t: &Type) -> Type {
+    match t {
+        Type::C(c) if c.ends_with('*') => {
+            let inner = c[..c.len() - 1].trim_end();
+            if inner.is_empty() || inner == "void" {
+                unknown()
+            } else {
+                Type::C(inner.to_owned())
+            }
+        }
+        _ => unknown(),
+    }
 }
 
 /// The instance variable `name` of class `c`, in `self`: in `c`'s own
@@ -1148,6 +1173,8 @@ struct Gen {
     optional_send: bool,
     /// The parameters' types of the functions, by name.
     funcs: HashMap<String, Vec<Type>>,
+    /// The C symbol of each function of `TObjC`, by name (ADR-0051).
+    symbols: HashMap<String, String>,
     /// The functions that throw (ADR-0037).
     throwing: HashSet<String>,
     /// The result of the `try` that begins the statement being lowered,
@@ -1243,8 +1270,18 @@ impl Gen {
         })
     }
 
+    /// A `#line` directive, so that `tricc` reports what it finds in the
+    /// code that follows at the position of the `TObjC` source.
     fn line(&self, pos: Pos) -> String {
-        format!("/* {}:{} */\n", self.file, pos.line)
+        if pos.line == 0 {
+            return String::new();
+        }
+        format!("#line {} \"{}\"\n", pos.line, self.file.replace('\\', "/"))
+    }
+
+    /// The `#line` of a statement, if its position is known.
+    fn stmt_line(&self, s: &Stmt) -> String {
+        stmt_pos(s).map_or_else(String::new, |p| self.line(p))
     }
 
     // ---- functions and classes ----
@@ -1291,7 +1328,11 @@ impl Gen {
             params.join(", ")
         };
         let storage = if f.private { "static " } else { "" };
-        let proto = format!("{storage}{} {}({params})", ret.c(), f.name);
+        let proto = format!(
+            "{storage}{} {}({params})",
+            ret.c(),
+            function_symbol(&self.module, &f.name)
+        );
         if f.throws && f.name == "main" {
             return Err(Diag::new(
                 f.pos,
@@ -1757,6 +1798,7 @@ impl Gen {
         });
         let mut out = String::new();
         for s in stmts {
+            out.push_str(&self.stmt_line(s));
             match self.stmt(s, depth) {
                 Ok(t) => out.push_str(&t),
                 Err(e) => {
@@ -1790,6 +1832,13 @@ impl Gen {
     }
 
     fn stmt(&mut self, s: &Stmt, depth: usize) -> Result<String> {
+        if let Some(parts) = split_conditional_try(s)? {
+            let mut out = String::new();
+            for p in &parts {
+                out.push_str(&self.stmt(p, depth)?);
+            }
+            return Ok(out);
+        }
         let ind = "    ".repeat(depth);
         if let Stmt::Expr(Expr {
             kind: ExprKind::Try(kind, inner),
@@ -2465,8 +2514,9 @@ impl Gen {
         match s {
             Stmt::Block(b) => Ok(format!("{ind}{{\n{}{ind}}}\n", self.stmts(b, depth + 1)?)),
             s => {
+                let line = self.stmt_line(s);
                 let inner = self.stmt(s, depth + 1)?;
-                Ok(format!("{ind}{{\n{inner}{ind}}}\n"))
+                Ok(format!("{ind}{{\n{line}{inner}{ind}}}\n"))
             }
         }
     }
@@ -2677,7 +2727,8 @@ impl Gen {
                         Val::new(place, t)
                     }
                 } else if let Some(t) = self.globals.get(n) {
-                    Val::new(n.clone(), t.clone())
+                    let code = self.symbols.get(n).unwrap_or(n);
+                    Val::new(code.clone(), t.clone())
                 } else if let Some(c) = self.class_named(n) {
                     Val::new(format!("((id)&{})", c.cls_symbol()), Type::Class)
                 } else {
@@ -2777,6 +2828,7 @@ impl Gen {
                 let t = match *op {
                     "!" => Type::C("_Bool".into()),
                     "-" | "+" | "~" | "++" | "--" => v.ty,
+                    "*" => pointee(&v.ty),
                     _ => unknown(),
                 };
                 Val::new(format!("{op}({})", v.code), t)
@@ -2862,9 +2914,9 @@ impl Gen {
                 Val::new(format!("sizeof({s})"), Type::C("size_t".into()))
             }
             ExprKind::Index(a, i) => {
-                let sa = self.value(a)?.code;
+                let va = self.value(a)?;
                 let si = self.value(i)?.code;
-                Val::new(format!("{sa}[{si}]"), unknown())
+                Val::new(format!("{}[{si}]", va.code), pointee(&va.ty))
             }
             ExprKind::Arrow(x, name) => {
                 let s = self.value(x)?.code;
@@ -3469,5 +3521,110 @@ impl Gen {
             sig.c_pointer(receiver_type),
             parts.join(", ")
         ))
+    }
+}
+/// A statement whose value is `c ? a : b` with a `try` beginning a branch,
+/// as the statements that run only the branch chosen (ADR-0051):
+///
+/// - `return c ? try a : b;` is `if (c) return try a; else return b;`;
+/// - `x = c ? try a : b;` is `if (c) x = try a; else x = b;`;
+/// - `T x = c ? try a : b;` is `T x = 0;` and then that `if`.
+fn split_conditional_try(stmt: &Stmt) -> Result<Option<Vec<Stmt>>> {
+    let is_try = |e: &Expr| matches!(e.kind, ExprKind::Try(..));
+    let cond = |e: &Expr| match &e.kind {
+        ExprKind::Cond(test, yes, no) if is_try(yes) || is_try(no) => {
+            Some(((**test).clone(), (**yes).clone(), (**no).clone()))
+        }
+        _ => None,
+    };
+    let branch =
+        |test: Expr, yes: Stmt, no: Stmt| Stmt::If(test, Box::new(yes), Some(Box::new(no)));
+    let assign = |lhs: &Expr, value: Expr| {
+        let pos = value.pos;
+        Stmt::Expr(Expr {
+            kind: ExprKind::Binary("=", Box::new(lhs.clone()), Box::new(value)),
+            pos,
+        })
+    };
+    match stmt {
+        Stmt::Return(Some(value), pos) => Ok(cond(value).map(|(test, yes, no)| {
+            vec![branch(
+                test,
+                Stmt::Return(Some(yes), *pos),
+                Stmt::Return(Some(no), *pos),
+            )]
+        })),
+        Stmt::Expr(Expr {
+            kind: ExprKind::Binary("=", lhs, rhs),
+            pos,
+        }) => {
+            let Some((test, yes, no)) = cond(rhs) else {
+                return Ok(None);
+            };
+            if !matches!(lhs.kind, ExprKind::Ident(_) | ExprKind::Dot(..)) {
+                return Err(Diag::new(
+                    *pos,
+                    "a `try` in a branch of `?:` needs a variable or a property on the left of `=`",
+                ));
+            }
+            Ok(Some(vec![branch(test, assign(lhs, yes), assign(lhs, no))]))
+        }
+        Stmt::Decl(decl) if decl.vars.len() == 1 => {
+            let var = &decl.vars[0];
+            let Some(Init::Expr(value)) = &var.init else {
+                return Ok(None);
+            };
+            let Some((test, yes, no)) = cond(value) else {
+                return Ok(None);
+            };
+            // The variable starts at zero, a value that no branch sees.
+            let mut first = decl.clone();
+            first.vars[0].init = Some(Init::Expr(Expr {
+                kind: ExprKind::Number("0".into()),
+                pos: value.pos,
+            }));
+            let name = Expr {
+                kind: ExprKind::Ident(var.name.clone()),
+                pos: var.pos,
+            };
+            Ok(Some(vec![
+                Stmt::Decl(first),
+                branch(test, assign(&name, yes), assign(&name, no)),
+            ]))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The C symbol of function `name` of module `module`: `main` keeps its
+/// name, and every other function is `TO_fn_<module>_<name>`, so that it
+/// cannot clash with a function of C, such as `read` (ADR-0051).
+fn function_symbol(module: &str, name: &str) -> String {
+    if name == "main" {
+        name.to_owned()
+    } else {
+        format!("TO_fn_{module}_{name}")
+    }
+}
+
+/// Where a statement begins, when the tree records it.
+fn stmt_pos(s: &Stmt) -> Option<Pos> {
+    match s {
+        Stmt::Expr(e)
+        | Stmt::If(e, ..)
+        | Stmt::While(e, _)
+        | Stmt::Switch(e, _)
+        | Stmt::Do(_, e)
+        | Stmt::Case(e)
+        | Stmt::For(_, Some(e), ..) => Some(e.pos),
+        Stmt::Decl(d) => d.vars.first().map(|v| v.pos),
+        Stmt::Branch(_, _, p)
+        | Stmt::Return(_, p)
+        | Stmt::Guard(.., p)
+        | Stmt::Defer(_, p)
+        | Stmt::Throw(_, p)
+        | Stmt::DoCatch(.., p) => Some(*p),
+        Stmt::For(Some(init), None, ..) => stmt_pos(init),
+        _ => None,
     }
 }

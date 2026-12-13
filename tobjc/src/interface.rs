@@ -264,14 +264,14 @@ impl Loading<'_> {
         }
         let text = (self.loader)(name).map_err(|e| at(format!("cannot import `{name}`: {e}")))?;
         let file = format!("{name}.toi");
-        let tokens = lex::tokens(&text).map_err(|d| d.render(&file))?;
+        let tokens = lex::tokens(&text).map_err(|d| d.render(&file, &text))?;
         self.stack.push(name.to_owned());
         for (dep, pos) in imports(&tokens) {
             self.module(&dep, &file, pos)?;
         }
         self.stack.pop();
         let known: Vec<&str> = self.classes.iter().map(String::as_str).collect();
-        let m = parse_interface(tokens, &known).map_err(|d| d.render(&file))?;
+        let m = parse_interface(tokens, &known).map_err(|d| d.render(&file, &text))?;
         if m.name != name {
             return Err(at(format!("`{file}` is the interface of `{}`", m.name)));
         }
@@ -295,9 +295,9 @@ impl Loading<'_> {
 /// Returns the first error, rendered.
 pub fn parse_text(name: &str, text: &str, known: &[String]) -> Result<Module, String> {
     let file = format!("{name}.toi");
-    let tokens = lex::tokens(text).map_err(|d| d.render(&file))?;
+    let tokens = lex::tokens(text).map_err(|d| d.render(&file, text))?;
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
-    parse_interface(tokens, &known).map_err(|d| d.render(&file))
+    parse_interface(tokens, &known).map_err(|d| d.render(&file, text))
 }
 
 /// An in-memory loader, from interface texts by module name; for tests and

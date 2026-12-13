@@ -146,7 +146,9 @@ fn reports_errors_and_warnings() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(
-        err.ends_with("bad.c:3:16: error: y is not declared\n"),
+        err.ends_with(
+            "bad.c:3:16: error: y is not declared\n   3 |     return x + y;\n     |                ^\n"
+        ),
         "{err}"
     );
 

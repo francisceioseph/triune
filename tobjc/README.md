@@ -113,6 +113,8 @@ A message is a call of `to_msgSend`, cast to the type of the method:
 
 Selectors are unique strings. Every module refers to them as `TO_sel_…` symbols, and one generated module, the **program module**, defines each one once ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors)).
 
+**The C points back to the module.** Each statement of the C begins with a `#line` that gives its line in the `.to` file. An error that only `tricc` finds is then reported at that line, and the report shows the line of TObjC. The column is the C one, so no `^` is drawn. The errors of `tobjc` itself show the line with a `^` under the column.
+
 ## Tests
 
 [`tests/lower.rs`](tests/lower.rs) compiles modules and checks:
