@@ -1,6 +1,6 @@
 # ADR-0031: Lay out TObjC objects and classes as C structures, and send messages through trampolines in TAS
 
-- **Status:** Accepted
+- **Status:** Accepted; its lookup functions, the scalar fields of its structures and the meaning of `refcount` are superseded by [ADR-0053](0053-faster-tobjc-runtime.md)
 - **Date:** 2026-12-09
 - **Affects:** `tobjc/runtime/`, the C that `tobjc` emits, `tos`
 

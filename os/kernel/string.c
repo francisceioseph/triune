@@ -16,6 +16,20 @@ void memmove_t(tryte *dst, const tryte *src, word n) {
             word *wd = (word *)dst;
             const word *ws = (const word *)src;
             word *wend = wd + n / 3;
+            /* Eight words at a time while there are so many: blocks and
+               pages come through here. */
+            while (wend - wd >= 8) {
+                wd[0] = ws[0];
+                wd[1] = ws[1];
+                wd[2] = ws[2];
+                wd[3] = ws[3];
+                wd[4] = ws[4];
+                wd[5] = ws[5];
+                wd[6] = ws[6];
+                wd[7] = ws[7];
+                wd += 8;
+                ws += 8;
+            }
             while (wd < wend)
                 *wd++ = *ws++;
             dst = (tryte *)wd;

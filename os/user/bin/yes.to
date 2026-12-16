@@ -9,13 +9,13 @@ func main(argc: int, argv: char **) -> int {
     TOString line = "y";
     if (args.count() > 1) {
         line = args.at(1);
-        for (long i = 2; i < args.count(); i++) {
+        for (int i = 2; i < args.count(); i++) {
             line = line.appending(" ").appending(args.at(i));
         }
     }
     line = line.appending("\n");
     TOString block = "";
-    for (long i = 0; i < 64; i++) {
+    for (int i = 0; i < 64; i++) {
         block = block.appending(line);
     }
     TOFile out = TOFile.standardOutput();

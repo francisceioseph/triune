@@ -312,7 +312,7 @@ fn an_imported_class_is_subclassed_and_extended() {
         "#include <stdio.h>",
         "struct Main_Square_ivars {\n    long edge;\n};",
         "((struct Main_Square_ivars *)((char *)self + TO_cls_Main_Square.ivar_base))->edge",
-        "    0, 2, TO_methods_Main_Square, NULL, NULL, 0, 0, sizeof(struct Main_Square_ivars),\n",
+        "    0, 2, TO_methods_Main_Square, NULL, 0, 0, 0, sizeof(struct Main_Square_ivars), 0,\n",
         "extern long made;",
         "long TO_fn_Shapes_twice(long);",
         "static long TO_imp_Main_Shape_area(id self, SEL _cmd)",
@@ -567,7 +567,7 @@ fn nil_is_checked() {
         "    id TO_tmp_0 = 0;\n",
         "id x = to_retain(((TO_tmp_0 = a) ? TO_tmp_0 : (id)(b)));",
         "id n = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_name);",
-        "    id z = TO_fn_M_pick(a);\n    if (!z)\n    {\n        {\n            TO_ret = 0;\n            to_clear(&z);",
+        "    id z = TO_fn_M_pick(a);\n    if (!z)\n    {\n        {\n            TO_ret = 0;\n            to_release(z);",
         "to_created(((id (*)(id, SEL))to_msgSend)(((id (*)(id, SEL))to_msgSend)((id)&TO_cls_M_A, TO_sel_alloc), TO_sel_init), &TO_cls_M_A)",
     ] {
         if part.starts_with("to_created") {
@@ -713,19 +713,19 @@ fn arc_retains_releases_and_stores() {
         "static void TO_imp_M_A_dealloc(id self, SEL _cmd) {\n    struct TOSuper TO_super;\n    to_clear(&((struct M_A_ivars *)((char *)self + TO_cls_M_A.ivar_base))->_nick);\n",
         // Locals.
         "    id x = to_retain(a);\n",
-        "    to_release(((id (*)(id, SEL))to_msgSend)((TO_tmp_0 = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_me)), TO_sel_name));\n    to_clear(&TO_tmp_0);\n",
+        "    to_release(((id (*)(id, SEL))to_msgSend)((TO_tmp_0 = ((id (*)(id, SEL))to_msgSend)(a, TO_sel_me)), TO_sel_name));\n    to_release(TO_tmp_0), TO_tmp_0 = 0;\n",
         "    to_release(TO_fn_M_make());\n",
-        "    to_store(&x, TO_fn_M_make());\n",
+        "    (x = to_swap(TO_fn_M_make(), x));\n",
         // Conditions release their temporaries once evaluated.
-        ", to_clear(&TO_tmp_1), TO_cond))\n",
+        ", to_release(TO_tmp_1), TO_tmp_1 = 0, TO_cond))\n",
         // continue and break release the locals of the scopes they leave.
-        "            to_clear(&w);\n            continue;\n",
-        "            to_clear(&v);\n            break;\n",
-        "        to_clear(&w);\n    }\n",
+        "            to_release(w);\n            continue;\n",
+        "            to_release(v);\n            break;\n",
+        "        to_release(w);\n    }\n",
         // A for that declares an object holds it in a block of its own.
         "    {\n        id y = TO_fn_M_make();\n        for (; 0; )\n",
         // return releases every local, after computing its value.
-        "        to_clear(&x);\n        return TO_ret;\n",
+        "        to_release(x);\n        return TO_ret;\n",
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }
@@ -812,7 +812,7 @@ fn defer_runs_at_every_exit() {
         "        {\n            printf(\"step\\n\");\n        }\n    }\n",
         // return runs the defers and releases, last first, after computing
         // its value; a defer's own locals are released inside it.
-        "            TO_ret = n;\n            {\n                printf(\"two\\n\");\n                id c = TO_fn_M_make();\n                to_clear(&c);\n            }\n            to_clear(&b);\n            {\n                printf(\"one\\n\");\n            }\n            to_clear(&a);\n            return TO_ret;\n",
+        "            TO_ret = n;\n            {\n                printf(\"two\\n\");\n                id c = TO_fn_M_make();\n                to_release(c);\n            }\n            to_release(b);\n            {\n                printf(\"one\\n\");\n            }\n            to_release(a);\n            return TO_ret;\n",
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }
@@ -908,14 +908,14 @@ fn errors_travel_in_a_slot() {
         // A try keeps the result until the slot is tested; an error leaves
         // through the defers and releases, and the variable is declared
         // after the test.
-        "    TO_tmp_0 = TO_fn_M_find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_clear(&a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
+        "    TO_tmp_0 = TO_fn_M_find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_release(a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
         // Scalars wait in values of their own type; a void function returns.
         "    long TO_val_0;\n",
         "    TO_val_1 = TO_fn_M_count(k);\n    if (to_error)\n    {\n        return;\n    }\n    (k = TO_val_1);\n",
         // In a do, an error goes to the catch clauses, tried in order.
         "            goto TO_catch_0;\n",
         "    goto TO_done_0;\nTO_catch_0:\n    {\n        id TO_err = to_caught();\n        if (to_is_kind(TO_err, &TO_cls_M_Missing))\n        {\n            id e = TO_err;\n",
-        "            to_clear(&e);\n        }\n        else\n        {\n            id e = TO_err;\n",
+        "            to_release(e);\n        }\n        else\n        {\n            id e = TO_err;\n",
         // try? drops the error, try! ends the program.
         "    if (to_error)\n        to_release(to_caught());\n    id maybe = TO_tmp_2;\n",
         "    if (to_error)\n        to_fatal_error();\n",
@@ -1293,7 +1293,7 @@ fn the_foundation_is_written_in_tobjc() {
     for part in [
         "public class TONumber {\n    public readonly long longValue;\n    public init(long value: long);",
         "public class TOArray<Element> {",
-        "    public func at(_ i: long) -> Element;",
+        "    public func at(_ i: int) -> Element;",
         "public class TODictionary<Key, Value> {",
         "    public func set(_ value: Value, forKey key: Key);",
         "    public func components(separatedBy sep: TOString) -> TOArray<TOString>;",
@@ -1384,7 +1384,7 @@ fn collections_are_generic() {
     .c;
     // Erased: an element is an `id` in C.
     assert!(
-        c.contains("id first = ((id (*)(id, SEL, long))to_msgSend)(pets, TO_sel_at_, 0);"),
+        c.contains("id first = ((id (*)(id, SEL, int))to_msgSend)(pets, TO_sel_at_, 0);"),
         "{c}"
     );
     for (text, want) in [

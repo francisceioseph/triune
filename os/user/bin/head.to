@@ -8,7 +8,7 @@ import System;
 // Writes the first n lines of f.
 func head(_ f: TOFile, _ n: long) throws {
     TOFile out = TOFile.standardOutput();
-    for (long i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) {
         guard let line = try f.readLine() else {
             return;
         }
@@ -19,7 +19,7 @@ func head(_ f: TOFile, _ n: long) throws {
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     long n = 10;
-    long i = 1;
+    int i = 1;
     if (i + 1 < args.count() && args.at(i).isEqual("-n")) {
         n = args.at(i + 1).longValue();
         i += 2;
@@ -39,7 +39,7 @@ func main(argc: int, argv: char **) -> int {
         return status;
     }
     bool several = args.count() - i > 1;
-    for (long k = i; k < args.count(); k++) {
+    for (int k = i; k < args.count(); k++) {
         do {
             TOFile f = try TOFile.reading(args.at(k));
             if (several) {

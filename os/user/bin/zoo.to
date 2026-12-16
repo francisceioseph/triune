@@ -140,14 +140,14 @@ func main() -> int {
         TOArray<Animal> animals = [rex, kiwi, snail];
         printf(c"the zoo: %s\n", animals.joined(separator: ", ").cString());
         long feet = 0;
-        for (long i = 0; i < animals.count(); i++) {
+        for (int i = 0; i < animals.count(); i++) {
             feet += animals.at(i).legs;
         }
         printf(c"the zoo walks on %ld legs\n", feet);
         TODictionary<TOString, TONumber> legs = ["Rex": #(rex.legs), "Kiwi": #(kiwi.legs)];
         printf(c"Kiwi has %ld legs\n", (legs.object(forKey: "Kiwi") ?? #0).longValue);
         TOArray<TOString> parts = "lion,tiger,bear".components(separatedBy: ",");
-        printf(c"%ld more to come: %s\n", parts.count(), parts.description().cString());
+        printf(c"%d more to come: %s\n", parts.count(), parts.description().cString());
 
         Animal? nobody = nil;
         printf(c"nobody has %ld legs\n", nobody?.legs);

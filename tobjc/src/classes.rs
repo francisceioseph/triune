@@ -328,7 +328,7 @@ impl Classes {
                     "initWithCString:".into(),
                     sig(vec![c("const char *")], obj(Some("TOString"))),
                 ),
-                ("length".into(), sig(vec![], c("long"))),
+                ("length".into(), sig(vec![], c("int"))),
                 ("cString".into(), sig(vec![], c("const char *"))),
                 ("print".into(), sig(vec![], Type::Void)),
             ]),

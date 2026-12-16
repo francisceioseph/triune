@@ -13,7 +13,9 @@ typedef const char *SEL;
 typedef void (*IMP)(void);
 
 /* The header of every object. refcount is −1 for an object that is never
-   freed: classes and string literals. */
+   freed: classes and string literals. For any other it is 3 for each
+   reference, less 1 while the object may have weak references, and 0 while
+   it is being freed (ADR-0053). */
 struct TOObject {
     struct TOClass *isa;
     __tword refcount;
@@ -24,15 +26,17 @@ struct TOMethod {
     IMP imp;
 };
 
+/* A selector's address and its implementation's, as words: to_msgSend
+   reads them in one instruction each (ADR-0053). */
 struct TOCacheEntry {
-    SEL sel;
-    IMP imp;
+    __tword sel;
+    __tword imp;
 };
 
 /* Methods that an extension adds to a class (TObjC phase F3). */
 struct TOExtension {
     struct TOClass *cls;
-    long method_count;
+    __tword method_count;
     const struct TOMethod *methods;
     struct TOExtension *next;
 };
@@ -44,19 +48,24 @@ struct TOClass {
     __tword refcount;
     struct TOClass *superclass;
     const char *name;
-    long instance_size;
-    long method_count;
+    __tword instance_size;
+    __tword method_count;
     const struct TOMethod *methods;
     struct TOExtension *extensions;
-    struct TOCacheEntry *cache;
-    long cache_size;
+    /* The cache of lookups: the address of a table of struct TOCacheEntry
+       with room after its cache_size slots, so that a search need not wrap
+       around (ADR-0053). msgsend.s knows the offsets of these two. */
+    __tword cache;
+    __tword cache_size;
     /* Where the class's own instance variables start in an instance, and
        their size, in trytes (ADR-0032). The compiler gives ivar_size and
        leaves instance_size 0; the runtime then lays the class out after
        its superclass, before the first instance. A class written by hand,
        with instance_size set, keeps that size. */
-    long ivar_base;
-    long ivar_size;
+    __tword ivar_base;
+    __tword ivar_size;
+    /* How many entries the cache holds. */
+    __tword cache_used;
 };
 
 /* Where to_msgSendSuper starts its lookup. */
@@ -68,7 +77,7 @@ struct TOSuper {
 /* An immortal or allocated string of octets. */
 struct TOString {
     struct TOObject base;
-    long length;
+    __tword length;
     const char *chars;
 };
 
@@ -77,26 +86,31 @@ struct TOString {
 id to_msgSend(id receiver, SEL sel, ...);
 id to_msgSendSuper(struct TOSuper *super, SEL sel, ...);
 
-/* The lookups the trampolines call. */
-IMP to_lookup(id receiver, SEL sel);
-IMP to_lookup_super(struct TOSuper *super, SEL sel);
+/* The lookup the trampolines call when the cache of cls has no sel: it
+   aborts if no class has it. */
+IMP to_lookup(Class cls, SEL sel);
 IMP to_find(Class cls, SEL sel);
 
 /* Fills *s for to_msgSendSuper and returns s. */
 struct TOSuper *to_super(struct TOSuper *s, id receiver, Class cls);
 
+/* to_retain and to_release, and to_store, to_clear and to_swap below, are
+   in msgsend.s. to_release calls to_dead when the last reference goes. */
 id to_alloc(Class cls);
 id to_retain(id obj);
 void to_release(id obj);
+void to_dead(id obj);
 /* Frees an object that to_alloc made: TOObject's dealloc calls it. */
 void to_free(id obj);
 
 /* ARC (ADR-0034). to_store puts owned, a reference the caller owns, into
    *slot, releases the value *slot held, and returns owned. to_clear
-   releases *slot and sets it to nil. to_live_objects counts the objects
+   releases *slot and sets it to nil. to_swap releases old and returns
+   owned, for a variable that is in a register. to_live_objects counts the objects
    allocated and not yet freed. */
 id to_store(id *slot, id owned);
 void to_clear(id *slot);
+id to_swap(id owned, id old);
 long to_live_objects(void);
 
 /* Weak references (ADR-0034). to_weak_store makes *slot a weak reference
@@ -153,8 +167,8 @@ extern struct TOClass TO_cls_Foundation_TOClosure, TO_meta_Foundation_TOClosure;
 /* Collection literals (ADR-0035): a new TOArray of the n objects that
    follow, and a new TODictionary of the n pairs of key and value that
    follow. The result is owned by the caller. */
-id to_array_literal(long n, ...);
-id to_dictionary_literal(long n, ...);
+id to_array_literal(int n, ...);
+id to_dictionary_literal(int n, ...);
 
 /* String interpolation (ADR-0038): new strings, owned by the caller. A
    string of a C string, NULL giving "(null)"; of a number in decimal; of
@@ -163,7 +177,7 @@ id to_dictionary_literal(long n, ...);
 id to_string_of_cstring(const char *s);
 id to_string_of_long(long n);
 id to_string_of_tribool(long t);
-id to_interpolate(long n, ...);
+id to_interpolate(int n, ...);
 
 /* The selectors libtobjc itself sends. */
 extern const char TO_sel_dealloc[], TO_sel_alloc[], TO_sel_init[], TO_sel_add_[], TO_sel_description[],

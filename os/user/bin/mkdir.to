@@ -10,7 +10,7 @@ func main(argc: int, argv: char **) -> int {
         return 2;
     }
     int status = 0;
-    for (long i = 1; i < args.count(); i++) {
+    for (int i = 1; i < args.count(); i++) {
         do {
             try TODirectory.make(args.at(i));
         } catch let e {

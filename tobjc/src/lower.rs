@@ -935,6 +935,16 @@ fn release(r: Ref, place: &str) -> Option<String> {
     }
 }
 
+/// As [`release`], for the local variable `name`, which its scope's end
+/// leaves unused: a strong one is not set to `nil`, so that it needs no
+/// address and can stay in a register (ADR-0053).
+fn release_local(r: Ref, name: &str) -> Option<String> {
+    if r == Ref::Strong {
+        return Some(format!("to_release({name})"));
+    }
+    release(r, name)
+}
+
 /// Whether values of type `t` are counted by ARC (ADR-0034): objects, but
 /// not classes, which are never freed.
 fn counted(t: &Type) -> bool {
@@ -1162,6 +1172,8 @@ struct FnCtx {
     /// Whether a condition needs `TO_cond`, to release temporaries after
     /// it is evaluated.
     cond: bool,
+    /// Whether a `switch` needs `TO_switch` for the same.
+    switch: bool,
     /// The C type of `TO_ret`, which holds a result while `return`
     /// releases.
     ret_var: Option<String>,
@@ -1207,7 +1219,10 @@ impl FnCtx {
             let _ = writeln!(out, "    id TO_tmp_{i} = 0;");
         }
         if self.cond {
-            out.push_str("    long TO_cond;\n");
+            out.push_str("    __tword TO_cond;\n");
+        }
+        if self.switch {
+            out.push_str("    long TO_switch;\n");
         }
         for (i, t) in self.cmps.iter().enumerate() {
             let _ = writeln!(out, "    {t} TO_l_{i}, TO_r_{i};");
@@ -1535,7 +1550,7 @@ impl Gen {
         let cmethods = self.method_table(&mut out, &format!("TO_cmethods_{prefix}"), &ctable);
         let _ = write!(
             out,
-            "\nstruct TOClass {} = {{\n    &TO_meta_Foundation_TOObject, -0t1, &{}, \"{}\",\n    sizeof(struct TOClass), {}, {cmethods}, NULL, NULL, 0, 0, 0,\n}};\n",
+            "\nstruct TOClass {} = {{\n    &TO_meta_Foundation_TOObject, -0t1, &{}, \"{}\",\n    sizeof(struct TOClass), {}, {cmethods}, NULL, 0, 0, 0, 0, 0,\n}};\n",
             info.meta_symbol(),
             sup.meta_symbol(),
             c.name,
@@ -1543,7 +1558,7 @@ impl Gen {
         );
         let _ = write!(
             out,
-            "\nstruct TOClass {} = {{\n    &{}, -0t1, &{}, \"{}\",\n    0, {}, {methods}, NULL, NULL, 0, 0, {},\n}};\n",
+            "\nstruct TOClass {} = {{\n    &{}, -0t1, &{}, \"{}\",\n    0, {}, {methods}, NULL, 0, 0, 0, {}, 0,\n}};\n",
             info.cls_symbol(),
             info.meta_symbol(),
             sup.cls_symbol(),
@@ -1785,7 +1800,7 @@ impl Gen {
     fn flush(&mut self, ind: &str) -> String {
         let mut out = String::new();
         for i in std::mem::take(&mut self.f.pending) {
-            let _ = writeln!(out, "{ind}to_clear(&TO_tmp_{i});");
+            let _ = writeln!(out, "{ind}to_release(TO_tmp_{i}), TO_tmp_{i} = 0;");
         }
         out
     }
@@ -1795,24 +1810,25 @@ impl Gen {
     fn flush_comma(&mut self) -> String {
         let mut out = String::new();
         for i in std::mem::take(&mut self.f.pending) {
-            let _ = write!(out, ", to_clear(&TO_tmp_{i})");
+            let _ = write!(out, ", to_release(TO_tmp_{i}), TO_tmp_{i} = 0");
         }
         out
     }
 
     /// A condition: its temporaries are released once it is evaluated, and
-    /// its value is kept in `TO_cond` meanwhile. For a `switch`, the value
-    /// itself is kept; otherwise, whether it is nonzero.
+    /// its value is kept in `TO_cond` meanwhile: whether it is nonzero. For
+    /// a `switch`, the value itself is kept in `TO_switch`.
     fn cond(&mut self, e: &Expr, switch: bool) -> Result<String> {
         let v = self.value(e)?;
         if self.f.pending.is_empty() {
             return Ok(v.code);
         }
-        self.f.cond = true;
         let clears = self.flush_comma();
         Ok(if switch {
-            format!("(TO_cond = (long)({}){clears}, TO_cond)", v.code)
+            self.f.switch = true;
+            format!("(TO_switch = (long)({}){clears}, TO_switch)", v.code)
         } else {
+            self.f.cond = true;
             format!("(TO_cond = ({}) != 0{clears}, TO_cond)", v.code)
         })
     }
@@ -1820,7 +1836,7 @@ impl Gen {
     /// Records the local `name`, of kind `r`, which leaving its scope lets
     /// go of.
     fn declare_held(&mut self, name: &str, r: Ref, pos: Pos) -> Result<()> {
-        let Some(c) = release(r, name) else {
+        let Some(c) = release_local(r, name) else {
             return Ok(());
         };
         let n = self.f.frames.len();
@@ -1887,7 +1903,7 @@ impl Gen {
         let mut exits = Vec::new();
         if let Some((name, t)) = bind {
             scope.insert(name.to_owned(), (t, Ref::Strong));
-            exits.push(Exit::Release(format!("to_clear(&{name})")));
+            exits.push(Exit::Release(format!("to_release({name})")));
             self.f.strong = true;
         }
         self.f.scopes.push(scope);
@@ -2101,7 +2117,7 @@ impl Gen {
     fn flush_kept(&self, ind: &str) -> String {
         let mut out = String::new();
         for i in &self.f.pending {
-            let _ = writeln!(out, "{ind}to_clear(&TO_tmp_{i});");
+            let _ = writeln!(out, "{ind}to_release(TO_tmp_{i}), TO_tmp_{i} = 0;");
         }
         out
     }
@@ -2472,7 +2488,7 @@ impl Gen {
         } else {
             self.f.cond = true;
             let clears = self.flush_comma();
-            format!("(TO_cond = (long)({}){clears}, TO_cond)", v.code)
+            format!("(TO_cond = (__tword)({}){clears}, TO_cond)", v.code)
         };
         let mut out = format!("{ind}switch ({scrutinee})\n{ind}{{\n");
         self.f.frames.push(Frame {
@@ -3518,6 +3534,12 @@ impl Gen {
         }
         if op == "=" && counted(&va.ty) && !self.f.scopes.is_empty() {
             let code = Self::owning(vb, &va.ty);
+            // A local variable stays in its register: no address is taken.
+            if let ExprKind::Ident(n) = &a.kind
+                && self.local(n).is_some()
+            {
+                return Ok(Val::new(format!("({n} = to_swap({code}, {n}))"), va.ty));
+            }
             return Ok(Val::new(format!("to_store(&{}, {code})", va.code), va.ty));
         }
         let vb = self.hold(vb);

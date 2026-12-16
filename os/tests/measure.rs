@@ -5,6 +5,7 @@
 //! prints one line per case: the instructions the work took, beyond those
 //! of booting and exiting.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 
 use tvm::device::Disk;
@@ -59,5 +60,107 @@ fn instructions() {
     for (name, input, n) in cases {
         let s = steps(&disk, &input) - base;
         eprintln!("{name}: {}", s / n);
+    }
+}
+
+/// Prints what `sh` and `ls` are made of, as `tld --map` does.
+#[test]
+#[ignore = "a tool: prints the sizes of programs"]
+fn sizes() {
+    for name in tos::program_names().unwrap() {
+        let exec = tos::program(&name).unwrap();
+        eprintln!(
+            "{name}: text {}, data {}, bss {}",
+            exec.text.len(),
+            exec.data.len(),
+            exec.bss_size
+        );
+    }
+    for name in ["sh", "ls"] {
+        let map = tld::size_map(&tos::program_inputs(name).unwrap());
+        let lines: Vec<&str> = map.lines().take(120).collect();
+        eprintln!("\n{name}\n{}", lines.join("\n"));
+    }
+}
+
+/// Samples `pc` every 97 instructions of a session, and prints where the
+/// samples fall: kernel functions, and user functions by program.
+#[test]
+#[ignore = "a tool: prints a profile"]
+fn profile() {
+    let disk = tos::system_disk().unwrap();
+    let (kernel, kernel_symbols) = tos::kernel_with_symbols().unwrap();
+    let programs: Vec<_> = ["sh", "ls", "wc", "sort", "echo"]
+        .into_iter()
+        .map(|n| {
+            (
+                n,
+                tos::program(n).unwrap(),
+                tos::program_symbols(n).unwrap(),
+            )
+        })
+        .collect();
+    let input = "ls -l /bin > /tmp/l\nsort /tmp/l > /tmp/s\nls /bin | wc -l\n\n\n\nexit\n";
+    let mut system = System::boot(
+        Config { ram_size: RAM },
+        &tos::firmware().unwrap(),
+        Some(&kernel),
+        Cursor::new(input.as_bytes().to_vec()),
+        Vec::new(),
+    )
+    .unwrap();
+    system.attach_disk(Disk::new(Box::new(Cursor::new(disk))).unwrap());
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    let mut total = 0;
+    // Every program starts at the same address, so the instruction at `pc`
+    // tells which one runs; a program is kept while it agrees.
+    let mut current = 0;
+    'run: loop {
+        for _ in 0..97 {
+            if system.step().unwrap().is_some() {
+                break 'run;
+            }
+        }
+        let hart = system.hart();
+        let pc = i128::from(hart.pc());
+        let name = if pc < tos::USER_BASE {
+            tos::symbol_at(&kernel_symbols, pc)
+                .unwrap_or("?")
+                .to_owned()
+        } else {
+            let word = hart.fetch(system.board()).ok().map(|(w, _)| w);
+            let agrees = |i: usize| {
+                let at = usize::try_from(pc - tos::USER_BASE).unwrap();
+                let text = &programs[i].1.text;
+                word.is_some()
+                    && at + 2 < text.len()
+                    && word
+                        == Some(tisa::Word::from_trytes([
+                            text[at],
+                            text[at + 1],
+                            text[at + 2],
+                        ]))
+            };
+            if !agrees(current)
+                && let Some(i) = (0..programs.len()).find(|i| agrees(*i))
+            {
+                current = i;
+            }
+            if agrees(current) {
+                let (n, _, symbols) = &programs[current];
+                format!("{n}: {}", tos::symbol_at(symbols, pc).unwrap_or("?"))
+            } else {
+                "(another program)".to_owned()
+            }
+        };
+        *counts.entry(name).or_default() += 1;
+        total += 1;
+    }
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+    eprintln!("{} instructions", system.steps());
+    for (name, c) in v.iter().take(60) {
+        let tenths = c * 1000 / total;
+        eprintln!("{:3}.{}% {name}", tenths / 10, tenths % 10);
     }
 }

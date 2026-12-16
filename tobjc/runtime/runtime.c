@@ -1,4 +1,4 @@
-/* runtime.c: lookup, allocation and reference counts of libtobjc
+/* runtime.c: lookup, allocation and weak references of libtobjc
    (ADR-0031). */
 #include <stdarg.h>
 #include <stdio.h>
@@ -22,8 +22,8 @@ static void attach_extensions(void) {
     }
 }
 
-static IMP search(const struct TOMethod *m, long n, SEL sel) {
-    for (long i = 0; i < n; i++)
+static IMP search(const struct TOMethod *m, __tword n, SEL sel) {
+    for (__tword i = 0; i < n; i++)
         if (m[i].sel == sel)
             return m[i].imp;
     return NULL;
@@ -45,62 +45,73 @@ static IMP search_class(Class cls, SEL sel) {
     return NULL;
 }
 
-/* The cache slot of sel: open addressing from the selector's address. The
-   arithmetic is on words, which TRIUNE computes in one instruction, and
-   not on long, which it emulates in 32-bit halves (spec §11.1): every
-   message goes through here. */
-static __tword slot(__tword size, SEL sel) {
-    __tword h = (__tword)sel % size;
-    return h < 0 ? h + size : h;
+/* The cache of a class (ADR-0053): a hash table that a search reads from
+   slot sel mod size onwards, up to the entry of sel or an empty one. It
+   has ROOM entries after the last slot, of which the last stays empty, so
+   no search goes around. At most half of it is used. msgsend.s searches
+   it too. */
+#define ROOM 9
+
+/* Where the entry of sel is, or the empty one where it would go. */
+static struct TOCacheEntry *cache_slot(Class cls, SEL sel) {
+    __tword i = (__tword)sel % cls->cache_size;
+    if (i < 0)
+        i += cls->cache_size;
+    struct TOCacheEntry *e = (struct TOCacheEntry *)cls->cache + i;
+    while (e->sel != 0 && e->sel != (__tword)sel)
+        e++;
+    return e;
 }
 
-static void cache_put(Class cls, SEL sel, IMP imp);
+/* Puts an entry that is not there. Returns 0 if the room ran out. */
+static int cache_add(Class cls, __tword sel, __tword imp) {
+    struct TOCacheEntry *e = cache_slot(cls, (SEL)sel);
+    if (e == (struct TOCacheEntry *)cls->cache + cls->cache_size + ROOM - 1)
+        return 0;
+    e->sel = sel;
+    e->imp = imp;
+    cls->cache_used++;
+    return 1;
+}
 
-static void cache_grow(Class cls) {
-    long old_size = cls->cache_size;
-    struct TOCacheEntry *old = cls->cache;
-    long size = old_size == 0 ? 8 : old_size * 2;
-    struct TOCacheEntry *table = malloc((size_t)size * sizeof(struct TOCacheEntry));
-    if (table == NULL)
-        return;
-    memset(table, 0, (size_t)size * sizeof(struct TOCacheEntry));
-    cls->cache = table;
-    cls->cache_size = size;
-    for (long i = 0; i < old_size; i++)
-        if (old[i].sel != NULL)
-            cache_put(cls, old[i].sel, old[i].imp);
-    free(old);
+/* A larger table with the same entries; without memory, the old one
+   stays. Returns whether there is room for one more. */
+static int cache_grow(Class cls) {
+    struct TOCacheEntry *old = (struct TOCacheEntry *)cls->cache;
+    __tword old_size = cls->cache_size;
+    for (__tword size = old_size == 0 ? 9 : 3 * old_size;; size = 3 * size) {
+        size_t bytes = (size_t)(size + ROOM) * sizeof(struct TOCacheEntry);
+        struct TOCacheEntry *table = malloc(bytes);
+        if (table == NULL)
+            return 0;
+        memset(table, 0, bytes);
+        struct TOCacheEntry *before = (struct TOCacheEntry *)cls->cache;
+        cls->cache = (__tword)table;
+        cls->cache_size = size;
+        cls->cache_used = 0;
+        if (before != old)
+            free(before);
+        int fits = 1;
+        for (__tword i = 0; old != NULL && i < old_size + ROOM; i++)
+            if (old[i].sel != 0 && !cache_add(cls, old[i].sel, old[i].imp))
+                fits = 0;
+        if (fits) {
+            free(old);
+            return 1;
+        }
+    }
 }
 
 static void cache_put(Class cls, SEL sel, IMP imp) {
-    long used = 0;
-    for (long i = 0; i < cls->cache_size; i++)
-        if (cls->cache[i].sel != NULL)
-            used++;
-    if (2 * (used + 1) > cls->cache_size)
-        cache_grow(cls);
-    if (cls->cache_size == 0)
+    if (2 * (cls->cache_used + 1) > cls->cache_size && !cache_grow(cls))
         return;
-    __tword size = (__tword)cls->cache_size;
-    __tword i = slot(size, sel);
-    while (cls->cache[i].sel != NULL && cls->cache[i].sel != sel)
-        i = i + 1 == size ? 0 : i + 1;
-    cls->cache[i].sel = sel;
-    cls->cache[i].imp = imp;
+    while (!cache_add(cls, (__tword)sel, (__tword)imp))
+        if (!cache_grow(cls))
+            return;
 }
 
 static IMP cache_get(Class cls, SEL sel) {
-    __tword size = (__tword)cls->cache_size;
-    if (size == 0)
-        return NULL;
-    struct TOCacheEntry *cache = cls->cache;
-    __tword i = slot(size, sel);
-    while (cache[i].sel != NULL) {
-        if (cache[i].sel == sel)
-            return cache[i].imp;
-        i = i + 1 == size ? 0 : i + 1;
-    }
-    return NULL;
+    return cls->cache_size == 0 ? NULL : (IMP)cache_slot(cls, sel)->imp;
 }
 
 static void say(const char *s) {
@@ -129,14 +140,9 @@ static IMP missing(Class cls, SEL sel) {
     abort();
 }
 
-IMP to_lookup(id receiver, SEL sel) {
-    IMP imp = to_find(receiver->isa, sel);
-    return imp != NULL ? imp : missing(receiver->isa, sel);
-}
-
-IMP to_lookup_super(struct TOSuper *super, SEL sel) {
-    IMP imp = to_find(super->cls, sel);
-    return imp != NULL ? imp : missing(super->cls, sel);
+IMP to_lookup(Class cls, SEL sel) {
+    IMP imp = to_find(cls, sel);
+    return imp != NULL ? imp : missing(cls, sel);
 }
 
 struct TOSuper *to_super(struct TOSuper *s, id receiver, Class cls) {
@@ -152,7 +158,7 @@ static void layout(Class cls) {
     if (cls->instance_size != 0)
         return;
     layout(cls->superclass);
-    long base = (cls->superclass->instance_size + 23) / 24 * 24;
+    __tword base = (cls->superclass->instance_size + 23) / 24 * 24;
     cls->ivar_base = base;
     cls->instance_size = base + cls->ivar_size;
 }
@@ -164,7 +170,7 @@ id to_alloc(Class cls) {
         return NULL;
     memset(obj, 0, (size_t)cls->instance_size);
     obj->isa = cls;
-    obj->refcount = 0t1;
+    obj->refcount = 3;
     live++;
     return obj;
 }
@@ -178,7 +184,7 @@ id to_closure(void *fn, void (*drop)(id closure), size_t size) {
     }
     memset(c, 0, size);
     c->base.isa = &TO_cls_Foundation_TOClosure;
-    c->base.refcount = 0t1;
+    c->base.refcount = 3;
     c->fn = fn;
     c->drop = drop;
     live++;
@@ -192,19 +198,6 @@ void to_free(id obj) {
 
 long to_live_objects(void) {
     return live;
-}
-
-id to_store(id *slot, id owned) {
-    id old = *slot;
-    *slot = owned;
-    to_release(old);
-    return owned;
-}
-
-void to_clear(id *slot) {
-    id old = *slot;
-    *slot = NULL;
-    to_release(old);
 }
 
 /* The side table of weak references: for each object, the addresses of
@@ -255,10 +248,13 @@ static void weak_zero(id obj) {
 
 id to_weak_store(id *slot, id obj) {
     weak_unregister(slot);
-    *slot = obj;
+    /* An object that is being freed is gone already. */
+    *slot = obj != NULL && obj->refcount == 0 ? NULL : obj;
     /* An object that is never freed needs no entry. */
-    if (obj == NULL || obj->refcount == -0t1)
+    if (*slot == NULL || obj->refcount == -0t1)
         return obj;
+    if (obj->refcount % 3 == 0)
+        obj->refcount -= 1;
     struct TOWeak *w = malloc(sizeof(struct TOWeak));
     if (w == NULL) {
         fflush(stdout);
@@ -277,20 +273,15 @@ id to_weak_load(id *slot) {
     return to_retain(*slot);
 }
 
-id to_retain(id obj) {
-    if (obj != NULL && obj->refcount != -0t1)
-        obj->refcount = obj->refcount + 0t1;
-    return obj;
-}
-
-void to_release(id obj) {
-    if (obj == NULL || obj->refcount == -0t1)
-        return;
-    obj->refcount = obj->refcount - 0t1;
-    if (obj->refcount == 0t0) {
+/* Frees obj, whose last reference to_release has just taken away. The
+   count stays 0 meanwhile, so that what dealloc does with self does not
+   free it again. */
+void to_dead(id obj) {
+    if (obj->refcount != 0) {
+        obj->refcount = 0;
         weak_zero(obj);
-        ((void (*)(id, SEL))to_msgSend)(obj, TO_sel_dealloc);
     }
+    ((void (*)(id, SEL))to_msgSend)(obj, TO_sel_dealloc);
 }
 
 Class to_class_of(id obj) {
@@ -349,21 +340,21 @@ static id create(Class cls) {
     return obj;
 }
 
-id to_array_literal(long n, ...) {
+id to_array_literal(int n, ...) {
     id array = create(&TO_cls_Foundation_TOArray);
     va_list ap;
     va_start(ap, n);
-    for (long i = 0; i < n; i++)
+    for (int i = 0; i < n; i++)
         ((void (*)(id, SEL, id))to_msgSend)(array, TO_sel_add_, va_arg(ap, id));
     va_end(ap);
     return array;
 }
 
-id to_dictionary_literal(long n, ...) {
+id to_dictionary_literal(int n, ...) {
     id dict = create(&TO_cls_Foundation_TODictionary);
     va_list ap;
     va_start(ap, n);
-    for (long i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) {
         id key = va_arg(ap, id);
         id value = va_arg(ap, id);
         ((void (*)(id, SEL, id, id))to_msgSend)(dict, TO_sel_set_forKey_, value, key);
@@ -393,14 +384,14 @@ id to_string_of_tribool(long t) {
     return new_string(t > 0 ? "true" : t < 0 ? "false" : "unknown");
 }
 
-id to_interpolate(long n, ...) {
+id to_interpolate(int n, ...) {
     struct TOString **parts = malloc((size_t)(n + 1) * sizeof(struct TOString *));
     if (parts == NULL)
         abort();
     va_list ap;
     va_start(ap, n);
-    long total = 0;
-    for (long i = 0; i < n; i++) {
+    __tword total = 0;
+    for (int i = 0; i < n; i++) {
         parts[i] = va_arg(ap, struct TOString *);
         total += parts[i] != NULL ? parts[i]->length : 3;
     }
@@ -408,10 +399,10 @@ id to_interpolate(long n, ...) {
     char *buf = malloc((size_t)total + 1);
     if (buf == NULL)
         abort();
-    long at = 0;
-    for (long i = 0; i < n; i++) {
+    __tword at = 0;
+    for (int i = 0; i < n; i++) {
         const char *p = parts[i] != NULL ? parts[i]->chars : "nil";
-        long k = parts[i] != NULL ? parts[i]->length : 3;
+        __tword k = parts[i] != NULL ? parts[i]->length : 3;
         memcpy(buf + at, p, (size_t)k);
         at += k;
     }

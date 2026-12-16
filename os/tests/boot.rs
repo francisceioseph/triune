@@ -218,40 +218,6 @@ fn errors_come_back_as_errno() {
     );
 }
 
-/// Samples `pc` every 97 instructions of a short session and prints the
-/// kernel functions where most samples fall.
-#[test]
-#[ignore = "a tool: prints a profile of the kernel"]
-fn profile() {
-    let firmware = tos::firmware().unwrap();
-    let (kernel, syms) = tos::kernel_with_symbols().unwrap();
-    let config = Config { ram_size: RAM };
-    let input = &b"ls /bin | wc -l\n"[..];
-    let mut system = System::boot(config, &firmware, Some(&kernel), input, Vec::new()).unwrap();
-    system.attach_disk(Disk::new(Box::new(system_disk())).unwrap());
-    let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-    'run: loop {
-        for _ in 0..97 {
-            if system.step().unwrap().is_some() {
-                break 'run;
-            }
-        }
-        let pc = i128::from(system.hart().pc());
-        let name = if pc >= tos::USER_BASE {
-            "(user)".to_owned()
-        } else {
-            tos::symbol_at(&syms, pc).unwrap_or("?").to_owned()
-        };
-        *counts.entry(name).or_default() += 1;
-    }
-    let mut v: Vec<_> = counts.into_iter().collect();
-    v.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
-    eprintln!("{} instructions", system.steps());
-    for (name, c) in v.iter().take(20) {
-        eprintln!("{c:8} {name}");
-    }
-}
-
 /// The utilities written in Triune Objective-C (milestone M6) behave as
 /// their C versions did: the same output, error messages and exit status.
 #[test]
@@ -1161,13 +1127,15 @@ fn the_shell_edits_lines() {
     // command, and lists the names it cannot choose between; Ctrl-U
     // empties the line; Ctrl-C drops it; Left, Home, End and Right move;
     // Up three times and Down once come back to the line before last.
-    let lines: [&[u8]; 10] = [
+    let lines: [&[u8]; 11] = [
         b"echo one\n",
         b"\x1b[A\n",
         b"echx\x7fo two\n",
         b"/bin/ca\t/f\n",
         b"ec\thi\n",
-        b"/bin/\t\x15echo x\n",
+        // Tab shows the prompt again, after the names.
+        b"/bin/\t",
+        b"\x15echo x\n",
         b"abc\x03",
         b"echo 3\x1b[D2\x1b[H\x1b[F\x1b[D\x1b[C4\n",
         b"\x1b[A\x1b[A\x1b[A\x1b[B\n",

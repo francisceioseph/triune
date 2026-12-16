@@ -92,8 +92,8 @@ Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
 - the kernel at `0h2000` (= 39366), `start.s` first and `end.s` last, so that `kernel_end` marks the first free page;
 - each program as an executable at `0h3000000`, with `crt0.s`, the system call stub `sys.s`, the C library and `tricc`'s runtime, collecting the sections it cannot reach ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)): a program carries only the functions and data it uses.
 
-`tos::mkfs::Fs` builds file systems; `tos::system_disk` builds the system disk with every program in `/bin`. `tos::kernel_with_symbols` also returns the kernel's labels, and the ignored test `profile` uses them to show where the kernel spends its time:
+`tos::mkfs::Fs` builds file systems; `tos::system_disk` builds the system disk with every program in `/bin`. `tos::kernel_with_symbols` and `tos::program_symbols` give the labels of the kernel and of a program. Three tools in `os/tests/measure.rs`, ignored by default, use them: `instructions` counts those of a few shell sessions, `profile` shows where a session spends its time, in the kernel and in each program, and `sizes` lists what `sh` and `ls` are made of:
 
 ```bash
-cargo test --release -p tos --test boot -- --ignored --nocapture profile
+cargo test --release -p tos --test measure -- --ignored --nocapture --test-threads=1
 ```

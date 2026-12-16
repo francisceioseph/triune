@@ -46,8 +46,8 @@ public class TOSystemError : TOError {
 // Octets, any of them zero, unlike a TOString: what files hold.
 public class TOData {
     private char *store;
-    private long used;
-    private long capacity;
+    private int used;
+    private int capacity;
 
     // The octets of a string.
     public init(string s: TOString) {
@@ -55,15 +55,15 @@ public class TOData {
         self.append(octets: s.cString(), count: s.length());
     }
 
-    public func count() -> long {
+    public func count() -> int {
         return used;
     }
 
     // The octet at i, from 0 to 255; the program aborts outside the data.
-    public func octet(at i: long) -> int {
+    public func octet(at i: int) -> int {
         if (i < 0 || i >= used) {
             fflush(stdout);
-            fprintf(stderr, c"index %ld is outside data of %ld\n", i, used);
+            fprintf(stderr, c"index %d is outside data of %d\n", i, used);
             abort();
         }
         return (unsigned char)store[i];
@@ -88,7 +88,7 @@ public class TOData {
 
     // For this module: adding n octets.
 
-    func append(octets p: const char *, count n: long) {
+    func append(octets p: const char *, count n: int) {
         if (used + n > capacity) {
             capacity = used + n < 64 ? 64 : 2 * (used + n);
             store = (char *)realloc(store, capacity);
@@ -115,8 +115,8 @@ public class TOFile {
     private TOString? path;
     private bool closes;
     private char *buffer;
-    private long start;
-    private long end;
+    private int start;
+    private int end;
 
     // The file open as d, opened from path p; its errors name p.
     init(descriptor d: int, path p: TOString?, closes c: bool) {
@@ -162,10 +162,10 @@ public class TOFile {
     }
 
     // At most max octets: empty at the end of the file.
-    public func read(max: long) throws -> TOData {
+    public func read(max: int) throws -> TOData {
         TOData out = TOData();
         if (start < end) {
-            long n = end - start < max ? end - start : max;
+            int n = end - start < max ? end - start : max;
             out.append(octets: buffer + start, count: n);
             start = start + n;
             return out;
@@ -177,7 +177,7 @@ public class TOFile {
         if (!chunk) {
             abort();
         }
-        long n = read(fd, chunk, max);
+        int n = read(fd, chunk, max);
         if (n < 0) {
             int code = errno;
             free(chunk);
@@ -203,7 +203,7 @@ public class TOFile {
                 if (fd == 0) {
                     fflush(stdout);
                 }
-                long n = read(fd, buffer, 512);
+                int n = read(fd, buffer, 512);
                 if (n < 0) {
                     throw TOSystemError(code: errno, name: path);
                 }
@@ -216,7 +216,7 @@ public class TOFile {
                 start = 0;
                 end = n;
             }
-            long i = start;
+            int i = start;
             while (i < end && buffer[i] != '\n') {
                 i++;
             }
@@ -240,20 +240,20 @@ public class TOFile {
         try self.write(octets: s.cString(), count: s.length());
     }
 
-    func write(octets p: const char *, count n: long) throws {
+    func write(octets p: const char *, count n: int) throws {
         if (fd == 1 || fd == 2) {
             FILE *f = fd == 1 ? stdout : stderr;
             if (fd == 2) {
                 fflush(stdout);
             }
-            if ((long)fwrite(p, 1, n, f) != n) {
+            if (fwrite(p, 1, n, f) != n) {
                 throw TOSystemError(code: errno, name: path);
             }
             return;
         }
-        long done = 0;
+        int done = 0;
         while (done < n) {
-            long k = write(fd, p + done, n - done);
+            int k = write(fd, p + done, n - done);
             if (k <= 0) {
                 throw TOSystemError(code: errno, name: path);
             }
@@ -657,12 +657,12 @@ public class TOProcess {
     // the environment. Returns only by
     // throwing, about the program's name.
     public class func execute(_ arguments: TOArray<TOString>) throws {
-        long n = arguments.count();
+        int n = arguments.count();
         char **argv = (char **)malloc((n + 1) * sizeof(char *));
         if (!argv) {
             abort();
         }
-        for (long i = 0; i < n; i++) {
+        for (int i = 0; i < n; i++) {
             argv[i] = (char *)arguments.at(i).cString();
         }
         argv[n] = (char *)0;
@@ -675,7 +675,7 @@ public class TOProcess {
     // The environment, as its variables "NAME=value" in order (ADR-0041).
     public class func variables() -> TOArray<TOString> {
         TOArray<TOString> out = TOArray();
-        for (long i = 0; environ && environ[i]; i++) {
+        for (int i = 0; environ && environ[i]; i++) {
             out.add(TOString(cString: environ[i]));
         }
         return out;

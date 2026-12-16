@@ -133,6 +133,19 @@ Full-screen programs on Triune OS, in the terminal of `tos run`.
 
 **Demo:** in `tos run`, `edit` writes a file, `more` pages through it, the shell recalls and completes commands, `calc` shows 36 as `0t1100`, and `snake` runs at a real-time pace and redraws when the window changes size. The boot tests check each program's screens. Done.
 
+## M12: The languages
+
+What writing M10 and M11 showed that Tri-C and TObjC lacked.
+
+- [x] A binary value of at most 32 bits becomes a word without a cast ([ADR-0049](../adr/0049-binary-values-become-words.md)), and `size_t` is 32 bits wide ([ADR-0050](../adr/0050-32-bit-sizes.md))
+- [x] Errors that show the source line and the chain of `#include`s, and C errors reported at the line of the TObjC module
+- [x] Four fixes to TObjC, among them `try` in a branch of `?:` ([ADR-0051](../adr/0051-tobjc-small-fixes.md))
+- [x] Closures, which capture by value, and `sort(by:)` ([ADR-0052](../adr/0052-tobjc-closures.md))
+- [x] A faster runtime, and better code from `tricc` ([ADR-0053](../adr/0053-faster-tobjc-runtime.md))
+- [x] Smaller programs, and `tld --map` to see what they are made of
+
+**Demo:** `sort` orders its lines with a closure. An empty line in `sh` takes 31 164 instructions instead of 155 879, `ls -l /bin` 3.6 million instead of 10.1, and the programs of `/bin` are 28% smaller. Done.
+
 ## Beyond
 
 - TObjC: actors and `async`/`await`

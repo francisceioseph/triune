@@ -14,8 +14,8 @@ func tail(_ f: TOFile, _ n: long) throws {
         lines.add(line);
     }
     TOFile out = TOFile.standardOutput();
-    long first = lines.count() > n ? lines.count() - n : 0;
-    for (long i = first; i < lines.count(); i++) {
+    int first = lines.count() > n ? lines.count() - n : 0;
+    for (int i = first; i < lines.count(); i++) {
         try out.write(lines.at(i));
     }
 }
@@ -23,7 +23,7 @@ func tail(_ f: TOFile, _ n: long) throws {
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     long n = 10;
-    long i = 1;
+    int i = 1;
     if (i + 1 < args.count() && args.at(i).isEqual("-n")) {
         n = args.at(i + 1).longValue();
         i += 2;

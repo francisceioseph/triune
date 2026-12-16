@@ -36,7 +36,7 @@ func main(argc: int, argv: char **) -> int {
         return copy(TOFile.standardInput(), "standard input");
     }
     int status = 0;
-    for (long i = 1; i < args.count(); i++) {
+    for (int i = 1; i < args.count(); i++) {
         TOString name = args.at(i);
         do {
             TOFile f = try TOFile.reading(name);

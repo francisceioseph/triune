@@ -8,8 +8,8 @@
 |------|----------|
 | [language.md](language.md) | the language (normative) |
 | [runtime/tobjc.h](runtime/tobjc.h) | the runtime's types and functions, included by the generated C |
-| [runtime/msgsend.s](runtime/msgsend.s) | `to_msgSend` and `to_msgSendSuper`, trampolines in TAS |
-| [runtime/runtime.c](runtime/runtime.c) | lookup with a cache per class, allocation, reference counts, `to_store` and `to_clear` for ARC, the side table of weak references |
+| [runtime/msgsend.s](runtime/msgsend.s) | `to_msgSend` and `to_msgSendSuper`, which find the method in the class's cache and jump to it; `to_retain`, `to_release`, `to_store`, `to_clear` and `to_swap`, in TAS ([ADR-0053](../docs/adr/0053-faster-tobjc-runtime.md)) |
+| [runtime/runtime.c](runtime/runtime.c) | the search of classes and the caches it fills, allocation, closures, the side table of weak references, literals and errors |
 | [runtime/foundation.c](runtime/foundation.c) | `TOObject` and `TOString`, written by hand in the form the compiler emits |
 | [src/lib.rs](src/lib.rs) | the crate: the runtime's files, and the program module that defines the selectors |
 
@@ -38,14 +38,14 @@ The crate knows nothing of the operating system. [`tos`](../os/README.md) compil
 
 **The compiler counts references (ARC)** ([ADR-0034](../docs/adr/0034-tobjc-arc.md)). Every object a message or a TObjC function returns is owned by the caller, except from the `init` family, which returns its receiver. The C shows each step:
 
-- an owned value used as a receiver or an argument goes into a temporary, `TO_tmp_<n>`, which `to_clear` releases at the end of the statement; in a condition, through the comma operator and `TO_cond`;
+- an owned value used as a receiver or an argument goes into a temporary, `TO_tmp_<n>`, which `to_release` releases at the end of the statement; in a condition, through the comma operator and `TO_cond`;
 - a result that is not used is passed to `to_release`;
-- storing into a strong variable or property goes through `to_store`, which releases the old value; a borrowed value is retained first;
-- a strong local is released with `to_clear` at the end of its scope, and by `break`, `continue` and `return`, which keeps the result in `TO_ret` meanwhile;
+- storing into a strong instance or global variable goes through `to_store`, which releases the old value, and into a local one through `x = to_swap(value, x)`, so that `x` needs no address and stays in a register; a borrowed value is retained first;
+- a strong local is released with `to_release` at the end of its scope, and by `break`, `continue` and `return`, which keeps the result in `TO_ret` meanwhile;
 - getters return `to_retain(ivar)`, and `dealloc`, written or synthesized, releases the class's own strong instance variables before `[super dealloc]`;
 - a `weak` variable is stored with `to_weak_store`, read with `to_weak_load`, which retains, and unregistered with `to_weak_store(&x, 0)` when its scope or object ends; an `unowned` one is a plain `id`.
 
-**Ternary control flow** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)). A `tribool` is a `__trit`; a `bool` stored into one becomes `(b ? 1 : -1)`. `&&&` and `|||` are `__builtin_tmin` and `__builtin_tmax`. `a <=> b` keeps its operands in `TO_l_<n>` and `TO_r_<n>`, of their own type, and gives `(TO_l > TO_r) - (TO_l < TO_r)` cast to `__trit`. `branch` is a `switch` on `(long)` of its value, with one block and a `break` per case.
+**Ternary control flow** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)). A `tribool` is a `__trit`; a `bool` stored into one becomes `(b ? 1 : -1)`. `&&&` and `|||` are `__builtin_tmin` and `__builtin_tmax`. `a <=> b` keeps its operands in `TO_l_<n>` and `TO_r_<n>`, of their own type, and gives `(TO_l > TO_r) - (TO_l < TO_r)` cast to `__trit`. `branch` is a `switch` on its value as a word, with one block and a `break` per case.
 
 **The Foundation is written in TObjC** ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#2-the-foundation-written-in-tobjc)). [`runtime/Foundation.to`](runtime/Foundation.to) declares `TONumber`, `TOArray`, `TODictionary` and extensions of `TOObject` and `TOString`. `tobjc::foundation()` compiles it once; every other module reads its interface as if it imported it, and `tos` links its C into `libtobjc`. Literals call `to_array_literal` and `to_dictionary_literal` of the runtime, and `#e` creates a `TONumber`.
 
@@ -77,7 +77,7 @@ id f = TO_tmp_1;
 
 A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_caught()` takes the error and `to_is_kind` chooses the `catch`.
 
-**Each method and function starts with a comment naming the line of the module** it comes from, `/* zoo.to:16 */`, since Tri-C has no `#line`.
+**A closure is an object with its captures** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)). Closure *n* of module `M` gives `struct TO_cl_M_n`, a `struct TOClosure` followed by the captures; `TO_cl_M_n_fn`, its body, whose first parameter is the closure; `TO_cl_M_n_new`, which makes one; and `TO_cl_M_n_drop`, which releases the captures. The body reads a capture as `TO_e->x`. The compiler lowers the body first, and captures the names it used.
 
 **Modules import each other's interfaces** ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#1-interfaces)). When it compiles module `M`, `tobjc` also writes `M.toi`, the interface: `M`'s public declarations, in the language itself, with methods declared without bodies. A public class lists only its public properties. `import M;` reads `M.toi`, then the interfaces that `M.toi` imports.
 
@@ -107,8 +107,8 @@ A message is a call of `to_msgSend`, cast to the type of the method:
 ```
 
 1. `to_msgSend` returns 0 at once if the receiver is `nil`.
-2. Otherwise it saves the argument registers, asks `to_lookup` for the implementation and jumps to it. The implementation receives the caller's arguments, stack arguments included.
-3. `to_lookup` searches the class's cache, then its methods and its superclasses'.
+2. Otherwise it searches the cache of the receiver's class and jumps to the implementation, which receives the caller's arguments, stack arguments included ([ADR-0053](../docs/adr/0053-faster-tobjc-runtime.md)).
+3. If the cache does not have the selector, it saves the argument registers and calls `to_lookup`, which searches the class's methods and its superclasses', and adds what it finds to the cache.
 4. A selector that no class implements ends the program with `abort`, after a message on standard error.
 
 Selectors are unique strings. Every module refers to them as `TO_sel_…` symbols, and one generated module, the **program module**, defines each one once ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors)).
@@ -129,7 +129,8 @@ Selectors are unique strings. Every module refers to them as `TO_sel_…` symbol
 - inheritance, `super` and class methods;
 - 64-bit results and stack arguments through the trampoline;
 - `respondsTo:` and `description`;
-- reference counts and `dealloc`;
+- reference counts and `dealloc`, and caches that grow ([`counts.to`](../os/tests/objc/counts.to));
+- closures ([`closures.to`](../os/tests/objc/closures.to));
 - `defer`, and errors thrown, propagated and caught ([`errors.to`](../os/tests/objc/errors.to), in TObjC);
 - immortal literals;
 - the abort on an unknown selector.

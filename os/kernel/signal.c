@@ -73,6 +73,8 @@ static word acts(struct proc *p, word s) {
 /* Whether a signal waits that p will act on: what makes a sleep return
    EINTR. */
 word interrupted(struct proc *p) {
+    if (p->sigpending == 0)
+        return 0;
     for (word s = 1; s < NSIG; s++) {
         if (has(p->sigpending, s) && (!has(p->sigblocked, s) || !catchable(s)) && acts(p, s))
             return 1;
@@ -187,6 +189,9 @@ struct sigframe {
 /* Acts on the signals p may take, before it returns to U: ends it, or
    starts the handler of one signal. */
 void signal_deliver(struct proc *p) {
+    /* Every return to user mode passes here, mostly with nothing to do. */
+    if (p->sigpending == 0 && !p->sigsuspended)
+        return;
     for (word s = 1; s < NSIG; s++) {
         if (!has(p->sigpending, s) || (has(p->sigblocked, s) && catchable(s)))
             continue;

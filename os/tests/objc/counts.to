@@ -1,0 +1,73 @@
+// References that come and go: in dealloc, in weak variables, and in more
+// classes and selectors than a cache starts with (ADR-0053).
+module Main;
+
+import Foundation;
+cimport "stdio.h";
+
+class Node {
+    readonly int id_;
+    weak Node? last;
+
+    init(_ n: int) {
+        super.init();
+        _id_ = n;
+    }
+
+    func me() -> Node { return self; }
+
+    // Uses self as any object is used, which must not free it twice, and
+    // makes a weak reference to it, which must not outlive it.
+    func dealloc() {
+        Node again = self.me();
+        TOArray<Node> held = [again, self];
+        self.last = self;
+        printf(c"%d goes, %d held, weak %s\n", _id_, held.count(), self.last == nil ? c"nil" : c"set");
+    }
+}
+
+class Many {
+    func a() -> int { return 1; }
+    func b() -> int { return 2; }
+    func c() -> int { return 3; }
+    func d() -> int { return 4; }
+    func e() -> int { return 5; }
+    func f() -> int { return 6; }
+    func g() -> int { return 7; }
+    func h() -> int { return 8; }
+    func i() -> int { return 9; }
+    func j() -> int { return 10; }
+    func k() -> int { return 11; }
+    func l() -> int { return 12; }
+    func m() -> int { return 13; }
+    func n() -> int { return 14; }
+    func o() -> int { return 15; }
+    func p() -> int { return 16; }
+
+    func all() -> int {
+        return self.a() + self.b() + self.c() + self.d() + self.e() + self.f() + self.g() + self.h()
+            + self.i() + self.j() + self.k() + self.l() + self.m() + self.n() + self.o() + self.p();
+    }
+}
+
+func main() -> int {
+    {
+        Node one = Node(1);
+        weak Node? seen = one;
+        weak Node? too = one;
+        Node held = one;
+        one = Node(2);
+        printf(c"%d %d\n", one.id_, seen?.id_);
+        held = one;
+        printf(c"%s %s\n", seen == nil ? c"nil" : c"set", too == nil ? c"nil" : c"set");
+    }
+    Many many = Many();
+    int sum = 0;
+    for (int t = 0; t < 3; t++) {
+        sum += many.all();
+    }
+    printf(c"%d\n", sum);
+    many = Many();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

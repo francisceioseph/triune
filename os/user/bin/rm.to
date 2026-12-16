@@ -6,7 +6,7 @@ import System;
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     bool dirs = false;
-    long i = 1;
+    int i = 1;
     if (args.count() > 1 && args.at(1).isEqual("-d")) {
         dirs = true;
         i = 2;

@@ -7,7 +7,7 @@ import System;
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     bool append = false;
-    long i = 1;
+    int i = 1;
     if (i < args.count() && args.at(i).isEqual("-a")) {
         append = true;
         i++;
@@ -37,7 +37,7 @@ func main(argc: int, argv: char **) -> int {
                 break;
             }
             try out.write(data: d);
-            for (long k = 0; k < files.count(); k++) {
+            for (int k = 0; k < files.count(); k++) {
                 try files.at(k).write(data: d);
             }
         }
@@ -45,7 +45,7 @@ func main(argc: int, argv: char **) -> int {
         e.report(program: "tee");
         return 1;
     }
-    for (long k = 0; k < files.count(); k++) {
+    for (int k = 0; k < files.count(); k++) {
         files.at(k).close();
     }
     return status;

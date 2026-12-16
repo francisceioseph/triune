@@ -50,7 +50,7 @@ static _Bool TO_imp_Foundation_TOObject_respondsTo_(id self, SEL _cmd, SEL sel) 
 static struct TOString *TO_imp_Foundation_TOObject_description(id self, SEL _cmd) {
     struct TOString *s = (struct TOString *)to_alloc(&TO_cls_Foundation_TOString);
     const char *name = self->isa->name;
-    s->length = (long)strlen(name);
+    s->length = (__tword)strlen(name);
     char *chars = malloc((size_t)s->length + 1);
     memcpy(chars, name, (size_t)s->length + 1);
     s->chars = chars;
@@ -82,8 +82,6 @@ struct TOClass TO_meta_Foundation_TOObject = {
     1,
     TO_cmethods_Foundation_TOObject,
     NULL,
-    NULL,
-    0,
 };
 
 struct TOClass TO_cls_Foundation_TOObject = {
@@ -95,8 +93,6 @@ struct TOClass TO_cls_Foundation_TOObject = {
     7,
     TO_methods_Foundation_TOObject,
     NULL,
-    NULL,
-    0,
 };
 
 /* ---- TOString ---- */
@@ -104,15 +100,15 @@ struct TOClass TO_cls_Foundation_TOObject = {
 /* Keeps a copy of the C string s. */
 static struct TOString *TO_imp_Foundation_TOString_initWithCString_(struct TOString *self, SEL _cmd,
                                                                     const char *s) {
-    self->length = (long)strlen(s);
+    self->length = (__tword)strlen(s);
     char *chars = malloc((size_t)self->length + 1);
     memcpy(chars, s, (size_t)self->length + 1);
     self->chars = chars;
     return self;
 }
 
-static long TO_imp_Foundation_TOString_length(struct TOString *self, SEL _cmd) {
-    return self->length;
+static int TO_imp_Foundation_TOString_length(struct TOString *self, SEL _cmd) {
+    return (int)self->length;
 }
 
 static const char *TO_imp_Foundation_TOString_cString(struct TOString *self, SEL _cmd) {
@@ -149,8 +145,6 @@ struct TOClass TO_meta_Foundation_TOString = {
     0,
     NULL,
     NULL,
-    NULL,
-    0,
 };
 
 struct TOClass TO_cls_Foundation_TOString = {
@@ -162,8 +156,6 @@ struct TOClass TO_cls_Foundation_TOString = {
     5,
     TO_methods_Foundation_TOString,
     NULL,
-    NULL,
-    0,
 };
 
 /* ---- TOClosure (ADR-0052) ---- */
@@ -188,8 +180,6 @@ struct TOClass TO_meta_Foundation_TOClosure = {
     0,
     NULL,
     NULL,
-    NULL,
-    0,
 };
 
 struct TOClass TO_cls_Foundation_TOClosure = {
@@ -201,6 +191,4 @@ struct TOClass TO_cls_Foundation_TOClosure = {
     1,
     TO_methods_Foundation_TOClosure,
     NULL,
-    NULL,
-    0,
 };

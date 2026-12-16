@@ -13,8 +13,8 @@ class Counter {
     // Counts the octets of d, which continue what was counted before.
     func count(_ d: TOData) {
         const unsigned char *p = d.octets();
-        long n = d.count();
-        for (long i = 0; i < n; i++) {
+        int n = d.count();
+        for (int i = 0; i < n; i++) {
             int ch = p[i];
             _octets++;
             if (ch == '\n') {
@@ -89,13 +89,13 @@ func count(_ file: TOFile, _ name: TOString?, _ total: Counter) -> int {
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     TOFile err = TOFile.standardError();
-    long first = 1;
+    int first = 1;
     if (args.count() > 1 && args.at(1).hasPrefix("-")) {
         TOString flags = args.at(1);
         showLines = false;
         showWords = false;
         showOctets = false;
-        for (long i = 1; i < flags.length(); i++) {
+        for (int i = 1; i < flags.length(); i++) {
             int f = flags.octet(at: i);
             if (f == 'l') {
                 showLines = true;
@@ -115,7 +115,7 @@ func main(argc: int, argv: char **) -> int {
         return count(TOFile.standardInput(), nil, total);
     }
     int status = 0;
-    for (long i = first; i < args.count(); i++) {
+    for (int i = first; i < args.count(); i++) {
         TOString name = args.at(i);
         do {
             TOFile file = try TOFile.reading(name);

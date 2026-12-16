@@ -28,7 +28,7 @@ func scan(_ f: TOFile, _ s: TOString) throws -> long {
 
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    long i = 1;
+    int i = 1;
     for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
         TOString flag = args.at(i);
         if (flag.isEqual("-v")) {

@@ -133,8 +133,8 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M3–M4 | the privileged architecture and the full platform; Triune OS boots to a shell |
 | M5–M9 | Triune Objective-C, the userland and the shell rewritten in it, errors, smaller programs |
 | M10 | POSIX: the environment, file calls and utilities, a shell with variables and control flow, clocks, signals and Ctrl-C |
-
-Next is **M11, the terminal**: `termios` and a text user interface.
+| M11 | the terminal: `termios`, a text user interface, `edit`, `calc` and `snake` |
+| M12 | the languages: fewer casts and clearer errors, closures, a faster runtime, programs 28% smaller |
 
 ## Contributing
 

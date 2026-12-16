@@ -82,8 +82,14 @@ char *strdup(const char *s) {
 void *memcpy(void *dst, const void *src, size_t n) {
     tryte *d = dst;
     const tryte *s = src;
-    for (size_t i = 0; i < n; i++)
-        d[i] = s[i];
+    tryte *end = d + n;
+    /* By words, if both are aligned to words in the same way. */
+    if ((__tword)d % 3 == 0 && (__tword)s % 3 == 0) {
+        for (; end - d >= 3; d += 3, s += 3)
+            *(__tword *)d = *(const __tword *)s;
+    }
+    while (d < end)
+        *d++ = *s++;
     return dst;
 }
 
@@ -103,8 +109,15 @@ void *memmove(void *dst, const void *src, size_t n) {
 void *memset(void *dst, int c, size_t n) {
     tryte *d = dst;
     tryte t = (tryte)(c & 255);
-    for (size_t i = 0; i < n; i++)
-        d[i] = t;
+    tryte *end = d + n;
+    if ((__tword)d % 3 == 0) {
+        /* Three trytes at a time: t in each of them. */
+        __tword w = (__tword)t * (1 + 19683 + 387420489);
+        for (; end - d >= 3; d += 3)
+            *(__tword *)d = w;
+    }
+    while (d < end)
+        *d++ = t;
     return dst;
 }
 

@@ -65,7 +65,8 @@ fn the_runtime_sends_messages() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
         output,
-        "nil: 0 0 1\n\
+        "offsets: 9 57 60\n\
+         nil: 0 0 1\n\
          count: 2\n\
          (Animal says ...)\n\
          Woof\n\
@@ -238,6 +239,23 @@ fn closures_capture_and_let_go() {
          [d, c, b, a]\n\
          few calls\n\
          0 objects alive\n"
+    );
+}
+
+/// References counted in `dealloc`, weak ones, and a cache of methods that
+/// grows (ADR-0053).
+#[test]
+fn references_are_counted_to_the_end() {
+    let (stop, output) = run_to("counts");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "2 1\n\
+         1 goes, 2 held, weak nil\n\
+         nil nil\n\
+         2 goes, 2 held, weak nil\n\
+         408\n\
+         1 objects alive\n"
     );
 }
 

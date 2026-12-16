@@ -377,11 +377,42 @@ pub fn program(name: &str) -> Result<Executable, Vec<String>> {
     if objc.exists() {
         return objc_program(&objc);
     }
+    tld::link_exec(&c_program_inputs(name)?, USER_BASE).map_err(link_errors)
+}
+
+/// The objects of the C program `name`, without unused sections.
+fn c_program_inputs(name: &str) -> Result<Vec<tld::Input>, Vec<String>> {
     let include = vec![os_dir().join("user/include")];
-    let path = dir.join(format!("{name}.c"));
+    let path = os_dir().join(format!("user/bin/{name}.c"));
     let mut inputs = library()?;
     inputs.insert(1, object(&path, &include)?);
-    tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
+    Ok(tld::collect(&inputs))
+}
+
+/// The objects that program `name` is linked from, without the sections
+/// it does not use: what `tld::size_map` and [`program_symbols`] read.
+///
+/// # Errors
+///
+/// As [`program`].
+pub fn program_inputs(name: &str) -> Result<Vec<tld::Input>, Vec<String>> {
+    let objc = os_dir().join(format!("user/bin/{name}.to"));
+    if objc.exists() {
+        objc_program_inputs(&objc)
+    } else {
+        c_program_inputs(name)
+    }
+}
+
+/// The symbols of program `name`, for a profile.
+///
+/// # Errors
+///
+/// As [`program`].
+pub fn program_symbols(name: &str) -> Result<Symbols, Vec<String>> {
+    let inputs = program_inputs(name)?;
+    let (bases, _) = tld::layout_exec(&inputs, USER_BASE);
+    Ok(symbols(&inputs, &bases))
 }
 
 /// The Triune Objective-C module at `path`, as an executable: compiled by
@@ -415,6 +446,12 @@ pub fn objc_program(path: &Path) -> Result<Executable, Vec<String>> {
 }
 
 fn build_objc_program(path: &Path) -> Result<Executable, Vec<String>> {
+    tld::link_exec(&objc_program_inputs(path)?, USER_BASE).map_err(link_errors)
+}
+
+/// The objects of the program whose main module is at `path`, without
+/// unused sections.
+fn objc_program_inputs(path: &Path) -> Result<Vec<tld::Input>, Vec<String>> {
     let mut library_modules = objc_modules()?;
     let interfaces: HashMap<String, String> = library_modules
         .iter()
@@ -459,7 +496,7 @@ fn build_objc_program(path: &Path) -> Result<Executable, Vec<String>> {
         .flat_map(|m| m.extensions.iter().cloned())
         .collect();
     inputs.push(program_module(&foundation, selectors, &extensions)?);
-    tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
+    Ok(tld::collect(&inputs))
 }
 
 /// The system disk: every program in `/bin`, `/bin/[` as a second name of

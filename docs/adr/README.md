@@ -62,3 +62,4 @@ Rules:
 | [0050](0050-32-bit-sizes.md) | Make `size_t` and `ptrdiff_t` 32 bits wide | Proposed |
 | [0051](0051-tobjc-small-fixes.md) | Allow `try` in a branch of `?:`, follow C element types, give functions C names of their own, and make initializers public | Proposed |
 | [0052](0052-tobjc-closures.md) | Closures in TObjC, which capture by value | Proposed |
+| [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Proposed |

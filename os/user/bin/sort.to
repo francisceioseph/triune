@@ -35,10 +35,10 @@ func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     bool reverse = false;
     bool numeric = false;
-    long i = 1;
+    int i = 1;
     for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
         TOString flag = args.at(i);
-        for (long k = 1; k < flag.length(); k++) {
+        for (int k = 1; k < flag.length(); k++) {
             int c = flag.octet(at: k);
             if (c == 'r') {
                 reverse = true;
@@ -70,7 +70,7 @@ func main(argc: int, argv: char **) -> int {
             return reverse ? -order : order;
         });
         TOFile out = TOFile.standardOutput();
-        for (long k = 0; k < lines.count(); k++) {
+        for (int k = 0; k < lines.count(); k++) {
             try out.write(lines.at(k).text);
         }
     } catch let e {

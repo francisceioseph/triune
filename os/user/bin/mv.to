@@ -24,7 +24,7 @@ func main(argc: int, argv: char **) -> int {
         return 1;
     }
     int status = 0;
-    for (long i = 1; i < args.count() - 1; i++) {
+    for (int i = 1; i < args.count() - 1; i++) {
         TOString from = args.at(i);
         TOString to = into ? TOPath.joining(last, base(from)) : last;
         do {

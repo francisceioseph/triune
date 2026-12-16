@@ -9,7 +9,7 @@ func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     TODate date = TODate.now();
     TOString format = "%a %b %e %H:%M:%S %Z %Y";
-    long i = 1;
+    int i = 1;
     if (i + 1 < args.count() && args.at(i).isEqual("-r")) {
         date = TODate(seconds: args.at(i + 1).longValue());
         i += 2;

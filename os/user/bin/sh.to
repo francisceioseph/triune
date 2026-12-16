@@ -26,7 +26,7 @@ import System;
 import TUI;
 
 // The most commands in a pipeline.
-private long maxCommands = 8;
+private int maxCommands = 8;
 
 // The kinds of token.
 private int wordToken = 1;
@@ -72,7 +72,7 @@ class Shell {
         _terminal = TOTerminal.standardInput();
         _terminal.save();
         TOArray<TOString> env = TOProcess.variables();
-        for (long i = 0; i < env.count(); i++) {
+        for (int i = 0; i < env.count(); i++) {
             TOString v = env.at(i);
             TOString name = v.components(separatedBy: "=").at(0);
             names.add(name);
@@ -82,8 +82,8 @@ class Shell {
     }
 
     // Where name is among the variables, or −1.
-    func find(_ name: TOString) -> long {
-        for (long i = 0; i < names.count(); i++) {
+    func find(_ name: TOString) -> int {
+        for (int i = 0; i < names.count(); i++) {
             if (names.at(i).isEqual(name)) {
                 return i;
             }
@@ -102,7 +102,7 @@ class Shell {
         if (name.isEqual("!")) {
             return _background == 0 ? "" : #(_background).description();
         }
-        long i = self.find(name);
+        int i = self.find(name);
         if (i < 0) {
             return nil;
         }
@@ -111,7 +111,7 @@ class Shell {
 
     // Sets the variable name, and the environment if it is exported.
     func set(_ name: TOString, to value: TOString) {
-        long i = self.find(name);
+        int i = self.find(name);
         if (i < 0) {
             names.add(name);
             values.add(value);
@@ -126,7 +126,7 @@ class Shell {
 
     // Exports the variable name, which the programs the shell runs see.
     func export(_ name: TOString) {
-        long i = self.find(name);
+        int i = self.find(name);
         if (i < 0) {
             names.add(name);
             values.add("");
@@ -139,7 +139,7 @@ class Shell {
 
     // Removes the variable name.
     func unset(_ name: TOString) {
-        long i = self.find(name);
+        int i = self.find(name);
         if (i < 0) {
             return;
         }
@@ -152,7 +152,7 @@ class Shell {
     // The exported variables, as "export NAME=value" lines.
     func exports() -> TOString {
         TOString out = "";
-        for (long i = 0; i < names.count(); i++) {
+        for (int i = 0; i < names.count(); i++) {
             if (exported.at(i).longValue != 0) {
                 out = out.appending("export \(names.at(i))=\(values.at(i))\n");
             }
@@ -162,18 +162,18 @@ class Shell {
 }
 
 // A copy of a with element i replaced by x.
-func replaced(_ a: TOArray, _ i: long, _ x: id) -> TOArray {
+func replaced(_ a: TOArray, _ i: int, _ x: id) -> TOArray {
     TOArray out = TOArray();
-    for (long k = 0; k < a.count(); k++) {
+    for (int k = 0; k < a.count(); k++) {
         out.add(k == i ? x : a.at(k));
     }
     return out;
 }
 
 // A copy of a without element i.
-func removed(_ a: TOArray, _ i: long) -> TOArray {
+func removed(_ a: TOArray, _ i: int) -> TOArray {
     TOArray out = TOArray();
-    for (long k = 0; k < a.count(); k++) {
+    for (int k = 0; k < a.count(); k++) {
         if (k != i) {
             out.add(a.at(k));
         }
@@ -186,7 +186,7 @@ func isName(_ s: TOString) -> bool {
     if (s.length() == 0) {
         return false;
     }
-    for (long i = 0; i < s.length(); i++) {
+    for (int i = 0; i < s.length(); i++) {
         int c = s.octet(at: i);
         bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
         if (!letter && (i == 0 || c < '0' || c > '9')) {
@@ -298,7 +298,7 @@ class Word {
     // are reserved words and assignments.
     func literal() -> TOString? {
         TOString out = "";
-        for (long i = 0; i < _parts.count(); i++) {
+        for (int i = 0; i < _parts.count(); i++) {
             if (_parts.at(i).quote != 0) {
                 return nil;
             }
@@ -334,7 +334,7 @@ class Field {
             }
             return;
         }
-        for (long i = 0; i < s.length(); i++) {
+        for (int i = 0; i < s.length(); i++) {
             int c = s.octet(at: i);
             if (c == '*' || c == '?' || c == '[' || c == '\\') {
                 _pattern = _pattern.appending("\\");
@@ -370,7 +370,7 @@ class Expander {
         if (field.glob) {
             TOArray<TOString> names = glob(field.pattern);
             if (names.count() > 0) {
-                for (long i = 0; i < names.count(); i++) {
+                for (int i = 0; i < names.count(); i++) {
                     out.add(names.at(i));
                 }
                 field = Field();
@@ -383,8 +383,8 @@ class Expander {
 
     // Adds the value of an expansion outside quotes: split at blanks.
     func split(_ v: TOString) {
-        long i = 0;
-        long n = v.length();
+        int i = 0;
+        int n = v.length();
         while (i < n) {
             if (isBlank(v.octet(at: i))) {
                 self.end();
@@ -393,7 +393,7 @@ class Expander {
                 }
                 continue;
             }
-            long from = i;
+            int from = i;
             while (i < n && !isBlank(v.octet(at: i))) {
                 i++;
             }
@@ -412,10 +412,10 @@ class Expander {
             field.add(expanded(sh, text), quoted: true);
             return;
         }
-        long i = 0;
-        long n = text.length();
+        int i = 0;
+        int n = text.length();
         while (i < n) {
-            long from = i;
+            int from = i;
             while (i < n && text.octet(at: i) != '$') {
                 i++;
             }
@@ -425,7 +425,7 @@ class Expander {
             if (i == n) {
                 return;
             }
-            long end = parameterEnd(text, i);
+            int end = parameterEnd(text, i);
             if (end == i + 1) {
                 field.add("$", quoted: false);
                 i++;
@@ -439,7 +439,7 @@ class Expander {
 
     // Adds the fields of w.
     func word(_ w: Word) {
-        for (long i = 0; i < w.parts.count(); i++) {
+        for (int i = 0; i < w.parts.count(); i++) {
             self.part(w.parts.at(i));
         }
         self.end();
@@ -452,8 +452,8 @@ class Expander {
 
 // Where the parameter that begins with the '$' at i of text ends: i + 1 if
 // no name follows the '$'.
-func parameterEnd(_ text: TOString, _ i: long) -> long {
-    long n = text.length();
+func parameterEnd(_ text: TOString, _ i: int) -> int {
+    int n = text.length();
     if (i + 1 >= n) {
         return i + 1;
     }
@@ -462,7 +462,7 @@ func parameterEnd(_ text: TOString, _ i: long) -> long {
         return i + 2;
     }
     if (c == '{') {
-        long k = i + 2;
+        int k = i + 2;
         while (k < n && text.octet(at: k) != '}') {
             k++;
         }
@@ -471,7 +471,7 @@ func parameterEnd(_ text: TOString, _ i: long) -> long {
         }
         return k + 1;
     }
-    long k = i + 1;
+    int k = i + 1;
     while (k < n && isName(text.substring(from: i + 1, to: k + 1))) {
         k++;
     }
@@ -479,7 +479,7 @@ func parameterEnd(_ text: TOString, _ i: long) -> long {
 }
 
 // The name of the parameter from i to end of text.
-func parameterName(_ text: TOString, _ i: long, _ end: long) -> TOString {
+func parameterName(_ text: TOString, _ i: int, _ end: int) -> TOString {
     if (text.octet(at: i + 1) == '{') {
         return text.substring(from: i + 2, to: end - 1);
     }
@@ -490,10 +490,10 @@ func parameterName(_ text: TOString, _ i: long, _ end: long) -> TOString {
 // the text in "...".
 func expanded(_ sh: Shell, _ text: TOString) -> TOString {
     TOString out = "";
-    long i = 0;
-    long n = text.length();
+    int i = 0;
+    int n = text.length();
     while (i < n) {
-        long from = i;
+        int from = i;
         while (i < n && text.octet(at: i) != '$') {
             i++;
         }
@@ -501,7 +501,7 @@ func expanded(_ sh: Shell, _ text: TOString) -> TOString {
         if (i == n) {
             break;
         }
-        long end = parameterEnd(text, i);
+        int end = parameterEnd(text, i);
         if (end == i + 1) {
             out = out.appending("$");
             i++;
@@ -517,7 +517,7 @@ func expanded(_ sh: Shell, _ text: TOString) -> TOString {
 // The fields of the words.
 func expandAll(_ sh: Shell, _ words: TOArray<Word>) -> TOArray<TOString> {
     Expander x = Expander(shell: sh);
-    for (long i = 0; i < words.count(); i++) {
+    for (int i = 0; i < words.count(); i++) {
         x.word(words.at(i));
     }
     return x.fields();
@@ -527,7 +527,7 @@ func expandAll(_ sh: Shell, _ words: TOArray<Word>) -> TOArray<TOString> {
 // value of an assignment or the file of a redirection.
 func expandOne(_ sh: Shell, _ w: Word) -> TOString {
     TOString out = "";
-    for (long i = 0; i < w.parts.count(); i++) {
+    for (int i = 0; i < w.parts.count(); i++) {
         Part p = w.parts.at(i);
         out = out.appending(p.quote == 1 ? p.text : expanded(sh, p.text));
     }
@@ -538,12 +538,12 @@ func expandOne(_ sh: Shell, _ w: Word) -> TOString {
 
 // Whether pattern p from i matches s from j: * any string, ? any octet,
 // [...] one of a class, [!...] one outside it, \c the octet c.
-func match(_ p: TOString, _ i: long, _ s: TOString, _ j: long) -> bool {
-    long n = p.length();
+func match(_ p: TOString, _ i: int, _ s: TOString, _ j: int) -> bool {
+    int n = p.length();
     while (i < n) {
         int c = p.octet(at: i);
         if (c == '*') {
-            for (long k = j; k <= s.length(); k++) {
+            for (int k = j; k <= s.length(); k++) {
                 if (match(p, i + 1, s, k)) {
                     return true;
                 }
@@ -560,18 +560,18 @@ func match(_ p: TOString, _ i: long, _ s: TOString, _ j: long) -> bool {
             continue;
         }
         if (c == '[') {
-            long k = i + 1;
+            int k = i + 1;
             bool negate = k < n && p.octet(at: k) == '!';
             if (negate) {
                 k++;
             }
-            long close = k + 1;
+            int close = k + 1;
             while (close < n && p.octet(at: close) != ']') {
                 close++;
             }
             if (k < n && close < n) {
                 bool found = false;
-                for (long m = k; m < close; m++) {
+                for (int m = k; m < close; m++) {
                     int lo = p.octet(at: m);
                     int hi = lo;
                     if (m + 2 < close && p.octet(at: m + 1) == '-') {
@@ -605,7 +605,7 @@ func match(_ p: TOString, _ i: long, _ s: TOString, _ j: long) -> bool {
 
 // Whether p has a *, ? or [ without a backslash before it.
 func hasGlob(_ p: TOString) -> bool {
-    for (long i = 0; i < p.length(); i++) {
+    for (int i = 0; i < p.length(); i++) {
         int c = p.octet(at: i);
         if (c == '\\') {
             i++;
@@ -619,8 +619,8 @@ func hasGlob(_ p: TOString) -> bool {
 // p without its backslashes.
 func unescaped(_ p: TOString) -> TOString {
     TOString out = "";
-    long from = 0;
-    for (long i = 0; i < p.length(); i++) {
+    int from = 0;
+    for (int i = 0; i < p.length(); i++) {
         if (p.octet(at: i) == '\\') {
             out = out.appending(p.substring(from: from, to: i));
             i++;
@@ -633,7 +633,7 @@ func unescaped(_ p: TOString) -> TOString {
 // Adds to out the paths that match the elements of a pattern from i on,
 // below prefix, a directory's path ending with '/', or "" for the working
 // directory.
-func globIn(_ prefix: TOString, _ elems: TOArray<TOString>, _ i: long, _ out: TOArray<TOString>) {
+func globIn(_ prefix: TOString, _ elems: TOArray<TOString>, _ i: int, _ out: TOArray<TOString>) {
     TOString elem = elems.at(i);
     bool last = i == elems.count() - 1;
     if (!hasGlob(elem)) {
@@ -652,7 +652,7 @@ func globIn(_ prefix: TOString, _ elems: TOArray<TOString>, _ i: long, _ out: TO
     }
     TOArray<TOString> sorted = names.sorted();
     bool dots = elem.hasPrefix(".");
-    for (long k = 0; k < sorted.count(); k++) {
+    for (int k = 0; k < sorted.count(); k++) {
         TOString name = sorted.at(k);
         if (name.isEqual(".") || name.isEqual("..") || (name.hasPrefix(".") && !dots)) {
             continue;
@@ -678,7 +678,7 @@ func glob(_ pattern: TOString) -> TOArray<TOString> {
     TOArray<TOString> out = TOArray();
     if (pattern.hasPrefix("/")) {
         TOArray<TOString> rest = TOArray();
-        for (long i = 1; i < elems.count(); i++) {
+        for (int i = 1; i < elems.count(); i++) {
             rest.add(elems.at(i));
         }
         globIn("/", rest, 0, out);
@@ -760,7 +760,7 @@ class Simple : Node {
 
     // Sets the variables of the assignments in the shell.
     func assign(_ sh: Shell) {
-        for (long i = 0; i < _assignments.count(); i++) {
+        for (int i = 0; i < _assignments.count(); i++) {
             Assignment a = _assignments.at(i);
             sh.set(a.name, to: expandOne(sh, a.value));
         }
@@ -769,7 +769,7 @@ class Simple : Node {
     // Applies the redirections to this process; throws if a file cannot
     // be opened.
     func redirect(_ sh: Shell) throws {
-        for (long i = 0; i < _redirections.count(); i++) {
+        for (int i = 0; i < _redirections.count(); i++) {
             Redirection r = _redirections.at(i);
             TOString path = expandOne(sh, r.file);
             if (r.kind == inToken) {
@@ -788,7 +788,7 @@ class Simple : Node {
     // Opens and closes the files of the redirections of a command with no
     // words, which creates them; returns the status.
     func touch(_ sh: Shell) -> int {
-        for (long i = 0; i < _redirections.count(); i++) {
+        for (int i = 0; i < _redirections.count(); i++) {
             Redirection r = _redirections.at(i);
             TOString path = expandOne(sh, r.file);
             do {
@@ -856,7 +856,7 @@ class Simple : Node {
     // In a child: the assignments, into the environment, the redirections,
     // then the program.
     func execute(_ sh: Shell, _ fields: TOArray<TOString>) {
-        for (long i = 0; i < _assignments.count(); i++) {
+        for (int i = 0; i < _assignments.count(); i++) {
             Assignment a = _assignments.at(i);
             try? TOProcess.setVariable(a.name, to: expandOne(sh, a.value));
         }
@@ -915,7 +915,7 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         return 0;
     }
     int status = 0;
-    for (long i = 1; i < fields.count(); i++) {
+    for (int i = 1; i < fields.count(); i++) {
         TOString arg = fields.at(i);
         TOString var = arg.components(separatedBy: "=").at(0);
         if (!isName(var)) {
@@ -967,10 +967,10 @@ class Pipeline : Node {
     // next; waits for them unless background, and returns the status of
     // the last.
     func join(_ sh: Shell, _ background: bool) -> int {
-        long n = _commands.count();
+        int n = _commands.count();
         int pids[8];
         TOFile? input = nil;
-        for (long i = 0; i < n; i++) {
+        for (int i = 0; i < n; i++) {
             TOFile? readEnd = nil;
             TOFile? writeEnd = nil;
             if (i + 1 < n) {
@@ -1011,7 +1011,7 @@ class Pipeline : Node {
         }
         int status = 0;
         bool killed = false;
-        for (long i = 0; i < n; i++) {
+        for (int i = 0; i < n; i++) {
             guard let st = try? TOProcess.wait(for: pids[i]) else {
                 continue;
             }
@@ -1042,7 +1042,7 @@ class AndOr : Node {
     func run(_ sh: Shell) -> int {
         int status = _pipelines.at(0).run(sh);
         sh.status = status;
-        for (long i = 1; i < _pipelines.count(); i++) {
+        for (int i = 1; i < _pipelines.count(); i++) {
             bool isAnd = _ands.at(i - 1).longValue != 0;
             if ((status == 0) == isAnd) {
                 status = _pipelines.at(i).run(sh);
@@ -1076,7 +1076,7 @@ class List : Node {
     // An empty list leaves $? as it was.
     func run(_ sh: Shell) -> int {
         int status = sh.status;
-        for (long i = 0; i < _items.count(); i++) {
+        for (int i = 0; i < _items.count(); i++) {
             if (_backgrounds.at(i).longValue != 0) {
                 _items.at(i).detach(sh);
                 status = 0;
@@ -1102,7 +1102,7 @@ class If : Node {
     }
 
     func run(_ sh: Shell) -> int {
-        for (long i = 0; i < _conditions.count(); i++) {
+        for (int i = 0; i < _conditions.count(); i++) {
             if (_conditions.at(i).run(sh) == 0) {
                 return _bodies.at(i).run(sh);
             }
@@ -1150,7 +1150,7 @@ class For : Node {
     func run(_ sh: Shell) -> int {
         TOArray<TOString> fields = expandAll(sh, _words);
         int status = 0;
-        for (long i = 0; i < fields.count(); i++) {
+        for (int i = 0; i < fields.count(); i++) {
             sh.set(_name, to: fields.at(i));
             status = _body.run(sh);
         }
@@ -1175,7 +1175,7 @@ class Token {
 // The tokens of some text, which may span lines.
 class Lexer {
     private TOString text;
-    private long at;
+    private int at;
     readonly TOArray<Token> tokens;
     // Whether a quote is still open at the end of the text.
     readonly bool open;
@@ -1193,7 +1193,7 @@ class Lexer {
     }
 
     // The octet at i, or 0 past the end.
-    func peek(_ i: long) -> int {
+    func peek(_ i: int) -> int {
         if (i >= text.length()) {
             return 0;
         }
@@ -1263,7 +1263,7 @@ class Lexer {
             int q = self.peek(at);
             if (q == '\'') {
                 at++;
-                long from = at;
+                int from = at;
                 while (self.peek(at) != 0 && self.peek(at) != '\'') {
                     at++;
                 }
@@ -1286,7 +1286,7 @@ class Lexer {
                     at += 2;
                 }
             } else {
-                long from = at;
+                int from = at;
                 while (!self.ends(self.peek(at)) && self.peek(at) != '\'' && self.peek(at) != '"' && self.peek(at) != '\\') {
                     at++;
                 }
@@ -1300,7 +1300,7 @@ class Lexer {
     // Reads the rest of a "..." into w: a backslash before ", \ or $ quotes
     // it.
     func doubleQuoted(_ w: Word) {
-        long from = at;
+        int from = at;
         for (;;) {
             int c = self.peek(at);
             if (c == 0) {
@@ -1329,7 +1329,7 @@ class Lexer {
 // Builds the commands of a list of tokens.
 class Parser {
     private TOArray<Token> tokens;
-    private long at;
+    private int at;
     // What is wrong, or nil.
     TOString? problem;
     // Whether the tokens ended before the command did.
@@ -1547,7 +1547,7 @@ class Parser {
                     if (isName(name)) {
                         Word value = Word();
                         value.parts.add(Part(text: first.substring(from: name.length() + 1), quote: 0));
-                        for (long i = 1; i < w.parts.count(); i++) {
+                        for (int i = 1; i < w.parts.count(); i++) {
                             value.parts.add(w.parts.at(i));
                         }
                         s.assignments.add(Assignment(name: name, value: value));
@@ -1590,7 +1590,7 @@ class LineEditor {
     private TOArray<TOString> history;
     // The line being edited, as octets, and the cursor's place in it.
     private TOString line;
-    private long cursor;
+    private int cursor;
 
     init(input i: TOFile, output o: TOFile) {
         super.init();
@@ -1622,17 +1622,17 @@ class LineEditor {
     }
 
     // Moves the cursor back n octets.
-    func back(_ n: long) {
-        for (long i = 0; i < n; i++) {
+    func back(_ n: int) {
+        for (int i = 0; i < n; i++) {
             self.write("\x08");
         }
     }
 
     // Writes the line from the cursor to its end, blanks pad octets after
     // it, and comes back to the cursor.
-    func redrawTail(_ pad: long) {
+    func redrawTail(_ pad: int) {
         self.write(line.substring(from: cursor));
-        for (long i = 0; i < pad; i++) {
+        for (int i = 0; i < pad; i++) {
             self.write(" ");
         }
         self.back(line.length() - cursor + pad);
@@ -1641,10 +1641,10 @@ class LineEditor {
     // Replaces the line with text, the cursor at its end.
     func replace(with text: TOString) {
         self.back(cursor);
-        long old = line.length();
+        int old = line.length();
         line = text;
         cursor = 0;
-        long pad = old - text.length();
+        int pad = old - text.length();
         if (pad < 0) {
             pad = 0;
         }
@@ -1670,7 +1670,7 @@ class LineEditor {
         }
         if (history.count() == 100) {
             TOArray<TOString> kept = TOArray();
-            for (long i = 1; i < history.count(); i++) {
+            for (int i = 1; i < history.count(); i++) {
                 kept.add(history.at(i));
             }
             history = kept;
@@ -1681,7 +1681,7 @@ class LineEditor {
     func edit(_ prompt: TOString) -> TOString? {
         line = "";
         cursor = 0;
-        long place = history.count();      // in the history; count is the new line
+        int place = history.count();      // in the history; count is the new line
         TOString draft = "";
         for (;;) {
             out.flush();
@@ -1732,7 +1732,7 @@ class LineEditor {
                 self.write(line.substring(from: cursor));
                 cursor = line.length();
             } else if (k == 21) {
-                long old = line.length();
+                int old = line.length();
                 self.back(cursor);
                 line = "";
                 cursor = 0;
@@ -1777,8 +1777,8 @@ class LineEditor {
         TOArray<TOString> dirs = TOArray();
         TOString prefix = word;
         TOString lead = "";
-        long slash = -1;
-        for (long i = 0; i < word.length(); i++) {
+        int slash = -1;
+        for (int i = 0; i < word.length(); i++) {
             if (word.octet(at: i) == '/') {
                 slash = i;
             }
@@ -1793,11 +1793,11 @@ class LineEditor {
         } else {
             dirs.add(".");
         }
-        for (long d = 0; d < dirs.count(); d++) {
+        for (int d = 0; d < dirs.count(); d++) {
             guard let names = try? TODirectory.names(at: dirs.at(d)) else {
                 continue;
             }
-            for (long i = 0; i < names.count(); i++) {
+            for (int i = 0; i < names.count(); i++) {
                 TOString n = names.at(i);
                 if (n.isEqual(".") || n.isEqual("..") || !n.hasPrefix(prefix)) {
                     continue;
@@ -1820,12 +1820,12 @@ class LineEditor {
     // Completes the word before the cursor: with one candidate, all of it;
     // with several, what they share, or a list of them.
     func complete(_ prompt: TOString) {
-        long start = cursor;
+        int start = cursor;
         while (start > 0 && line.octet(at: start - 1) != ' ') {
             start--;
         }
         bool command = true;
-        for (long i = 0; i < start; i++) {
+        for (int i = 0; i < start; i++) {
             if (line.octet(at: i) != ' ') {
                 command = false;
             }
@@ -1837,9 +1837,9 @@ class LineEditor {
             return;
         }
         TOString shared = found.at(0);
-        for (long i = 1; i < found.count(); i++) {
+        for (int i = 1; i < found.count(); i++) {
             TOString other = found.at(i);
-            long n = 0;
+            int n = 0;
             while (n < shared.length() && n < other.length() &&
                    shared.octet(at: n) == other.octet(at: n)) {
                 n++;
@@ -1848,7 +1848,7 @@ class LineEditor {
         }
         if (found.count() == 1) {
             TOString only = found.at(0);
-            long last = only.length() - 1;
+            int last = only.length() - 1;
             if (only.octet(at: last) != '/') {
                 shared = only.appending(" ");
             }

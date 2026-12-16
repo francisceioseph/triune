@@ -17,7 +17,7 @@ import TUI;
 class Page : TOView {
     private TOArray<TOString> text;
     TOArray<TOString> lines;
-    long top;
+    int top;
 
     init(text t: TOArray<TOString>) {
         super.init(row: 0, column: 0, height: 1, width: 1);
@@ -29,16 +29,16 @@ class Page : TOView {
     // Cuts the text to the width again.
     func wrap() {
         _lines = TOArray();
-        long w = (long)self.width;
-        for (long i = 0; i < text.count(); i++) {
+        int w = self.width;
+        for (int i = 0; i < text.count(); i++) {
             TOString line = text.at(i);
             if (line.length() <= w) {
                 _lines.add(line);
                 continue;
             }
-            long at = 0;
+            int at = 0;
             while (at < line.length()) {
-                long end = at + w;
+                int end = at + w;
                 if (end > line.length()) {
                     end = line.length();
                 }
@@ -50,15 +50,15 @@ class Page : TOView {
     }
 
     // The first line shown when the last line is at the bottom.
-    func last() -> long {
-        long l = _lines.count() - (long)self.height;
+    func last() -> int {
+        int l = _lines.count() - self.height;
         if (l < 0) {
             return 0;
         }
         return l;
     }
 
-    func scroll(by n: long) {
+    func scroll(by n: int) {
         _top = _top + n;
         if (_top > self.last()) {
             _top = self.last();
@@ -69,8 +69,8 @@ class Page : TOView {
     }
 
     func draw(on screen: TOScreen) {
-        for (long i = 0; i < (long)self.height; i++) {
-            long l = _top + i;
+        for (int i = 0; i < self.height; i++) {
+            int l = _top + i;
             if (l < _lines.count()) {
                 screen.put(_lines.at(l), row: self.row + (int)i, column: self.column, style: 0);
             } else {
@@ -123,8 +123,8 @@ class Pager : TOApplication {
             self.screen.showCursor(row: status.row, column: (int)typed.length() + 1);
         } else {
             self.screen.hideCursor();
-            long count = page.lines.count();
-            long shown = page.top + (long)page.height;
+            int count = page.lines.count();
+            int shown = page.top + page.height;
             if (shown > count) {
                 shown = count;
             }
@@ -138,8 +138,8 @@ class Pager : TOApplication {
     }
 
     // Moves to the next line from start that holds the pattern.
-    func search(from start: long) {
-        for (long l = start; l < page.lines.count(); l++) {
+    func search(from start: int) {
+        for (int l = start; l < page.lines.count(); l++) {
             if (page.lines.at(l).contains(pattern)) {
                 page.top = l;
                 page.scroll(by: 0);
@@ -175,7 +175,7 @@ class Pager : TOApplication {
             }
             return true;
         }
-        long screen = (long)page.height;
+        int screen = page.height;
         if (k == ' ' || k == 'f' || k == keyPageDown) {
             page.scroll(by: screen);
         } else if (k == 13 || k == 10 || k == 'j' || k == keyDown) {
@@ -224,7 +224,7 @@ func main(argc: int, argv: char **) -> int {
     if (args.count() == 1) {
         try? gather(TOFile.standardInput(), lines);
     }
-    for (long i = 1; i < args.count(); i++) {
+    for (int i = 1; i < args.count(); i++) {
         TOString path = args.at(i);
         if (args.count() > 2) {
             lines.add("::::::::::::::");
@@ -246,7 +246,7 @@ func main(argc: int, argv: char **) -> int {
     }
     if (!TOTerminal(descriptor: 1).isTerminal()) {
         TOFile out = TOFile.standardOutput();
-        for (long i = 0; i < lines.count(); i++) {
+        for (int i = 0; i < lines.count(); i++) {
             try? out.write(lines.at(i).appending("\n"));
         }
         return status;

@@ -15,7 +15,7 @@ private tword largest = 3812798742493;
 // An expression, read as it is evaluated.
 class Reader {
     private TOString text;
-    private long at;
+    private int at;
     TOString? problem;
 
     init(_ t: TOString) {
@@ -68,7 +68,7 @@ class Reader {
             return (tword)(c - 'A' + 10);
         }
         TOString negatives = "ZYXWVUSRQPNML";
-        for (long i = 0; i < negatives.length(); i++) {
+        for (int i = 0; i < negatives.length(); i++) {
             if (negatives.octet(at: i) == c) {
                 return -1 - (tword)i;
             }
@@ -226,9 +226,9 @@ func balanced(_ v: tword, _ base: tword) -> TOString {
         if (base == 3 && r < 0) {
             out[n] = 'T';
         } else if (r >= 0) {
-            out[n] = (char)positives.octet(at: (long)r);
+            out[n] = (char)positives.octet(at: (int)r);
         } else {
-            out[n] = (char)negatives.octet(at: (long)(-r - 1));
+            out[n] = (char)negatives.octet(at: (int)(-r - 1));
         }
         n++;
     }
@@ -303,7 +303,7 @@ class Calculator : TOApplication {
             first = 0;
         }
         for (int i = first; i < (int)history.count(); i++) {
-            s.put(history.at((long)i), row: 13 + i - first, column: 1, style: 0);
+            s.put(history.at(i), row: 13 + i - first, column: 1, style: 0);
         }
         s.showCursor(row: 2, column: 4 + (int)line.length());
         s.refresh();

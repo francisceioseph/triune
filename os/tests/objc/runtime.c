@@ -89,12 +89,12 @@ static const struct TOMethod TO_cmethods_Test_Animal[] = {
 
 struct TOClass TO_meta_Test_Animal = {
     &TO_meta_Foundation_TOObject, -0t1, &TO_meta_Foundation_TOObject, "Animal",
-    sizeof(struct TOClass), 1, TO_cmethods_Test_Animal, NULL, NULL, 0,
+    sizeof(struct TOClass), 1, TO_cmethods_Test_Animal, NULL,
 };
 
 struct TOClass TO_cls_Test_Animal = {
     &TO_meta_Test_Animal, -0t1, &TO_cls_Foundation_TOObject, "Animal",
-    sizeof(struct Test_Animal), 7, TO_methods_Test_Animal, NULL, NULL, 0,
+    sizeof(struct Test_Animal), 7, TO_methods_Test_Animal, NULL,
 };
 
 /* ---- class Dog : Animal ---- */
@@ -121,12 +121,12 @@ static const struct TOMethod TO_methods_Test_Dog[] = {
 
 struct TOClass TO_meta_Test_Dog = {
     &TO_meta_Foundation_TOObject, -0t1, &TO_meta_Test_Animal, "Dog",
-    sizeof(struct TOClass), 0, NULL, NULL, NULL, 0,
+    sizeof(struct TOClass), 0, NULL, NULL,
 };
 
 struct TOClass TO_cls_Test_Dog = {
     &TO_meta_Test_Dog, -0t1, &TO_cls_Test_Animal, "Dog",
-    sizeof(struct Test_Dog), 1, TO_methods_Test_Dog, NULL, NULL, 0,
+    sizeof(struct Test_Dog), 1, TO_methods_Test_Dog, NULL,
 };
 
 /* ---- the checks ---- */
@@ -137,6 +137,10 @@ static id make(Class cls, const char *name) {
 }
 
 int main(void) {
+    /* The offsets that msgsend.s uses. */
+    printf("offsets: %zu %zu %zu\n", offsetof(struct TOObject, refcount),
+           offsetof(struct TOClass, cache), offsetof(struct TOClass, cache_size));
+
     id nothing = NULL;
     printf("nil: %ld %ld %d\n", ((long (*)(id, SEL))to_msgSend)(nothing, TO_sel_legs),
            ((long (*)(id, SEL))to_msgSend)(nothing, TO_sel_far),
@@ -164,9 +168,9 @@ int main(void) {
            responds((id)&TO_cls_Test_Dog, TO_sel_respondsTo_, TO_sel_count));
 
     struct TOString *d = ((struct TOString * (*)(id, SEL)) to_msgSend)(rex, TO_sel_description);
-    printf("description: %s, %ld octets\n",
+    printf("description: %s, %d octets\n",
            ((const char *(*)(struct TOString *, SEL))to_msgSend)(d, TO_sel_cString),
-           ((long (*)(struct TOString *, SEL))to_msgSend)(d, TO_sel_length));
+           ((int (*)(struct TOString *, SEL))to_msgSend)(d, TO_sel_length));
     ((void (*)(struct TOString *, SEL))to_msgSend)(d, TO_sel_release);
 
     ((id (*)(id, SEL))to_msgSend)(rex, TO_sel_retain);

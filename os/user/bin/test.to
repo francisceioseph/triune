@@ -16,7 +16,7 @@ import System;
 
 class Parser {
     readonly TOArray<TOString> words;
-    private long pos;
+    private int pos;
     // What went wrong, or nil.
     TOString? problem;
 
@@ -124,7 +124,7 @@ class Parser {
 
     // The integer that s spells, or a problem.
     func integer(_ s: TOString) -> long {
-        long i = 0;
+        int i = 0;
         if (s.length() > 1 && s.octet(at: 0) == '-') {
             i = 1;
         }
@@ -184,7 +184,7 @@ func main(argc: int, argv: char **) -> int {
     TOArray<TOString> parts = args.at(0).components(separatedBy: "/");
     bool bracket = parts.at(parts.count() - 1).isEqual("[");
     TOArray<TOString> words = TOArray();
-    long end = args.count();
+    int end = args.count();
     if (bracket) {
         if (end < 2 || !args.at(end - 1).isEqual("]")) {
             try? TOFile.standardError().write("[: missing ']'\n");
@@ -192,7 +192,7 @@ func main(argc: int, argv: char **) -> int {
         }
         end--;
     }
-    for (long i = 1; i < end; i++) {
+    for (int i = 1; i < end; i++) {
         words.add(args.at(i));
     }
     if (words.count() == 0) {

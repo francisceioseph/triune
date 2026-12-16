@@ -482,8 +482,8 @@ public class TOLabel : TOView {
         screen.fill(row: _row, column: _column, height: 1, width: _width, octet: ' ',
                     style: _style);
         TOString shown = _text;
-        if (shown.length() > (long)_width) {
-            shown = shown.substring(from: 0, to: (long)_width);
+        if (shown.length() > _width) {
+            shown = shown.substring(from: 0, to: _width);
         }
         screen.put(shown, row: _row, column: _column, style: _style);
     }
@@ -541,7 +541,7 @@ public class TOApplication {
     // Draws every view and refreshes the screen.
     public func draw() {
         _screen.clear();
-        for (long i = 0; i < views.count(); i++) {
+        for (int i = 0; i < views.count(); i++) {
             views.at(i).draw(on: _screen);
         }
         _screen.refresh();

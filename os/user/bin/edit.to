@@ -190,7 +190,7 @@ class Editor : TOApplication {
                 break;
             }
             tword n = (tword)line.length();
-            if (n > 0 && line.octet(at: (long)n - 1) == 10) {
+            if (n > 0 && line.octet(at: (int)n - 1) == 10) {
                 n--;
             }
             text.insertLine(text.count(), line.cString(), n);

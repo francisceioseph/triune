@@ -35,14 +35,14 @@ func list(_ path: TOString) throws {
     }
     TOArray<TOString> names = try TODirectory.names(at: path);
     TOArray<TOString> shown = TOArray();
-    for (long i = 0; i < names.count(); i++) {
+    for (int i = 0; i < names.count(); i++) {
         TOString name = names.at(i);
         if (all || !name.hasPrefix(".")) {
             shown.add(name);
         }
     }
     TOArray<TOString> sorted = shown.sorted();
-    for (long i = 0; i < sorted.count(); i++) {
+    for (int i = 0; i < sorted.count(); i++) {
         try show(path, sorted.at(i));
     }
 }
@@ -60,10 +60,10 @@ func listing(_ path: TOString) -> int {
 
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    long i = 1;
+    int i = 1;
     for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
         TOString flags = args.at(i);
-        for (long k = 1; k < flags.length(); k++) {
+        for (int k = 1; k < flags.length(); k++) {
             int f = flags.octet(at: k);
             if (f == 'a') {
                 all = true;
