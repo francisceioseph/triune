@@ -25,6 +25,9 @@ pub enum Operand {
     V(V),
     /// A constant, within the range of a word.
     K(i128),
+    /// The address of a stack slot plus an offset in trytes. It is known
+    /// when the frame is laid out, so it takes no register.
+    F(usize, i64),
 }
 
 impl fmt::Display for Operand {
@@ -32,6 +35,7 @@ impl fmt::Display for Operand {
         match self {
             Self::V(v) => write!(f, "%{v}"),
             Self::K(k) => write!(f, "{k}"),
+            Self::F(slot, off) => write!(f, "frame {slot}{off:+}"),
         }
     }
 }
@@ -244,7 +248,7 @@ impl Inst {
             .into_iter()
             .filter_map(|o| match o {
                 Operand::V(v) => Some(*v),
-                Operand::K(_) => None,
+                Operand::K(_) | Operand::F(..) => None,
             })
             .collect()
     }

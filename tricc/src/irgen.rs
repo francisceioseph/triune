@@ -979,7 +979,7 @@ impl Gen {
         let d = match i {
             Operand::K(k) => Operand::K(tisa::ternary::wrap(k * i128::from(scale), 27)),
             _ if scale == 1 => i,
-            Operand::V(_) => self.r(RegOp::Mul, i, Operand::K(scale.into())),
+            Operand::V(_) | Operand::F(..) => self.r(RegOp::Mul, i, Operand::K(scale.into())),
         };
         self.r(RegOp::Add, p, d)
     }

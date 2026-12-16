@@ -147,6 +147,9 @@ fn stages(toks: Vec<Token>, name: &str, stop: Stage) -> Result<Output> {
     }
     for f in &mut module.funcs {
         opt::leave_ssa(f);
+        opt::thread(f);
+        opt::duplicate_tests(f);
+        opt::sink(f);
     }
     done(codegen::emit(&module, name)?)
 }

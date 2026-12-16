@@ -19,6 +19,7 @@ cargo run -p tvm -- prog.tim
 | `tld --text ADDRESS OBJECT.tob…` | start `.text` at `ADDRESS` instead of `0h1000` |
 | `tld --exec OBJECT.tob… -o FILE` | write an executable ([§12.6](../spec/12-objects-and-linking.md#126-executables)): binary tryte pairs, with `.data` on a page of its own |
 | `tld --gc-sections OBJECT.tob…` | leave out the sections the entry point cannot reach ([§12.4](../spec/12-objects-and-linking.md#124-linking)) |
+| `tld --map FILE OBJECT.tob…` | also write to `FILE` how many trytes each object and each section takes, the largest first |
 
 The objects' sections are placed by kind, in the order the objects are given and, within an object, in file order ([§12.4](../spec/12-objects-and-linking.md#124-linking)). Errors are reported as `error: file: message`, all of them at once. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.
 

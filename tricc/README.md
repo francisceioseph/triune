@@ -56,7 +56,7 @@ The runtime is written in TAS (`runtime/`) and linked into every program. `crt0.
 | parser | `parse` | recursive descent; scopes, declarations, statements and expressions |
 | semantic analysis | `sema`, `types` | types, implicit conversions, the ternary rules of spec §11.7, constant folding |
 | IR generation | `irgen` | the typed AST to SSA form; lowers C types to words |
-| optimization | `opt` | copy propagation, constant folding, dead-code elimination; out of SSA |
+| optimization | `opt` | copy propagation, constant folding, offsets folded into loads and stores, direct calls, dead-code elimination; out of SSA; jump threading and loop tests at the end |
 | code generation | `codegen` | linear-scan register allocation, frames, branches, assembly; each function and each item of data in a section of its own, `.text.`*name* or `.rodata.`*label*, so that `tld --gc-sections` can leave out what a program does not use ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)) |
 
 The parser calls the semantic functions as it builds each expression, because C needs types while it parses (`sizeof`, array sizes, `case` labels). The typed AST makes every implicit conversion an explicit cast, so the IR generator needs none of C's typing rules.
@@ -67,7 +67,13 @@ The parser calls the semantic functions as it builds each expression, because C 
 
 **Out of SSA.** Critical edges are split, and each φ function becomes a parallel copy at the end of each predecessor, ordered so that no value is overwritten before it is read.
 
-**Register allocation.** Registers are assigned by linear scan (Poletto and Sarkar, *Linear Scan Register Allocation*, TOPLAS 1999). Each value has one live range, computed from block liveness. A value live across a call gets `s0`–`s9`. Other values prefer `t0`–`t3`, then `a0`–`a5` where those registers carry no arguments or results. `t4` and `t5` are scratch registers for spilled values and large constants. When no register is free, the interval that ends last is spilled to a stack word.
+**Addresses.** The address of a stack slot is an operand, like a constant: it takes no register, and a load or store of the slot is one instruction on `sp`. A constant offset joins the load or store that uses the sum. A call through the address of a symbol, which a cast of a function gives, becomes a direct call. The address of a symbol that is used once is loaded just before its use, so it does not wait in a register across a call.
+
+**After SSA.** A jump to a block that only jumps goes on to its target. A jump to a short block that ends in a branch, such as the test of a loop, is replaced by a copy of the block.
+
+**Register allocation.** Registers are assigned by linear scan (Poletto and Sarkar, *Linear Scan Register Allocation*, TOPLAS 1999). Each value has one live range, computed from block liveness. A value live across a call gets `s0`–`s9`. Other values prefer `t0`–`t3`, then `a0`–`a5` where those registers carry no arguments or results. A value that arrives as a parameter or a result, or leaves as an argument or a result, takes the register that carries it when the two lives allow it, and a copy prefers the register of its source. `t4` and `t5` are scratch registers for spilled values and large constants. When no register is free, the interval that ends last is spilled to a stack word.
+
+**Epilogues.** A function that saves more than one register has one epilogue. Its later `return`s jump to it.
 
 **Branches.** `B3` reaches 121 instructions. Each branch is laid out short if all its targets are in reach in the layout with every branch long, and otherwise as a `B3` to a few `J` instructions that follow it.
 
@@ -102,7 +108,7 @@ b4:
 | `bN:` | a basic block; `b0` is the entry |
 | `%n = op a, b` | an operation of TISA, named by its mnemonic in lower case (`add`, `cmp`, `bmulu a, b 32`, `div`, `rem.f` …) |
 | `%n = wrapu32 a`, `wraps8 a` | `WRAPU` / `WRAPS` to a width |
-| `%n = addr sym+off`, `frame k+off` | the address of a symbol, or of stack slot `k` |
+| `%n = addr sym+off`, `frame k+off` | the address of a symbol, or of stack slot `k`; `frame k+off` is also an operand |
 | `%n = lo32u off(a)`, `sw v, off(a)` | loads and stores, named like their instructions |
 | `%n, %m = call f(args)`, `call *%p(args)` | a call; the arguments are words, as spec §11.5 assigns them |
 | `%n = param i`, `vabase` | incoming argument word `i`; the address of the saved `a0` of a variadic function |

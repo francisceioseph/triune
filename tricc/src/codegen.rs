@@ -7,7 +7,9 @@
 //! stack word. A value live across a call gets a callee-saved register
 //! `s0` … `s9`; others prefer `t0` … `t3`, then `a0` … `a5` if the value is
 //! not live where those carry arguments and results (at a call, a return
-//! or the reading of the parameters). `t4` and `t5` are kept as scratch
+//! or the reading of the parameters). A value that is a parameter, an
+//! argument, or a result goes into the register that carries it when it
+//! can, and a copy into the register of its source. `t4` and `t5` are kept as scratch
 //! registers for spilled values and large constants (spec §11.4, §11.5).
 //!
 //! The frame, from `sp` upward: outgoing stack arguments, spill slots,
@@ -108,6 +110,18 @@ struct Intervals {
     /// Positions where `a0` … `a5` carry values: calls, returns, and the
     /// reading of the parameters.
     fixed: Vec<usize>,
+    /// The end of the positions where the parameters are read, or 0.
+    params: usize,
+    /// For a value that arrives in `a0` … `a5`, as a parameter or a result,
+    /// which one.
+    arrives: HashMap<V, usize>,
+    /// For a value that a call or a return passes, the position and the
+    /// register.
+    leaves: HashMap<(V, usize), usize>,
+    /// First results of calls with two.
+    paired: HashSet<V>,
+    /// The other side of each copy.
+    copies: HashMap<V, Vec<V>>,
 }
 
 fn liveness(f: &Function, order: &[B]) -> Intervals {
@@ -117,6 +131,18 @@ fn liveness(f: &Function, order: &[B]) -> Intervals {
     let mut ranges: HashMap<V, (usize, usize)> = HashMap::new();
     let mut calls = Vec::new();
     let mut fixed = Vec::new();
+    let mut params = 0;
+    let mut arrives = HashMap::new();
+    let mut leaves = HashMap::new();
+    let mut paired = HashSet::new();
+    let mut copies: HashMap<V, Vec<V>> = HashMap::new();
+    let mut leave = |words: &[Operand], pos: usize| {
+        for (i, o) in words.iter().enumerate().take(ARGS.len()) {
+            if let Operand::V(v) = o {
+                leaves.entry((*v, pos)).or_insert(i);
+            }
+        }
+    };
     let touch = |ranges: &mut HashMap<V, (usize, usize)>, v: V, p: usize| {
         let r = ranges.entry(v).or_insert((p, p));
         r.0 = r.0.min(p);
@@ -132,19 +158,40 @@ fn liveness(f: &Function, order: &[B]) -> Intervals {
                 touch(&mut ranges, d, pos + 1);
             }
             match inst {
-                Inst::Call { .. } => {
+                Inst::Call { dsts, args, .. } => {
                     calls.push(pos);
                     fixed.push(pos);
+                    leave(args, pos);
+                    arrives.extend(dsts.iter().enumerate().map(|(i, d)| (*d, i)));
+                    if let [first, _] = dsts[..] {
+                        paired.insert(first);
+                    }
                 }
-                Inst::Param { .. } | Inst::VaBase { .. } => {
+                Inst::Param { dst, index } => {
                     fixed.extend(0..=pos + 1);
+                    params = pos + 1;
+                    if *index < ARGS.len() {
+                        arrives.insert(*dst, *index);
+                    }
+                }
+                Inst::VaBase { .. } => {
+                    fixed.extend(0..=pos + 1);
+                    params = pos + 1;
+                }
+                Inst::Copy {
+                    dst,
+                    a: Operand::V(a),
+                } => {
+                    copies.entry(*dst).or_default().push(*a);
+                    copies.entry(*a).or_default().push(*dst);
                 }
                 _ => {}
             }
             pos += 2;
         }
-        if matches!(f.blocks[b].term, Term::Ret(_)) {
+        if let Term::Ret(words) = &f.blocks[b].term {
             fixed.push(pos);
+            leave(words, pos);
         }
         let mut t = f.blocks[b].term.clone();
         for o in t.operands_mut() {
@@ -170,6 +217,33 @@ fn liveness(f: &Function, order: &[B]) -> Intervals {
         ranges,
         calls,
         fixed,
+        params,
+        arrives,
+        leaves,
+        paired,
+        copies,
+    }
+}
+
+impl Intervals {
+    /// The argument register that `v`, live from `s` to `e`, may hold even
+    /// though it is live where those registers carry values: the one it
+    /// arrives in or leaves by.
+    fn own_register(&self, v: V, s: usize, e: usize) -> Option<usize> {
+        let arrives = self.arrives.get(&v).copied();
+        let leaves = self.leaves.get(&(v, e)).copied();
+        let from = self.fixed.partition_point(|&p| p < s);
+        let to = self.fixed.partition_point(|&p| p <= e);
+        let inside = &self.fixed[from..to];
+        let fits = |r: usize| {
+            inside.iter().all(|&p| {
+                (p <= self.params && s <= self.params && arrives == Some(r))
+                    || (p == e && leaves == Some(r))
+            })
+        };
+        leaves
+            .filter(|r| fits(*r))
+            .or_else(|| arrives.filter(|r| fits(*r)))
     }
 }
 
@@ -259,8 +333,32 @@ fn allocate(iv: &Intervals) -> (HashMap<V, Result2>, usize) {
         });
         let saved_only = crosses(s, e);
         let no_args = touches_fixed(s, e);
-        let ok = |r: &str| (!saved_only || SAVED.contains(&r)) && !(no_args && ARGS.contains(&r));
-        let pick = order.iter().find(|r| free.contains(r) && ok(r)).copied();
+        let own = (!saved_only)
+            .then(|| iv.own_register(v, s, e))
+            .flatten()
+            .map(|i| ARGS[i]);
+        let paired = iv.paired.contains(&v);
+        let ok = |r: &str| {
+            let kept = SAVED.contains(&r);
+            let argument = ARGS.contains(&r);
+            // The first of two results must not land on the second.
+            let clash = paired && r == ARGS[1];
+            (kept || !saved_only) && (own == Some(r) || !(argument && no_args)) && !clash
+        };
+        let copied = iv
+            .copies
+            .get(&v)
+            .into_iter()
+            .flatten()
+            .find_map(|w| match out.get(w) {
+                Some(Result2::Reg(r)) => Some(*r),
+                _ => None,
+            });
+        let pick = own
+            .into_iter()
+            .chain(copied)
+            .chain(order.iter().copied())
+            .find(|r| free.contains(r) && ok(r));
         if let Some(r) = pick {
             free.retain(|x| *x != r);
             active.push((v, e, r));
@@ -305,6 +403,8 @@ struct Emitter<'f> {
     slots: Vec<i64>,
     saved: Vec<(&'static str, i64)>,
     labels: HashMap<B, String>,
+    /// The label of the epilogue, once it is written.
+    exit: Option<String>,
 }
 
 fn function(f: &Function, counter: &mut usize) -> Result<String> {
@@ -382,6 +482,7 @@ fn function(f: &Function, counter: &mut usize) -> Result<String> {
         slots,
         saved,
         labels,
+        exit: None,
     };
     e.prologue();
     for (i, &b) in order.iter().enumerate() {
@@ -439,6 +540,16 @@ impl Emitter<'_> {
     }
 
     fn epilogue(&mut self) {
+        // A long epilogue is written once; later returns jump to it.
+        if let Some(l) = &self.exit {
+            self.line(format!("J {l}"));
+            return;
+        }
+        if self.saved.len() > 1 {
+            let label = format!("{}x", self.labels[&0]);
+            self.items.push(Item::Label(label.clone()));
+            self.exit = Some(label);
+        }
         for (r, off) in self.saved.clone() {
             self.line(format!("LW {r}, {off}(sp)"));
         }
@@ -456,6 +567,10 @@ impl Emitter<'_> {
                 self.line(format!("LI {scratch}, {k}"));
                 scratch
             }
+            Operand::F(slot, off) => {
+                self.line(format!("ADDI {scratch}, sp, {}", self.slots[slot] + off));
+                scratch
+            }
             Operand::V(v) => match self.loc.get(&v).copied() {
                 Some(Loc::Reg(r)) => r,
                 Some(Loc::Spill(off)) => {
@@ -466,6 +581,19 @@ impl Emitter<'_> {
                 None => "zero",
             },
         }
+    }
+
+    /// The memory operand `base + off`, with the base in `t5` if it needs a
+    /// register.
+    fn place(&mut self, base: Operand, off: i64) -> String {
+        if let Operand::F(slot, o) = base {
+            let at = self.slots[slot] + o + off;
+            if at.abs() <= i64::from(Imm15::MAX) {
+                return format!("{at}(sp)");
+            }
+        }
+        let r = self.read(base, "t5");
+        format!("{off}({r})")
     }
 
     /// The register to compute `v` into.
@@ -487,6 +615,9 @@ impl Emitter<'_> {
     fn move_to(&mut self, r: &str, o: Operand) {
         match o {
             Operand::K(k) => self.line(format!("LI {r}, {k}")),
+            Operand::F(slot, off) => {
+                self.line(format!("ADDI {r}, sp, {}", self.slots[slot] + off));
+            }
             Operand::V(v) => match self.loc.get(&v).copied() {
                 Some(Loc::Reg(x)) if x == r => {}
                 Some(Loc::Reg(x)) => self.line(format!("MV {r}, {x}")),
@@ -566,14 +697,14 @@ impl Emitter<'_> {
             }
             Inst::Load { dst, op, base, off } => {
                 let rd = self.target(*dst);
-                let rb = self.read(*base, "t5");
-                self.line(format!("{} {rd}, {off}({rb})", op.opcode().mnemonic()));
+                let at = self.place(*base, *off);
+                self.line(format!("{} {rd}, {at}", op.opcode().mnemonic()));
                 self.written(*dst);
             }
             Inst::Store { op, val, base, off } => {
                 let rv = self.read(*val, "t4");
-                let rb = self.read(*base, "t5");
-                self.line(format!("{} {rv}, {off}({rb})", op.opcode().mnemonic()));
+                let at = self.place(*base, *off);
+                self.line(format!("{} {rv}, {at}", op.opcode().mnemonic()));
             }
             Inst::Param { dst, index } => {
                 let rd = self.target(*dst);
@@ -609,6 +740,7 @@ impl Emitter<'_> {
                 }
                 for (i, d) in dsts.iter().enumerate() {
                     match self.loc.get(d).copied() {
+                        Some(Loc::Reg(r)) if r == ARGS[i] => {}
                         Some(Loc::Reg(r)) => self.line(format!("MV {r}, {}", ARGS[i])),
                         Some(Loc::Spill(off)) => self.line(format!("SW {}, {off}(sp)", ARGS[i])),
                         None => {}

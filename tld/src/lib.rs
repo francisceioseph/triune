@@ -287,6 +287,65 @@ pub fn collect(inputs: &[Input]) -> Vec<Input> {
         .collect()
 }
 
+/// What each input puts in the result, and what each of its sections does,
+/// the largest first: the text of `tld --map`. Sizes are in trytes. A
+/// section is named by the symbol at its start, if it has one.
+#[must_use]
+pub fn size_map(inputs: &[Input]) -> String {
+    use std::fmt::Write as _;
+
+    let size = |input: &Input, kind: SectionKind| -> u64 {
+        let of_kind = input.object.sections.iter().filter(|s| s.name.kind == kind);
+        of_kind.map(|s| s.size as u64).sum()
+    };
+    let row = |out: &mut String, sizes: &[u64], name: &str| {
+        for s in sizes {
+            let _ = write!(out, "{s:>8} ");
+        }
+        let _ = writeln!(out, "{:>8}  {name}", sizes.iter().sum::<u64>());
+    };
+    let mut out = String::new();
+    for kind in SectionKind::ALL {
+        let _ = write!(out, "{:>8} ", format!("{kind}"));
+    }
+    let _ = writeln!(out, "{:>8}  file", "total");
+    let mut files: Vec<(Vec<u64>, &str)> = inputs
+        .iter()
+        .map(|i| {
+            let sizes = SectionKind::ALL.iter().map(|k| size(i, *k)).collect();
+            (sizes, i.name.as_str())
+        })
+        .collect();
+    files.sort_by_key(|(sizes, _)| std::cmp::Reverse(sizes.iter().sum::<u64>()));
+    let mut totals = vec![0; SectionKind::ALL.len()];
+    for (sizes, name) in files.iter().filter(|(s, _)| s.iter().any(|n| *n > 0)) {
+        row(&mut out, sizes, name);
+        for (t, s) in totals.iter_mut().zip(sizes) {
+            *t += s;
+        }
+    }
+    row(&mut out, &totals, "(all)");
+
+    let mut sections = Vec::new();
+    for input in inputs {
+        for s in input.object.sections.iter().filter(|s| s.size > 0) {
+            let label = input
+                .object
+                .symbols
+                .iter()
+                .find(|sym| matches!(&sym.value, SymbolValue::Section(n, 0) if *n == s.name));
+            let name = label.map_or_else(|| s.name.to_string(), |l| l.name.clone());
+            sections.push((s.size, s.name.kind, name, input.name.as_str()));
+        }
+    }
+    sections.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
+    out.push('\n');
+    for (size, kind, name, file) in sections {
+        let _ = writeln!(out, "{size:>8} {kind:<8} {name}  ({file})");
+    }
+    out
+}
+
 /// The sections of each input reachable from the entry point, or `None`
 /// if a global symbol is defined twice, an external one never, or there is
 /// not exactly one entry point given by a target.
@@ -790,5 +849,28 @@ mod tests {
         assert_eq!(kept(&collected), kept(&inputs));
         let errors = link(&collected).unwrap_err();
         assert_eq!(errors[0].to_string(), "lib: undefined symbol \"unused\"");
+    }
+
+    #[test]
+    fn a_map_gives_the_sizes_largest_first() {
+        let a = input(
+            "a",
+            "section .text.f 3 3\nw 0h91\nsection .data 5 8\nsymbol f local .text.f 0",
+        );
+        let b = input("b", "section .text 6 3\nsection .bss 20 1");
+        let map = size_map(&[a, b]);
+        let rows: Vec<Vec<&str>> = map
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows[0],
+            [".text", ".rodata", ".data", ".bss", "total", "file"]
+        );
+        assert_eq!(rows[1], ["6", "0", "0", "20", "26", "b"]);
+        assert_eq!(rows[2], ["3", "0", "5", "0", "8", "a"]);
+        assert_eq!(rows[3], ["9", "0", "5", "20", "34", "(all)"]);
+        assert_eq!(rows[5], ["20", ".bss", ".bss", "(b)"]);
+        assert_eq!(rows[8], ["3", ".text", "f", "(a)"]);
     }
 }

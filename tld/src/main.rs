@@ -10,7 +10,7 @@ use tisa::object::Object;
 use tld::{Input, link_at, link_exec};
 
 const USAGE: &str = "\
-Usage: tld [--exec] [--gc-sections] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+Usage: tld [--exec] [--gc-sections] [--map FILE] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
 
 Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file,
 or with --exec into a TRIUNE executable for Triune OS (spec §12.6).
@@ -21,6 +21,8 @@ Options:
                         of its own after .rodata
   --gc-sections         leave out the sections that the entry point cannot
                         reach (spec §12.4)
+  --map <FILE>          write to FILE how many trytes each object and each
+                        section takes, the largest first
   -o, --output <FILE>   write the result to FILE instead of standard output
   --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
                         example 0h2000 for a kernel of the full platform
@@ -39,6 +41,7 @@ struct Options {
     text: i128,
     exec: bool,
     gc: bool,
+    map: Option<String>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
@@ -46,6 +49,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     let mut text = tld::ORIGIN;
     let mut exec = false;
     let mut gc = false;
+    let mut map = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -58,6 +62,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             }
             "-x" | "--exec" => exec = true,
             "--gc-sections" => gc = true,
+            "--map" => map = Some(args.next().ok_or("--map needs a file name")?),
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "--text" => {
                 let value = args.next().ok_or("--text needs an address")?;
@@ -77,6 +82,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         text,
         exec,
         gc,
+        map,
     }))
 }
 
@@ -92,6 +98,9 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
     }
     if options.gc {
         inputs = tld::collect(&inputs);
+    }
+    if let Some(path) = &options.map {
+        fs::write(path, tld::size_map(&inputs)).map_err(|e| (EXIT_IO, format!("{path}: {e}")))?;
     }
     let report = |errors: Vec<tld::LinkError>| {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();

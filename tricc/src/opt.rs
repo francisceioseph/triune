@@ -4,25 +4,32 @@
 //! |------|--------------|
 //! | [`propagate`] | replaces copies and trivial φ functions by their operand |
 //! | [`fold`] | computes operations on constants, with the semantics of `tisa` |
+//! | [`addresses`] | puts constant offsets into loads and stores, and calls symbols directly |
+//! | [`narrow_stores`] | drops the cut to a tryte of a value that `ST` cuts anyway |
 //! | [`dce`] | removes pure instructions whose results are unused |
 //! | [`prune`] | removes unreachable blocks and their φ arguments |
 //!
 //! [`optimize`] runs them until nothing changes. [`leave_ssa`] then
-//! replaces each φ function by copies in the predecessors.
+//! replaces each φ function by copies in the predecessors, [`thread`]
+//! skips blocks that only jump, [`duplicate_tests`] puts the test of a loop
+//! at its end, and [`sink`] moves the address of a symbol
+//! next to its use, so that no register holds it across a call.
 
 use std::collections::{HashMap, HashSet};
 
 use tisa::Word;
-use tisa::instruction::RegOp;
+use tisa::instruction::{Imm15, RegOp, StoreOp};
 use tisa::semantics;
 
-use crate::ir::{Alu, B, Block, Function, Inst, Operand, Phi, Term, V};
+use crate::ir::{Alu, B, Block, Callee, Function, Inst, Operand, Phi, Term, V};
 
 /// Runs every pass until none changes the function.
 pub fn optimize(f: &mut Function) {
     loop {
         let mut changed = propagate(f);
         changed |= fold(f);
+        changed |= addresses(f);
+        changed |= narrow_stores(f);
         changed |= dce(f);
         changed |= prune(f);
         if !changed {
@@ -143,7 +150,18 @@ pub fn fold(f: &mut Function) -> bool {
                     dst: *dst,
                     a: Operand::K(v),
                 }),
+                Inst::Frame { dst, slot, off } => Some(Inst::Copy {
+                    dst: *dst,
+                    a: Operand::F(*slot, *off),
+                }),
                 Inst::Bin { dst, op, a, b } => match (op, *a, *b) {
+                    (Alu::R(RegOp::Add), Operand::F(s, o), Operand::K(k))
+                    | (Alu::R(RegOp::Add), Operand::K(k), Operand::F(s, o)) => {
+                        offset(o, k).map(|o| Inst::Copy {
+                            dst: *dst,
+                            a: Operand::F(s, o),
+                        })
+                    }
                     (
                         Alu::R(
                             RegOp::Add
@@ -199,6 +217,218 @@ pub fn fold(f: &mut Function) -> bool {
     changed
 }
 
+/// `off + k`, if an immediate holds it.
+fn offset(off: i64, k: i128) -> Option<i64> {
+    let sum = i128::from(off) + k;
+    (sum.abs() <= i128::from(Imm15::MAX)).then_some(sum as i64)
+}
+
+/// What an address is computed from.
+enum Base {
+    /// A symbol plus an offset.
+    Sym(String, i64),
+    /// Another operand plus a constant.
+    Plus(Operand, i128),
+}
+
+/// Constant offsets go into the loads, the stores and the symbol addresses
+/// that use them, and a call through the address of a symbol becomes a
+/// direct call.
+pub fn addresses(f: &mut Function) -> bool {
+    let mut bases: HashMap<V, Base> = HashMap::new();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        match inst {
+            Inst::Addr { dst, sym, off } => {
+                bases.insert(*dst, Base::Sym(sym.clone(), *off));
+            }
+            Inst::Bin {
+                dst,
+                op: Alu::R(RegOp::Add),
+                a,
+                b,
+            } => match (*a, *b) {
+                (x @ Operand::V(_), Operand::K(k)) | (Operand::K(k), x @ Operand::V(_)) => {
+                    bases.insert(*dst, Base::Plus(x, k));
+                }
+                _ => {}
+            },
+            Inst::Bin {
+                dst,
+                op: Alu::R(RegOp::Sub),
+                a: x @ Operand::V(_),
+                b: Operand::K(k),
+            } => {
+                bases.insert(*dst, Base::Plus(*x, -k));
+            }
+            _ => {}
+        }
+    }
+    let of = |o: &Operand| match o {
+        Operand::V(v) => bases.get(v),
+        _ => None,
+    };
+    let mut changed = false;
+    for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        match inst {
+            Inst::Load { base, off, .. } | Inst::Store { base, off, .. } => {
+                while let Some(Base::Plus(x, k)) = of(base)
+                    && let Some(sum) = offset(*off, *k)
+                {
+                    (*base, *off) = (*x, sum);
+                    changed = true;
+                }
+            }
+            Inst::Bin { dst, .. } => {
+                if let Some(Base::Plus(x, k)) = bases.get(dst)
+                    && let Some(Base::Sym(sym, off)) = of(x)
+                    && let Some(off) = offset(*off, *k)
+                {
+                    *inst = Inst::Addr {
+                        dst: *dst,
+                        sym: sym.clone(),
+                        off,
+                    };
+                    changed = true;
+                }
+            }
+            Inst::Call { callee, .. } => {
+                if let Callee::Indirect(o) = callee
+                    && let Some(Base::Sym(sym, 0)) = of(o)
+                {
+                    *callee = Callee::Direct(sym.clone());
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// A value cut to its low 9 trits by a shift up and one down, and then
+/// stored by `ST`, which keeps the low 9 trits itself (spec §5.7): the
+/// store takes the whole value.
+pub fn narrow_stores(f: &mut Function) -> bool {
+    const CUT: i128 = 18;
+    let mut shifts: HashMap<V, (Operand, i128)> = HashMap::new();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::Bin {
+            dst,
+            op: Alu::R(RegOp::Sh),
+            a,
+            b: Operand::K(k),
+        } = inst
+        {
+            shifts.insert(*dst, (*a, *k));
+        }
+    }
+    let mut changed = false;
+    for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::Store {
+            op: StoreOp::St,
+            val: val @ Operand::V(_),
+            ..
+        } = inst
+            && let Operand::V(v) = *val
+            && let Some((Operand::V(up), k)) = shifts.get(&v)
+            && *k == -CUT
+            && let Some((whole, up)) = shifts.get(up)
+            && *up == CUT
+        {
+            *val = *whole;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Sends each jump to a block that only jumps on to where that one goes.
+/// The function is out of SSA form.
+pub fn thread(f: &mut Function) {
+    let next: Vec<Option<B>> = f
+        .blocks
+        .iter()
+        .map(|b| match b.term {
+            Term::Jump(t) if b.insts.is_empty() => Some(t),
+            _ => None,
+        })
+        .collect();
+    for block in &mut f.blocks {
+        for from in block.term.succs() {
+            let mut to = from;
+            // A loop of empty blocks is left as it is.
+            for _ in 0..next.len() {
+                match next[to] {
+                    Some(t) => to = t,
+                    None => break,
+                }
+            }
+            if next[to].is_none() {
+                block.term.retarget(from, to);
+            }
+        }
+    }
+}
+
+/// Puts a copy of a short block that ends in a branch in the place of a
+/// jump to it: the test of a loop then also ends its body, which saves the
+/// jump back. The function is out of SSA form.
+pub fn duplicate_tests(f: &mut Function) {
+    let tests: Vec<Option<Block>> = f
+        .blocks
+        .iter()
+        .map(|b| {
+            let short = b.insts.len() <= 1 && b.insts.iter().all(Inst::is_pure);
+            (short && matches!(b.term, Term::Branch { .. })).then(|| b.clone())
+        })
+        .collect();
+    for block in &mut f.blocks {
+        if let Term::Jump(to) = block.term
+            && let Some(test) = &tests[to]
+        {
+            block.insts.extend(test.insts.iter().cloned());
+            block.term = test.term.clone();
+        }
+    }
+}
+
+/// Moves the address of a symbol that is used once, in the same block, to
+/// just before its use.
+pub fn sink(f: &mut Function) {
+    let mut uses: HashMap<V, usize> = HashMap::new();
+    for block in &mut f.blocks {
+        for inst in &block.insts {
+            for v in inst.uses() {
+                *uses.entry(v).or_default() += 1;
+            }
+        }
+        for o in block.term.operands_mut() {
+            if let Operand::V(v) = o {
+                *uses.entry(*v).or_default() += 1;
+            }
+        }
+    }
+    for block in &mut f.blocks {
+        let local: HashSet<V> = block.insts.iter().flat_map(Inst::uses).collect();
+        let mut waiting: HashMap<V, Inst> = HashMap::new();
+        let mut out = Vec::with_capacity(block.insts.len());
+        for inst in std::mem::take(&mut block.insts) {
+            if let Inst::Addr { dst, .. } = inst
+                && uses.get(&dst) == Some(&1)
+                && local.contains(&dst)
+            {
+                waiting.insert(dst, inst);
+                continue;
+            }
+            for v in inst.uses() {
+                out.extend(waiting.remove(&v));
+            }
+            out.push(inst);
+        }
+        block.insts = out;
+    }
+}
+
 /// Dead-code elimination: removes pure instructions and φ functions whose
 /// results are never used.
 pub fn dce(f: &mut Function) -> bool {
@@ -212,7 +442,7 @@ pub fn dce(f: &mut Function) -> bool {
                 .iter()
                 .filter_map(|(_, o)| match o {
                     Operand::V(v) => Some(*v),
-                    Operand::K(_) => None,
+                    Operand::K(_) | Operand::F(..) => None,
                 })
                 .collect();
             defs.insert(phi.dst, uses);

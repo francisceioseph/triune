@@ -761,3 +761,44 @@ fn each_function_and_item_of_data_has_its_own_section() {
     // helper is static: the relocation names its section.
     assert_eq!(call.target.to_string(), ".text.helper");
 }
+
+/// The assembly of `src`.
+fn asm(src: &str) -> String {
+    tricc::compile("t.c", src, &Options::default(), tricc::Stage::Asm)
+        .unwrap()
+        .text
+}
+
+#[test]
+fn values_travel_in_the_registers_that_pass_them() {
+    let s = asm("int g(int a, int b);\nint f(int a, int b) { return g(a, b); }\n");
+    assert!(!s.contains("MV"), "{s}");
+    // An address that a cast hides is still known.
+    let s = asm("void g(void);\nint f(int a) { return ((int (*)(int))g)(a); }\n");
+    assert!(s.contains("CALL g"), "{s}");
+    // A stack object is reached from `sp`.
+    let s = asm("void g(int *);\nint f(void) { int a[4]; g(a); return a[2]; }\n");
+    assert!(s.contains("LO32S a0, ") && s.contains("(sp)"), "{s}");
+}
+
+#[test]
+fn arguments_and_results_do_not_overwrite_each_other() {
+    let src = r"
+long pair(long a, long b) { return a * 3 + b; }
+int six(int a, int b, int c, int d, int e, int f) { return a + 10 * b + 100 * c + 1000 * d + 10000 * e + 100000 * f; }
+int turn(int a, int b, int c, int d, int e, int f) { return six(f, a, b, c, d, e); }
+int swap(int a, int b, int c, int d, int e, int f) { return six(b, a, d, c, f, e); }
+int same(int a, int b) { return six(a, a, b, b, a, b); }
+long halves(long a, long b) { return pair(b, a); }
+int high(long a) { long r = pair(a, a); return (int)(r >> 32); }
+int main(void) {
+    if (turn(1, 2, 3, 4, 5, 6) != 543216) return 1;
+    if (swap(1, 2, 3, 4, 5, 6) != 563412) return 2;
+    if (same(1, 2) != 212211) return 3;
+    if (halves(5000000000L, 7) != 5000000021L) return 4;
+    if (high(1L << 33) != 8) return 5;
+    return 0;
+}
+";
+    assert_eq!(status(src), 0);
+}
