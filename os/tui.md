@@ -65,7 +65,7 @@ This is the shape of NeXTSTEP's Application Kit, made small:
 - keys go to the first responder;
 - the application runs the loop.
 
-Target and action, a chain of responders and windows wait for closures in TObjC and for a framebuffer (see the [roadmap](../docs/architecture/roadmap.md#beyond)).
+Target and action, a chain of responders and windows wait for a framebuffer. TObjC has the closures they need (see the [roadmap](../docs/architecture/roadmap.md#beyond)).
 
 ## An example
 

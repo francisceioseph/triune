@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation) and [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12). It stays a Draft while closures are to come.
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation), [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12) and [ADR-0052](../docs/adr/0052-tobjc-closures.md) (closures).
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -19,6 +19,7 @@ This document is normative for TObjC. MUST, SHOULD and MAY are used as in [spec/
 | F4 | automatic reference counting |
 | F5 | ternary control flow, literals of numbers and collections, the Foundation classes, generics |
 | M7 | `defer`; errors with `throws`, `try` and `do`/`catch` ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md)) |
+| M12 | closures ([ADR-0052](../docs/adr/0052-tobjc-closures.md)) |
 
 A feature marked *Later* is outside the first version.
 
@@ -71,6 +72,7 @@ There is no floating point, as in Tri-C.
 | `id` | a reference to any object |
 | `Class` | a reference to a class |
 | `SEL` | a selector |
+| `(A, B) -> R` | **M12.** a closure that takes an `A` and a `B` and gives an `R` (§5.6); `((A, B) -> R)?` may be `nil` |
 | `id *` | **F5.** a C array of objects, which ARC does not count: the program retains and releases what it stores, as the Foundation's collections do |
 
 - **F3.** An object type is non-null unless written with `?` ([ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md#5-non-null-types)). In F2, every object type could hold `nil`. Code from F2 that stores `nil` in a variable declares it `T?`.
@@ -294,6 +296,32 @@ window.resize(width: 800, height: 600)
 - The operands of `&&&`, `|||` and `~~~` are `tribool`s; a `bool` is converted first.
 - `<=>` compares numbers, not objects.
 
+### 5.6 Closures
+
+**M12.** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)) A closure is a function with the values it captured, as an object:
+
+```
+int base = 10;
+(int) -> int plus = { (x: int) -> int in return x + base; };
+int y = plus(5);
+
+lines.sort(by: { (a: Line, b: Line) -> trit in
+    return a.number <=> b.number;
+});
+```
+
+- **The literal** is `{ (a: A, b: B) -> R in … }`. Each parameter has its type. Without `-> R` there is no result. It is written inside a function or a method.
+- **`return`** leaves the closure, not the function that holds it.
+- **A call** is `f(a, b)`, where `f` has a function type. The arguments have no labels; their number and types are checked. An `f` that may be `nil` MUST be bound with `guard let` first. `r.p(x)` is a message, so a closure in the property `p` is called as `(r.p)(x)`.
+- **Captures** are by value. The closure keeps a copy of each local variable and parameter that it names, taken when the literal is evaluated.
+  - It MUST NOT assign to a captured variable or take its address.
+  - A captured object is retained until the closure is freed. A `weak` or `unowned` variable stays so in the closure.
+  - A C array is captured as a pointer to its first element.
+- **`self`** is captured if the closure names it or an instance variable. `super` MUST NOT be used.
+- **A capture list**, `{ [weak self, weak x] (…) in … }`, captures objects weakly: inside, `x` is a `T?`, which becomes `nil` when the object is freed. With a weak `self`, instance variables MUST be reached through a strong reference: `guard let me = self else { … }`.
+- **Types**: a closure may be stored where its own type or `id` is expected. `id` matches any object type in its parameters and result.
+- **Errors**: a closure cannot throw yet.
+
 ## 6. Statements
 
 **F2.** Statements are C's:
@@ -408,7 +436,9 @@ A program MUST NOT:
 - A `weak` reference breaks a cycle: a parent that holds its child strongly, and a child that refers to its parent weakly, are both freed when the last outside reference goes.
 - Global variables, parameters, pointers and arrays cannot be `weak` or `unowned`.
 
-**Later.** `autoreleasepool`, closures, actors and `async`/`await`.
+- **M12.** A closure owns the objects it captures. If an object holds a closure that captures it, neither is freed: `[weak self]` breaks the cycle (§5.6).
+
+**Later.** `autoreleasepool`, actors and `async`/`await`.
 
 ## 8. The Foundation classes
 
@@ -430,7 +460,7 @@ A program MUST NOT:
 | `TOObject` | `isEqual(_ other: id) -> bool`, by identity; `hash() -> long`, by address |
 | `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray<TOString>`; **M6** ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md#5-formatting-in-the-foundation)): `compare(_ other: TOString) -> trit`, by the octets; `hasPrefix(_:) -> bool`; `contains(_:) -> bool`; `octet(at i: long) -> int`, which aborts outside the string; `substring(from:)`; `substring(from:to:)`; `longValue() -> long`, as `atol`; `padded(toWidth width: long) -> TOString`, with spaces before it |
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
-| `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:` |
+| `TOArray<Element>` | `count() -> long`; `at(_ i: long) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:`; **M12** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)): `sort(by order: (Element, Element) -> trit)`, which sorts the array, and `sorted(by:)`, a copy. Equal elements keep their order |
 | `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> long`; `keys() -> TOArray<Key>` |
 | `TOError` | **M7** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)): `init(message: TOString)`; `message() -> TOString`; `description()`, the message, which subclasses extend; `report(program: TOString)`, which flushes standard output and writes `program: description` and a newline to standard error |
 

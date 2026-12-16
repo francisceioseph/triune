@@ -1,0 +1,148 @@
+// Closures: what they capture, by value, strongly and weakly, where they
+// are kept, and that nothing is left alive (ADR-0052).
+module Main;
+
+import Foundation;
+cimport "stdio.h";
+
+class Name {
+    readonly TOString text;
+
+    init(_ text: TOString) {
+        super.init();
+        _text = text;
+    }
+
+    func description() -> TOString { return _text; }
+}
+
+// Calls what it is given.
+class Button {
+    private (int) -> void act;
+    (() -> TOString)? label;
+
+    init(action: (int) -> void) {
+        super.init();
+        act = action;
+    }
+
+    func press(_ key: int) {
+        act(key);
+    }
+
+    func show() -> TOString {
+        guard let f = self.label else {
+            return "no label";
+        }
+        return f();
+    }
+}
+
+class Counter {
+    readonly int total;
+    (() -> void)? again;
+
+    func add(_ n: int) { _total += n; }
+
+    // Holds self, until the closure is freed.
+    func adder() -> (int) -> int {
+        return { (n: int) -> int in
+            _total += n;
+            return self.total;
+        };
+    }
+
+    // Does not hold self, which holds the closure.
+    func prepare() {
+        self.again = { [weak self] () in
+            guard let me = self else {
+                puts(c"the counter is gone");
+                return;
+            }
+            me.add(100);
+        };
+    }
+
+    class func maker() -> () -> Counter {
+        return { () -> Counter in return Counter(); };
+    }
+}
+
+func twice(_ f: (int) -> int, _ x: int) -> int {
+    return f(f(x));
+}
+
+func scalars() {
+    int base = 10;
+    char *word = c"word";
+    TOString name = "Rex";
+    (int) -> int plus = { (x: int) -> int in return x + base; };
+    base = 1000;
+    printf(c"%d %d\n", plus(5), twice(plus, 1));
+    () -> void say = { () in puts("\(name) \(base) \(word)".cString()); };
+    name = "Max";
+    say();
+    // One inside another.
+    (int) -> (int) -> int curry = { (a: int) -> (int) -> int in
+        return { (b: int) -> int in return 100 * a + 10 * b + base / 1000; };
+    };
+    printf(c"%d\n", curry(4)(2));
+}
+
+func objects() {
+    Name rex = Name("Rex");
+    Button b = Button(action: { (key: int) in puts("\(rex) \(key)".cString()); });
+    b.press(1);
+    puts(b.show().cString());
+    b.label = { () -> TOString in return "label of \(rex)"; };
+    puts(b.show().cString());
+
+    Counter c = Counter();
+    (int) -> int add = c.adder();
+    add(3);
+    printf(c"%d\n", add(4));
+
+    c.prepare();
+    guard let again = c.again else { return; }
+    again();
+    printf(c"%d %d\n", c.total, Counter.maker()().total);
+
+    () -> void orphan = again;
+    {
+        Counter d = Counter();
+        d.prepare();
+        guard let last = d.again else { return; }
+        orphan = last;
+    }
+    orphan();
+}
+
+func order() {
+    TOArray<Name> names = TOArray();
+    names.add(Name("carol"));
+    names.add(Name("al"));
+    names.add(Name("bob"));
+    names.add(Name("eve"));
+    names.add(Name("d"));
+    names.sort(by: { (a: Name, b: Name) -> trit in
+        return a.text.length() <=> b.text.length();
+    });
+    puts(names.description().cString());
+    int calls = 0;
+    int *p = &calls;
+    TOArray<TOString> words = ["c", "a", "d", "b"];
+    puts(words.sorted().description().cString());
+    puts(words.sorted(by: { (a: TOString, b: TOString) -> trit in
+        (*p)++;
+        return b.compare(a);
+    }).description().cString());
+    puts(calls > 0 && calls <= 6 ? c"few calls" : c"too many calls");
+}
+
+func main() -> int {
+    scalars();
+    objects();
+    order();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

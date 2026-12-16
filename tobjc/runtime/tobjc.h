@@ -137,6 +137,19 @@ extern struct TOClass TO_cls_Foundation_TOArray, TO_meta_Foundation_TOArray;
 extern struct TOClass TO_cls_Foundation_TODictionary, TO_meta_Foundation_TODictionary;
 extern struct TOClass TO_cls_Foundation_TOError, TO_meta_Foundation_TOError;
 
+/* Closures (ADR-0052). A closure is an object of class TOClosure followed
+   by the values it captured. fn is its C function, whose first parameter
+   is the closure itself; drop releases what it captured, and dealloc calls
+   it. to_closure makes a closure of size trytes, owned by the caller, with
+   the captures zeroed; the compiler then fills them. */
+struct TOClosure {
+    struct TOObject base;
+    void *fn;
+    void (*drop)(id closure);
+};
+id to_closure(void *fn, void (*drop)(id closure), size_t size);
+extern struct TOClass TO_cls_Foundation_TOClosure, TO_meta_Foundation_TOClosure;
+
 /* Collection literals (ADR-0035): a new TOArray of the n objects that
    follow, and a new TODictionary of the n pairs of key and value that
    follow. The result is owned by the caller. */

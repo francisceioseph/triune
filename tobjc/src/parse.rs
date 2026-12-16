@@ -577,6 +577,9 @@ impl Parser {
 
     /// Whether a declaration starts here (see the module's comment).
     fn is_type_start(&self) -> bool {
+        if self.is_function_type_start() {
+            return true;
+        }
         // A class name followed by `.` or `(` is a receiver or a creation.
         if matches!(self.peek_at(1), Kind::Punct("." | "(")) {
             return false;
@@ -603,6 +606,9 @@ impl Parser {
     }
 
     fn ty(&mut self) -> Result<Ty> {
+        if self.is_punct("(") {
+            return self.function_ty();
+        }
         let pos = self.pos();
         let mut words = Vec::new();
         loop {
@@ -650,6 +656,132 @@ impl Parser {
             optional,
             pos,
         })
+    }
+
+    /// A function type, `(A, B) -> R`, or a parenthesized one made
+    /// optional, `((A) -> R)?` (ADR-0052).
+    fn function_ty(&mut self) -> Result<Ty> {
+        let pos = self.pos();
+        self.expect_punct("(")?;
+        let mut args = Vec::new();
+        if !self.eat_punct(")") {
+            loop {
+                args.push(self.ty()?);
+                if self.eat_punct(")") {
+                    break;
+                }
+                self.expect_punct(",")?;
+            }
+        }
+        if self.eat_punct("->") {
+            args.push(self.ty()?);
+            return Ok(Ty {
+                words: vec![crate::ast::FUNCTION_TYPE.to_owned()],
+                args,
+                stars: 0,
+                optional: false,
+                pos,
+            });
+        }
+        match args.pop() {
+            Some(mut t) if args.is_empty() && self.eat_punct("?") => {
+                t.optional = true;
+                Ok(t)
+            }
+            _ => self.error("`->` after the parameters of a function type"),
+        }
+    }
+
+    /// The index of the token after the `)` that closes the `(` at `n`.
+    fn after_parens(&self, n: usize) -> usize {
+        let mut depth = 0usize;
+        let mut k = n;
+        loop {
+            match self.peek_at(k) {
+                Kind::Punct("(") => depth += 1,
+                Kind::Punct(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return k + 1;
+                    }
+                }
+                Kind::Eof => return k,
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
+    /// Whether a function type starts here: `(…) ->`, or `((…) -> R)? x`.
+    fn is_function_type_start(&self) -> bool {
+        if !self.is_punct("(") {
+            return false;
+        }
+        let k = self.after_parens(0);
+        matches!(self.peek_at(k), Kind::Punct("->"))
+            || (matches!(self.peek_at(k), Kind::Punct("?"))
+                && matches!(self.peek_at(k + 1), Kind::Ident(_))
+                && matches!(self.peek_at(k + 2), Kind::Punct("=" | ";" | ",")))
+    }
+
+    /// Whether a closure starts here: `{ (…) ->`, `{ (…) in`, or `{ [`.
+    fn is_closure_start(&self) -> bool {
+        if !self.is_punct("{") {
+            return false;
+        }
+        if matches!(self.peek_at(1), Kind::Punct("[")) {
+            return true;
+        }
+        if !matches!(self.peek_at(1), Kind::Punct("(")) {
+            return false;
+        }
+        let k = self.after_parens(1);
+        matches!(self.peek_at(k), Kind::Punct("->"))
+            || matches!(self.peek_at(k), Kind::Ident(w) if w == "in" || w == "throws")
+    }
+
+    /// `{ [weak x, …] (params) -> R in body }` (ADR-0052).
+    fn closure(&mut self) -> Result<ExprKind> {
+        let pos = self.pos();
+        self.expect_punct("{")?;
+        let mut weak = Vec::new();
+        if self.eat_punct("[") {
+            loop {
+                if !self.eat_word("weak") {
+                    return self.error("`weak` in a capture list");
+                }
+                weak.push(if self.eat_word("self") {
+                    "self".to_owned()
+                } else {
+                    self.ident()?
+                });
+                if self.eat_punct("]") {
+                    break;
+                }
+                self.expect_punct(",")?;
+            }
+        }
+        let (params, throws, ret) = self.signature()?;
+        if throws {
+            return Err(Diag::new(pos, "a closure cannot throw yet (ADR-0052)"));
+        }
+        if !self.eat_word("in") {
+            return self.error("`in` after the closure's parameters");
+        }
+        let mut body = Vec::new();
+        while !self.eat_punct("}") {
+            if *self.peek() == Kind::Eof {
+                return self.error("`}`");
+            }
+            body.push(self.stmt()?);
+        }
+        Ok(ExprKind::Closure(Box::new(crate::ast::Closure {
+            params,
+            ret,
+            body,
+            weak,
+            pos,
+        })))
     }
 
     /// Whether a declaration starts here with `weak` or `unowned`.
@@ -715,7 +847,7 @@ impl Parser {
     }
 
     fn init(&mut self) -> Result<Init> {
-        if self.eat_punct("{") {
+        if !self.is_closure_start() && self.eat_punct("{") {
             let mut list = Vec::new();
             while !self.eat_punct("}") {
                 list.push(self.init()?);
@@ -1341,6 +1473,7 @@ impl Parser {
                 let labels: Vec<Option<&str>> = labels.iter().map(Option::as_deref).collect();
                 ExprKind::Selector(crate::classes::selector(&base, &labels))
             }
+            Kind::Punct("{") if self.is_closure_start() => self.closure()?,
             Kind::Punct("[") => {
                 self.bump();
                 if let Some(kind) = self.collection()? {

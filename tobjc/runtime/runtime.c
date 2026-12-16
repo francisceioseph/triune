@@ -169,6 +169,22 @@ id to_alloc(Class cls) {
     return obj;
 }
 
+id to_closure(void *fn, void (*drop)(id closure), size_t size) {
+    struct TOClosure *c = malloc(size);
+    if (c == NULL) {
+        fflush(stdout);
+        fprintf(stderr, "cannot create a closure: out of memory\n");
+        abort();
+    }
+    memset(c, 0, size);
+    c->base.isa = &TO_cls_Foundation_TOClosure;
+    c->base.refcount = 0t1;
+    c->fn = fn;
+    c->drop = drop;
+    live++;
+    return (id)c;
+}
+
 void to_free(id obj) {
     live--;
     free(obj);

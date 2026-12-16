@@ -135,7 +135,7 @@ Full-screen programs on Triune OS, in the terminal of `tos run`.
 
 ## Beyond
 
-- TObjC: closures, actors and `async`/`await`
+- TObjC: actors and `async`/`await`
 - Ternary floating point extension
 - A native ternary text encoding
 - An FPGA implementation, emulating trits in binary logic

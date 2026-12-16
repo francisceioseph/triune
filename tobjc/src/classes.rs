@@ -28,6 +28,9 @@ pub enum Type {
     Tribool,
     /// Any C type, spelled as in C.
     C(String),
+    /// A closure: the types of its parameters and its result (ADR-0052).
+    /// It is an object, an `id` in C.
+    Closure(Vec<Type>, Box<Type>),
 }
 
 impl Type {
@@ -36,7 +39,7 @@ impl Type {
     pub fn c(&self) -> String {
         match self {
             Type::Void => "void".into(),
-            Type::Obj(..) | Type::Proto(_) | Type::Param(_) => "id".into(),
+            Type::Obj(..) | Type::Proto(_) | Type::Param(_) | Type::Closure(..) => "id".into(),
             Type::Class => "Class".into(),
             Type::Nullable(t) => t.c(),
             Type::Tribool => "__trit".into(),
@@ -49,7 +52,9 @@ impl Type {
     #[must_use]
     pub fn is_object(&self) -> bool {
         match self {
-            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) => true,
+            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) | Type::Closure(..) => {
+                true
+            }
             Type::Nullable(t) => t.is_object(),
             _ => false,
         }
@@ -83,11 +88,16 @@ impl Type {
             }
             Type::Proto(c) | Type::Param(c) => c.clone(),
             Type::Class => "Class".into(),
+            Type::Nullable(t) if matches!(**t, Type::Closure(..)) => format!("({})?", t.name()),
             Type::Nullable(t) => format!("{}?", t.name()),
             Type::Tribool => "tribool".into(),
             Type::C(s) if s == "__trit" => "trit".into(),
             Type::C(s) if s == "_Bool" => "bool".into(),
             Type::C(s) => s.clone(),
+            Type::Closure(params, ret) => {
+                let params: Vec<String> = params.iter().map(Type::name).collect();
+                format!("({}) -> {}", params.join(", "), ret.name())
+            }
         }
     }
 
@@ -95,7 +105,7 @@ impl Type {
     #[must_use]
     pub fn nullable(self) -> Type {
         match self {
-            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) => {
+            Type::Obj(..) | Type::Class | Type::Proto(_) | Type::Param(_) | Type::Closure(..) => {
                 Type::Nullable(Box::new(self))
             }
             t => t,
@@ -130,6 +140,10 @@ impl Type {
                 a.iter().map(|t| t.substitute(params, args)).collect(),
             ),
             Type::Nullable(t) => t.substitute(params, args).nullable(),
+            Type::Closure(p, r) => Type::Closure(
+                p.iter().map(|t| t.substitute(params, args)).collect(),
+                Box::new(r.substitute(params, args)),
+            ),
             t => t.clone(),
         }
     }
@@ -436,6 +450,18 @@ impl Classes {
         let fits = match (to.nonnull(), from.nonnull()) {
             (Type::Obj(None, _), _) | (_, Type::Obj(None, _)) | (Type::Class, Type::Class) => true,
             (Type::Param(p), Type::Param(q)) => p == q,
+            (Type::Closure(p, r), Type::Closure(q, s)) => {
+                // Equal types; `id` matches any object that may be nil or
+                // not as it does.
+                let same = |a: &Type, b: &Type| {
+                    a == b
+                        || (a.is_object()
+                            && b.is_object()
+                            && a.is_nullable() == b.is_nullable()
+                            && (*a.nonnull() == Type::id() || *b.nonnull() == Type::id()))
+                };
+                p.len() == q.len() && p.iter().zip(q).all(|(a, b)| same(a, b)) && same(r, s)
+            }
             (Type::Obj(Some(c), wanted), Type::Obj(Some(d), given)) if c == d => {
                 // Invariant in the arguments; `id`, or none, matches any.
                 let id = Type::id();
@@ -538,6 +564,18 @@ impl Classes {
     /// As [`Classes::resolve`].
     pub fn resolve_in(&self, ty: &Ty, any: bool) -> Result<Type, Diag> {
         let words: Vec<&str> = ty.words.iter().map(String::as_str).collect();
+        if words == [crate::ast::FUNCTION_TYPE] {
+            let mut types = Vec::new();
+            for a in &ty.args {
+                types.push(self.resolve_in(a, any)?);
+            }
+            let ret = types.pop().unwrap_or(Type::Void);
+            if types.contains(&Type::Void) {
+                return Err(Diag::new(ty.pos, "a parameter cannot be `void`"));
+            }
+            let t = Type::Closure(types, Box::new(ret));
+            return Ok(if ty.optional { t.nullable() } else { t });
+        }
         if let [name] = words.as_slice() {
             let named = match *name {
                 n if self.scope.iter().any(|p| p == n) => Some(Type::Param(n.to_owned())),

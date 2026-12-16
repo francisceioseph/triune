@@ -1,5 +1,5 @@
-/* foundation.c: the Foundation classes of libtobjc, TOObject and TOString
-   (tobjc/language.md §8).
+/* foundation.c: the Foundation classes of libtobjc, TOObject, TOString
+   and TOClosure (tobjc/language.md §8).
 
    Written by hand in the form tobjc emits for a class (ADR-0031): one C
    function per method, whose first parameters are the receiver and the
@@ -161,6 +161,45 @@ struct TOClass TO_cls_Foundation_TOString = {
     sizeof(struct TOString),
     5,
     TO_methods_Foundation_TOString,
+    NULL,
+    NULL,
+    0,
+};
+
+/* ---- TOClosure (ADR-0052) ---- */
+
+/* Releases what the closure captured, then frees it as TOObject does. */
+static void TO_imp_Foundation_TOClosure_dealloc(struct TOClosure *self, SEL _cmd) {
+    if (self->drop != NULL)
+        self->drop((id)self);
+    to_free((id)self);
+}
+
+static const struct TOMethod TO_methods_Foundation_TOClosure[] = {
+    {TO_sel_dealloc, (IMP)TO_imp_Foundation_TOClosure_dealloc},
+};
+
+struct TOClass TO_meta_Foundation_TOClosure = {
+    &TO_meta_Foundation_TOObject,
+    -0t1,
+    &TO_meta_Foundation_TOObject,
+    "TOClosure",
+    sizeof(struct TOClass),
+    0,
+    NULL,
+    NULL,
+    NULL,
+    0,
+};
+
+struct TOClass TO_cls_Foundation_TOClosure = {
+    &TO_meta_Foundation_TOClosure,
+    -0t1,
+    &TO_cls_Foundation_TOObject,
+    "TOClosure",
+    sizeof(struct TOClosure),
+    1,
+    TO_methods_Foundation_TOClosure,
     NULL,
     NULL,
     0,

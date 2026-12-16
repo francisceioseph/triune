@@ -1569,3 +1569,133 @@ fn an_initializer_of_a_public_class_is_public() {
     assert!(!out.interface.contains("init(w"), "{}", out.interface);
     assert!(!out.interface.contains("init(z"), "{}", out.interface);
 }
+
+#[test]
+fn a_closure_lowers_to_an_object_with_its_captures() {
+    let out = c_of(
+        "module M;\n\
+         class A { int n; (() -> void)? next;\n\
+           func go(_ by: TOString) {\n\
+             int k = 2;\n\
+             (int) -> int f = { (x: int) -> int in return x + k + _n; };\n\
+             self.next = { [weak self] () in self?.go(by); };\n\
+             _n = f(1);\n\
+             self.make()(3);\n\
+           }\n\
+           func make() -> (int) -> void { return { (x: int) in }; }\n\
+         }\n",
+    );
+    for part in [
+        "struct TO_cl_M_0 {\n    struct TOClosure TO_head;\n    int k;\n    id self;\n};",
+        "static int TO_cl_M_0_fn(id TO_c, int x) {\n    struct TO_cl_M_0 *TO_e = (struct TO_cl_M_0 *)TO_c;\n    id self = TO_e->self;",
+        "    TO_e->k = k;\n    TO_e->self = to_retain(self);",
+        "    to_clear(&TO_e->self);",
+        "to_weak_store(&TO_e->self, self);",
+        "    to_weak_store(&TO_e->self, 0);",
+        "id f = TO_cl_M_0_new(k, ((id)self));",
+        "((int (*)(id, int))((struct TOClosure *)f)->fn)(f, 1)",
+        // One that captures nothing is static.
+        "static struct TOClosure TO_cl_M_2 = {{&TO_cls_Foundation_TOClosure, -0t1}, (void *)TO_cl_M_2_fn, NULL};",
+    ] {
+        assert!(out.c.contains(part), "missing:\n{part}\nin:\n{}", out.c);
+    }
+    let options = tricc::Options {
+        include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+    };
+    if let Err(e) = tricc::compile("m.c", &out.c, &options, tricc::Stage::Asm) {
+        panic!("{e}\n{}", out.c);
+    }
+}
+
+#[test]
+fn closures_are_checked() {
+    let cases = [
+        (
+            "func f() { int n = 1; () -> void g = { () in n = 2; }; }",
+            "`n` is captured by value",
+        ),
+        (
+            "func f() { int n = 1; () -> void g = { () in n++; }; }",
+            "`n` is captured by value",
+        ),
+        (
+            "func f() { int n = 1; () -> void g = { () in int *p = &n; }; }",
+            "`n` is captured by value",
+        ),
+        (
+            "func f() { (int) -> int g = { (a: int) -> int in return a; }; g(); }",
+            "takes 1 arguments, but 0 are given",
+        ),
+        (
+            "func f() { (int) -> int g = { (a: long) -> int in return 1; }; }",
+            "a value of type `(long) -> int` is given where a `(int) -> int` is expected",
+        ),
+        (
+            "func f(_ g: (() -> void)?) { g(); }",
+            "this `(() -> void)?` may be nil",
+        ),
+        (
+            "func f() { () -> void g = { () in }; g.run(); }",
+            "a closure, which is called as `f(…)`, does not respond to `run`",
+        ),
+        (
+            "func f() { int n = 1; () -> void g = { [weak n] () in }; }",
+            "`n` is not an object",
+        ),
+        (
+            "func f() { () -> void g = { [weak z] () in }; }",
+            "is not a local variable here",
+        ),
+        (
+            "func f() { () -> void g = { [weak self] () in }; }",
+            "`[weak self]` is for the closures of instance methods",
+        ),
+        (
+            "func f() { () -> void g = { () throws in }; }",
+            "a closure cannot throw yet",
+        ),
+        (
+            "func h() throws {} func f() throws { () -> void g = { () in try h(); }; }",
+            "this error is not caught",
+        ),
+        (
+            "class A { func d() {} } class B : A { func d() { () -> void g = { () in super.d(); }; } }",
+            "`super` cannot be used in a closure",
+        ),
+        (
+            "class A { int n; func d() { () -> void g = { [weak self] () in _n = 1; }; } }",
+            "`_n` is an instance variable of `self`, which is weak here",
+        ),
+        (
+            "class A { int n; func dealloc() { () -> void g = { () in _n = 1; }; } }",
+            "cannot capture `self`, which is being freed",
+        ),
+        (
+            "() -> void g = { () in };",
+            "a closure is written inside a function or a method",
+        ),
+    ];
+    for (body, expected) in cases {
+        let e = error_of(&format!("module M;\n{body}\n"));
+        assert!(e.contains(expected), "{body}\n{e}");
+    }
+}
+
+#[test]
+fn an_interface_holds_function_types() {
+    let toi = c_of(
+        "module M;\n\
+         public class K { public (int, TOString) -> trit by; init() { super.init(); } \
+         public func on(_ f: ((int) -> void)?) -> () -> K { return { () -> K in return K(); }; } }\n",
+    )
+    .interface;
+    for part in [
+        "(int, TOString) -> trit by;",
+        "on(_ f: ((int) -> void)?) -> () -> K;",
+    ] {
+        assert!(toi.contains(part), "{toi}");
+    }
+    let tokens = tobjc::lex::tokens(&toi).unwrap();
+    let again = tobjc::parse::parse_interface(tokens, &["TOObject", "TOString"]).unwrap();
+    assert_eq!(tobjc::interface::write(&again), toi);
+}

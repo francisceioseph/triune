@@ -291,25 +291,55 @@ public class TOArray<Element> {
     // them: each element is sent compare: with another, and the trit it
     // returns says which comes first. Equal elements keep their order.
     public func sorted() -> TOArray<Element> {
+        return self.sorted(by: { (a: Element, b: Element) -> trit in
+            return ((id)a).compare((id)b);
+        });
+    }
+
+    // A new array of the same elements, in the order that a closure gives
+    // them: the trit it returns for two elements says which comes first
+    // (ADR-0052). Equal elements keep their order.
+    public func sorted(by order: (Element, Element) -> trit) -> TOArray<Element> {
         TOArray<Element> out = TOArray();
         for (long i = 0; i < used; i++) {
             out.add(items[i]);
         }
-        out.sortInPlace();
+        out.sort(by: order);
         return out;
     }
 
-    // Sorts the elements by insertion.
-    func sortInPlace() {
-        for (long i = 1; i < used; i++) {
-            id x = items[i];
-            long j = i - 1;
-            while (j >= 0 && ((id)items[j]).compare(x) == 1) {
-                items[j + 1] = items[j];
-                j--;
-            }
-            items[j + 1] = x;
+    // Puts the elements in the order that a closure gives them, which must
+    // not change the array: runs of 1, 2, 4, … elements, each in order,
+    // are merged in pairs from one block of memory into another.
+    public func sort(by order: (Element, Element) -> trit) {
+        if (used < 2) {
+            return;
         }
+        id *from = items;
+        id *into = (id *)malloc(capacity * sizeof(id));
+        if (!into) {
+            abort();
+        }
+        for (long run = 1; run < used; run *= 2) {
+            for (long start = 0; start < used; start += 2 * run) {
+                long a = start;
+                long middle = start + run < used ? start + run : used;
+                long b = middle;
+                long end = middle + run < used ? middle + run : used;
+                for (long k = start; k < end; k++) {
+                    if (a < middle && (b >= end || order(from[a], from[b]) != 1)) {
+                        into[k] = from[a++];
+                    } else {
+                        into[k] = from[b++];
+                    }
+                }
+            }
+            id *done = from;
+            from = into;
+            into = done;
+        }
+        items = from;
+        free(into);
     }
 
     func dealloc() {

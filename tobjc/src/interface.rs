@@ -169,6 +169,12 @@ fn methods(out: &mut String, list: &[Method]) {
 }
 
 fn ty(t: &Ty) -> String {
+    if t.words == [crate::ast::FUNCTION_TYPE] {
+        let (ret, params) = t.args.split_last().expect("a result type");
+        let params: Vec<String> = params.iter().map(ty).collect();
+        let f = format!("({}) -> {}", params.join(", "), ty(ret));
+        return if t.optional { format!("({f})?") } else { f };
+    }
     let mut s = t.words.join(" ");
     if !t.args.is_empty() {
         let args: Vec<String> = t.args.iter().map(ty).collect();

@@ -216,6 +216,31 @@ fn strings_describe_their_values() {
     );
 }
 
+/// Closures capture by value, strongly or weakly, and free what they hold
+/// (ADR-0052).
+#[test]
+fn closures_capture_and_let_go() {
+    let (stop, output) = run_to("closures");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "15 21\n\
+         Rex 1000 word\n\
+         421\n\
+         Rex 1\n\
+         no label\n\
+         label of Rex\n\
+         7\n\
+         107 0\n\
+         the counter is gone\n\
+         [d, al, bob, eve, carol]\n\
+         [a, b, c, d]\n\
+         [d, c, b, a]\n\
+         few calls\n\
+         0 objects alive\n"
+    );
+}
+
 /// The system layer forks, waits, pipes and redirects (ADR-0039).
 #[test]
 fn processes_fork_pipe_and_wait() {

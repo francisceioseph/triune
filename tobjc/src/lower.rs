@@ -7,12 +7,13 @@
 //! `to_msgSend` cast to the method's type, found from the receiver's
 //! static type.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method, MethodKind,
-    Module, Part, Protocol, Ref, Stmt, TryKind, VarDecl,
+    Arg, Catch, Class, Closure, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method,
+    MethodKind, Module, Part, Protocol, Ref, Stmt, TryKind, VarDecl,
 };
 use crate::classes::{
     ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
@@ -238,6 +239,8 @@ pub fn lower_keeping(
         symbols,
         throwing,
         tried: None,
+        closures: String::new(),
+        closure_count: 0,
         f: FnCtx::default(),
     };
     let mut out = g.module(&m, &cimports, &externs)?;
@@ -938,6 +941,91 @@ fn counted(t: &Type) -> bool {
     t.is_object() && !matches!(t.nonnull(), Type::Class)
 }
 
+/// A variable that a closure captures (ADR-0052).
+struct Capture {
+    /// Its name, or `self`.
+    name: String,
+    ty: Type,
+    reference: Ref,
+    /// Its C type in the closure.
+    c_type: String,
+}
+
+/// The declarations that begin the function of the closure `name`: its
+/// captures, and `self` if it captured it strongly.
+fn closure_head(name: &str, captures: &[Capture]) -> String {
+    if captures.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("    struct {name} *TO_e = (struct {name} *)TO_c;\n");
+    if let Some(x) = captures
+        .iter()
+        .find(|x| x.name == "self" && x.reference != Ref::Weak)
+    {
+        let _ = writeln!(out, "    {} self = TO_e->self;", x.c_type);
+    }
+    out
+}
+
+/// The structure of the closure `name`, which must precede its function,
+/// and the functions that make one and let go of what it captured, which
+/// follow it.
+fn closure_object(name: &str, captures: &[Capture]) -> (String, String) {
+    let mut fields = String::new();
+    let mut stores = String::new();
+    let mut drops = String::new();
+    let mut params = Vec::new();
+    for x in captures {
+        let (n, c) = (&x.name, &x.c_type);
+        params.push(format!("{c} {n}"));
+        let _ = writeln!(fields, "    {c} {n};");
+        let _ = match x.reference {
+            Ref::Weak => writeln!(stores, "    to_weak_store(&TO_e->{n}, {n});"),
+            Ref::Strong if counted(&x.ty) => {
+                writeln!(stores, "    TO_e->{n} = to_retain({n});")
+            }
+            _ => writeln!(stores, "    TO_e->{n} = {n};"),
+        };
+        if counted(&x.ty)
+            && let Some(d) = release(x.reference, &format!("TO_e->{n}"))
+        {
+            let _ = writeln!(drops, "    {d};");
+        }
+    }
+    let layout = format!("\nstruct {name} {{\n    struct TOClosure TO_head;\n{fields}}};\n");
+    let open = format!("    struct {name} *TO_e = (struct {name} *)TO_c;\n");
+    let mut out = String::new();
+    let drop = if drops.is_empty() {
+        "NULL".to_owned()
+    } else {
+        let _ = write!(
+            out,
+            "\nstatic void {name}_drop(id TO_c) {{\n{open}{drops}}}\n"
+        );
+        format!("{name}_drop")
+    };
+    let _ = write!(
+        out,
+        "\nstatic id {name}_new({}) {{\n    id TO_c = to_closure((void *){name}_fn, {drop}, sizeof(struct {name}));\n{open}{stores}    return TO_c;\n}}\n",
+        params.join(", ")
+    );
+    (layout, out)
+}
+
+/// The C type in which a closure keeps its copy of a variable of type `t`,
+/// without the words that say where or how a variable is kept; `None` if
+/// the compiler does not follow the type (ADR-0052).
+fn capture_type(t: &Type) -> Option<String> {
+    let c = t.c();
+    let pointer = c.contains('*');
+    let words: Vec<&str> = c
+        .split_whitespace()
+        .filter(|w| !["static", "register", "extern"].contains(w))
+        .filter(|w| pointer || !["const", "volatile"].contains(w))
+        .collect();
+    (!words.is_empty() && *t != Type::Void).then(|| words.join(" "))
+}
+
 /// Whether `sel` is of the `init` family, whose result is the receiver
 /// itself, borrowed (ADR-0034).
 fn init_family(sel: &str) -> bool {
@@ -1098,6 +1186,13 @@ struct FnCtx {
     /// The `do`/`catch` whose body has a `try` or `throw` that reaches
     /// their clauses.
     caught: HashSet<usize>,
+    /// Whether it is a closure's: its first scope then holds what it may
+    /// capture, and the second its parameters (ADR-0052).
+    closure: bool,
+    /// For a closure, whether `self` is captured weakly.
+    weak_self: bool,
+    /// For a closure, the names it captured so far, `self` included.
+    used: RefCell<BTreeSet<String>>,
 }
 
 impl FnCtx {
@@ -1180,6 +1275,9 @@ struct Gen {
     /// The result of the `try` that begins the statement being lowered,
     /// once its error is tested (ADR-0037).
     tried: Option<Val>,
+    /// The C of the closures lowered so far, and how many (ADR-0052).
+    closures: String,
+    closure_count: usize,
     f: FnCtx,
 }
 
@@ -1258,6 +1356,7 @@ impl Gen {
         }
         out.push_str(&protos);
         out.push_str(&globals);
+        out.push_str(&self.closures);
         out.push_str(&code);
         Ok(Output {
             c: out,
@@ -2650,6 +2749,14 @@ impl Gen {
     /// The instance variable `name` of the current class or a superclass, as
     /// a C path from `self`.
     fn ivar(&self, name: &str) -> Option<(String, Type, Ref)> {
+        if self.f.weak_self {
+            return None;
+        }
+        self.ivar_of_class(name)
+    }
+
+    /// As [`Gen::ivar`], even in a closure whose `self` is weak.
+    fn ivar_of_class(&self, name: &str) -> Option<(String, Type, Ref)> {
         if matches!(self.f.kind, None | Some(MethodKind::Class)) {
             return None;
         }
@@ -2660,6 +2767,7 @@ impl Gen {
                 continue;
             }
             if let Some(v) = c.ivars.iter().find(|v| v.name == name) {
+                self.f.used.borrow_mut().insert("self".to_owned());
                 return Some((ivar_path(c, name), v.ty.clone(), v.reference));
             }
         }
@@ -2670,7 +2778,13 @@ impl Gen {
     /// how it holds its object.
     fn place(&self, name: &str) -> Option<(String, Type, Ref)> {
         if let Some(t) = self.local(name) {
-            return Some((name.to_owned(), t, self.local_ref(name)));
+            let place = if self.captured(name) {
+                self.f.used.borrow_mut().insert(name.to_owned());
+                format!("TO_e->{name}")
+            } else {
+                name.to_owned()
+            };
+            return Some((place, t, self.local_ref(name)));
         }
         self.ivar(name)
     }
@@ -2692,11 +2806,14 @@ impl Gen {
             _ => {
                 let (strings, selectors) = (self.strings.len(), self.selectors.clone());
                 let mentions = self.mentions.clone();
+                let closures = (self.closures.len(), self.closure_count);
                 let f = self.f.clone();
                 let object = self.expr(e)?.ty.is_object();
                 self.strings.truncate(strings);
                 self.selectors = selectors;
                 self.mentions = mentions;
+                self.closures.truncate(closures.0);
+                self.closure_count = closures.1;
                 self.f = f;
                 object
             }
@@ -2709,7 +2826,278 @@ impl Gen {
             .scopes
             .iter()
             .rposition(|s| s.contains_key(name))
-            .is_some_and(|i| i == 0)
+            .is_some_and(|i| i == usize::from(self.f.closure))
+    }
+
+    /// Whether `name` is a variable that the closure being lowered
+    /// captures (ADR-0052).
+    fn captured(&self, name: &str) -> bool {
+        self.f.closure
+            && self
+                .f
+                .scopes
+                .iter()
+                .rposition(|s| s.contains_key(name))
+                .is_some_and(|i| i == 0)
+    }
+
+    /// An error if `e`, which is to be changed or have its address taken,
+    /// is a captured variable or a member of one: the closure holds a copy
+    /// (ADR-0052).
+    fn check_captured(&self, e: &Expr) -> Result<()> {
+        match &e.kind {
+            ExprKind::Ident(n) if self.captured(n) => Err(Diag::new(
+                e.pos,
+                format!(
+                    "`{n}` is captured by value, so the closure cannot change it: copy it into a local variable"
+                ),
+            )),
+            ExprKind::Paren(x) | ExprKind::Dot(x, _) => self.check_captured(x),
+            _ => Ok(()),
+        }
+    }
+
+    /// A closure literal (ADR-0052). Its body is a C function whose first
+    /// parameter is the closure; what it captures follows the
+    /// `struct TOClosure` of the object. One that captures nothing is a
+    /// static object.
+    fn closure(&mut self, c: &Closure) -> Result<Val> {
+        if self.f.scopes.is_empty() {
+            return Err(Diag::new(
+                c.pos,
+                "a closure is written inside a function or a method",
+            ));
+        }
+        let n = self.closure_count;
+        self.closure_count += 1;
+        let name = format!("TO_cl_{}_{n}", self.module);
+        let visible = self.capturable(c)?;
+        let mut weak_self = self.f.weak_self;
+        if c.weak.iter().any(|w| w == "self") {
+            if !matches!(self.f.kind, Some(MethodKind::Instance | MethodKind::Init)) {
+                return Err(Diag::new(
+                    c.pos,
+                    "`[weak self]` is for the closures of instance methods",
+                ));
+            }
+            weak_self = true;
+        }
+
+        let inner = FnCtx {
+            class: self.f.class.clone(),
+            // `return` acts as in a function, even inside an initializer.
+            kind: self.f.kind.map(|k| match k {
+                MethodKind::Init => MethodKind::Instance,
+                k => k,
+            }),
+            scopes: vec![visible.clone(), HashMap::new()],
+            closure: true,
+            weak_self,
+            ..FnCtx::default()
+        };
+        let outer = std::mem::replace(&mut self.f, inner);
+        let tried = self.tried.take();
+        let lowered = self.closure_body(c);
+        self.tried = tried;
+        let inner = std::mem::replace(&mut self.f, outer);
+        let (params, ret, body) = lowered?;
+
+        let mut used = inner.used.take();
+        used.extend(c.weak.iter().cloned());
+        if used.contains("self") && !weak_self && self.f.dealloc {
+            return Err(Diag::new(
+                c.pos,
+                "a closure in `dealloc` cannot capture `self`, which is being freed",
+            ));
+        }
+        let captures = self.captures(used, &visible, weak_self, c.pos)?;
+        let mut actuals = Vec::new();
+        for x in &captures {
+            let kind = if x.name == "self" {
+                ExprKind::SelfRef
+            } else {
+                ExprKind::Ident(x.name.clone())
+            };
+            actuals.push(self.value(&Expr { kind, pos: c.pos })?.code);
+        }
+
+        let list: Vec<String> = std::iter::once("id TO_c".to_owned())
+            .chain(
+                params
+                    .iter()
+                    .zip(&c.params)
+                    .map(|(t, p)| format!("{} {}", t.c(), p.name)),
+            )
+            .collect();
+        let function = format!(
+            "\n{}static {} {name}_fn({}) {{\n{}{}{body}}}\n",
+            self.line(c.pos),
+            ret.c(),
+            list.join(", "),
+            closure_head(&name, &captures),
+            inner.head(),
+        );
+        let ty = Type::Closure(params, Box::new(ret));
+        if captures.is_empty() {
+            let _ = writeln!(
+                self.closures,
+                "{function}\nstatic struct TOClosure {name} = {{{{&TO_cls_Foundation_TOClosure, -0t1}}, (void *){name}_fn, NULL}};"
+            );
+            return Ok(Val::new(format!("((id)&{name})"), ty));
+        }
+        let (layout, maker) = closure_object(&name, &captures);
+        let _ = write!(self.closures, "{layout}{function}{maker}");
+        Ok(Val::owned(
+            format!("{name}_new({})", actuals.join(", ")),
+            ty,
+        ))
+    }
+
+    /// The captures of a closure that uses the names `used`, of the
+    /// variables `visible` where it is written.
+    fn captures(
+        &self,
+        used: BTreeSet<String>,
+        visible: &HashMap<String, (Type, Ref)>,
+        weak_self: bool,
+        pos: Pos,
+    ) -> Result<Vec<Capture>> {
+        let mut captures = Vec::new();
+        for x in used {
+            let (ty, reference) = if x == "self" {
+                let class = self.f.kind == Some(MethodKind::Class);
+                (
+                    if class { Type::Class } else { Type::id() },
+                    if weak_self { Ref::Weak } else { Ref::Strong },
+                )
+            } else {
+                visible[&x].clone()
+            };
+            let Some(c_type) = capture_type(&ty) else {
+                return Err(Diag::new(
+                    pos,
+                    format!(
+                        "the compiler does not follow the type of `{x}`, so a closure cannot capture it"
+                    ),
+                ));
+            };
+            captures.push(Capture {
+                name: x,
+                ty,
+                reference,
+                c_type,
+            });
+        }
+        Ok(captures)
+    }
+
+    /// The local variables that closure `c` may capture. One that is
+    /// already weak, or is in the closure's list, is captured weakly.
+    fn capturable(&self, c: &Closure) -> Result<HashMap<String, (Type, Ref)>> {
+        let mut visible = HashMap::new();
+        for scope in &self.f.scopes {
+            visible.extend(scope.iter().map(|(n, v)| (n.clone(), v.clone())));
+        }
+        for w in c.weak.iter().filter(|w| *w != "self") {
+            match visible.get_mut(w) {
+                Some((t, r)) if counted(t) => {
+                    *t = t.clone().nullable();
+                    *r = Ref::Weak;
+                }
+                Some(_) => {
+                    return Err(Diag::new(
+                        c.pos,
+                        format!("`{w}` is not an object, so it cannot be captured `weak`"),
+                    ));
+                }
+                None => {
+                    return Err(Diag::new(
+                        c.pos,
+                        format!("the capture list names `{w}`, which is not a local variable here"),
+                    ));
+                }
+            }
+        }
+        Ok(visible)
+    }
+
+    /// The parameters, the result and the C body of closure `c`, whose
+    /// context is in place.
+    fn closure_body(&mut self, c: &Closure) -> Result<(Vec<Type>, Type, String)> {
+        let ret = c
+            .ret
+            .as_ref()
+            .map_or(Ok(Type::Void), |t| self.classes.resolve(t))?;
+        self.params(&c.params)?;
+        let mut params = Vec::new();
+        for p in &c.params {
+            params.push(self.classes.resolve(&p.ty)?);
+        }
+        self.f.ret = Some(ret.clone());
+        let body = self.stmts(&c.body, 1)?;
+        self.check_goto(c.pos)?;
+        Ok((params, ret, body))
+    }
+
+    /// Calls the closure `v` with `args` (ADR-0052).
+    fn call_closure(&mut self, v: Val, args: &[Expr], pos: Pos) -> Result<Val> {
+        if v.ty.is_nullable() {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "this `{}` may be nil: bind it with `guard let` before calling it",
+                    v.ty.name()
+                ),
+            ));
+        }
+        let Type::Closure(params, ret) = v.ty.clone() else {
+            unreachable!("the caller checked the type");
+        };
+        if args.len() != params.len() {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "this closure takes {} arguments, but {} are given",
+                    params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        // The closure is named twice, so it is evaluated once before.
+        let plain = v
+            .code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_->".contains(c));
+        let (first, f) = if plain {
+            (String::new(), v.code)
+        } else {
+            let i = self.temp();
+            if v.owned {
+                self.f.pending.push(i);
+            }
+            (format!("TO_tmp_{i} = {}, ", v.code), format!("TO_tmp_{i}"))
+        };
+        let mut types = vec!["id".to_owned()];
+        let mut parts = vec![f.clone()];
+        for (a, p) in args.iter().zip(&params) {
+            let v = self.value(a)?;
+            if let Some(why) = self.classes.mismatch(p, &v.ty) {
+                return Err(Diag::new(a.pos, why));
+            }
+            types.push(p.c());
+            parts.push(Self::convert(p, v).code);
+        }
+        let code = format!(
+            "({first}(({} (*)({}))((struct TOClosure *){f})->fn)({}))",
+            ret.c(),
+            types.join(", "),
+            parts.join(", ")
+        );
+        Ok(if counted(&ret) {
+            Val::owned(code, *ret)
+        } else {
+            Val::new(code, *ret)
+        })
     }
 
     #[expect(
@@ -2726,6 +3114,13 @@ impl Gen {
                     } else {
                         Val::new(place, t)
                     }
+                } else if self.f.weak_self && self.ivar_of_class(n).is_some() {
+                    return Err(Diag::new(
+                        e.pos,
+                        format!(
+                            "`{n}` is an instance variable of `self`, which is weak here: bind it with `guard let me = self`, and use a property of `me`"
+                        ),
+                    ));
                 } else if let Some(t) = self.globals.get(n) {
                     let code = self.symbols.get(n).unwrap_or(n);
                     Val::new(code.clone(), t.clone())
@@ -2799,8 +3194,12 @@ impl Gen {
                 Val::new(format!("((__trit)-({}))", v.code), Type::Tribool)
             }
             ExprKind::SelfRef => match (&self.f.kind, &self.f.class) {
-                (Some(MethodKind::Class), Some(_)) => Val::new("((id)self)", Type::Class),
+                (Some(MethodKind::Class), Some(_)) => {
+                    self.f.used.borrow_mut().insert("self".to_owned());
+                    Val::new("((id)self)", Type::Class)
+                }
                 (Some(_), Some(c)) => {
+                    self.f.used.borrow_mut().insert("self".to_owned());
                     // Inside a generic class, `self` has its parameters as
                     // arguments (ADR-0035).
                     let params = self.classes.get(c).map(|i| i.params.clone());
@@ -2809,7 +3208,12 @@ impl Gen {
                         .into_iter()
                         .map(Type::Param)
                         .collect();
-                    Val::new("((id)self)", Type::Obj(Some(c.clone()), args))
+                    let t = Type::Obj(Some(c.clone()), args);
+                    if self.f.weak_self {
+                        Val::owned("to_weak_load(&TO_e->self)", t.nullable())
+                    } else {
+                        Val::new("((id)self)", t)
+                    }
                 }
                 _ => return Err(Diag::new(e.pos, "`self` outside a method")),
             },
@@ -2823,7 +3227,11 @@ impl Gen {
                     ..v
                 }
             }
+            ExprKind::Closure(c) => self.closure(c)?,
             ExprKind::Unary(op, x) => {
+                if ["++", "--", "&"].contains(op) {
+                    self.check_captured(x)?;
+                }
                 let v = self.value(x)?;
                 let t = match *op {
                     "!" => Type::C("_Bool".into()),
@@ -2834,6 +3242,7 @@ impl Gen {
                 Val::new(format!("{op}({})", v.code), t)
             }
             ExprKind::Postfix(op, x) => {
+                self.check_captured(x)?;
                 let v = self.value(x)?;
                 Val::new(format!("{}{op}", v.code), v.ty)
             }
@@ -3064,6 +3473,10 @@ impl Gen {
                 "a property assignment is a statement: it gives no value",
             ));
         }
+        let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(&op);
+        if assigns {
+            self.check_captured(a)?;
+        }
         if op == "="
             && let ExprKind::Ident(n) = &a.kind
             && let Some((place, t, r)) = self.place(n)
@@ -3080,7 +3493,6 @@ impl Gen {
                 Val::new(format!("({place} = {})", vb.code), t)
             });
         }
-        let assigns = op.ends_with('=') && !["==", "!=", "<=", ">="].contains(&op);
         let va = if assigns {
             self.expr(a)?
         } else {
@@ -3145,7 +3557,11 @@ impl Gen {
                 format!("a function call takes no labels, but `{l}:` is given"),
             ));
         }
-        let vf = self.value(f)?;
+        let vf = self.expr(f)?;
+        if matches!(vf.ty.nonnull(), Type::Closure(..)) {
+            return self.call_closure(vf, &values, pos);
+        }
+        let vf = self.hold(vf);
         // A function of TObjC returns its object owned (ADR-0034).
         let params = match &f.kind {
             ExprKind::Ident(n) if self.local(n).is_none() => self.funcs.get(n).cloned(),
@@ -3238,6 +3654,12 @@ impl Gen {
         let optional = std::mem::take(&mut self.optional_send);
         let not_found = |who: &str| Diag::new(pos, format!("{who} does not respond to `{sel}`"));
         if let ExprKind::Super = recv.kind {
+            if self.f.closure {
+                return Err(Diag::new(
+                    recv.pos,
+                    "`super` cannot be used in a closure: call a method of `self` that uses it",
+                ));
+            }
             let (Some(kind), Some(class)) = (self.f.kind, self.f.class.clone()) else {
                 return Err(Diag::new(recv.pos, "`super` outside a method"));
             };
@@ -3289,6 +3711,7 @@ impl Gen {
                 )
             }
             ExprKind::SelfRef if self.f.kind == Some(MethodKind::Class) => {
+                self.f.used.borrow_mut().insert("self".to_owned());
                 let c = self.f.class.clone().expect("in a class");
                 let Some(sig) = self.classes.class_method(&c, sel) else {
                     return Err(not_found(&format!("class `{c}`")));
@@ -3321,6 +3744,13 @@ impl Gen {
                     Type::Obj(None, _) | Type::Param(_) => {
                         Self::unique(&self.classes.any_instance_method(sel), sel, pos)?
                     }
+                    // A closure answers what every object does.
+                    Type::Closure(..) => match self.classes.instance_method(ROOT, sel) {
+                        Some(s) => s.clone(),
+                        None => {
+                            return Err(not_found("a closure, which is called as `f(…)`,"));
+                        }
+                    },
                     Type::Class => Self::unique(&self.classes.any_class_method(sel), sel, pos)?,
                     Type::Proto(p) => match self.classes.protocol_method(p, sel) {
                         Some((_, true)) if !bracket && !optional => {

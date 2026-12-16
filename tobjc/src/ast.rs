@@ -438,4 +438,26 @@ pub enum ExprKind {
     /// `[r sel: a …]`: the receiver and the parts of the selector with
     /// their arguments; one part without an argument for a unary selector.
     Message(Box<Expr>, Vec<(String, Option<Expr>)>),
+    /// `{ (a: T) -> R in … }`: a closure (ADR-0052).
+    Closure(Box<Closure>),
 }
+
+/// A closure literal (ADR-0052).
+#[derive(Clone, Debug)]
+pub struct Closure {
+    /// The parameters; labels are ignored.
+    pub params: Vec<Param>,
+    /// The result type, `None` for none.
+    pub ret: Option<Ty>,
+    /// The body.
+    pub body: Vec<Stmt>,
+    /// The names its capture list makes weak: `[weak self, weak x]`.
+    pub weak: Vec<String>,
+    /// Where it starts.
+    pub pos: Pos,
+}
+
+/// The word that marks a function type, `(A, B) -> R`, in [`Ty::words`];
+/// its [`Ty::args`] are the parameters' types and then the result's
+/// (ADR-0052).
+pub const FUNCTION_TYPE: &str = "->";
