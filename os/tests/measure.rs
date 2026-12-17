@@ -61,6 +61,9 @@ fn instructions() {
         let s = steps(&disk, &input) - base;
         eprintln!("{name}: {}", s / n);
     }
+    // A key typed in edit, as the difference between 20 keys and none.
+    let edit = |keys: usize| steps(&disk, &format!("edit /tmp/e\n{}\x13\x11", "x".repeat(keys)));
+    eprintln!("a key in edit: {}", (edit(20) - edit(0)) / 20);
 }
 
 /// Prints what `sh` and `ls` are made of, as `tld --map` does.

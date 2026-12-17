@@ -974,9 +974,27 @@ fn more_shows_a_screen_at_a_time() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     // A screen on from the top reaches the end, which stays at the bottom.
-    // A search for 7 finds line 7, and n line 17. G goes to the end.
+    // A search for 7 finds line 7, and n line 17. G goes to the end. The
+    // last column is the scroll bar.
+    let bar: String = "|".repeat(10) + &"#".repeat(13);
+    assert!(
+        screen.left[0]
+            .lines()
+            .zip(bar.chars())
+            .all(|(l, c)| l.len() == 80 && l.ends_with(c))
+    );
+    let text: Vec<String> = screen
+        .left
+        .iter()
+        .map(|s| {
+            s.lines()
+                .map(|l| if l.len() == 80 { l[..79].trim_end() } else { l })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
     assert_eq!(
-        screen.left,
+        text,
         [
             format!("{} /f (END)", numbered(18, 40)),
             format!("{} /f --More-- (97%)", numbered(17, 39)),
@@ -1179,13 +1197,14 @@ fn edit_edits_and_saves_a_file() {
         ("/bin/cat", "cat"),
     ]);
     // Write two lines, go up and to the end, add "!", save and quit. Then
-    // find "sec", cut its line, quit, and quit again without saving.
-    let parts: [(&str, &[u8]); 7] = [
+    // find "sec", cut its line, quit, and choose not to save in the alert.
+    let parts: [(&str, &[u8]); 8] = [
         ("$ ", b"edit /n\n"),
         ("?25h", b"hello world\rsecond\x1b[A\x1b[F!\x13\x11"),
         ("$ ", b"cat /n\n"),
         ("$ ", b"edit /n\n"),
-        ("?25h", b"\x06sec\r\x0b\x11\x11"),
+        ("?25h", b"\x06sec\r\x0b\x11"),
+        ("Cancel", b"d"),
         ("$ ", b"cat /n\n"),
         ("$ ", b"exit\n"),
     ];
@@ -1194,6 +1213,8 @@ fn edit_edits_and_saves_a_file() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     let blank = "\n".repeat(20);
+    // On quitting with changes, an alert asks whether to save them; d
+    // chooses Don't save.
     assert_eq!(
         screen.left,
         [
@@ -1202,8 +1223,21 @@ fn edit_edits_and_saves_a_file() {
                 "line 1/2, column 13"
             ),
             format!(
-                "hello world!{blank}\n\n edit: /n (modified){:>59}\n\
-                 Unsaved changes: ^Q again to quit, ^S to save",
+                "hello world!{}\n\
+                 {:20}+---------- Unsaved changes -----------+\n\
+                 {:20}|       Save the changes to /n?        |\n\
+                 {:20}|                                      |\n\
+                 {:20}| [ Save ]  [ Don't save ]  [ Cancel ] |\n\
+                 {:20}+--------------------------------------+{}\n\
+                 \x20edit: /n (modified){:>59}\n\
+                 ^S save  ^Q quit  ^F find  ^K cut line",
+                "\n".repeat(8),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "\n".repeat(8),
                 "line 1/1, column 1"
             ),
         ]
@@ -1231,7 +1265,7 @@ fn calc_shows_ternary() {
     ]);
     let parts: [(&str, &[u8]); 3] = [
         ("$ ", b"calc\n"),
-        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\rq"),
+        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\r\t\x1b[A\r*2\rq"),
         ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
@@ -1239,20 +1273,25 @@ fn calc_shows_ternary() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     // 36 = `0t1100` = `0h19`; `0t1T0` + `0h1Z` = 6 + 26 = 32. A division
-    // by zero is reported and left out of the history.
+    // by zero is reported and left out of the history. Tab goes to the
+    // history, Up selects the line before the last, and Enter puts its
+    // expression back in the field: 0t1T0+0h1Z*2 = 6 + 26 × 2 = 58.
     assert_eq!(screen.left.len(), 1);
     let lines: Vec<&str> = screen.left[0].lines().collect();
-    assert!(lines[4].starts_with("|   12*3  "), "{lines:?}");
-    assert!(lines[6].starts_with("|   decimal        36  "), "{lines:?}");
+    assert!(lines[4].starts_with("|   0t1T0+0h1Z*2  "), "{lines:?}");
+    assert!(lines[6].starts_with("|   decimal        58  "), "{lines:?}");
     assert!(
-        lines[7].starts_with("|   ternary        0t1100  "),
+        lines[7].starts_with("|   ternary        0t1T011  "),
         "{lines:?}"
     );
     assert!(
-        lines[8].starts_with("|   heptavintimal  0h19  "),
+        lines[8].starts_with("|   heptavintimal  0h24  "),
         "{lines:?}"
     );
-    assert_eq!(lines[13..], [" 0t1T0+0h1Z = 32", " 12*3 = 36"]);
+    assert_eq!(
+        lines[13..],
+        [" 0t1T0+0h1Z = 32", " 12*3 = 36", " 0t1T0+0h1Z*2 = 58"]
+    );
 }
 
 #[test]
@@ -1277,7 +1316,17 @@ fn snake_plays_until_it_hits_the_wall() {
     assert_eq!(screen.left.len(), 1);
     let lines: Vec<&str> = screen.left[0].lines().collect();
     assert_eq!(lines[0], " snake  score 0");
-    assert!(lines[12].contains(" Game over: 0 points. q quits, n plays again. "));
+    // An alert in the middle asks whether to play again; q chooses Quit.
+    let alert = [
+        "+----- Game over -----+",
+        "|      0 points       |",
+        "|                     |",
+        "| [ Again ]  [ Quit ] |",
+        "+---------------------+",
+    ];
+    for (i, row) in alert.iter().enumerate() {
+        assert_eq!(&lines[9 + i][28..51], *row, "{lines:?}");
+    }
     assert_eq!(lines[20].find('o'), Some(40));
     assert_eq!(lines[21].find('o'), Some(40));
     assert_eq!(lines[22].find('@'), Some(40));

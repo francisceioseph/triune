@@ -3,7 +3,9 @@
 // Type an expression and Enter: + - * / %, parentheses, a minus sign, and
 // numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z).
 // Values are words of 27 trits. Backspace erases; Escape empties the
-// line; Up brings back the last expression; q or Ctrl-C quits.
+// line; Up brings back the last expression; Tab goes to the history,
+// where Enter takes a line's expression again; q or Ctrl-C quits. The
+// views and controls are the TUI kit's (ADR-0054).
 module Calc;
 
 import System;
@@ -240,98 +242,118 @@ func balanced(_ v: tword, _ base: tword) -> TOString {
     return TOString(cString: text);
 }
 
+// The line of the expression: letters but q are typed, and q goes on to
+// the application, which quits.
+class ExpressionField : TOTextField {
+    func handle(key k: int) -> bool {
+        if (k == 'q' || k == keyUp) {
+            return false;
+        }
+        return super.handle(key: k);
+    }
+}
+
 class Calculator : TOApplication {
-    private TOString line;
+    private TOBox box;
+    private ExpressionField field;
+    private TOLabel expression;
+    private TOLabel first;
+    private TOLabel second;
+    private TOLabel third;
+    private TOList history;
     private TOString last;
-    private TOString shown;     // the expression whose result shows
-    private tword result;
-    private TOString? problem;
-    private TOArray<TOString> history;
 
     init() {
         super.init();
-        line = "";
+        int columns = self.screen.columns;
+        int w = columns > 60 ? 60 : columns;
+        box = TOBox(title: "Triune calculator", row: 0, column: 0, height: 11, width: w);
+        TOView inside = box.contentView;
+        inside.addSubview(TOLabel(text: ">", row: 1, column: 1, width: 1));
+        field = ExpressionField(text: "", row: 1, column: 3, width: w - 6);
+        field.action = { [weak self] (sender: TOControl) in
+            self?.evaluate();
+        };
+        inside.addSubview(field);
+        expression = TOLabel(text: "", row: 3, column: 3, width: w - 6);
+        inside.addSubview(expression);
+        first = TOLabel(text: "", row: 5, column: 3, width: w - 6);
+        second = TOLabel(text: "", row: 6, column: 3, width: w - 6);
+        third = TOLabel(text: "", row: 7, column: 3, width: w - 6);
+        inside.addSubview(first);
+        inside.addSubview(second);
+        inside.addSubview(third);
+        self.add(box);
+        self.add(TOLabel(text: "+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Tab  Esc  q",
+                         row: 11, column: 1, width: w - 1));
+        // The history: Enter on a line takes its expression again.
+        history = TOList(row: 13, column: 1, height: self.screen.rows - 13,
+                         width: columns - 2);
+        history.autoresizingMask = resizeWidth + resizeHeight;
+        history.action = { [weak self] (sender: TOControl) in
+            self?.again();
+        };
+        self.add(history);
+        self.mainWindow.makeFirstResponder(field);
         last = "";
-        shown = "";
-        result = 0;
-        problem = nil;
-        history = TOArray();
     }
 
     func evaluate() {
+        TOString line = field.text;
         if (line.length() == 0) {
             return;
         }
         Reader r = Reader(line);
         tword v = r.value();
-        shown = line;
         last = line;
-        problem = r.problem;
-        if (problem == nil) {
-            result = v;
-            history.add(line.appending(" = ").appending(decimal(v)));
+        expression.text = line;
+        guard let problem = r.problem else {
+            first.style = 0;
+            first.text = "decimal        \(decimal(v))";
+            second.text = "ternary        0t\(balanced(v, 3))";
+            third.text = "heptavintimal  0h\(balanced(v, 27))";
+            TOArray<TOString> lines = history.items;
+            lines.add(line.appending(" = ").appending(decimal(v)));
+            history.setItems(lines);
+            history.select(lines.count() - 1);
+            field.setText("");
+            return;
         }
-        line = "";
+        first.text = problem;
+        first.style = styleBold;
+        second.text = "";
+        third.text = "";
+        field.setText("");
     }
 
-    func draw() {
-        TOScreen s = self.screen;
-        s.clear();
-        int w = s.columns;
-        if (w > 60) {
-            w = 60;
+    // The expression of the line chosen in the history, in the field.
+    func again() {
+        TOString? chosen = history.selectedItem();
+        guard let line = chosen else {
+            return;
         }
-        s.box(row: 0, column: 0, height: 11, width: w, style: 0);
-        s.put(" Triune calculator ", row: 0, column: 2, style: styleBold);
-        s.put("> ".appending(line), row: 2, column: 2, style: 0);
-        if (shown.length() > 0) {
-            s.put(shown, row: 4, column: 4, style: 0);
+        int n = line.length();
+        for (int i = 0; i + 2 < n; i++) {
+            if (line.octet(at: i) == ' ' && line.octet(at: i + 1) == '=') {
+                field.setText(line.substring(from: 0, to: i));
+                break;
+            }
         }
-        if (problem != nil) {
-            s.put(problem ?? "", row: 6, column: 4, style: styleBold);
-        } else if (shown.length() > 0) {
-            s.put("decimal        \(decimal(result))", row: 6, column: 4, style: 0);
-            s.put("ternary        0t\(balanced(result, 3))", row: 7, column: 4,
-                  style: 0);
-            s.put("heptavintimal  0h\(balanced(result, 27))", row: 8, column: 4,
-                  style: 0);
-        }
-        s.put("+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Esc  q", row: 11, column: 1,
-              style: 0);
-        int first = (int)history.count() - (s.rows - 13);
-        if (first < 0) {
-            first = 0;
-        }
-        for (int i = first; i < (int)history.count(); i++) {
-            s.put(history.at(i), row: 13 + i - first, column: 1, style: 0);
-        }
-        s.showCursor(row: 2, column: 4 + (int)line.length());
-        s.refresh();
+        self.mainWindow.makeFirstResponder(field);
     }
 
     func handle(key k: int) -> bool {
-        if (k == 13 || k == 10) {
-            self.evaluate();
-        } else if (k == 127 || k == 8) {
-            if (line.length() > 0) {
-                line = line.substring(from: 0, to: line.length() - 1);
-            }
-        } else if (k == 27) {
-            line = "";
-        } else if (k == keyUp) {
-            line = last;
-        } else if (k == 'q' || k == 3) {
-            self.stop();
-        } else if (k >= 32 && k < 127) {
-            char s[2];
-            s[0] = (char)k;
-            s[1] = 0;
-            line = line.appending(TOString(cString: s));
+        if (k == 27) {
+            field.setText("");
+            self.mainWindow.makeFirstResponder(field);
+        } else if (k == keyUp && field.isFocused()) {
+            field.setText(last);
+        } else {
+            return super.handle(key: k);
         }
         return true;
     }
 }
-
 
 func main() -> int {
     Calculator().run();

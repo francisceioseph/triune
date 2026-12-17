@@ -10,7 +10,7 @@
 #define CHUNK (2 * PAGE)          /* octets read at a time: a page of trytes */
 #define EACCES 13
 
-static tryte octets[CHUNK];
+static tryte octets[CHUNK + 2];
 
 /* The tryte held by two octets, little-endian two's complement; or 10000,
    which is not a tryte, if they hold none. */
@@ -35,9 +35,14 @@ static word load(struct inode *ip, word root, word va, word off, word n) {
         word m = n;
         if (m > CHUNK / 2)
             m = CHUNK / 2;
-        if (readi(ip, 0, (word)octets, off, 2 * m) != 2 * m)
+        /* The buffer starts as far from a word boundary as the file's
+           octet off is from the start of a block, which is a word
+           boundary: readi then copies a word at a time, whatever the
+           sizes of the program's sections. */
+        tryte *buf = octets + ((off - (word)octets) % 3 + 3) % 3;
+        if (readi(ip, 0, (word)buf, off, 2 * m) != 2 * m)
             return -ENOEXEC;
-        const tryte *src = octets;
+        const tryte *src = buf;
         word left = m;
         word a = va;
         while (left > 0) {

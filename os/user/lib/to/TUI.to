@@ -832,6 +832,29 @@ public class TOLabel : TOView {
     }
 }
 
+// A frame with a title around a contentView, inside a window.
+public class TOBox : TOView {
+    public TOString title;
+    public int style;
+    public readonly TOView contentView;
+
+    public init(title t: TOString, row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        _title = t;
+        _style = 0;
+        _contentView = TOView(row: 1, column: 1, height: h - 2, width: w - 2);
+        _contentView.autoresizingMask = resizeWidth + resizeHeight;
+        self.addSubview(_contentView);
+    }
+
+    public func draw(on screen: TOScreen) {
+        screen.box(row: 0, column: 0, height: self.height, width: self.width, style: _style);
+        if (_title.length() > 0) {
+            screen.put(" \(_title) ", row: 0, column: 2, style: _style + styleBold);
+        }
+    }
+}
+
 // The views of a window that may get the keys first, in the order Tab
 // goes through them.
 private func gather(_ view: TOView, _ into: TOArray<TOView>) {
@@ -1393,7 +1416,8 @@ public class TOScrollView : TOView {
 
 // A question in a window in the middle of the screen, with buttons. A
 // program runs it with its application's runModal(_:), which returns the
-// index of the button chosen; Escape chooses the last.
+// index of the button chosen. Escape chooses the last, and the first
+// letter of a button, in lower case, that button.
 public class TOAlert : TOWindow {
     private TOArray<TOButton> buttons;
     private TOArray<TOLabel> lines;
@@ -1461,7 +1485,8 @@ public class TOAlert : TOWindow {
     }
 
     // Sizes the window for the message, the field and the buttons, and
-    // puts the buttons in a row at the bottom, in the middle.
+    // puts the lines of the message in the middle, and the buttons in a
+    // row at the bottom, in the middle.
     private func fit(_ inner: int) {
         int rows = lines.count() + 2;
         if (_field != nil) {
@@ -1470,6 +1495,10 @@ public class TOAlert : TOWindow {
         int across = 0;
         for (int i = 0; i < buttons.count(); i++) {
             across = across + buttons.at(i).width + 2;
+        }
+        for (int i = 0; i < lines.count(); i++) {
+            TOLabel l = lines.at(i);
+            l.column = (inner - l.width) / 2;
         }
         int c = (inner + 2 - across) / 2;
         for (int i = 0; i < buttons.count(); i++) {
@@ -1489,6 +1518,17 @@ public class TOAlert : TOWindow {
         if (k == 27) {
             self.result = buttons.count() - 1;
             return true;
+        }
+        // The first letter of a button, in lower case, chooses it.
+        for (int i = 0; i < buttons.count(); i++) {
+            int first = buttons.at(i).title.octet(at: 0);
+            if (first >= 'A' && first <= 'Z') {
+                first = first - 'A' + 'a';
+            }
+            if (k == first) {
+                self.result = i;
+                return true;
+            }
         }
         if (k == keyLeft || k == keyRight) {
             self.selectNext(k == keyRight ? 1 : -1);
@@ -1541,6 +1581,7 @@ public class TOApplication : TOResponder {
         self.close(window);
         window.application = self;
         _windows.add(window);
+        stale = true;
     }
 
     // Takes window off the screen.
@@ -1548,6 +1589,7 @@ public class TOApplication : TOResponder {
         int i = _windows.index(of: window);
         if (i >= 0) {
             _windows.remove(at: i);
+            stale = true;
         }
     }
 
@@ -1660,9 +1702,11 @@ public class TOApplication : TOResponder {
         }
     }
 
-    // Draws every window, the last on top, and refreshes the screen.
+    // Draws every window, the last on top, and refreshes the screen. The
+    // cursor shows only where a view puts it.
     public func draw() {
         _screen.clear();
+        _screen.hideCursor();
         for (int i = 0; i < _windows.count(); i++) {
             _windows.at(i).display(on: _screen);
         }

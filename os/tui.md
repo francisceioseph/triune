@@ -96,7 +96,8 @@ save.action = { [weak self] (sender: TOControl) in
 | `TOTextField` | a line of `text` to edit, which scrolls when it is wider than the field | the arrows, Home and End (or Ctrl-A and Ctrl-E), Backspace, Delete and Ctrl-U edit; Enter calls the action; a click places the cursor |
 | `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection and call `selectionChanged`; Enter or a double click call the action; the wheel scrolls |
 | `TOScrollView` | shows part of a taller `documentView`, with a bar on the right | the arrows, Page Up and Down, Home, End and the wheel scroll; a click on the bar pages |
-| `TOAlert` | a window with a title, a message, buttons, and `addField(_:)` for a line of text | Tab or the arrows move between the buttons; Escape chooses the last |
+| `TOAlert` | a window with a title, a message whose lines are centered, buttons, and `addField(_:)` for a line of text | Tab or the arrows move between the buttons; the first letter of a button, in lower case, chooses it; Escape chooses the last |
+| `TOBox` | not a control: a frame with a title around a `contentView` | |
 
 `runModal(_:)` of the application shows a window, such as an alert, in the middle of the screen:
 - the window gets every key and every click until a button sets its `result`;
@@ -120,7 +121,7 @@ save.action = { [weak self] (sender: TOControl) in
 3. It waits for a key, or for `interval` tenths of a second when that is not 0. Without a key, it calls `tick()`.
 4. The key goes to `send(key:)`.
 
-The screen is drawn again only after a key, a click, a tick or a resize, not after the release of a mouse button.
+The screen is drawn again only after a key, a click, a tick, a resize, or a window shown or closed; not after the release of a mouse button. Each drawing hides the cursor first, so it shows only where the first responder puts it, as a field or the text of `edit` does.
 
 `SIGTERM`, `SIGHUP` and `SIGQUIT` end the program after leaving the alternate screen. A program subclasses `TOApplication` and overrides `layout()`, `handle(key:)`, `tick()` or `draw()`.
 

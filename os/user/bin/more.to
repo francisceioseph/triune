@@ -1,9 +1,10 @@
-// more: shows files, or standard input, a screen at a time (ADR-0048).
+// more: shows files, or standard input, a screen at a time (ADR-0048), in
+// a scroll view of the TUI kit (ADR-0054), whose bar a click pages.
 //   more [FILE...]
 // Keys: space, f or Page Down, a screen on; Enter, j or Down, a line on;
 // b, Page Up, a screen back; k or Up, a line back; g or Home, the top;
 // G or End, the bottom; /TEXT and Enter, the next line holding TEXT, and
-// n, the one after; q or Ctrl-C, quit. Without a terminal on standard
+// n, the one after; q or Ctrl-C, quit. The wheel scrolls. Without a terminal on standard
 // output, more copies its input, as cat does. When standard input is a
 // pipe, more reads the keys from /dev/console.
 module More;
@@ -13,23 +14,22 @@ cimport "unistd.h";
 import System;
 import TUI;
 
-// The lines of the text, cut to the width of the screen.
+// The lines of the text, cut to the width of the screen, as the document
+// of a scroll view: at least as tall as the view, with ~ after the end.
 class Page : TOView {
     private TOArray<TOString> text;
     TOArray<TOString> lines;
-    int top;
 
     init(text t: TOArray<TOString>) {
         super.init(row: 0, column: 0, height: 1, width: 1);
         text = t;
         _lines = TOArray();
-        _top = 0;
     }
 
-    // Cuts the text to the width again.
-    func wrap() {
+    // Cuts the text to width again, and is as tall as the lines, or as
+    // shown, rows.
+    func wrap(width w: int, shown rows: int) {
         _lines = TOArray();
-        int w = self.width;
         for (int i = 0; i < text.count(); i++) {
             TOString line = text.at(i);
             if (line.length() <= w) {
@@ -46,33 +46,22 @@ class Page : TOView {
                 at = end;
             }
         }
-        self.scroll(by: 0);
+        int h = _lines.count();
+        if (h < rows) {
+            h = rows;
+        }
+        self.setFrame(row: self.row, column: 0, height: h, width: w);
     }
 
-    // The first line shown when the last line is at the bottom.
-    func last() -> int {
-        int l = _lines.count() - self.height;
-        if (l < 0) {
-            return 0;
-        }
-        return l;
-    }
-
-    func scroll(by n: int) {
-        _top = _top + n;
-        if (_top > self.last()) {
-            _top = self.last();
-        }
-        if (_top < 0) {
-            _top = 0;
-        }
-    }
-
+    // Draws only the rows that show: the scroll view puts the page's top
+    // above its own by −row rows.
     func draw(on screen: TOScreen) {
-        for (int i = 0; i < self.height; i++) {
-            int l = _top + i;
-            if (l < _lines.count()) {
-                screen.put(_lines.at(l), row: i, column: 0, style: 0);
+        int first = -self.row;
+        TOView? up = self.superview();
+        int shown = up?.height;
+        for (int i = first; i < first + shown; i++) {
+            if (i < _lines.count()) {
+                screen.put(_lines.at(i), row: i, column: 0, style: 0);
             } else {
                 screen.put("~", row: i, column: 0, style: styleBold);
             }
@@ -82,58 +71,61 @@ class Page : TOView {
 
 class Pager : TOApplication {
     private Page page;
+    private TOScrollView scroller;
     private TOLabel status;
+    private TOLabel slash;
+    private TOTextField field;
     private TOString name;
-    // Whether a search is being typed, and what has been typed.
-    private bool searching;
-    private TOString typed;
     private TOString pattern;
     private TOString message;
 
     init(text: TOArray<TOString>, name n: TOString) {
         super.init();
+        int rows = self.screen.rows;
+        int columns = self.screen.columns;
         page = Page(text: text);
-        status = TOLabel(text: "", row: 0, column: 0, width: 1);
+        scroller = TOScrollView(document: page, row: 0, column: 0, height: rows - 1,
+                                width: columns);
+        scroller.autoresizingMask = resizeWidth + resizeHeight;
+        status = TOLabel(text: "", row: rows - 1, column: 0, width: columns);
         status.style = styleReverse;
+        status.autoresizingMask = resizeWidth + resizeMinRow;
+        // The search: a / and a field, in place of the status.
+        slash = TOLabel(text: "/", row: rows - 1, column: 0, width: 1);
+        slash.autoresizingMask = resizeMinRow;
+        slash.hidden = true;
+        field = TOTextField(text: "", row: rows - 1, column: 1, width: columns - 1);
+        field.autoresizingMask = resizeWidth + resizeMinRow;
+        field.hidden = true;
+        field.action = { [weak self] (sender: TOControl) in
+            self?.searchTyped();
+        };
         name = n;
-        searching = false;
-        typed = "";
         pattern = "";
         message = "";
-        self.add(page);
+        self.add(scroller);
         self.add(status);
+        self.add(slash);
+        self.add(field);
+        self.mainWindow.makeFirstResponder(scroller);
     }
 
     func layout() {
-        int rows = self.screen.rows;
-        int columns = self.screen.columns;
-        page.row = 0;
-        page.column = 0;
-        page.height = rows - 1;
-        page.width = columns;
-        page.wrap();
-        status.row = rows - 1;
-        status.column = 0;
-        status.width = columns;
+        page.wrap(width: scroller.width - 1, shown: scroller.height);
+        scroller.scroll(to: scroller.top);
     }
 
     func draw() {
-        if (searching) {
-            status.text = "/".appending(typed);
-            self.screen.showCursor(row: status.row, column: (int)typed.length() + 1);
-        } else {
-            self.screen.hideCursor();
-            int count = page.lines.count();
-            int shown = page.top + page.height;
-            if (shown > count) {
-                shown = count;
-            }
-            TOString where = "(END)";
-            if (shown < count) {
-                where = "--More-- (\(shown * 100 / count)%)";
-            }
-            status.text = " \(name) \(where) \(message)";
+        int count = page.lines.count();
+        int shown = scroller.top + scroller.height;
+        if (shown > count) {
+            shown = count;
         }
+        TOString where = "(END)";
+        if (shown < count) {
+            where = "--More-- (\(shown * 100 / count)%)";
+        }
+        status.text = " \(name) \(where) \(message)";
         super.draw();
     }
 
@@ -141,8 +133,7 @@ class Pager : TOApplication {
     func search(from start: int) {
         for (int l = start; l < page.lines.count(); l++) {
             if (page.lines.at(l).contains(pattern)) {
-                page.top = l;
-                page.scroll(by: 0);
+                scroller.scroll(to: l);
                 message = "";
                 return;
             }
@@ -150,50 +141,49 @@ class Pager : TOApplication {
         message = "Pattern not found";
     }
 
+    func showSearch(_ on: bool) {
+        slash.hidden = !on;
+        field.hidden = !on;
+        status.hidden = on;
+        field.setText("");
+        self.mainWindow.makeFirstResponder(on ? field : scroller);
+    }
+
+    // Enter in the field.
+    func searchTyped() {
+        if (field.text.length() > 0) {
+            pattern = field.text;
+        }
+        self.showSearch(false);
+        self.search(from: scroller.top + 1);
+    }
+
     func handle(key k: int) -> bool {
         message = "";
-        if (searching) {
-            if (k == 13 || k == 10) {
-                searching = false;
-                if (typed.length() > 0) {
-                    pattern = typed;
-                }
-                self.search(from: page.top + 1);
-            } else if (k == 27 || k == 3) {
-                searching = false;
-            } else if (k == 127 || k == 8) {
-                if (typed.length() == 0) {
-                    searching = false;
-                } else {
-                    typed = typed.substring(from: 0, to: typed.length() - 1);
-                }
-            } else if (k >= 32 && k < 127) {
-                char s[2];
-                s[0] = (char)k;
-                s[1] = 0;
-                typed = typed.appending(TOString(cString: s));
+        if (!field.hidden) {
+            if (k == 27 || k == 3) {
+                self.showSearch(false);
             }
             return true;
         }
-        int screen = page.height;
-        if (k == ' ' || k == 'f' || k == keyPageDown) {
-            page.scroll(by: screen);
-        } else if (k == 13 || k == 10 || k == 'j' || k == keyDown) {
-            page.scroll(by: 1);
-        } else if (k == 'b' || k == keyPageUp) {
-            page.scroll(by: -screen);
-        } else if (k == 'k' || k == keyUp) {
-            page.scroll(by: -1);
-        } else if (k == 'g' || k == keyHome) {
-            page.top = 0;
-        } else if (k == 'G' || k == keyEnd) {
-            page.top = page.last();
+        int screen = scroller.height;
+        if (k == ' ' || k == 'f') {
+            scroller.scroll(to: scroller.top + screen);
+        } else if (k == 13 || k == 10 || k == 'j') {
+            scroller.scroll(to: scroller.top + 1);
+        } else if (k == 'b') {
+            scroller.scroll(to: scroller.top - screen);
+        } else if (k == 'k') {
+            scroller.scroll(to: scroller.top - 1);
+        } else if (k == 'g') {
+            scroller.scroll(to: 0);
+        } else if (k == 'G') {
+            scroller.scroll(to: scroller.lastTop());
         } else if (k == '/') {
-            searching = true;
-            typed = "";
+            self.showSearch(true);
         } else if (k == 'n') {
             if (pattern.length() > 0) {
-                self.search(from: page.top + 1);
+                self.search(from: scroller.top + 1);
             }
         } else {
             return super.handle(key: k);

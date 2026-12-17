@@ -1,6 +1,7 @@
 // snake: a game in the terminal (ADR-0048). The snake moves on its own;
 // the cursor keys turn it. Each * it eats makes it longer, scores a point
-// and makes it faster. It ends when the snake hits the wall or itself.
+// and makes it faster. It ends when the snake hits the wall or itself,
+// and an alert asks whether to play again: a for Again, q for Quit.
 //   snake [-s SEED]
 // The seed places the food; by default it is the time. q or Ctrl-C quits.
 module Snake;
@@ -9,7 +10,9 @@ cimport "stdlib.h";
 import System;
 import TUI;
 
-class Game : TOApplication {
+// The field in its box, with the snake and its food. It moves on each
+// tick, and turns with the cursor keys.
+class Board : TOView {
     // The body, head first, as rows and columns inside the box.
     private int *rows;
     private int *columns;
@@ -19,15 +22,15 @@ class Game : TOApplication {
     private int dc;
     private int foodRow;
     private int foodColumn;
-    private int score;
-    private bool over;
+    readonly int score;
+    readonly bool over;
     private tword seed;
     // The size of the field inside the box.
-    private int height;
-    private int width;
+    private int inside;
+    private int across;
 
     init(seed s: tword) {
-        super.init();
+        super.init(row: 1, column: 0, height: 5, width: 8);
         seed = s % 2147483648;
         if (seed < 0) {
             seed = seed + 2147483648;
@@ -35,12 +38,15 @@ class Game : TOApplication {
         room = 0;
         rows = (int *)0;
         columns = (int *)0;
-        self.interval = 2;
     }
 
     func dealloc() {
         free(rows);
         free(columns);
+    }
+
+    func acceptsFirstResponder() -> bool {
+        return true;
     }
 
     // A number from 0 to n − 1, from a linear congruential generator
@@ -64,46 +70,50 @@ class Game : TOApplication {
 
     func placeFood() {
         for (int tries = 0; tries < 1000; tries++) {
-            foodRow = self.random(height);
-            foodColumn = self.random(width);
+            foodRow = self.random(inside);
+            foodColumn = self.random(across);
             if (!self.occupied(foodRow, foodColumn)) {
                 return;
             }
         }
     }
 
-    // A new game for the screen's size: at the start, after n, and after
-    // the window changes size.
-    func layout() {
-        height = self.screen.rows - 3;
-        width = self.screen.columns - 2;
-        if (height < 3) {
-            height = 3;
+    // A new game for the view's size: at the start, after Again, and
+    // after the window changes size.
+    func restart() {
+        inside = self.height - 2;
+        across = self.width - 2;
+        if (inside < 3) {
+            inside = 3;
         }
-        if (width < 6) {
-            width = 6;
+        if (across < 6) {
+            across = 6;
         }
         free(rows);
         free(columns);
-        room = height * width;
+        room = inside * across;
         rows = (int *)malloc((size_t)room * sizeof(int));
         columns = (int *)malloc((size_t)room * sizeof(int));
         length = 3;
         for (int i = 0; i < length; i++) {
-            rows[i] = height / 2;
-            columns[i] = width / 2 - i;
+            rows[i] = inside / 2;
+            columns[i] = across / 2 - i;
         }
         dr = 0;
         dc = 1;
-        score = 0;
-        over = false;
-        self.interval = 2;
+        _score = 0;
+        _over = false;
         self.placeFood();
     }
 
-    func tick() {
-        if (over) {
-            return;
+    func layout() {
+        self.restart();
+    }
+
+    // One move; returns whether the snake ate.
+    func step() -> bool {
+        if (_over) {
+            return false;
         }
         int r = rows[0] + dr;
         int c = columns[0] + dc;
@@ -113,16 +123,15 @@ class Game : TOApplication {
         if (!eats) {
             keep = length - 1;
         }
-        bool hit = r < 0 || r >= height || c < 0 || c >= width;
+        bool hit = r < 0 || r >= inside || c < 0 || c >= across;
         for (int i = 0; i < keep && !hit; i++) {
             if (rows[i] == r && columns[i] == c) {
                 hit = true;
             }
         }
         if (hit) {
-            over = true;
-            self.interval = 0;
-            return;
+            _over = true;
+            return false;
         }
         if (eats && length < room) {
             length++;
@@ -134,37 +143,23 @@ class Game : TOApplication {
         rows[0] = r;
         columns[0] = c;
         if (eats) {
-            score++;
-            if (score % 3 == 0 && self.interval > 1) {
-                self.interval = self.interval - 1;
-            }
+            _score++;
             self.placeFood();
         }
+        return eats;
     }
 
-    func draw() {
-        TOScreen s = self.screen;
-        s.clear();
-        s.put(" snake  score \(score)", row: 0, column: 0, style: styleBold);
-        s.box(row: 1, column: 0, height: height + 2, width: width + 2, style: 0);
-        s.put("*", row: foodRow + 2, column: foodColumn + 1,
+    func draw(on s: TOScreen) {
+        s.box(row: 0, column: 0, height: inside + 2, width: across + 2, style: 0);
+        s.put("*", row: foodRow + 1, column: foodColumn + 1,
               style: styleBold + colors(colorRed, 0));
         for (int i = length - 1; i >= 0; i--) {
             TOString part = "o";
             if (i == 0) {
                 part = "@";
             }
-            s.put(part, row: rows[i] + 2, column: columns[i] + 1, style: colors(colorGreen, 0));
+            s.put(part, row: rows[i] + 1, column: columns[i] + 1, style: colors(colorGreen, 0));
         }
-        if (over) {
-            TOString end = " Game over: \(score) points. q quits, n plays again. ";
-            int at = (width + 2 - (int)end.length()) / 2;
-            if (at < 0) {
-                at = 0;
-            }
-            s.put(end, row: height / 2 + 2, column: at, style: styleReverse);
-        }
-        s.refresh();
     }
 
     func turn(_ r: int, _ c: int) {
@@ -185,12 +180,60 @@ class Game : TOApplication {
             self.turn(0, -1);
         } else if (k == keyRight) {
             self.turn(0, 1);
-        } else if (k == 'n' && over) {
-            self.layout();
         } else {
-            return super.handle(key: k);
+            return false;
         }
         return true;
+    }
+}
+
+class Game : TOApplication {
+    private Board board;
+    private TOLabel score;
+
+    init(seed s: tword) {
+        super.init();
+        int rows = self.screen.rows;
+        int columns = self.screen.columns;
+        score = TOLabel(text: "", row: 0, column: 0, width: columns);
+        score.style = styleBold;
+        score.autoresizingMask = resizeWidth;
+        board = Board(seed: s);
+        board.setFrame(row: 1, column: 0, height: rows - 1, width: columns);
+        board.autoresizingMask = resizeWidth + resizeHeight;
+        self.add(score);
+        self.add(board);
+        self.mainWindow.makeFirstResponder(board);
+        self.interval = 2;
+    }
+
+    func layout() {
+        self.interval = 2;
+    }
+
+    func tick() {
+        if (board.step() && board.score % 3 == 0 && self.interval > 1) {
+            self.interval = self.interval - 1;
+        }
+        if (!board.over) {
+            return;
+        }
+        // The game is over: an alert asks whether to play again.
+        self.draw();
+        TOAlert alert = TOAlert(title: "Game over", message: "\(board.score) points",
+                                buttons: ["Again", "Quit"]);
+        self.interval = 0;
+        if (self.runModal(alert) == 0) {
+            board.restart();
+            self.interval = 2;
+        } else {
+            self.stop();
+        }
+    }
+
+    func draw() {
+        score.text = " snake  score \(board.score)";
+        super.draw();
     }
 }
 
