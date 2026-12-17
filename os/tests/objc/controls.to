@@ -1,0 +1,82 @@
+// Controls with closures, the mouse, and a modal alert (ADR-0054). The
+// test types keys and clicks; what the controls do is kept in a log and
+// printed at the end.
+module Main;
+
+import Foundation;
+import TUI;
+cimport "stdio.h";
+
+TOArray<TOString>? log = nil;
+
+class Form : TOApplication {
+    private TOTextField name;
+    private TOCheckbox loud;
+    private TOList list;
+
+    init() {
+        super.init();
+        self.add(TOLabel(text: "Name:", row: 0, column: 0, width: 5));
+        name = TOTextField(text: "", row: 0, column: 6, width: 20);
+        name.action = { (sender: TOControl) in
+            TOTextField f = (TOTextField)sender;
+            log?.add("name \(f.text)");
+        };
+        self.add(name);
+        loud = TOCheckbox(title: "Loud", row: 2, column: 0);
+        loud.action = { (sender: TOControl) in
+            TOCheckbox b = (TOCheckbox)sender;
+            log?.add("loud \(b.checked)");
+        };
+        self.add(loud);
+        list = TOList(row: 4, column: 0, height: 4, width: 10);
+        list.setItems(["one", "two", "three", "four", "five"]);
+        list.selectionChanged = { (sender: TOControl) in
+            TOList l = (TOList)sender;
+            log?.add("selected \(l.selectedItem() ?? "")");
+        };
+        list.action = { (sender: TOControl) in
+            TOList l = (TOList)sender;
+            log?.add("open \(l.selectedItem() ?? "") from \(l.top)");
+        };
+        self.add(list);
+        TOButton ok = TOButton(title: "OK", row: 10, column: 0);
+        ok.action = { [weak self] (sender: TOControl) in
+            self?.ask();
+        };
+        self.add(ok);
+        TOButton quit = TOButton(title: "Quit", row: 10, column: 10);
+        quit.action = { [weak self] (sender: TOControl) in
+            log?.add("quit");
+            self?.stop();
+        };
+        self.add(quit);
+    }
+
+    func ask() {
+        TOAlert alert = TOAlert(title: "Sure?", message: "Really?", buttons: ["Yes", "No"]);
+        int chosen = self.runModal(alert);
+        log?.add("alert chose \(chosen) at \(alert.row),\(alert.column)");
+    }
+}
+
+func play() {
+    Form form = Form();
+    form.run();
+}
+
+func main() -> int {
+    TOArray<TOString> lines = TOArray();
+    log = lines;
+    play();
+    log = nil;
+    for (int i = 0; i < lines.count(); i++) {
+        printf(c"%s\n", lines.at(i).cString());
+    }
+    while (lines.count() > 0) {
+        lines.removeLast();
+    }
+    // Only lines is left.
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

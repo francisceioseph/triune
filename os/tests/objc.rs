@@ -31,15 +31,26 @@ fn run(name: &str) -> (Stop, String) {
 /// Builds the Triune Objective-C program `os/tests/objc/NAME.to` and runs it
 /// as `run` does.
 fn run_to(name: &str) -> (Stop, String) {
+    run_to_with(name, b"")
+}
+
+/// Runs `os/tests/objc/NAME.to` as `run_to` does, with `input` typed at
+/// the console.
+fn run_to_with(name: &str, input: &[u8]) -> (Stop, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/objc")
         .join(format!("{name}.to"));
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    boot(&program)
+    boot_with(&program, input)
 }
 
 /// Boots Triune OS with `program` as the shell that `init` starts.
 fn boot(program: &tisa::exec::Executable) -> (Stop, String) {
+    boot_with(program, b"")
+}
+
+/// Boots as `boot` does, with `input` typed at the console.
+fn boot_with(program: &tisa::exec::Executable, input: &[u8]) -> (Stop, String) {
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -51,7 +62,7 @@ fn boot(program: &tisa::exec::Executable) -> (Stop, String) {
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let config = Config { ram_size: RAM };
     let mut system =
-        System::boot(config, &firmware, Some(&kernel), &b""[..], Vec::new()).expect("boots");
+        System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
@@ -301,6 +312,67 @@ fn views_nest_and_pass_keys_on() {
          a is in the main window's content: true\n\
          a 1,0 1x50, b 2,50 1x10, middle 3,20 1x20\n\
          main holds 3 views"
+    );
+}
+
+/// Controls act through closures, by keys and by clicks, and an alert
+/// keeps the keys and clicks until a button is chosen (ADR-0054).
+#[test]
+fn controls_act_on_keys_and_clicks() {
+    // Rows and columns of a click are counted from 1.
+    let click =
+        |row: usize, column: usize| format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
+    let input = [
+        "\tAda\r".to_owned(),
+        "\t ".to_owned(),
+        "\t\x1b[B\r".to_owned(),
+        click(8, 3),
+        click(8, 3),
+        "\x1b[<65;3;6M\r".to_owned(),
+        click(11, 2),
+        "\x1b[C\r".to_owned(),
+        click(11, 2),
+        click(11, 12),
+        click(13, 34),
+        click(11, 12),
+    ]
+    .concat();
+    let (stop, output) = run_to_with("controls", input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // The wheel scrolled the list by a line.
+    assert_eq!(
+        screen.left,
+        ["Name: Ada\n\
+          \n\
+          [x] Loud\n\
+          \n\
+          two\n\
+          three\n\
+          four\n\
+          five\n\
+          \n\
+          \n\
+          [ OK ]    [ Quit ]"]
+    );
+    // Tab reaches the field, the box and the list in turn. A second click
+    // soon after the first at the same place opens. The alert is in the
+    // middle of the screen; Right and Enter choose No, and a click on Quit
+    // while it shows does nothing.
+    assert_eq!(
+        screen.text(),
+        "name Ada\n\
+         loud true\n\
+         selected two\n\
+         open two from 0\n\
+         selected four\n\
+         open four from 0\n\
+         open four from 1\n\
+         alert chose 1 at 9,30\n\
+         alert chose 0 at 9,30\n\
+         quit\n\
+         1 objects alive"
     );
 }
 

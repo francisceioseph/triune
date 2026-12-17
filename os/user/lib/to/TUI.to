@@ -12,6 +12,7 @@ module TUI;
 cimport "signal.h";
 cimport "stdlib.h";
 cimport "string.h";
+cimport "time.h";
 cimport "unistd.h";
 import System;
 
@@ -33,6 +34,10 @@ public int keyUnknown = 1010;
 public int keyEndOfInput = 1011;
 // Shift-Tab.
 public int keyBackTab = 1012;
+// A click of the mouse: TOKeyboard tells where. And the wheel.
+public int keyMouse = 1013;
+public int keyWheelUp = 1014;
+public int keyWheelDown = 1015;
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -68,7 +73,7 @@ private func onResize(_ s: int) {
 // alternate screen first, and the shell restores the terminal's modes
 // (ADR-0047).
 private func onTerminate(_ s: int) {
-    const char *leave = c"\x1b[0m\x1b[?25h\x1b[?1049l";
+    const char *leave = c"\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
     write(1, leave, strlen(leave));
     _exit(128 + s);
 }
@@ -116,7 +121,7 @@ public class TOScreen {
         stack = (int *)malloc(6 * screenDepth * sizeof(int));
         used = 0;
         cursorShown = false;
-        self.emit(c"\x1b[?1049h\x1b[?25l");
+        self.emit(c"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
         self.resize();
     }
 
@@ -417,7 +422,7 @@ public class TOScreen {
 
     // Gives the terminal back: the normal screen, the cursor, the modes.
     public func end() {
-        self.emit(c"\x1b[0m\x1b[?25h\x1b[?1049l");
+        self.emit(c"\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
         self.flush();
         terminal.restore();
     }
@@ -427,6 +432,15 @@ public class TOScreen {
 public class TOKeyboard {
     private TOTerminal terminal;
     private int waiting;      // the tenths the terminal waits now, or −1
+    // Where the last click was, from the screen's top left corner; its
+    // button, 0 to 2; whether it pressed or released the button; and 1
+    // for a click, 2 for a second one soon after at the same place.
+    public readonly int mouseRow;
+    public readonly int mouseColumn;
+    public readonly int mouseButton;
+    public readonly bool mousePressed;
+    public readonly int clicks;
+    private int pressedAt;    // when, in tenths of a second
 
     public init() {
         super.init();
@@ -461,6 +475,45 @@ public class TOKeyboard {
         return (int)(unsigned char)c;
     }
 
+    // Reads the rest of a click, b;x;y and M or m, after ESC [ <.
+    private func mouse() -> int {
+        int v[3];
+        v[0] = 0;
+        v[1] = 0;
+        v[2] = 0;
+        int i = 0;
+        int c = self.octet();
+        while (c >= '0' && c <= '9' || c == ';') {
+            if (c == ';') {
+                if (i < 2) {
+                    i++;
+                }
+            } else {
+                v[i] = v[i] * 10 + (c - '0');
+            }
+            c = self.octet();
+        }
+        if (v[0] >= 64) {
+            return v[0] % 2 == 0 ? keyWheelUp : keyWheelDown;
+        }
+        int row = v[2] - 1;
+        int column = v[1] - 1;
+        _mousePressed = c == 'M';
+        if (_mousePressed) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            int now = (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
+            bool again = _clicks == 1 && row == _mouseRow && column == _mouseColumn
+                         && v[0] % 4 == _mouseButton && now - pressedAt <= 5;
+            _clicks = again ? 2 : 1;
+            pressedAt = now;
+        }
+        _mouseRow = row;
+        _mouseColumn = column;
+        _mouseButton = v[0] % 4;
+        return keyMouse;
+    }
+
     // The next key, waiting at most tenths tenths of a second, or for
     // ever if tenths is 0; keyNone if none came, keyEndOfInput at the end
     // of input.
@@ -482,6 +535,9 @@ public class TOKeyboard {
         }
         int number = 0;
         int f = self.octet();
+        if (k == '[' && f == '<') {
+            return self.mouse();
+        }
         while (f >= '0' && f <= '9' || f == ';') {
             if (f != ';') {
                 number = number * 10 + (f - '0');
@@ -683,6 +739,58 @@ public class TOView : TOResponder {
                       height: h < 0 ? 0 : h, width: w < 0 ? 0 : w);
     }
 
+    // A click at row and column of the view, the second of a double
+    // click when clicks is 2; returns whether the view used it, or else
+    // its superview gets it. A subclass overrides it.
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        return false;
+    }
+
+    // The wheel turned by lines, up when negative; returns whether the
+    // view used it.
+    public func scrollWheel(_ lines: int) -> bool {
+        return false;
+    }
+
+    // The deepest view shown under row and column, which count from the
+    // superview's corner, or nil.
+    public func hitTest(row r: int, column c: int) -> TOView? {
+        if (_hidden || r < _row || r >= _row + _height || c < _column
+            || c >= _column + _width) {
+            return nil;
+        }
+        for (int i = _subviews.count() - 1; i >= 0; i--) {
+            TOView? v = _subviews.at(i).hitTest(row: r - _row, column: c - _column);
+            if (v != nil) {
+                return v;
+            }
+        }
+        return self;
+    }
+
+    // Where the view's top left corner is on the screen.
+    public func rowOnScreen() -> int {
+        return _row + parent?.rowOnScreen();
+    }
+
+    public func columnOnScreen() -> int {
+        return _column + parent?.columnOnScreen();
+    }
+
+    // The first responder of the window that holds the view, or nil.
+    public func focusedView() -> TOView? {
+        guard let p = parent else {
+            return nil;
+        }
+        return p.focusedView();
+    }
+
+    // Whether the view is its window's first responder.
+    public func isFocused() -> bool {
+        TOView? f = self.focusedView();
+        return f == self;
+    }
+
     // Places the subviews for the view's size, beyond what their masks
     // do; called after a change of size. A subclass overrides it.
     public func layout() {
@@ -749,8 +857,12 @@ public class TOWindow : TOView {
     public readonly TOView contentView;
     public readonly weak TOView? firstResponder;
     // The application that shows the window; it gets the keys that no
-    // view of the window handles.
+    // view of the window handles, unless the window is modal.
     public weak TOResponder? application;
+    // A modal window gets all the keys and clicks until result, −1
+    // while it runs, is set (see TOApplication's runModal(_:)).
+    public bool modal;
+    public int result;
 
     // A window without a frame.
     public init(row r: int, column c: int, height h: int, width w: int) {
@@ -758,6 +870,8 @@ public class TOWindow : TOView {
         _title = "";
         _style = 0;
         _bordered = false;
+        _modal = false;
+        _result = -1;
         _contentView = TOView(row: 0, column: 0, height: h, width: w);
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
@@ -769,6 +883,8 @@ public class TOWindow : TOView {
         _title = t;
         _style = 0;
         _bordered = true;
+        _modal = false;
+        _result = -1;
         _contentView = TOView(row: 1, column: 1, height: h - 2, width: w - 2);
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
@@ -776,6 +892,18 @@ public class TOWindow : TOView {
 
     public func window() -> TOView? {
         return self;
+    }
+
+    public func focusedView() -> TOView? {
+        return _firstResponder;
+    }
+
+    // Centers the window on a screen of rows × columns, and keeps it
+    // there when the screen changes size.
+    public func center(rows: int, columns: int) {
+        self.setFrame(row: (rows - self.height) / 2, column: (columns - self.width) / 2,
+                      height: self.height, width: self.width);
+        self.autoresizingMask = resizeMinRow + resizeMaxRow + resizeMinColumn + resizeMaxColumn;
     }
 
     public func nextResponder() -> TOResponder? {
@@ -845,6 +973,531 @@ public class TOWindow : TOView {
     }
 }
 
+// Something the user acts on, which then calls its action. The action is
+// a closure that takes the control; one that captures its owner should
+// capture it weakly: { [weak self] (sender: TOControl) in … }.
+public class TOControl : TOView {
+    public bool enabled;
+    public ((TOControl) -> void)? action;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        _enabled = true;
+    }
+
+    public func acceptsFirstResponder() -> bool {
+        return _enabled;
+    }
+
+    // Calls the action, if there is one.
+    public func sendAction() {
+        guard let act = _action else {
+            return;
+        }
+        act(self);
+    }
+}
+
+// A button: [ OK ]. Enter, a blank or a click press it.
+public class TOButton : TOControl {
+    public TOString title;
+
+    // A button as wide as its title.
+    public init(title t: TOString, row r: int, column c: int) {
+        super.init(row: r, column: c, height: 1, width: t.length() + 4);
+        _title = t;
+    }
+
+    public func draw(on screen: TOScreen) {
+        int style = 0;
+        if (self.isFocused()) {
+            style = styleReverse;
+        }
+        if (!self.enabled) {
+            style = 0;
+        }
+        screen.put("[ \(_title) ]", row: 0, column: 0, style: style);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 13 || k == 10 || k == ' ') {
+            self.sendAction();
+            return true;
+        }
+        return false;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        if (self.enabled) {
+            self.sendAction();
+        }
+        return true;
+    }
+}
+
+// A box that is checked or not: [x] title. A blank, Enter or a click
+// change it, then call the action.
+public class TOCheckbox : TOControl {
+    public TOString title;
+    public bool checked;
+
+    public init(title t: TOString, row r: int, column c: int) {
+        super.init(row: r, column: c, height: 1, width: t.length() + 4);
+        _title = t;
+        _checked = false;
+    }
+
+    public func draw(on screen: TOScreen) {
+        int style = self.isFocused() ? styleReverse : 0;
+        screen.put(_checked ? "[x]" : "[ ]", row: 0, column: 0, style: style);
+        screen.put(_title, row: 0, column: 4, style: 0);
+    }
+
+    private func toggle() {
+        _checked = !_checked;
+        self.sendAction();
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 13 || k == 10 || k == ' ') {
+            self.toggle();
+            return true;
+        }
+        return false;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        if (self.enabled) {
+            self.toggle();
+        }
+        return true;
+    }
+}
+
+// A line of text to edit. The cursor keys, Home, End, Backspace, Delete
+// and Ctrl-U edit it; Enter calls the action. The text scrolls when it is
+// wider than the field.
+public class TOTextField : TOControl {
+    public readonly TOString text;
+    // Where the cursor is in the text, and the first octet shown.
+    public readonly int cursor;
+    private int first;
+
+    public init(text t: TOString, row r: int, column c: int, width w: int) {
+        super.init(row: r, column: c, height: 1, width: w);
+        _text = t;
+        _cursor = t.length();
+        first = 0;
+    }
+
+    // Replaces the text, with the cursor at its end.
+    public func setText(_ t: TOString) {
+        _text = t;
+        _cursor = t.length();
+        first = 0;
+    }
+
+    public func draw(on screen: TOScreen) {
+        int w = self.width;
+        if (_cursor < first) {
+            first = _cursor;
+        }
+        if (_cursor > first + w - 1) {
+            first = _cursor - w + 1;
+        }
+        screen.fill(row: 0, column: 0, height: 1, width: w, octet: ' ', style: styleUnderline);
+        int end = _text.length();
+        if (end > first + w) {
+            end = first + w;
+        }
+        screen.put(_text.substring(from: first, to: end), row: 0, column: 0,
+                   style: styleUnderline);
+        if (self.isFocused()) {
+            screen.showCursor(row: 0, column: _cursor - first);
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        int n = _text.length();
+        if (k == 13 || k == 10) {
+            self.sendAction();
+        } else if (k == keyLeft) {
+            if (_cursor > 0) {
+                _cursor--;
+            }
+        } else if (k == keyRight) {
+            if (_cursor < n) {
+                _cursor++;
+            }
+        } else if (k == keyHome || k == 1) {
+            _cursor = 0;
+        } else if (k == keyEnd || k == 5) {
+            _cursor = n;
+        } else if (k == 127 || k == 8) {
+            if (_cursor > 0) {
+                _text = _text.substring(from: 0, to: _cursor - 1)
+                             .appending(_text.substring(from: _cursor));
+                _cursor--;
+            }
+        } else if (k == keyDelete) {
+            if (_cursor < n) {
+                _text = _text.substring(from: 0, to: _cursor)
+                             .appending(_text.substring(from: _cursor + 1));
+            }
+        } else if (k == 21) {
+            self.setText("");
+        } else if (k >= 32 && k < 127) {
+            char s[2];
+            s[0] = (char)k;
+            s[1] = 0;
+            _text = _text.substring(from: 0, to: _cursor)
+                         .appending(TOString(cString: s))
+                         .appending(_text.substring(from: _cursor));
+            _cursor++;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        _cursor = first + c;
+        if (_cursor > _text.length()) {
+            _cursor = _text.length();
+        }
+        return true;
+    }
+}
+
+// Lines to choose from. The arrows, Page Up and Down, Home and End move
+// the selection, and selectionChanged runs; Enter or a double click call
+// the action. The wheel scrolls.
+public class TOList : TOControl {
+    public readonly TOArray<TOString> items;
+    // The selected line, or −1 when there are none; and the first shown.
+    public readonly int selected;
+    public int top;
+    public ((TOControl) -> void)? selectionChanged;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        _items = TOArray();
+        _selected = -1;
+        _top = 0;
+    }
+
+    // Shows items, with the first selected.
+    public func setItems(_ list: TOArray<TOString>) {
+        _items = list;
+        _top = 0;
+        _selected = list.count() > 0 ? 0 : -1;
+    }
+
+    // The selected line, or nil.
+    public func selectedItem() -> TOString? {
+        if (_selected < 0) {
+            return nil;
+        }
+        return _items.at(_selected);
+    }
+
+    // Selects line i, kept inside the list, and shows it.
+    public func select(_ i: int) {
+        int n = _items.count();
+        if (n == 0) {
+            return;
+        }
+        if (i >= n) {
+            i = n - 1;
+        }
+        if (i < 0) {
+            i = 0;
+        }
+        bool moved = i != _selected;
+        _selected = i;
+        if (_selected < _top) {
+            _top = _selected;
+        }
+        if (_selected >= _top + self.height) {
+            _top = _selected - self.height + 1;
+        }
+        if (moved) {
+            guard let changed = _selectionChanged else {
+                return;
+            }
+            changed(self);
+        }
+    }
+
+    public func draw(on screen: TOScreen) {
+        int w = self.width;
+        bool focused = self.isFocused();
+        for (int r = 0; r < self.height; r++) {
+            int i = _top + r;
+            if (i >= _items.count()) {
+                break;
+            }
+            int style = 0;
+            if (i == _selected) {
+                style = focused ? styleReverse : styleBold;
+            }
+            screen.fill(row: r, column: 0, height: 1, width: w, octet: ' ', style: style);
+            screen.put(_items.at(i), row: r, column: 0, style: style);
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        int page = self.height > 1 ? self.height - 1 : 1;
+        if (k == keyUp) {
+            self.select(_selected - 1);
+        } else if (k == keyDown) {
+            self.select(_selected + 1);
+        } else if (k == keyPageUp) {
+            self.select(_selected - page);
+        } else if (k == keyPageDown) {
+            self.select(_selected + page);
+        } else if (k == keyHome) {
+            self.select(0);
+        } else if (k == keyEnd) {
+            self.select(_items.count() - 1);
+        } else if (k == 13 || k == 10) {
+            if (_selected >= 0) {
+                self.sendAction();
+            }
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = _top + r;
+        if (i < _items.count()) {
+            self.select(i);
+            if (n >= 2) {
+                self.sendAction();
+            }
+        }
+        return true;
+    }
+
+    public func scrollWheel(_ lines: int) -> bool {
+        _top = _top + lines;
+        if (_top > _items.count() - self.height) {
+            _top = _items.count() - self.height;
+        }
+        if (_top < 0) {
+            _top = 0;
+        }
+        return true;
+    }
+}
+
+// A view that shows part of a taller one, its documentView, with a bar on
+// its right that tells where. The arrows, Page Up and Down, Home, End, the
+// wheel and clicks on the bar scroll it.
+public class TOScrollView : TOView {
+    public readonly TOView documentView;
+    // The first row of the document shown.
+    public readonly int top;
+
+    public init(document d: TOView, row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        _documentView = d;
+        _top = 0;
+        d.setFrame(row: 0, column: 0, height: d.height, width: w - 1);
+        self.addSubview(d);
+    }
+
+    public func acceptsFirstResponder() -> bool {
+        return true;
+    }
+
+    // The last row that may be the first shown.
+    public func lastTop() -> int {
+        int last = _documentView.height - self.height;
+        return last < 0 ? 0 : last;
+    }
+
+    // Shows the document from row t, kept inside it.
+    public func scroll(to t: int) {
+        if (t > self.lastTop()) {
+            t = self.lastTop();
+        }
+        if (t < 0) {
+            t = 0;
+        }
+        _top = t;
+        _documentView.row = -t;
+    }
+
+    public func layout() {
+        _documentView.setFrame(row: -_top, column: 0, height: _documentView.height,
+                               width: self.width - 1);
+        self.scroll(to: _top);
+    }
+
+    // The bar: a column of '|' with a block of '#' where the rows shown
+    // are.
+    public func draw(on screen: TOScreen) {
+        int h = self.height;
+        int c = self.width - 1;
+        screen.fill(row: 0, column: c, height: h, width: 1, octet: '|', style: 0);
+        int total = _documentView.height;
+        if (total <= h || h == 0) {
+            return;
+        }
+        int size = h * h / total;
+        if (size < 1) {
+            size = 1;
+        }
+        int at = (h - size) * _top / self.lastTop();
+        screen.fill(row: at, column: c, height: size, width: 1, octet: '#', style: 0);
+    }
+
+    public func handle(key k: int) -> bool {
+        int page = self.height > 1 ? self.height - 1 : 1;
+        if (k == keyUp) {
+            self.scroll(to: _top - 1);
+        } else if (k == keyDown) {
+            self.scroll(to: _top + 1);
+        } else if (k == keyPageUp) {
+            self.scroll(to: _top - page);
+        } else if (k == keyPageDown) {
+            self.scroll(to: _top + page);
+        } else if (k == keyHome) {
+            self.scroll(to: 0);
+        } else if (k == keyEnd) {
+            self.scroll(to: self.lastTop());
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // A click on the bar pages up above the middle, and down below it.
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        if (c != self.width - 1) {
+            return false;
+        }
+        int page = self.height > 1 ? self.height - 1 : 1;
+        self.scroll(to: r < self.height / 2 ? _top - page : _top + page);
+        return true;
+    }
+
+    public func scrollWheel(_ lines: int) -> bool {
+        self.scroll(to: _top + lines);
+        return true;
+    }
+}
+
+// A question in a window in the middle of the screen, with buttons. A
+// program runs it with its application's runModal(_:), which returns the
+// index of the button chosen; Escape chooses the last.
+public class TOAlert : TOWindow {
+    private TOArray<TOButton> buttons;
+    private TOArray<TOLabel> lines;
+    public readonly TOTextField? field;
+
+    // An alert with a message, whose lines are split at '\n', and buttons
+    // from left to right.
+    public init(title t: TOString, message m: TOString, buttons names: TOArray<TOString>) {
+        super.init(title: t, row: 0, column: 0, height: 3, width: 3);
+        buttons = TOArray();
+        lines = TOArray();
+        self.modal = true;
+        int widest = t.length() + 4;
+        int at = 0;
+        int n = m.length();
+        for (int i = 0; i <= n; i++) {
+            if (i == n || m.octet(at: i) == '\n') {
+                TOString line = m.substring(from: at, to: i);
+                lines.add(TOLabel(text: line, row: lines.count(), column: 1,
+                                  width: line.length()));
+                if (line.length() + 2 > widest) {
+                    widest = line.length() + 2;
+                }
+                at = i + 1;
+            }
+        }
+        int across = 0;
+        for (int i = 0; i < names.count(); i++) {
+            TOButton b = TOButton(title: names.at(i), row: 0, column: across);
+            int index = i;
+            b.action = { [weak self] (sender: TOControl) in
+                self?.choose(index);
+            };
+            buttons.add(b);
+            across = across + b.width + 2;
+        }
+        if (across > widest) {
+            widest = across;
+        }
+        for (int i = 0; i < lines.count(); i++) {
+            self.contentView.addSubview(lines.at(i));
+        }
+        for (int i = 0; i < buttons.count(); i++) {
+            self.contentView.addSubview(buttons.at(i));
+        }
+        self.fit(widest);
+        if (buttons.count() > 0) {
+            self.makeFirstResponder(buttons.at(0));
+        }
+    }
+
+    // Adds a field for a line of text under the message, holding text;
+    // Enter in it chooses the first button.
+    public func addField(_ text: TOString) -> TOTextField {
+        TOTextField f = TOTextField(text: text, row: lines.count() + 1, column: 1,
+                                    width: self.width - 4);
+        f.action = { [weak self] (sender: TOControl) in
+            self?.choose(0);
+        };
+        _field = f;
+        self.contentView.addSubview(f);
+        self.fit(self.width - 2);
+        self.makeFirstResponder(f);
+        return f;
+    }
+
+    // Sizes the window for the message, the field and the buttons, and
+    // puts the buttons in a row at the bottom, in the middle.
+    private func fit(_ inner: int) {
+        int rows = lines.count() + 2;
+        if (_field != nil) {
+            rows = rows + 2;
+        }
+        int across = 0;
+        for (int i = 0; i < buttons.count(); i++) {
+            across = across + buttons.at(i).width + 2;
+        }
+        int c = (inner + 2 - across) / 2;
+        for (int i = 0; i < buttons.count(); i++) {
+            TOButton b = buttons.at(i);
+            b.row = rows - 1;
+            b.column = c;
+            c = c + b.width + 2;
+        }
+        self.setFrame(row: self.row, column: self.column, height: rows + 2, width: inner + 2);
+    }
+
+    private func choose(_ i: int) {
+        self.result = i;
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 27) {
+            self.result = buttons.count() - 1;
+            return true;
+        }
+        if (k == keyLeft || k == keyRight) {
+            self.selectNext(k == keyRight ? 1 : -1);
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
 // A full-screen program: a screen, a keyboard, windows, and the loop that
 // draws them and gives them keys. The last window shown is the key
 // window, whose first responder gets each key first. A subclass overrides
@@ -858,6 +1511,7 @@ public class TOApplication : TOResponder {
     // Tenths of a second between ticks; 0 for no ticks.
     public int interval;
     private bool running;
+    private bool stale;
 
     public init() {
         super.init();
@@ -869,6 +1523,7 @@ public class TOApplication : TOResponder {
         self.show(_mainWindow);
         _interval = 0;
         running = false;
+        stale = true;
         resized = 0;
         signal(SIGWINCH, onResize);
         signal(SIGTERM, onTerminate);
@@ -928,10 +1583,16 @@ public class TOApplication : TOResponder {
     // on, through the views that hold it and the window, to the
     // application.
     public func send(key k: int) {
+        if (k == keyMouse || k == keyWheelUp || k == keyWheelDown) {
+            self.click(k);
+            return;
+        }
         TOResponder? r = self;
         TOWindow? w = self.keyWindow();
+        bool modal = false;
         if (w != nil) {
             r = w;
+            modal = w?.modal;
             TOView? f = w?.firstResponder;
             if (f != nil) {
                 r = f;
@@ -945,6 +1606,57 @@ public class TOApplication : TOResponder {
                 return;
             }
             r = x.nextResponder();
+            // A modal window keeps the keys from the application.
+            if (modal && r == self) {
+                return;
+            }
+        }
+    }
+
+    // A click, or the wheel, where the keyboard says. The deepest view
+    // under it in the top window there gets it, then its superviews; a
+    // click brings that window to the top, and makes the view its first
+    // responder if it accepts that. A modal key window gets them all.
+    private func click(_ k: int) {
+        int row = _keyboard.mouseRow;
+        int column = _keyboard.mouseColumn;
+        if (k == keyMouse && !_keyboard.mousePressed) {
+            return;
+        }
+        TOView? hit = nil;
+        int i = _windows.count() - 1;
+        for (; i >= 0; i--) {
+            hit = _windows.at(i).hitTest(row: row, column: column);
+            if (hit != nil || _windows.at(i).modal) {
+                break;
+            }
+        }
+        guard let v = hit else {
+            return;
+        }
+        TOWindow w = _windows.at(i);
+        if (k == keyMouse) {
+            if (i != _windows.count() - 1) {
+                self.show(w);
+            }
+            if (v.acceptsFirstResponder()) {
+                w.makeFirstResponder(v);
+            }
+        }
+        TOView? at = v;
+        while (true) {
+            guard let x = at else {
+                return;
+            }
+            if (k == keyMouse) {
+                if (x.mouseDown(row: row - x.rowOnScreen(), column: column - x.columnOnScreen(),
+                                clicks: _keyboard.clicks)) {
+                    return;
+                }
+            } else if (x.scrollWheel(k == keyWheelUp ? -3 : 3)) {
+                return;
+            }
+            at = x.superview();
         }
     }
 
@@ -973,26 +1685,62 @@ public class TOApplication : TOResponder {
         }
     }
 
+    // One turn of the loop: a resize, a drawing, and a key or a tick.
+    // The screen is drawn again only after something that may change
+    // it: not after a button of the mouse is released.
+    private func step() {
+        if (resized != 0) {
+            resized = 0;
+            self.resize();
+            self.layout();
+            stale = true;
+        }
+        if (stale) {
+            self.draw();
+            stale = false;
+        }
+        int k = _keyboard.next(timeout: _interval);
+        if (k == keyNone) {
+            if (_interval > 0) {
+                self.tick();
+                stale = true;
+            }
+            return;
+        }
+        if (k == keyMouse && !_keyboard.mousePressed) {
+            return;
+        }
+        self.send(key: k);
+        stale = true;
+    }
+
     // Runs until stop(), then gives the terminal back.
     public func run() {
         running = true;
         self.layout();
         while (running) {
-            if (resized != 0) {
-                resized = 0;
-                self.resize();
-                self.layout();
-            }
-            self.draw();
-            int k = _keyboard.next(timeout: _interval);
-            if (k == keyNone) {
-                if (_interval > 0) {
-                    self.tick();
-                }
-                continue;
-            }
-            self.send(key: k);
+            self.step();
         }
         _screen.end();
+    }
+
+    // Shows window in the middle of the screen, as a modal window that
+    // gets every key and click, until its result is set or the program
+    // stops; then takes it away and returns the result, or −1.
+    public func runModal(_ window: TOWindow) -> int {
+        window.modal = true;
+        window.result = -1;
+        window.center(rows: _screen.rows, columns: _screen.columns);
+        self.show(window);
+        bool was = running;
+        running = true;
+        while (running && window.result < 0) {
+            self.step();
+        }
+        if (running) {
+            running = was;
+        }
+        self.close(window);
+        return window.result;
     }
 }

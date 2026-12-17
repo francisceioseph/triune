@@ -14,6 +14,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 | `TOView` | a rectangle of the screen that draws itself and holds other views |
 | `TOLabel` | a view that shows a line of text |
 | `TOWindow` | a view on the screen, with or without a frame, that knows which view gets the keys first |
+| `TOControl` and its subclasses | buttons, boxes to check, fields of text, lists, views that scroll, and alerts |
 | `TOApplication` | the program: a screen, a keyboard, windows, and the loop of events |
 
 ### `TOScreen`
@@ -76,11 +77,50 @@ These follow NeXTSTEP's Application Kit ([ADR-0054](../docs/adr/0054-tui-kit.md)
   - `show(_:)` puts a window on top, as the `keyWindow()`, and `close(_:)` takes it away;
   - `send(key:)` gives a key to the key window's first responder, or to the window if it has none. The key goes up the chain until a responder uses it, and the application's own `handle(key:)` comes last: there `q` and Ctrl-C quit by default.
 
+### Controls
+
+A control calls its `action`, a closure that takes the control, when the user acts on it ([ADR-0054](../docs/adr/0054-tui-kit.md)). A closure that names the control's owner captures it weakly, so that neither keeps the other alive:
+
+```
+TOButton save = TOButton(title: "Save", row: 10, column: 0);
+save.action = { [weak self] (sender: TOControl) in
+    self?.save();
+};
+```
+
+| Control | What it is | Keys and clicks |
+|---------|------------|-----------------|
+| `TOControl` | the base: `enabled`, `action`, `sendAction()` | accepts the first responder when enabled |
+| `TOButton` | `[ title ]`, in reverse when focused | Enter, a blank or a click call the action |
+| `TOCheckbox` | `[x] title`, with `checked` | Enter, a blank or a click change it, then call the action |
+| `TOTextField` | a line of `text` to edit, which scrolls when it is wider than the field | the arrows, Home and End (or Ctrl-A and Ctrl-E), Backspace, Delete and Ctrl-U edit; Enter calls the action; a click places the cursor |
+| `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection and call `selectionChanged`; Enter or a double click call the action; the wheel scrolls |
+| `TOScrollView` | shows part of a taller `documentView`, with a bar on the right | the arrows, Page Up and Down, Home, End and the wheel scroll; a click on the bar pages |
+| `TOAlert` | a window with a title, a message, buttons, and `addField(_:)` for a line of text | Tab or the arrows move between the buttons; Escape chooses the last |
+
+`runModal(_:)` of the application shows a window, such as an alert, in the middle of the screen:
+- the window gets every key and every click until a button sets its `result`;
+- `runModal(_:)` then takes it away and returns the result, the index of the button;
+- the program's own loop goes on meanwhile, so the screen still follows a resize.
+
+### The mouse
+
+`TOScreen` asks the terminal to report clicks, in the form of xterm's mode 1006, and `end()` stops them.
+- `TOKeyboard` gives a click as `keyMouse`. It keeps `mouseRow`, `mouseColumn`, `mouseButton`, `mousePressed`, and `clicks`, which is 2 for a second click at the same place within half a second. The wheel gives `keyWheelUp` and `keyWheelDown`.
+- `send(key:)` gives a click to the deepest view under it, found with `hitTest(row:column:)`, in the top window there:
+  - the window comes to the top;
+  - the view becomes its first responder, if it accepts that;
+  - the view's `mouseDown(row:column:clicks:)` gets the click in its own coordinates. If it returns `false`, the superview gets it.
+- The wheel goes the same way to `scrollWheel(_:)`, with 3 lines up or down.
+- A click outside a modal window does nothing. A button's release is not given to the views.
+
 `run()` loops until `stop()`:
 1. If the window changed size (`SIGWINCH`), the screen resizes, each window follows by its mask, and `layout()` places the views again.
 2. `draw()` clears the screen, draws each window from the bottom, and refreshes.
 3. It waits for a key, or for `interval` tenths of a second when that is not 0. Without a key, it calls `tick()`.
 4. The key goes to `send(key:)`.
+
+The screen is drawn again only after a key, a click, a tick or a resize, not after the release of a mouse button.
 
 `SIGTERM`, `SIGHUP` and `SIGQUIT` end the program after leaving the alternate screen. A program subclasses `TOApplication` and overrides `layout()`, `handle(key:)`, `tick()` or `draw()`.
 
