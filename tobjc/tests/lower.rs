@@ -600,6 +600,10 @@ fn nil_errors() {
             "`s` cannot hold nil, so it needs a value; or declare it `TOString?`",
         ),
         (
+            "A? a = A();",
+            "a global object starts as `nil` or a string literal: set `a` in a function",
+        ),
+        (
             "func f(a: A?) { a.name(); }",
             "this `A?` may be nil: send `name` with `?.`, or bind it with `guard let`",
         ),

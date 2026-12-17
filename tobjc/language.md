@@ -97,7 +97,7 @@ There is no floating point, as in Tri-C.
 
 **F2.** Besides classes, a module may declare:
 
-- **Variables**, as in C: `long count = 0;`. A variable marked `private` is local to the file.
+- **Variables**, as in C: `long count = 0;`. A variable marked `private` is local to the file. As in C, a global is set before the program runs, so a global of an object type MUST start as `nil` or a string literal, and a function sets it otherwise.
 - **Functions:** `func name(p: T, …) -> R { … }`. A function is a C function: it is called by its name, with its arguments in order and no labels. Without `-> R` it returns nothing.
 - **M12.** In C, a function of module `M` is named `TO_fn_M_name`, so it cannot clash with a C function such as `read` ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)). `main` keeps its name. C code that calls a TObjC function uses that name.
 - **`main`:** `func main() -> int` or `func main(argc: int, argv: char **) -> int` is the program's entry, as in C.
@@ -461,7 +461,7 @@ A program MUST NOT:
 | `TOObject` | `isEqual(_ other: id) -> bool`, by identity; `hash() -> long`, by address |
 | `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray<TOString>`; **M6** ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md#5-formatting-in-the-foundation)): `compare(_ other: TOString) -> trit`, by the octets; `hasPrefix(_:) -> bool`; `contains(_:) -> bool`; `octet(at i: int) -> int`, which aborts outside the string; `substring(from:)`; `substring(from:to:)`; `longValue() -> long`, as `atol`; `padded(toWidth width: int) -> TOString`, with spaces before it |
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
-| `TOArray<Element>` | `count() -> int`; `at(_ i: int) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:`; **M12** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)): `sort(by order: (Element, Element) -> trit)`, which sorts the array, and `sorted(by:)`, a copy. Equal elements keep their order |
+| `TOArray<Element>` | `count() -> int`; `at(_ i: int) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:`; **M12** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)): `sort(by order: (Element, Element) -> trit)`, which sorts the array, and `sorted(by:)`, a copy. Equal elements keep their order; **M13** ([ADR-0054](../docs/adr/0054-tui-kit.md)): `insert(_ x: Element, at i: int)`, `remove(at i: int)` and `index(of x: Element) -> int`, the index of `x` itself or −1 |
 | `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> int`; `keys() -> TOArray<Key>` |
 | `TOError` | **M7** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)): `init(message: TOString)`; `message() -> TOString`; `description()`, the message, which subclasses extend; `report(program: TOString)`, which flushes standard output and writes `program: description` and a newline to standard error |
 

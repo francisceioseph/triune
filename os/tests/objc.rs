@@ -1,6 +1,8 @@
 //! Runs programs that use `libtobjc`, the runtime of Triune Objective-C (ADR-0031), on
 //! Triune OS: C written by hand in the form `tobjc` emits.
 
+mod screen;
+
 use std::io::Cursor;
 use std::path::Path;
 
@@ -256,6 +258,49 @@ fn references_are_counted_to_the_end() {
          2 goes, 2 held, weak nil\n\
          408\n\
          1 objects alive\n"
+    );
+}
+
+/// Views in a tree, windows, the chain of responders, and springs and
+/// struts (ADR-0054).
+#[test]
+fn views_nest_and_pass_keys_on() {
+    let (stop, output) = run_to("views");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // The box is drawn over the main window, with its title, and the
+    // label in its corner is cut at the corner's edge.
+    let dots = ".".repeat(69);
+    assert_eq!(
+        screen.left,
+        [format!(
+            "Names\n\
+             a{dots}\n\
+             {:70}b.........\n\
+             \n\
+             \n\
+             {:10}+------ Box -------+\n\
+             {:10}|c.................|\n\
+             {:10}|                  |\n\
+             {:10}|   cl             |\n\
+             {:10}|                  |\n\
+             {:10}+------------------+",
+            "", "", "", "", "", "", ""
+        )]
+    );
+    // With b gone, the main window holds the label, a and middle. The
+    // narrower window takes 20 columns from a's width, from b's left
+    // margin, and 10 from each margin of middle.
+    assert_eq!(
+        screen.text(),
+        "app got x\n\
+         c got y\n\
+         a got z\n\
+         app got w\n\
+         a is in the main window's content: true\n\
+         a 1,0 1x50, b 2,50 1x10, middle 3,20 1x20\n\
+         main holds 3 views"
     );
 }
 

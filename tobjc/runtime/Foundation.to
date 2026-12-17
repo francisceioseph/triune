@@ -262,6 +262,44 @@ public class TOArray<Element> {
         }
     }
 
+    // Puts x before the element at i, or at the end if i is count().
+    public func insert(_ x: Element, at i: int) {
+        if (i < 0 || i > used) {
+            fflush(stdout);
+            fprintf(stderr, c"index %d is outside an array of %d\n", i, used);
+            abort();
+        }
+        self.add(x);
+        id last = items[used - 1];
+        memmove(items + i + 1, items + i, (used - 1 - i) * sizeof(id));
+        items[i] = last;
+    }
+
+    // Takes out the element at i; those after it move down.
+    public func remove(at i: int) {
+        if (i < 0 || i >= used) {
+            fflush(stdout);
+            fprintf(stderr, c"index %d is outside an array of %d\n", i, used);
+            abort();
+        }
+        id gone = items[i];
+        memmove(items + i, items + i + 1, (used - 1 - i) * sizeof(id));
+        used--;
+        items[used] = nil;
+        to_release(gone);
+    }
+
+    // The index of the first element that is x itself, not only equal to
+    // it, or −1.
+    public func index(of x: Element) -> int {
+        for (int i = 0; i < used; i++) {
+            if (items[i] == (id)x) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public func contains(_ x: Element) -> bool {
         for (int i = 0; i < used; i++) {
             if (((id)items[i]).isEqual(x)) {

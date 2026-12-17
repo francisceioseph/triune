@@ -1,6 +1,6 @@
 # ADR-0048: Write full-screen programs over a TObjC library that diffs the screen, decodes keys, and runs views in an application's loop
 
-- **Status:** Accepted
+- **Status:** Accepted; its views and focus are extended into a kit by [ADR-0054](0054-tui-kit.md)
 - **Date:** 2026-12-12
 - **Affects:** [os/tui.md](../../os/tui.md), the library module `TUI`, the new program `more`, `sh`, the boot tests
 

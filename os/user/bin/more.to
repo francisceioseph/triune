@@ -72,9 +72,9 @@ class Page : TOView {
         for (int i = 0; i < self.height; i++) {
             int l = _top + i;
             if (l < _lines.count()) {
-                screen.put(_lines.at(l), row: self.row + (int)i, column: self.column, style: 0);
+                screen.put(_lines.at(l), row: i, column: 0, style: 0);
             } else {
-                screen.put("~", row: self.row + (int)i, column: self.column, style: styleBold);
+                screen.put("~", row: i, column: 0, style: styleBold);
             }
         }
     }

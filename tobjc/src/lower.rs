@@ -2683,6 +2683,18 @@ impl Gen {
             match &v.init {
                 Some(Init::Expr(e)) => {
                     let val = self.expr(e)?;
+                    // A global is set before the program runs, as in C,
+                    // so only a constant may be stored in it.
+                    if !local && counted(&t) && !matches!(e.kind, ExprKind::Nil | ExprKind::Str(_))
+                    {
+                        return Err(Diag::new(
+                            e.pos,
+                            format!(
+                                "a global object starts as `nil` or a string literal: set `{}` in a function",
+                                v.name
+                            ),
+                        ));
+                    }
                     if let Some(why) = self.classes.mismatch(&t, &val.ty) {
                         return Err(Diag::new(e.pos, why));
                     }
