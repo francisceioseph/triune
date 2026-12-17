@@ -1,6 +1,6 @@
 # ADR-0052: Closures in TObjC, which capture by value
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-16
 - **Affects:** TObjC (`tobjc/language.md`), `tobjc`, `libtobjc`, the Foundation
 

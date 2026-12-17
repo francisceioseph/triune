@@ -58,8 +58,8 @@ Rules:
 | [0046](0046-console-size-and-real-time.md) | Show the terminal's size in two console registers, and let TVM follow the host's clock in a real-time mode | Accepted |
 | [0047](0047-termios.md) | Give the console a line discipline that follows `termios`, with Linux's layout and numbers | Accepted |
 | [0048](0048-tui-library.md) | Write full-screen programs over a TObjC library that diffs the screen, decodes keys, and runs views in an application's loop | Accepted |
-| [0049](0049-binary-values-become-words.md) | Let a binary value of at most 32 bits become a `__tword` without a cast | Proposed |
-| [0050](0050-32-bit-sizes.md) | Make `size_t` and `ptrdiff_t` 32 bits wide | Proposed |
-| [0051](0051-tobjc-small-fixes.md) | Allow `try` in a branch of `?:`, follow C element types, give functions C names of their own, and make initializers public | Proposed |
-| [0052](0052-tobjc-closures.md) | Closures in TObjC, which capture by value | Proposed |
-| [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Proposed |
+| [0049](0049-binary-values-become-words.md) | Let a binary value of at most 32 bits become a `__tword` without a cast | Accepted |
+| [0050](0050-32-bit-sizes.md) | Make `size_t` and `ptrdiff_t` 32 bits wide | Accepted |
+| [0051](0051-tobjc-small-fixes.md) | Allow `try` in a branch of `?:`, follow C element types, give functions C names of their own, and make initializers public | Accepted |
+| [0052](0052-tobjc-closures.md) | Closures in TObjC, which capture by value | Accepted |
+| [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Accepted |

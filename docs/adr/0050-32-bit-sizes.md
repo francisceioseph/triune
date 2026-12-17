@@ -1,6 +1,6 @@
 # ADR-0050: Make `size_t` and `ptrdiff_t` 32 bits wide
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** spec chapter 11, C compiler, libc, Triune OS
 

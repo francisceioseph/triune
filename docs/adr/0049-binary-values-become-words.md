@@ -1,6 +1,6 @@
 # ADR-0049: Let a binary value of at most 32 bits become a `__tword` without a cast
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** spec chapter 11, C compiler, TObjC
 

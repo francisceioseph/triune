@@ -1,6 +1,6 @@
 # ADR-0053: Find methods and count references in a few instructions
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-16
 - **Affects:** `tobjc/runtime/`, the C that `tobjc` emits, the Foundation and `System`, `tricc`, the kernel
 

@@ -1,6 +1,6 @@
 # ADR-0051: Allow `try` in a branch of `?:`, follow C element types, give functions C names of their own, and make initializers public
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** TObjC (`tobjc/language.md`), `tobjc`
 
