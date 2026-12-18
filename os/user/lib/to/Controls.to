@@ -291,18 +291,26 @@ public class TOTable : TOList {
     public readonly TOArray<TOColumn> columns;
     public readonly TOArray<TOArray<TOString>> cells;
     public ((TOControl, int) -> void)? headerClicked;
-    // The column the rows are sorted by, or −1, and whether they go down by
-    // it. They only say what the titles show.
+    // The column the rows are sorted by, and how: 1 if they go up by it, -1
+    // if they go down, and 0 if they are not sorted. They only say what the
+    // titles show.
     public int sortedColumn;
-    public bool descending;
+    public trit order;
 
     public init(columns list: TOArray<TOColumn>, row r: int, column c: int, height h: int,
                 width w: int) {
         super.init(row: r, column: c, height: h, width: w);
         _columns = list;
         _cells = TOArray();
-        _sortedColumn = -1;
-        _descending = false;
+        _sortedColumn = 0;
+        _order = 0;
+    }
+
+    // Takes column as the one the rows are sorted by: up, or the other way
+    // if they went up by it. The program then sorts the rows.
+    public func turn(by column: int) {
+        _order = column == _sortedColumn && _order > 0 ? -1 : 1;
+        _sortedColumn = column;
     }
 
     // Changes the columns. Each row must have a cell for each; those beyond
@@ -362,8 +370,8 @@ public class TOTable : TOList {
         for (int i = 0; i < _columns.count(); i++) {
             TOColumn c = _columns.at(i);
             int w = self.widthOf(i);
-            int order = i != _sortedColumn ? 0 : (_descending ? -1 : 1);
-            screen.drawHeader(c.title, column: at, width: w, right: c.right, order: order);
+            screen.drawHeader(c.title, column: at, width: w, right: c.right,
+                              order: i == _sortedColumn ? _order : 0);
             for (int r = 0; r < shown && self.top + r < n; r++) {
                 int line = self.top + r;
                 screen.drawCell(_cells.at(line).at(i), row: top + r * step, column: at, width: w,

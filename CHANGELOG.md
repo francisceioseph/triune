@@ -124,6 +124,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M16b: `Controls`, a new library module, has a table (`TOTable`), tabs (`TOTabs`) and a choice from a list (`TOSelect`), in the terminal and in pixels. The choice opens in a `TOPopup`, a window that a click outside takes away. `gallery`, a new program, shows every control of the kit.
 - M16c: `files` shows a folder as a table with the name, the size and the date, which a click on a title or `s` sorts, with the folders first. `desk` gains a button for the gallery of controls. ADR-0059 (the look of the kit, and its new controls) is accepted. Milestone M16 is done.
 - ADR-0060 (proposed): a conditional between integer constants, such as `c ? -1 : 1`, becomes a ternary value without a cast in an assignment, an initialization, an argument or a `return`, if every constant fits. Spec §11.7 changes.
+- `TOTable` keeps the way its rows are sorted in one `trit`, `order`, instead of the `bool` `descending`, and `turn(by:)` changes it as a click on a title does.
 - ADR-0058 accepted as proposed.
 
 ### Changed

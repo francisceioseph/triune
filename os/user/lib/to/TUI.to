@@ -393,7 +393,7 @@ public class TOContext {
 
     // The title of a table's column at column. order is 1 if the rows go up
     // by it, -1 if they go down, and 0 if neither.
-    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: trit) {
     }
 
     // The text of a cell, over what drawItem drew for the whole line.
@@ -675,7 +675,7 @@ public class TOScreen : TOContext {
         self.put(" \(title) ", row: 0, column: column + 1, style: style);
     }
 
-    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: trit) {
         int style = styleBold + styleUnderline;
         self.fill(row: 0, column: column, height: 1, width: width, octet: ' ', style: style);
         TOString all = order == 0 ? title : title.appending(order > 0 ? " ^" : " v");

@@ -730,7 +730,7 @@ public class TOCanvas : TOContext {
                    color: selected ? blue : ink, behind: behind, bold: false);
     }
 
-    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: trit) {
         int h = self.headerHeight();
         self.paint(0, column, h, width, page);
         self.paint(h - 1, column, 1, width, pale);

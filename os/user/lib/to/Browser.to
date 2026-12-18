@@ -159,6 +159,7 @@ public class TOBrowser : TOWindow {
         table = TOTable(columns: self.columnsFor(half), row: line, column: 0,
                         height: rows - 2 * line, width: half);
         table.sortedColumn = byName;
+        table.order = 1;
         table.autoresizingMask = resizeWidth + resizeHeight;
         table.headerClicked = { [weak self] (sender: TOControl, column: int) in
             self?.sort(by: column);
@@ -206,7 +207,7 @@ public class TOBrowser : TOWindow {
         table.setColumns(self.columnsFor(table.width));
         if (table.sortedColumn >= table.columns.count()) {
             table.sortedColumn = byName;
-            table.descending = false;
+            table.order = 1;
         }
         self.arrange(selecting: table.selectedItem());
     }
@@ -259,12 +260,12 @@ public class TOBrowser : TOWindow {
     // if it is there.
     private func arrange(selecting chosen: TOString?) {
         int column = table.sortedColumn;
-        bool down = table.descending;
+        trit way = table.order;
         TOArray<Entry> all = entries.sorted(by: { (a: Entry, b: Entry) -> trit in
             if (a.isFolder != b.isFolder) {
-                return a.isFolder ? (trit)-1 : (trit)1;
+                return a.isFolder ? -1 : 1;
             }
-            return down ? b.order(a, by: column) : a.order(b, by: column);
+            return way * a.order(b, by: column);
         });
         TOArray<TOArray<TOString>> rows = TOArray();
         if (!folder.isEqual("/")) {
@@ -287,8 +288,7 @@ public class TOBrowser : TOWindow {
 
     // Sorts by a column, or the other way around if it was sorted by it.
     private func sort(by column: int) {
-        table.descending = column == table.sortedColumn && !table.descending;
-        table.sortedColumn = column;
+        table.turn(by: column);
         self.arrange(selecting: table.selectedItem());
     }
 

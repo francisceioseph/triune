@@ -104,7 +104,7 @@ The module [Controls](user/lib/to/Controls.to) has three more. They are apart so
 
 | View | What it is | Keys and clicks |
 |------|------------|-----------------|
-| `TOTable` | a `TOList` of lines of cells, with a `TOColumn` for each title, width and side of the text. `setRows(_:)` sets the cells; `sortedColumn` and `descending` say what the titles show | as a list; a click on a title calls `headerClicked` with its column, for the program to sort the rows |
+| `TOTable` | a `TOList` of lines of cells, with a `TOColumn` for each title, width and side of the text. `setRows(_:)` sets the cells; `sortedColumn` and `order`, a `trit` (1 up, −1 down, 0 not sorted), say what the titles show, and `turn(by:)` changes them as a click on a title does | as a list; a click on a title calls `headerClicked` with its column, for the program to sort the rows |
 | `TOTabs` | views that take turns in one place: `addTab(_:)` returns the one to fill | Left, Right and a click change the tab, and Tab goes on into its view |
 | `TOSelect` | one of `items`, the `selected` one | Enter, a blank, Down or a click show the list, under the control or over it if there is more room; the arrows and Enter, or a click, choose and call the action; Escape, Tab or a click outside leave it as it was |
 
