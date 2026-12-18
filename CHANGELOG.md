@@ -116,6 +116,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0056 and ADR-0057 accepted.
 - Programs that draw run 2.5 times faster: the blitter names the rows it writes, so other decoded blocks stay valid, and it blends with less arithmetic. In `tos run --display`, a picture is shown as soon as it is ready, and a table gives the colors: from an event of the mouse to its picture takes 13 ms, where it took 31. The `speed` benchmark gains the workload `draw`. [tvm/README.md](tvm/README.md#speed) has the measurements.
 - M15a: the kit of `TUI` draws on a `TOContext`, whose unit is a cell or a pixel and which draws the parts of the controls (ADR-0058, proposed). `TOScreen` is the context of the terminal, and the programs look as before. `/dev/screen` gains `SCREEN_CLIP`, which cuts the commands after it at a rectangle, and the kernel runs commands in batches: a fill in a long list takes 172 instructions instead of 1 010, and a glyph 341 instead of 1 453.
+- M15b: `TOCanvas`, a new library module, is the kit's context of pixels (ADR-0058). It writes down what a program draws, compares it with what the screen shows, and paints only the rectangles that differ. `Font` is a proportional font drawn for TRIUNE, regular and bold, whose −1 trits are halfway to the background. [os/fonts/triune.txt](os/fonts/triune.txt) is its drawing, which `scripts/font.py` packs and `scripts/check.py` checks.
 
 ### Changed
 

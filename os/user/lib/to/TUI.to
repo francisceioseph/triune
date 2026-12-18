@@ -211,13 +211,22 @@ public class TOContext {
         return a + c < n ? a + c : n;
     }
 
-    // What the frame of a window or of a box takes on each side: the top,
-    // and the others.
+    // What the frame of a window takes on each side: the top, and the
+    // others.
     public func frameTop() -> int {
         return 1;
     }
 
     public func frameSide() -> int {
+        return 1;
+    }
+
+    // And the frame of a box.
+    public func boxTop() -> int {
+        return 1;
+    }
+
+    public func boxSide() -> int {
         return 1;
     }
 
@@ -1102,11 +1111,9 @@ public class TOLabel : TOView {
     }
 }
 
-// The contentView of a frame of height h and width w.
-private func framed(_ h: int, _ w: int) -> TOView {
-    TOContext c = drawingContext();
-    int top = c.frameTop();
-    int side = c.frameSide();
+// The contentView of a frame of height h and width w, which takes top and
+// side on its sides.
+private func framed(_ h: int, _ w: int, _ top: int, _ side: int) -> TOView {
     return TOView(row: top, column: side, height: h - top - side, width: w - 2 * side);
 }
 
@@ -1120,7 +1127,7 @@ public class TOBox : TOView {
         super.init(row: r, column: c, height: h, width: w);
         _title = t;
         _style = 0;
-        _contentView = framed(h, w);
+        _contentView = framed(h, w, drawingContext().boxTop(), drawingContext().boxSide());
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }
@@ -1185,7 +1192,7 @@ public class TOWindow : TOView {
         _bordered = true;
         _modal = false;
         _result = -1;
-        _contentView = framed(h, w);
+        _contentView = framed(h, w, drawingContext().frameTop(), drawingContext().frameSide());
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }

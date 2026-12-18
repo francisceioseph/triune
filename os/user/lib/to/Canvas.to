@@ -1,0 +1,737 @@
+// Canvas: the kit of TUI on a screen of pixels (milestone M15, ADR-0058).
+//
+// TOCanvas is a TOContext whose unit is a pixel. A program draws all of its
+// windows each time, as on a terminal, and pays only for what changed: the
+// canvas writes down what it is told to draw as a list of records, compares
+// the list with the last one, and paints again only the rectangles where
+// they differ, from the back to the front. See os/tui.md.
+module Canvas;
+
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/screen.h";
+import Font;
+import Pixels;
+import System;
+import TUI;
+
+// A record is a few words: its kind plus 4 times how many words it has, the
+// rectangle it draws in (top, left, bottom and right), and then
+//   fill: the color and the weight;
+//   text: the row and column where it starts, its color, the color halfway
+//         to what is behind it, 95 if it is bold, how many octets, and the
+//         octets, three to a word.
+private tword kindFill = 1;
+private tword kindText = 2;
+private int fillWords = 7;
+private int textWords = 11;
+
+// How far to look for a record of one list in the other.
+private int lookAhead = 24;
+// The most rectangles to paint again; more are joined.
+private int mostRectangles = 8;
+
+private int margin = 1;             // above and below a line of text
+
+private func clamped(_ c: int) -> int {
+    return c < 32 ? 0 : (c > 126 ? '?' - 32 : c - 32);
+}
+
+// From the start of character c to that of next, with bold 0 or 95.
+private func advance(_ c: int, _ next: int, _ bold: int) -> int {
+    int i = clamped(c);
+    int w = (int)fontWidths[i + bold] + 1;
+    int k = (int)fontKerns[i];
+    if (k > 0 && next != 0) {
+        tword pair = (tword)(i + 32) * 128 + (tword)next;
+        for (k = k - 1; k < fontPairCount && fontPairs[k] <= pair; k++) {
+            if (fontPairs[k] == pair) {
+                return w + (int)fontMoves[k];
+            }
+        }
+    }
+    return w;
+}
+
+// The width of n octets of text.
+private func measure(_ s: const char *, _ n: int, _ bold: int) -> int {
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        w = w + advance((int)(unsigned char)s[i], i + 1 < n ? (int)(unsigned char)s[i + 1] : 0,
+                        bold);
+    }
+    return w;
+}
+
+// The colors of the kit. M16 gives them a look of their own.
+private tword white = 9841;
+private tword ink = -7570;          // −10, −10, −10
+private tword gray = 3785;          // 5, 5, 5
+private tword pale = 8327;          // 11, 11, 11
+private tword blue = -8033;         // −11, −1, 13
+
+private func ansi(_ c: int, _ otherwise: tword) -> tword {
+    switch (c) {
+    case 1:
+        return pixel(-13, -13, -13);
+    case 2:
+        return pixel(8, -9, -9);
+    case 3:
+        return pixel(-9, 5, -9);
+    case 4:
+        return pixel(9, 4, -10);
+    case 5:
+        return blue;
+    case 6:
+        return pixel(6, -9, 6);
+    case 7:
+        return pixel(-10, 5, 7);
+    case 8:
+        return white;
+    default:
+        return otherwise;
+    }
+}
+
+// The color of text of a style, and the color behind it.
+private func inkOf(_ style: int) -> tword {
+    return style / 4 % 2 == 1 ? ansi(style / 256 % 16, white) : ansi(style / 16 % 16, ink);
+}
+
+private func paperOf(_ style: int) -> tword {
+    return style / 4 % 2 == 1 ? ansi(style / 16 % 16, ink) : ansi(style / 256 % 16, white);
+}
+
+// The channel of v that is the lowest, in −13 … 13.
+private func low(_ v: tword) -> tword {
+    tword r = v % 27;
+    return r > 13 ? r - 27 : (r < -13 ? r + 27 : r);
+}
+
+// The color halfway between a and b.
+private func halfway(_ a: tword, _ b: tword) -> tword {
+    tword out = 0;
+    tword power = 1;
+    for (int i = 0; i < 3; i++) {
+        tword x = low(a);
+        tword y = low(b);
+        out = out + (x + y) / 2 * power;
+        a = (a - x) / 27;
+        b = (b - y) / 27;
+        power = power * 27;
+    }
+    return out;
+}
+
+// Whether the n words at a and b are the same.
+private func same(_ a: const tword *, _ b: const tword *, _ n: tword) -> bool {
+    for (tword i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A screen of pixels as a context.
+public class TOCanvas : TOContext {
+    public readonly TOPixels pixels;
+    private TOTerminal terminal;
+    // What is drawn now, and what the screen shows: records, how many words
+    // they take and how many there is room for.
+    private tword *wanted;
+    private tword used;
+    private tword room;
+    private tword *shown;
+    private tword shownUsed;
+    private tword shownRoom;
+    // The rectangles to paint again: top, left, bottom and right of each.
+    private tword *damage;
+    private int damaged;
+    private bool everything;
+    // The list for the screen.
+    private tword *list;
+    private tword listUsed;
+    private tword listRoom;
+    private int cursorRow;
+    private int cursorColumn;
+    private bool cursorShown;
+
+    // The screen of /dev/screen; isOpen() says whether there is one. Keys
+    // come from the terminal, in raw mode.
+    public init() {
+        super.init();
+        _pixels = TOPixels();
+        terminal = TOTerminal.standardInput();
+        room = 2048;
+        shownRoom = 2048;
+        listRoom = 4096;
+        wanted = (tword *)malloc((size_t)room * sizeof(tword));
+        shown = (tword *)malloc((size_t)shownRoom * sizeof(tword));
+        list = (tword *)malloc((size_t)listRoom * sizeof(tword));
+        damage = (tword *)malloc((size_t)(4 * mostRectangles) * sizeof(tword));
+        used = 0;
+        shownUsed = 0;
+        listUsed = 0;
+        cursorShown = false;
+        self.resume();
+    }
+
+    func dealloc() {
+        free(wanted);
+        free(shown);
+        free(list);
+        free(damage);
+    }
+
+    public func isOpen() -> bool {
+        return _pixels.isOpen();
+    }
+
+    public func resume() {
+        try? terminal.makeRaw(signals: false);
+        self.resize();
+    }
+
+    public func resize() {
+        self.setSize(rows: _pixels.height, columns: _pixels.width);
+        everything = true;
+    }
+
+    // Leaves the screen gray, and the terminal as it was.
+    public func end() {
+        _pixels.hideCursor();
+        _pixels.fill(x: 0, y: 0, width: _pixels.width, height: _pixels.height, color: 0,
+                     weight: opaque);
+        _pixels.flush();
+        terminal.restore();
+    }
+
+    // Paints everything again at the next refresh, changed or not.
+    public func forget() {
+        everything = true;
+    }
+
+    // The sizes.
+
+    public func lineHeight() -> int {
+        return fontHeight + 2 * margin;
+    }
+
+    public func cell(_ n: int) -> int {
+        return 8 * n;
+    }
+
+    public func width(of text: TOString, from a: int, to b: int, style: int) -> int {
+        return measure(text.cString() + a, b - a, style % 2 == 1 ? 95 : 0);
+    }
+
+    // The octet whose left half, or that before whose right half, is at c.
+    public func index(in text: TOString, from a: int, at c: int, style: int) -> int {
+        const char *s = text.cString();
+        int bold = style % 2 == 1 ? 95 : 0;
+        int x = 0;
+        int i = a;
+        while (s[i] != 0) {
+            int w = advance((int)(unsigned char)s[i], (int)(unsigned char)s[i + 1], bold);
+            if (c < x + w / 2) {
+                break;
+            }
+            x = x + w;
+            i++;
+        }
+        return i;
+    }
+
+    public func frameTop() -> int {
+        return 28;
+    }
+
+    public func boxTop() -> int {
+        return 24;
+    }
+
+    public func buttonHeight() -> int {
+        return 26;
+    }
+
+    public func buttonWidth(_ title: TOString) -> int {
+        return self.width(of: title, from: 0, to: title.length(), style: 0) + 24;
+    }
+
+    public func checkboxWidth(_ title: TOString) -> int {
+        return self.width(of: title, from: 0, to: title.length(), style: 0) + 24;
+    }
+
+    public func fieldHeight() -> int {
+        return 26;
+    }
+
+    public func fieldPadding() -> int {
+        return 4;
+    }
+
+    public func buttonMargin() -> int {
+        return 12;
+    }
+
+    public func barWidth() -> int {
+        return 12;
+    }
+
+    // Writing records down.
+
+    // Where a record of n words goes.
+    private func record(_ n: tword) -> tword * {
+        if (used + n > room) {
+            room = room * 2 + n;
+            wanted = (tword *)realloc(wanted, (size_t)room * sizeof(tword));
+        }
+        tword *at = wanted + used;
+        used = used + n;
+        return at;
+    }
+
+    // A rectangle of one color, from the present origin.
+    private func paint(_ row: int, _ column: int, _ height: int, _ width: int, _ color: tword) {
+        int region[6];
+        self.region(into: region);
+        int top = region[0] + row;
+        int left = region[1] + column;
+        int bottom = top + height;
+        int right = left + width;
+        if (top < region[2]) {
+            top = region[2];
+        }
+        if (left < region[3]) {
+            left = region[3];
+        }
+        if (bottom > region[4]) {
+            bottom = region[4];
+        }
+        if (right > region[5]) {
+            right = region[5];
+        }
+        if (top >= bottom || left >= right) {
+            return;
+        }
+        tword *r = self.record((tword)fillWords);
+        r[0] = (tword)fillWords * 4 + kindFill;
+        r[1] = (tword)top;
+        r[2] = (tword)left;
+        r[3] = (tword)bottom;
+        r[4] = (tword)right;
+        r[5] = color;
+        r[6] = (tword)opaque;
+    }
+
+    // The n octets at s in one color, over another. Control octets show as
+    // blanks.
+    private func write(_ s: const char *, _ n: int, _ row: int, _ column: int, _ color: tword,
+                       _ behind: tword, _ bold: int) {
+        int region[6];
+        self.region(into: region);
+        int top = region[0] + row;
+        int left = region[1] + column;
+        int bottom = top + fontHeight;
+        if (n == 0 || bottom <= region[2] || top >= region[4] || left >= region[5]) {
+            return;
+        }
+        int right = left + measure(s, n, bold);
+        tword words = (tword)textWords + ((tword)n + 2) / 3;
+        tword *r = self.record(words);
+        r[0] = words * 4 + kindText;
+        r[1] = (tword)(top > region[2] ? top : region[2]);
+        r[2] = (tword)(left > region[3] ? left : region[3]);
+        r[3] = (tword)(bottom < region[4] ? bottom : region[4]);
+        r[4] = (tword)(right < region[5] ? right : region[5]);
+        r[5] = (tword)top;
+        r[6] = (tword)left;
+        r[7] = color;
+        r[8] = halfway(color, behind);
+        r[9] = (tword)bold;
+        r[10] = (tword)n;
+        r[words - 1] = 0;
+        memcpy(r + textWords, s, (size_t)n);
+        if (r[2] >= r[4]) {
+            used = used - words;    // all of it is left of the rectangle
+        }
+    }
+
+    private func write(_ text: TOString, row: int, column: int, color: tword, behind: tword,
+                       bold: bool) {
+        self.write(text.cString(), text.length(), row, column, color, behind, bold ? 95 : 0);
+    }
+
+    // The outline of a rectangle, a pixel wide.
+    private func outline(_ row: int, _ column: int, _ height: int, _ width: int,
+                         _ color: tword) {
+        self.paint(row, column, 1, width, color);
+        self.paint(row + height - 1, column, 1, width, color);
+        self.paint(row, column, height, 1, color);
+        self.paint(row, column + width - 1, height, 1, color);
+    }
+
+    public func clear() {
+        used = 0;
+        self.paint(0, 0, self.rows, self.columns, white);
+    }
+
+    public func put(_ text: TOString, row: int, column: int, style: int) {
+        self.put(octets: text.cString(), count: (tword)text.length(), row: row, column: column,
+                 style: style);
+    }
+
+    public func put(octets s: const char *, count n: tword, row: int, column: int, style: int) {
+        tword color = inkOf(style);
+        int bold = style % 2 == 1 ? 95 : 0;
+        self.write(s, (int)n, row + margin, column, color, paperOf(style), bold);
+        if (style / 2 % 2 == 1) {
+            self.paint(row + margin + 13, column, 1, measure(s, (int)n, bold), color);
+        }
+    }
+
+    // A blank fills with the color behind the text, and any other octet with
+    // the text's.
+    public func fill(row: int, column: int, height: int, width: int, octet ch: int, style: int) {
+        self.paint(row, column, height, width, ch == ' ' ? paperOf(style) : inkOf(style));
+    }
+
+    public func box(row: int, column: int, height: int, width: int, style: int) {
+        self.outline(row, column, height, width, inkOf(style));
+    }
+
+    public func showCursor(row: int, column: int) {
+        int region[6];
+        self.region(into: region);
+        cursorRow = region[0] + row;
+        cursorColumn = region[1] + column;
+        cursorShown = true;
+    }
+
+    public func hideCursor() {
+        cursorShown = false;
+    }
+
+    // The parts of the controls.
+
+    public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
+                           key: bool) {
+        self.paint(0, 0, height, width, paperOf(style));
+        if (!bordered) {
+            return;
+        }
+        tword bar = key ? pale : white;
+        self.paint(0, 0, self.frameTop(), width, bar);
+        int w = self.width(of: title, from: 0, to: title.length(), style: styleBold);
+        self.write(title, row: 6, column: (width - w) / 2, color: key ? ink : gray, behind: bar,
+                   bold: true);
+        self.paint(self.frameTop() - 1, 0, 1, width, gray);
+        self.outline(0, 0, height, width, key ? ink : gray);
+    }
+
+    public func drawBox(title: TOString, height: int, width: int, style: int) {
+        self.write(title, row: 2, column: 0, color: inkOf(style), behind: paperOf(style),
+                   bold: true);
+        int top = self.boxTop() - 1;
+        self.outline(top, 0, height - top, width, gray);
+    }
+
+    public func drawButton(title: TOString, height: int, width: int, focused: bool,
+                           enabled: bool) {
+        self.paint(0, 0, height, width, white);
+        tword color = enabled ? (focused ? blue : ink) : gray;
+        self.outline(0, 0, height, width, focused && enabled ? blue : gray);
+        int w = self.width(of: title, from: 0, to: title.length(), style: 0);
+        self.write(title, row: (height - fontHeight) / 2, column: (width - w) / 2, color: color,
+                   behind: white, bold: false);
+    }
+
+    public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
+                             focused: bool) {
+        int top = (height - 14) / 2;
+        self.paint(0, 0, height, width, white);
+        self.outline(top, 0, 14, 14, focused ? blue : gray);
+        if (checked) {
+            self.paint(top + 3, 3, 8, 8, blue);
+        }
+        self.write(title, row: (height - fontHeight) / 2, column: 22, color: ink, behind: white,
+                   bold: false);
+    }
+
+    public func drawField(text: TOString, from first: int, height: int, width: int,
+                          focused: bool) {
+        self.paint(0, 0, height, width, white);
+        self.outline(0, 0, height, width, focused ? blue : gray);
+        int pad = self.fieldPadding();
+        self.push(row: pad, column: pad, height: height - 2 * pad, width: width - 2 * pad);
+        self.write(text.cString() + first, text.length() - first, margin, 0, ink, white, 0);
+        self.pop();
+    }
+
+    public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
+        tword behind = selected ? (focused ? blue : pale) : white;
+        self.paint(row, 0, self.lineHeight(), width, behind);
+        self.write(text, row: row + margin, column: 6, color: selected && focused ? white : ink,
+                   behind: behind, bold: false);
+    }
+
+    public func drawBar(column: int, height: int, total: int, top: int, last: int) {
+        self.paint(0, column, height, self.barWidth(), pale);
+        if (total <= height || height == 0) {
+            return;
+        }
+        int size = height * height / total;
+        if (size < 16) {
+            size = 16;
+        }
+        self.paint((height - size) * top / last + 1, column + 2, size - 2, self.barWidth() - 4,
+                   gray);
+    }
+
+    // Painting what changed.
+
+    // Adds the rectangle of record r to those to paint again. Rectangles
+    // that cost little more together are joined.
+    private func spoil(_ r: const tword *) {
+        tword top = r[1];
+        tword left = r[2];
+        tword bottom = r[3];
+        tword right = r[4];
+        int i = 0;
+        while (i < damaged) {
+            tword *d = damage + 4 * i;
+            tword t = d[0] < top ? d[0] : top;
+            tword l = d[1] < left ? d[1] : left;
+            tword b = d[2] > bottom ? d[2] : bottom;
+            tword g = d[3] > right ? d[3] : right;
+            tword apart = (d[2] - d[0]) * (d[3] - d[1]) + (bottom - top) * (right - left);
+            if ((b - t) * (g - l) <= apart + 2000 || damaged == mostRectangles) {
+                // The joined one may now join others.
+                top = t;
+                left = l;
+                bottom = b;
+                right = g;
+                damaged--;
+                tword *last = damage + 4 * damaged;
+                for (int j = 0; j < 4; j++) {
+                    d[j] = last[j];
+                }
+                i = 0;
+            } else {
+                i++;
+            }
+        }
+        tword *d = damage + 4 * damaged;
+        d[0] = top;
+        d[1] = left;
+        d[2] = bottom;
+        d[3] = right;
+        damaged++;
+    }
+
+    // Finds where the two lists differ. The records that both have, in the
+    // same order, leave the same pixels wherever no other record draws; so
+    // the rectangles of the others are all there is to paint. Which records
+    // are paired changes only how much is painted.
+    private func compare() {
+        tword *a = shown;
+        tword *b = wanted;
+        tword *enda = shown + shownUsed;
+        tword *endb = wanted + used;
+        while (a < enda && b < endb) {
+            if (a[0] == b[0] && same(a, b, a[0] / 4)) {
+                a = a + a[0] / 4;
+                b = b + b[0] / 4;
+                continue;
+            }
+            // Look for each in the other list, the nearest first.
+            tword *x = a + a[0] / 4;
+            tword *y = b + b[0] / 4;
+            int found = 0;
+            for (int i = 0; i < lookAhead && found == 0; i++) {
+                if (x < enda) {
+                    if (x[0] == b[0] && same(x, b, b[0] / 4)) {
+                        found = 1;
+                        break;
+                    }
+                    x = x + x[0] / 4;
+                }
+                if (y < endb) {
+                    if (y[0] == a[0] && same(y, a, a[0] / 4)) {
+                        found = 2;
+                        break;
+                    }
+                    y = y + y[0] / 4;
+                }
+            }
+            if (found != 2) {
+                tword *to = found == 1 ? x : a + a[0] / 4;
+                for (; a < to; a = a + a[0] / 4) {
+                    self.spoil(a);
+                }
+            }
+            if (found != 1) {
+                tword *to = found == 2 ? y : b + b[0] / 4;
+                for (; b < to; b = b + b[0] / 4) {
+                    self.spoil(b);
+                }
+            }
+        }
+        for (; a < enda; a = a + a[0] / 4) {
+            self.spoil(a);
+        }
+        for (; b < endb; b = b + b[0] / 4) {
+            self.spoil(b);
+        }
+    }
+
+    // Makes room for n more words of the list.
+    private func reserve(_ n: tword) {
+        if (listUsed + n > listRoom) {
+            listRoom = listRoom * 2 + n;
+            list = (tword *)realloc(list, (size_t)listRoom * sizeof(tword));
+        }
+    }
+
+    // Adds the characters of text record r that touch the rectangle d.
+    private func draw(text r: const tword *, in d: const tword *) {
+        tword n = r[10];
+        self.reserve(5 + n * 18);
+        tword *l = list + listUsed;
+        tword top = r[1] > d[0] ? r[1] : d[0];
+        tword left = r[2] > d[1] ? r[2] : d[1];
+        tword bottom = r[3] < d[2] ? r[3] : d[2];
+        tword right = r[4] < d[3] ? r[4] : d[3];
+        l[0] = SCREEN_CLIP;
+        l[1] = left;
+        l[2] = top;
+        l[3] = right - left;
+        l[4] = bottom - top;
+        l = l + 5;
+        const char *s = (const char *)(r + textWords);
+        tword x = r[6];
+        int bold = (int)r[9];
+        for (tword i = 0; i < n && x < right; i++) {
+            int c = (int)(unsigned char)s[i];
+            int e = clamped(c) + bold;
+            tword w = (tword)fontWidths[e];
+            tword h = (tword)fontHeights[e];
+            if (h > 0 && x + w > left) {
+                l[0] = SCREEN_GLYPH;
+                l[1] = w;
+                l[2] = h;
+                l[3] = x;
+                l[4] = r[5] + (tword)fontTops[e];
+                l[5] = r[7];
+                l[6] = r[8];
+                l = l + 7;
+                const tword *mask = fontMasks + (tword)fontStarts[e];
+                for (tword left = w * h; left > 0; left = left - 27) {
+                    *l = *mask;
+                    l++;
+                    mask++;
+                }
+            }
+            x = x + (tword)advance(c, i + 1 < n ? (int)(unsigned char)s[i + 1] : 0, bold);
+        }
+        listUsed = l - list;
+    }
+
+    // Adds what paints the rectangle d: from the last record that covers it
+    // all, each that touches it.
+    private func draw(in d: const tword *) {
+        tword *end = wanted + used;
+        tword *from = wanted;
+        for (tword *r = wanted; r < end; r = r + r[0] / 4) {
+            if (r[0] % 4 == kindFill && r[1] <= d[0] && r[2] <= d[1] && r[3] >= d[2]
+                && r[4] >= d[3]) {
+                from = r;
+            }
+        }
+        bool cut = false;
+        for (tword *r = from; r < end; r = r + r[0] / 4) {
+            if (r[1] >= d[2] || r[3] <= d[0] || r[2] >= d[3] || r[4] <= d[1]) {
+                continue;
+            }
+            if (r[0] % 4 == kindText) {
+                self.draw(text: r, in: d);
+                cut = true;
+                continue;
+            }
+            self.reserve(12);
+            tword *l = list + listUsed;
+            if (cut) {
+                l[0] = SCREEN_CLIP;
+                l[1] = 0;
+                l[2] = 0;
+                l[3] = (tword)self.columns;
+                l[4] = (tword)self.rows;
+                l = l + 5;
+                listUsed = listUsed + 5;
+                cut = false;
+            }
+            tword top = r[1] > d[0] ? r[1] : d[0];
+            tword left = r[2] > d[1] ? r[2] : d[1];
+            l[0] = SCREEN_FILL;
+            l[1] = left;
+            l[2] = top;
+            l[3] = (r[4] < d[3] ? r[4] : d[3]) - left;
+            l[4] = (r[3] < d[2] ? r[3] : d[2]) - top;
+            l[5] = r[5];
+            l[6] = r[6];
+            listUsed = listUsed + 7;
+        }
+        if (cut) {
+            self.reserve(5);
+            tword *l = list + listUsed;
+            l[0] = SCREEN_CLIP;
+            l[1] = 0;
+            l[2] = 0;
+            l[3] = (tword)self.columns;
+            l[4] = (tword)self.rows;
+            listUsed = listUsed + 5;
+        }
+    }
+
+    public func refresh() {
+        if (cursorShown) {
+            tword *r = self.record((tword)fillWords);
+            r[0] = (tword)fillWords * 4 + kindFill;
+            r[1] = (tword)cursorRow;
+            r[2] = (tword)cursorColumn;
+            r[3] = (tword)cursorRow + (tword)self.lineHeight();
+            r[4] = (tword)cursorColumn + 1;
+            r[5] = ink;
+            r[6] = (tword)opaque;
+        }
+        damaged = 0;
+        if (everything) {
+            tword all[5];
+            all[1] = 0;
+            all[2] = 0;
+            all[3] = (tword)self.rows;
+            all[4] = (tword)self.columns;
+            self.spoil(all);
+            everything = false;
+        } else {
+            self.compare();
+        }
+        listUsed = 0;
+        for (int i = 0; i < damaged; i++) {
+            self.draw(in: damage + 4 * i);
+        }
+        if (listUsed > 0) {
+            _pixels.draw(list: list, count: listUsed);
+        }
+        // What was wanted is what the screen shows.
+        tword *t = shown;
+        shown = wanted;
+        wanted = t;
+        tword n = shownRoom;
+        shownRoom = room;
+        room = n;
+        shownUsed = used;
+        used = 0;
+    }
+}

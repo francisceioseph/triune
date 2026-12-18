@@ -1,0 +1,87 @@
+// Every control of the kit in pixels (ADR-0058). The test types keys, and
+// after each compares the picture with the one that Ctrl-R, which paints
+// everything again, leaves.
+module Main;
+
+import Canvas;
+import System;
+import TUI;
+
+class Gallery : TOApplication {
+    private TOCanvas canvas;
+    private TOTextField name;
+    private TOList list;
+    private TOLabel said;
+    private int step;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOKeyboard());
+        canvas = c;
+        step = 0;
+        TOWindow w = TOWindow(title: "Gallery", row: 40, column: 60, height: 360, width: 420);
+        TOView in = w.contentView;
+        in.addSubview(TOLabel(text: "Name:", row: 16, column: 16, width: 48));
+        name = TOTextField(text: "", row: 12, column: 72, width: 120);
+        in.addSubview(name);
+        in.addSubview(TOCheckbox(title: "Loud", row: 48, column: 16));
+        list = TOList(row: 84, column: 16, height: 90, width: 160);
+        list.setItems(["one", "two", "three", "four", "five", "six", "seven"]);
+        in.addSubview(list);
+        TOBox box = TOBox(title: "A box", row: 12, column: 220, height: 160, width: 180);
+        said = TOLabel(text: "nothing yet", row: 8, column: 12, width: 150);
+        box.contentView.addSubview(said);
+        TOLabel bold = TOLabel(text: "Bold, under", row: 34, column: 12, width: 150);
+        bold.style = styleBold + styleUnderline;
+        box.contentView.addSubview(bold);
+        TOLabel red = TOLabel(text: "red on yellow", row: 60, column: 12, width: 150);
+        red.style = colors(colorRed, colorYellow);
+        box.contentView.addSubview(red);
+        in.addSubview(box);
+        TOView page = TOView(row: 0, column: 0, height: 360, width: 160);
+        for (int i = 0; i < 20; i++) {
+            page.addSubview(TOLabel(text: "line \(i) of the page", row: 18 * i, column: 4,
+                                    width: 150));
+        }
+        in.addSubview(TOScrollView(document: page, row: 190, column: 16, height: 100, width: 170));
+        TOButton ask = TOButton(title: "Ask", row: 200, column: 220);
+        ask.action = { [weak self] (sender: TOControl) in
+            self?.ask();
+        };
+        in.addSubview(ask);
+        TOButton off = TOButton(title: "Off", row: 200, column: 290);
+        off.enabled = false;
+        in.addSubview(off);
+        w.makeFirstResponder(name);
+        self.show(w);
+        TOWindow under = TOWindow(title: "Under", row: 300, column: 400, height: 140, width: 200);
+        under.contentView.addSubview(TOLabel(text: "half hidden", row: 60, column: 20,
+                                             width: 120));
+        self.show(under);
+        self.show(w);
+    }
+
+    func ask() {
+        TOAlert alert = TOAlert(title: "Sure?", message: "Really?\nIt is a long question.",
+                                buttons: ["Yes", "No"]);
+        alert.addField("text");
+        int chosen = self.runModal(alert);
+        said.text = "chose \(chosen)";
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
+func main() -> int {
+    TOCanvas c = TOCanvas();
+    if (!c.isOpen()) {
+        return 1;
+    }
+    Gallery(canvas: c).run();
+    return 0;
+}

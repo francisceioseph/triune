@@ -478,6 +478,102 @@ fn paint_draws_with_the_mouse() {
     );
 }
 
+/// Runs `system` until it waits for input, which takes it some time with
+/// nothing to do, and returns the instructions it took to get there.
+fn settle(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
+    const QUIET: u64 = 1_000_000;
+    let start = system.steps();
+    let mut last = (system.picture(), start);
+    while system.steps() < last.1 + QUIET {
+        if system.run(Some(system.steps() + 20_000))? != Stop::StepLimit {
+            break;
+        }
+        let picture = system.picture();
+        if picture != last.0 {
+            last = (picture, system.steps());
+        }
+    }
+    Ok(last.1 - start)
+}
+
+/// Writes a picture as a PPM file to `$TOS_PICTURES/NAME.ppm`, to look at.
+fn keep(name: &str, picture: &tvm::screen::Picture) {
+    let Some(dir) = std::env::var_os("TOS_PICTURES") else {
+        return;
+    };
+    let mut out = format!("P6 {} {} 255\n", picture.width, picture.height).into_bytes();
+    for p in picture.to_rgb() {
+        out.extend(&p.to_be_bytes()[1..]);
+    }
+    std::fs::write(Path::new(&dir).join(format!("{name}.ppm")), out).expect("the directory exists");
+}
+
+/// The controls of the kit in pixels (ADR-0058). What a key changes is
+/// painted alone, and must leave what painting everything leaves.
+#[test]
+fn the_canvas_paints_only_what_changed() {
+    use tvm::screen::pixel;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/canvas.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while system.picture().pixels[0] != tisa::Tryte::MAX {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let picture = system.picture();
+        keep("gallery", &picture);
+        let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+        let (pale, blue) = (pixel(11, 11, 11), pixel(-11, -1, 13));
+        // The bar of the key window's title, the outline of the field that
+        // gets the keys, and the list's selected line.
+        assert_eq!([at(70, 50), at(140, 80), at(200, 160)], [pale, blue, pale]);
+        let keys = [
+            "A",
+            "d",
+            "a",
+            "\x1b[D",
+            "X",
+            "\x7f",
+            "a longer name than fits",
+            "\t",
+            " ",
+            "\t",
+            "\x1b[B",
+            "\x1b[B",
+            "\x1b[6~",
+            "\t",
+            "\x1b[B",
+            "\x1b[6~",
+            "\x1b[F",
+            "\t",
+            "\r",
+            "e",
+            "\t",
+            "\x1b[C",
+            "\r",
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            input.type_in(key.as_bytes());
+            let took = settle(system)?;
+            let alone = system.picture();
+            keep(&format!("gallery-{i}"), &alone);
+            // An alert keeps Ctrl-R from the application.
+            if !(18..=21).contains(&i) {
+                input.type_in(b"\x12");
+                let all = settle(system)?;
+                assert!(system.picture() == alone, "after {key:?}");
+                eprintln!("{key:?}: {took} instructions, all: {all}");
+            }
+        }
+        input.type_in(b"q");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
 /// The line discipline and `termios` (ADR-0047).
 #[test]
 fn the_line_discipline() {

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library module `TUI`, `edit`, `more`, `snake` (does not affect the specification)
+- **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library modules `TUI`, `Pixels`, `Canvas` and `Font`, `scripts/check.py`, `edit`, `more`, `snake` (does not affect the specification)
 
 ## Context
 
@@ -28,7 +28,29 @@ Two things stood in the way:
 - The kernel gathers many commands into one list of the device's, and reads the program's list in place, a page at a time. The device reads a glyph's mask from the program's own page, unless the mask crosses into another.
 - The kernel checks every color and weight itself, so the device never refuses a list. A command that is cut short by the end of the list is now `EINVAL`, and so is a list that does not start at a multiple of 3.
 
+### 3. A canvas that paints only what changed
+
+- `TOCanvas` is the context of `/dev/screen`, in a module of its own, so that programs of the terminal do not carry it.
+- A program draws all its windows each time, as on a terminal. The canvas writes down each rectangle and each line of text as a **record**, and compares the list of records with the last one.
+- The records that both lists hold, in the same order, leave the same pixels wherever no other record draws. So the rectangles of the other records are all there is to paint. The canvas joins those that are close, up to 8.
+- It paints each rectangle from the back to the front, cut by `SCREEN_CLIP`, starting at the last record that covers all of it.
+- No view says what changed, so none can forget to.
+
+### 4. A font drawn for the project
+
+- The 94 visible characters of ASCII, in lines of 16 pixels, with a few pairs moved closer. The bold form is the regular one drawn twice, a pixel apart.
+- A glyph's −1 trit, which `GLYPH` paints in its second color, is the color **halfway** between the text and what is behind it. So a ternary mask holds a smoothed glyph at no cost.
+- The drawing is text, `os/fonts/triune.txt`. `scripts/font.py` packs it into the module `Font`, and `scripts/check.py` fails if the two do not match.
+
 ## Alternatives considered
+
+### Views that say when they change
+
+NeXTSTEP's views call `setNeedsDisplay:`. It saves drawing what did not change, but every program must call it after each change, and one that forgets leaves a stale picture. Drawing a window with every control takes about 140 000 instructions, 1 ms.
+
+### A font from outside
+
+A free font turned into masks would look more finished. It would bring a file and a license of others into the repository.
 
 ### Cells on the screen too
 

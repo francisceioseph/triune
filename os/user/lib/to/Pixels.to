@@ -173,6 +173,22 @@ public class TOPixels {
         self.add(trytes: pixels, count: width * height);
     }
 
+    // Cuts the commands after it, until the next flush() or clip(), at the
+    // edges of a rectangle of the screen.
+    public func clip(x: int, y: int, width: int, height: int) {
+        self.add(SCREEN_CLIP);
+        self.add((tword)x);
+        self.add((tword)y);
+        self.add((tword)width);
+        self.add((tword)height);
+    }
+
+    // Draws a list of count words that the caller made. Returns whether the
+    // screen took it all.
+    public func draw(list l: const tword *, count n: tword) -> bool {
+        return write(fd, l, (size_t)n * 3) == (long)n * 3;
+    }
+
     // Draws what was gathered. Returns whether the screen took it all.
     public func flush() -> bool {
         if (used == 0) {
