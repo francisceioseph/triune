@@ -82,7 +82,7 @@ The kernel could keep each window's picture outside the screen, and moving a win
 
 - A program that draws by hand takes a `TOContext` where it took a `TOScreen`.
 - Text lines up by columns of views, not by blanks: the font is proportional.
-- There is no buffer behind the screen, so a host may show a frame that is half painted. Each rectangle is painted from the last record that covers it, which keeps that short.
+- There is no buffer behind the screen, so a host may show a frame that is half painted. Each rectangle is painted from the last record that covers it, which keeps that short: at most 9 000 instructions from the first change to the last in the drags measured, under 0.1 ms.
 - The programs of the terminal carry the context and the new events: about 6 000 trytes of text each.
 
 Measured on TVM, in instructions, with the clock counting instructions:

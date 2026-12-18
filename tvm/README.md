@@ -87,7 +87,7 @@ The baseline, before any work on speed, was measured on 2026-12-18 on a Ryzen 7 
 | `arithmetic`: a loop with no memory access | 22 000 016 | 2.676 | 8.22 | `72fffea4f54c5a91` |
 | `memory`: a loop of loads and stores | 20 076 613 | 2.801 | 7.17 | `8f7ff3038d4acec0` |
 
-The state and count of `boot` and `ls` also change when Triune OS itself changes. Where the time of `ls` went, from `perf`:
+The state and count of `boot`, `ls` and `draw` also change when Triune OS itself changes. Where the time of `ls` went, from `perf`:
 
 | Phase | Share |
 |-------|------:|
