@@ -1,4 +1,5 @@
-TRIUNE is distributed under two licenses, chosen by file path.
+TRIUNE is distributed under two licenses, chosen by file path, with one font
+under a third.
 
 Specification and documentation
   Everything that is not source code: spec/, docs/, the Markdown files at
@@ -11,6 +12,11 @@ Source code
   scripts/, and build files.
   License: MIT OR Apache-2.0, at your option.
   See LICENSE-MIT and LICENSE-APACHE.
+
+Noto Sans, the font of the kit over pixels
+  os/fonts/noto-sans.txt, and os/user/lib/to/Font.to, which is made from it.
+  License: SIL Open Font License 1.1. Copyright 2015 Google LLC.
+  See os/fonts/OFL.txt.
 
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in TRIUNE is licensed as above, without any

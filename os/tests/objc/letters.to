@@ -1,0 +1,42 @@
+// Every letter of the fonts of the kit over pixels (ADR-0063), for the test to
+// compare with their drawing: three lines of ASCII in each style, then one in
+// other colors. q quits.
+module Main;
+
+import Canvas;
+import System;
+import TUI;
+
+class Letters : TOApplication {
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        int row = 0;
+        TOArray<TOString> lines = [" !\"#$%&'()*+,-./0123456789:;<=>?",
+                                   "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_",
+                                   "`abcdefghijklmnopqrstuvwxyz{|}~"];
+        int styles[4];
+        styles[0] = 0;
+        styles[1] = styleBold;
+        styles[2] = styleLarge;
+        styles[3] = colors(colorYellow, colorBlue);
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 3; j++) {
+                TOLabel l = TOLabel(text: lines.at(j), row: row, column: 10, width: 1000);
+                l.style = styles[i];
+                l.setFrame(row: row, column: 10, height: c.lineHeight(style: styles[i]),
+                           width: 1000);
+                self.add(l);
+                row = row + l.height;
+            }
+        }
+    }
+}
+
+func main() -> int {
+    TOCanvas c = TOCanvas();
+    if (!c.isOpen()) {
+        return 1;
+    }
+    Letters(canvas: c).run();
+    return 0;
+}

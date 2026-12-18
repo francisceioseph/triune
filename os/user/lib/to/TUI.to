@@ -48,6 +48,9 @@ public int keyMouseDragged = 1016;
 public int styleBold = 1;
 public int styleUnderline = 2;
 public int styleReverse = 4;
+// Large letters, for the one value that a window is about: a terminal makes
+// them bold.
+public int styleLarge = 8;
 public int colorBlack = 1;
 public int colorRed = 2;
 public int colorGreen = 3;
@@ -188,6 +191,11 @@ public class TOContext {
 
     // The height of a line of text.
     public func lineHeight() -> int {
+        return 1;
+    }
+
+    // The height of a line of text in a style.
+    public func lineHeight(style: int) -> int {
         return 1;
     }
 
@@ -815,7 +823,7 @@ public class TOScreen : TOContext {
 
     private func setStyle(_ style: int) {
         self.emit(c"\x1b[0");
-        if (style % 2 == 1) {
+        if (style % 2 == 1 || (style / 8) % 2 == 1) {
             self.emit(c";1");
         }
         if ((style / 2) % 2 == 1) {

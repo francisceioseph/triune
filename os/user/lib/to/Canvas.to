@@ -20,15 +20,16 @@ import TUI;
 // A record is a few words: its kind plus 9 times how many words it has, the
 // rectangle it draws in (top, left, bottom and right), and then
 //   fill: the color and the weight;
-//   text: the row and column where it starts, its color, the color halfway
-//         to what is behind it, 95 if it is bold, how many octets, and the
-//         octets, three to a word;
+//   text: the row and column where it starts, its color, the colors half,
+//         three quarters and one quarter of the way to it from what is
+//         behind, 95 if it is bold or 190 if it is large, how many octets,
+//         and the octets, three to a word;
 //   round: the color and the weight, then the whole rectangle, which may be
 //         larger than what shows of it, the radius of its corners, and 1 if
 //         only its edges are drawn, as wide as the radius;
 //   dash: as fill: gaps along the edges of the rectangle, a pixel wide;
-//   mask: the color of its 1s and that of its −1s, then the row and column
-//         where it starts, its side in pixels, and the address of its words.
+//   mask: its four colors, as of text, then the row and column where it
+//         starts, its side in pixels, and the address of its two masks.
 private tword kinds = 9;
 private tword kindDash = 0;
 private tword kindFill = 1;
@@ -36,9 +37,9 @@ private tword kindText = 2;
 private tword kindRound = 3;
 private tword kindMask = 4;
 private int fillWords = 7;
-private int textWords = 11;
+private int textWords = 13;
 private int roundWords = 13;
-private int maskWords = 11;
+private int maskWords = 13;
 
 // How far to look for a record of one list in the other.
 private int lookAhead = 24;
@@ -51,28 +52,17 @@ private func clamped(_ c: int) -> int {
     return c < 32 ? 0 : (c > 126 ? '?' - 32 : c - 32);
 }
 
-// From the start of character c to that of next, with bold 0 or 95.
-private func advance(_ c: int, _ next: int, _ bold: int) -> int {
-    int i = clamped(c);
-    int w = (int)fontWidths[i + bold] + 1;
-    int k = (int)fontKerns[i];
-    if (k > 0 && next != 0) {
-        tword pair = (tword)(i + 32) * 128 + (tword)next;
-        for (k = k - 1; k < fontPairCount && fontPairs[k] <= pair; k++) {
-            if (fontPairs[k] == pair) {
-                return w + (int)fontMoves[k];
-            }
-        }
-    }
-    return w;
+// Where the letters of a style start in the tables of Font.
+private func faceOf(_ style: int) -> int {
+    return style / 8 % 2 == 1 ? 190 : (style % 2 == 1 ? 95 : 0);
 }
 
-// The width of n octets of text.
-private func measure(_ s: const char *, _ n: int, _ bold: int) -> int {
+// The width of n octets of text, with face 0, 95 if it is bold, or 190 if it
+// is large.
+private func measure(_ s: const char *, _ n: int, _ face: int) -> int {
     int w = 0;
     for (int i = 0; i < n; i++) {
-        w = w + advance((int)(unsigned char)s[i], i + 1 < n ? (int)(unsigned char)s[i + 1] : 0,
-                        bold);
+        w = w + (int)fontAdvances[clamped((int)(unsigned char)s[i]) + face];
     }
     return w;
 }
@@ -181,19 +171,32 @@ private func low(_ v: tword) -> tword {
     return r > 13 ? r - 27 : (r < -13 ? r + 27 : r);
 }
 
-// The color halfway between a and b.
-private func halfway(_ a: tword, _ b: tword) -> tword {
-    tword out = 0;
+// The colors between a color and what is behind it: half, three quarters and
+// one quarter of the color. The last ones are kept, as most text has the same.
+private tword mixed[3];
+private tword mixedColor = 0;
+private tword mixedBehind = 0;
+
+private func mix(_ color: tword, _ behind: tword) {
+    if (color == mixedColor && behind == mixedBehind) {
+        return;
+    }
+    mixedColor = color;
+    mixedBehind = behind;
+    mixed[0] = 0;
+    mixed[1] = 0;
+    mixed[2] = 0;
     tword power = 1;
     for (int i = 0; i < 3; i++) {
-        tword x = low(a);
-        tword y = low(b);
-        out = out + (x + y) / 2 * power;
-        a = (a - x) / 27;
-        b = (b - y) / 27;
+        tword x = low(color);
+        tword y = low(behind);
+        mixed[0] = mixed[0] + (x + y) / 2 * power;
+        mixed[1] = mixed[1] + (3 * x + y) / 4 * power;
+        mixed[2] = mixed[2] + (x + 3 * y) / 4 * power;
+        color = (color - x) / 27;
+        behind = (behind - y) / 27;
         power = power * 27;
     }
-    return out;
 }
 
 // Whether the n words at a and b are the same.
@@ -300,22 +303,26 @@ public class TOCanvas : TOContext {
         return fontHeight + 2 * margin;
     }
 
+    public func lineHeight(style: int) -> int {
+        return (style / 8 % 2 == 1 ? displayHeight : fontHeight) + 2 * margin;
+    }
+
     public func cell(_ n: int) -> int {
         return 8 * n;
     }
 
     public func width(of text: TOString, from a: int, to b: int, style: int) -> int {
-        return measure(text.cString() + a, b - a, style % 2 == 1 ? 95 : 0);
+        return measure(text.cString() + a, b - a, faceOf(style));
     }
 
     // The octet whose left half, or that before whose right half, is at c.
     public func index(in text: TOString, from a: int, at c: int, style: int) -> int {
         const char *s = text.cString();
-        int bold = style % 2 == 1 ? 95 : 0;
+        int face = faceOf(style);
         int x = 0;
         int i = a;
         while (s[i] != 0) {
-            int w = advance((int)(unsigned char)s[i], (int)(unsigned char)s[i + 1], bold);
+            int w = (int)fontAdvances[clamped((int)(unsigned char)s[i]) + face];
             if (c < x + w / 2) {
                 break;
             }
@@ -479,16 +486,17 @@ public class TOCanvas : TOContext {
     // The n octets at s in one color, over another. Control octets show as
     // blanks.
     private func write(_ s: const char *, _ n: int, _ row: int, _ column: int, _ color: tword,
-                       _ behind: tword, _ bold: int) {
+                       _ behind: tword, _ face: int) {
         int region[6];
         self.region(into: region);
         int top = region[0] + row;
         int left = region[1] + column;
-        int bottom = top + fontHeight;
+        int bottom = top + (face == 190 ? displayHeight : fontHeight);
         if (n == 0 || bottom <= region[2] || top >= region[4] || left >= region[5]) {
             return;
         }
-        int right = left + measure(s, n, bold);
+        // A letter may reach a pixel over the next one's place.
+        int right = left + measure(s, n, face) + 1;
         tword words = (tword)textWords + ((tword)n + 2) / 3;
         tword *r = self.record(words);
         r[0] = words * kinds + kindText;
@@ -499,9 +507,12 @@ public class TOCanvas : TOContext {
         r[5] = (tword)top;
         r[6] = (tword)left;
         r[7] = color;
-        r[8] = halfway(color, behind);
-        r[9] = (tword)bold;
-        r[10] = (tword)n;
+        mix(color, behind);
+        r[8] = mixed[0];
+        r[9] = mixed[1];
+        r[10] = mixed[2];
+        r[11] = (tword)face;
+        r[12] = (tword)n;
         r[words - 1] = 0;
         memcpy(r + textWords, s, (size_t)n);
         if (r[2] >= r[4]) {
@@ -526,10 +537,11 @@ public class TOCanvas : TOContext {
 
     public func put(octets s: const char *, count n: tword, row: int, column: int, style: int) {
         tword color = inkOf(style);
-        int bold = style % 2 == 1 ? 95 : 0;
-        self.write(s, (int)n, row + margin, column, color, paperOf(style), bold);
+        int face = faceOf(style);
+        self.write(s, (int)n, row + margin, column, color, paperOf(style), face);
         if (style / 2 % 2 == 1) {
-            self.paint(row + margin + 13, column, 1, measure(s, (int)n, bold), color);
+            self.paint(row + margin + (face == 190 ? 27 : 13), column, 1, measure(s, (int)n, face),
+                       color);
         }
     }
 
@@ -610,16 +622,32 @@ public class TOCanvas : TOContext {
         self.write(title, row: 6, column: 12, color: color, behind: bar, bold: true);
         self.paint(top - 1, 1, 1, width - 2, pale);
         if (closable) {
-            self.cross(closeEdge + 4, width - closeEdge - closeSide + 4, key ? faint : gray);
+            self.sign(signClose, closeEdge, width - closeEdge - closeSide, key ? faint : gray, bar);
         }
     }
 
-    // An x of 8 pixels a side.
-    private func cross(_ row: int, _ column: int, _ color: tword) {
-        for (int i = 0; i < 7; i++) {
-            self.paint(row + i, column + i, 1, 2, color);
-            self.paint(row + i, column + 6 - i, 1, 2, color);
+    // Writes down the two masks at from, side pixels a side, in a color over
+    // what is behind.
+    private func mask(_ from: const tword *, _ side: int, _ row: int, _ column: int, _ color: tword,
+                      _ behind: tword) {
+        tword *r = self.record(kindMask, maskWords, row, column, side, side, color, 0);
+        if (r == NULL) {
+            return;
         }
+        int region[6];
+        self.region(into: region);
+        mix(color, behind);
+        r[6] = mixed[0];
+        r[7] = mixed[1];
+        r[8] = mixed[2];
+        r[9] = (tword)(region[0] + row);
+        r[10] = (tword)(region[1] + column);
+        r[11] = (tword)side;
+        r[12] = (tword)from;
+    }
+
+    private func sign(_ sign: int, _ row: int, _ column: int, _ color: tword, _ behind: tword) {
+        self.mask(signMasks + sign * signWords, signSide, row, column, color, behind);
     }
 
     public func isCloseBox(row: int, column: int, width: int) -> bool {
@@ -676,11 +704,7 @@ public class TOCanvas : TOContext {
         }
         if (checked) {
             self.round(top, 2, 16, 16, controlRadius, blue);
-            // The tick: down to the right, then up.
-            for (int i = 0; i < 8; i++) {
-                int down = i < 3 ? i : 5 - i;
-                self.paint(top + 7 + down, 6 + i, 2, 1, white);
-            }
+            self.sign(signCheck, top, 2, white, blue);
         } else {
             self.framed(top, 2, 16, 16, controlRadius, focused && active ? blue : border, white);
         }
@@ -761,33 +785,22 @@ public class TOCanvas : TOContext {
                        behind: behind, bold: false);
         }
         if (more) {
-            // A > of 8 pixels.
-            for (int i = 0; i < 4; i++) {
-                self.paint(row + h / 2 - 4 + i, width - 18 + i, 1, 2, enabled ? faint : gray);
-                self.paint(row + h / 2 + 3 - i, width - 18 + i, 1, 2, enabled ? faint : gray);
-            }
+            self.sign(signRight, row + (h - signSide) / 2, width - 24, enabled ? faint : gray,
+                      behind);
         }
         if (checked) {
-            for (int i = 0; i < 8; i++) {
-                int down = i < 3 ? i : 5 - i;
-                self.paint(row + h / 2 - 1 + down, 11 + i, 2, 1, blue);
-            }
+            self.sign(signCheck, row + (h - signSide) / 2, 6, blue, behind);
         }
     }
 
     public func drawTile(_ title: TOString, icon mask: const tword *, row: int, height: int,
                          width: int, running: bool) {
-        tword *r = self.record(kindMask, maskWords, row + 4, (width - iconSide) / 2, iconSide,
-                               iconSide, blue, 0);
-        if (r != NULL) {
-            int region[6];
-            self.region(into: region);
-            r[6] = chosen;
-            r[7] = (tword)(region[0] + row + 4);
-            r[8] = (tword)(region[1] + (width - iconSide) / 2);
-            r[9] = (tword)iconSide;
-            r[10] = (tword)mask;
-        }
+        // What is inside the lines, the lines over it, and those over the tile.
+        int left = (width - iconSide) / 2;
+        int step = iconWords / 3;
+        self.mask(mask, iconSide, row + 4, left, chosen, white);
+        self.mask(mask + step, iconSide, row + 4, left, blue, chosen);
+        self.mask(mask + 2 * step, iconSide, row + 4, left, blue, white);
         int w = self.width(of: title, from: 0, to: title.length(), style: 0);
         self.write(title, row: row + height - fontHeight - 4, column: (width - w) / 2, color: ink,
                    behind: white, bold: false);
@@ -802,11 +815,7 @@ public class TOCanvas : TOContext {
         self.write(text, row: (height - fontHeight) / 2, column: 0, color: ink, behind: white,
                    bold: false);
         self.pop();
-        // A v of 8 pixels.
-        for (int i = 0; i < 4; i++) {
-            self.paint(height / 2 - 2 + i, width - 16 + i, 2, 1, faint);
-            self.paint(height / 2 - 2 + i, width - 9 - i, 2, 1, faint);
-        }
+        self.sign(signDown, (height - signSide) / 2, width - 20, faint, white);
     }
 
     public func drawTabs(height: int, width: int) {
@@ -981,8 +990,9 @@ public class TOCanvas : TOContext {
 
     // Adds the characters of text record r that touch the rectangle d.
     private func draw(text r: const tword *, in d: const tword *) {
-        tword n = r[10];
-        self.reserve(5 + n * 18);
+        tword n = r[12];
+        int face = (int)r[11];
+        self.reserve(5 + n * (tword)(14 + 2 * (face == 190 ? displayWords : fontWords)));
         tword *l = list + listUsed;
         tword top = r[1] > d[0] ? r[1] : d[0];
         tword left = r[2] > d[1] ? r[2] : d[1];
@@ -996,38 +1006,51 @@ public class TOCanvas : TOContext {
         l = l + 5;
         const char *s = (const char *)(r + textWords);
         tword x = r[6];
-        int bold = (int)r[9];
         for (tword i = 0; i < n && x < right; i++) {
-            int c = (int)(unsigned char)s[i];
-            int e = clamped(c) + bold;
+            int e = clamped((int)(unsigned char)s[i]) + face;
             tword w = (tword)fontWidths[e];
             tword h = (tword)fontHeights[e];
-            if (h > 0 && x + w > left) {
+            tword at = x + (tword)fontLefts[e];
+            if (h > 0 && at + w > left) {
+                const tword *mask = fontMasks + (tword)fontStarts[e];
+                tword y = r[5] + (tword)fontTops[e];
                 l[0] = SCREEN_GLYPH;
                 l[1] = w;
                 l[2] = h;
-                l[3] = x;
-                l[4] = r[5] + (tword)fontTops[e];
+                l[3] = at;
+                l[4] = y;
                 l[5] = r[7];
                 l[6] = r[8];
                 l = l + 7;
-                const tword *mask = fontMasks + (tword)fontStarts[e];
+                for (tword left = w * h; left > 0; left = left - 27) {
+                    *l = *mask;
+                    l++;
+                    mask++;
+                }
+                l[0] = SCREEN_GLYPH;
+                l[1] = w;
+                l[2] = h;
+                l[3] = at;
+                l[4] = y;
+                l[5] = r[9];
+                l[6] = r[10];
+                l = l + 7;
                 for (tword left = w * h; left > 0; left = left - 27) {
                     *l = *mask;
                     l++;
                     mask++;
                 }
             }
-            x = x + (tword)advance(c, i + 1 < n ? (int)(unsigned char)s[i + 1] : 0, bold);
+            x = x + (tword)fontAdvances[e];
         }
         listUsed = l - list;
     }
 
     // Adds the part of the mask record r inside the rectangle d.
     private func draw(mask r: const tword *, in d: const tword *) {
-        tword side = r[9];
+        tword side = r[11];
         tword words = (side * side + 26) / 27;
-        self.reserve(12 + words);
+        self.reserve(19 + 2 * words);
         tword *l = list + listUsed;
         tword top = r[1] > d[0] ? r[1] : d[0];
         tword left = r[2] > d[1] ? r[2] : d[1];
@@ -1036,15 +1059,19 @@ public class TOCanvas : TOContext {
         l[2] = top;
         l[3] = (r[4] < d[3] ? r[4] : d[3]) - left;
         l[4] = (r[3] < d[2] ? r[3] : d[2]) - top;
-        l[5] = SCREEN_GLYPH;
-        l[6] = side;
-        l[7] = side;
-        l[8] = r[8];
-        l[9] = r[7];
-        l[10] = r[5];
-        l[11] = r[6];
-        memcpy(l + 12, (const tword *)r[10], (size_t)words * sizeof(tword));
-        listUsed = listUsed + 12 + words;
+        l = l + 5;
+        for (int i = 0; i < 2; i++) {
+            l[0] = SCREEN_GLYPH;
+            l[1] = side;
+            l[2] = side;
+            l[3] = r[10];
+            l[4] = r[9];
+            l[5] = r[5 + 2 * i];
+            l[6] = r[6 + 2 * i];
+            memcpy(l + 7, (const tword *)r[12] + (tword)i * words, (size_t)words * sizeof(tword));
+            l = l + 7 + words;
+        }
+        listUsed = listUsed + 19 + 2 * words;
     }
 
     // Adds a rectangle of one color, cut to that of the bands.

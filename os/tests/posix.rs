@@ -536,6 +536,123 @@ fn keep(name: &str, picture: &tvm::screen::Picture) {
     std::fs::write(Path::new(&dir).join(format!("{name}.ppm")), out).expect("the directory exists");
 }
 
+/// A face of `os/fonts/noto-sans.txt`: the height of its line, how far a blank
+/// goes, and for each character its top row, its left column, how far the next
+/// one is and its rows of pixels.
+struct Face {
+    height: i64,
+    blank: i64,
+    glyphs: std::collections::HashMap<char, (i64, i64, i64, Vec<String>)>,
+}
+
+fn faces() -> Vec<Face> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts/noto-sans.txt");
+    let text = std::fs::read_to_string(path).expect("the font");
+    let mut faces: Vec<Face> = Vec::new();
+    let mut rows: Option<char> = None;
+    let number = |t: &str| t.parse::<i64>().expect("a number");
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        if words[0] == "face" {
+            faces.push(Face {
+                height: number(words[2]),
+                blank: number(words[3]),
+                glyphs: std::collections::HashMap::new(),
+            });
+        } else if words[0] == "char" {
+            let c = words[1].chars().next().expect("a character");
+            let glyph = (
+                number(words[2]),
+                number(words[3]),
+                number(words[4]),
+                Vec::new(),
+            );
+            faces.last_mut().expect("a face").glyphs.insert(c, glyph);
+            rows = Some(c);
+        } else if line.is_empty() {
+            rows = None;
+        } else if let Some(c) = rows {
+            let face = faces.last_mut().expect("a face");
+            face.glyphs
+                .get_mut(&c)
+                .expect("its character")
+                .3
+                .push(line.into());
+        }
+    }
+    faces
+}
+
+/// Every letter of the kit over pixels (ADR-0063) is on the screen as it is
+/// drawn in the font, with the five levels of its edges: pixel by pixel, in
+/// each face and over two backgrounds.
+#[test]
+fn letters_are_as_drawn() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/letters.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while system.picture().pixels[0] != tisa::Tryte::MAX {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let picture = system.picture();
+        keep("letters", &picture);
+        let faces = faces();
+        assert_eq!(faces.len(), 3);
+        // The face of each group of lines, its ink and its paper, by channel.
+        let dark = [-10; 3];
+        let groups = [
+            (0, dark, [13; 3]),
+            (1, dark, [13; 3]),
+            (2, dark, [13; 3]),
+            (0, [9, 4, -10], [-11, -1, 13]),
+        ];
+        let mut top = 0;
+        let mut inked = 0;
+        for (face, ink, paper) in groups {
+            let face = &faces[face];
+            for first in [32_u8, 64, 96] {
+                let mut want = vec![0; (1000 * face.height) as usize];
+                let mut x = 0;
+                for c in (first..first + 32).map(char::from).filter(|c| *c <= '~') {
+                    let Some((row, left, advance, rows)) = face.glyphs.get(&c) else {
+                        x += face.blank;
+                        continue;
+                    };
+                    for (y, line) in (*row..).zip(rows) {
+                        for (dx, level) in (*left..).zip(line.chars()) {
+                            let level = ".123#".find(level).expect("a level");
+                            if level > 0 {
+                                want[(y * 1000 + x + dx) as usize] = level as i64;
+                            }
+                        }
+                    }
+                    x += advance;
+                }
+                for y in 0..face.height {
+                    for x in 0..1000 {
+                        let level = want[(y * 1000 + x) as usize];
+                        inked += level.signum();
+                        let channel = |i: usize| (level * ink[i] + (4 - level) * paper[i]) / 4;
+                        let color = tvm::screen::pixel(channel(0), channel(1), channel(2));
+                        let at = (top + 1 + y) * WIDTH_PIXELS + 10 + x;
+                        let found = i64::from(picture.pixels[at as usize].value());
+                        assert_eq!(found, color, "line at {first}, row {y}, column {x}");
+                    }
+                }
+                top += face.height + 2;
+            }
+        }
+        assert!(inked > 10_000, "{inked} pixels of letters");
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
 /// The controls of the kit in pixels (ADR-0058). What a key changes is
 /// painted alone, and must leave what painting everything leaves.
 #[test]
@@ -1045,9 +1162,10 @@ fn the_mouse_moves_files_between_folders() {
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
         let drag = |x, y| PointerEvent::Move { x, y };
+        keep("drag-start", &system.picture());
         // The root, with a selected, and f in the next column. A press selects
         // f, and a move takes it over b, which is outlined.
-        send(system, press(340, 95))?;
+        send(system, press(420, 95))?;
         send(system, drag(300, 100))?;
         let took = send(system, drag(200, 113))?;
         eprintln!("a move of a file: {took} instructions, with the wait after it");
@@ -1064,7 +1182,7 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-1", &system.picture());
         // Again, and dropped there. The second column is left empty. f is still
         // selected, so this press changes nothing.
-        system.push_pointer(press(340, 95));
+        system.push_pointer(press(420, 95));
         settle(system)?;
         send(system, drag(200, 113))?;
         send(system, release(200, 113))?;

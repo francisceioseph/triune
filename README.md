@@ -152,4 +152,4 @@ Ideas, corrections and design arguments are welcome. Read [CONTRIBUTING.md](CONT
 
 ## License
 
-The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY-4.0). Source code (the Rust crates, the firmware, Triune OS, TObjC and the scripts) is licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. See [LICENSE](LICENSE) for which files fall under which license ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)).
+The specification and documentation are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY-4.0). Source code (the Rust crates, the firmware, Triune OS, TObjC and the scripts) is licensed under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. The font of the desktop, Noto Sans, is under the [SIL Open Font License](os/fonts/OFL.txt). See [LICENSE](LICENSE) for which files fall under which license ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)).

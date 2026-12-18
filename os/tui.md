@@ -38,7 +38,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 - **The cursor:** `showCursor(row:column:)` places it after the next refresh, and `hideCursor()` hides it.
 - **The size:** `rows` and `columns` give it, and `resize()` takes the terminal's size again and redraws everything at the next refresh.
 - **Styles** are an `int`:
-  - `styleBold`, `styleUnderline` and `styleReverse`, added together;
+  - `styleBold`, `styleUnderline`, `styleReverse` and `styleLarge`, for the one value that a window is about, added together; a terminal shows large letters as bold;
   - plus `colors(fg, bg)`, whose colors are `colorBlack` … `colorWhite`, or 0 for the terminal's own.
 
 ### `TOKeyboard`
@@ -154,7 +154,7 @@ It returns the exit status, 128 plus the signal that ended the program, or 127 i
 Since milestone M15 the same kit draws on the screen of the full platform ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)). Views do not know which: they draw on a `TOContext`.
 
 - **The unit** of every row, column, height and width is the context's: a cell on a `TOScreen`, a pixel on a `TOCanvas`. A view that should look right on both asks `drawingContext()` for its measures:
-  - `lineHeight()` and `line(_:)`, the height of one line of text and of many: 1 and 18;
+  - `lineHeight()` and `line(_:)`, the height of one line of text and of many: 1 and 18; and `lineHeight(style:)`, which is 34 for `styleLarge`;
   - `cell(_:)`, the width of so many digits: 1 and 8 each;
   - `width(of:from:to:style:)` and `index(in:from:at:style:)`, since the font of the screen is proportional;
   - `buttonHeight()`, `fieldHeight()`, `frameTop()` and the like.
@@ -171,7 +171,8 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
   - the view that used `mouseDown` gets `mouseDragged(row:column:)` while the button is held, and `mouseUp(row:column:)`;
   - moves that arrive together count as one, the last.
 - **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
-- **`Font`** is drawn in [fonts/triune.txt](fonts/triune.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
+- **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
+- **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
 
 A program on the screen gives both to its application:
 
@@ -204,7 +205,7 @@ The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows th
 - **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, the key that does the same, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
 - A window overrides `menuItems()` to say what the menu shows while it is in front.
 - **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for each `TODockItem`: a title, an icon, and what starts the program. The program adds each window it opens to the item's `windows`.
-- **Icons** are drawn in [fonts/icons.txt](fonts/icons.txt). After a change there, `python3 scripts/icons.py` packs them into `Icons`.
+- **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
 
 `TOMenu` draws in a terminal too; `TODock` needs pixels.
 
