@@ -1468,7 +1468,7 @@ fn files_browses_opens_renames_and_deletes() {
     // Keep the names with f, and show f with more. Rename it h, show all
     // the names, keep those with h, and delete h. The screen sends only
     // the cells that change, so each marker is text drawn in one piece.
-    let parts: [(&str, &[u8]); 15] = [
+    let parts: [(&str, &[u8]); 17] = [
         ("$ ", b"files /\n"),
         (" files: /", b"/"),
         ("Filter", b"f\r"),
@@ -1483,7 +1483,9 @@ fn files_browses_opens_renames_and_deletes() {
         ("\"h\")", b"d"),
         ("Delete", b"d"),
         ("Deleted", b"q"),
-        ("$ ", b"ls /\nexit\n"),
+        ("$ ", b"ls /\nfiles /bin\n"),
+        (" files: /bin", b"sq"),
+        ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
     assert_eq!(stop, Stop::Exit(0), "{output}");
@@ -1491,14 +1493,19 @@ fn files_browses_opens_renames_and_deletes() {
     screen.play(&output);
     // files leaves the screen to more, and at the end. more showed f; files
     // showed the names with h, none after h was deleted.
-    assert_eq!(screen.left.len(), 3, "{:?}", screen.left);
+    assert_eq!(screen.left.len(), 4, "{:?}", screen.left);
     let more: Vec<&str> = screen.left[1].lines().collect();
     assert!(more[0].starts_with("hello "), "{more:?}");
     assert_eq!(more[23], " f (END)");
     let last: Vec<&str> = screen.left[2].lines().collect();
     assert_eq!(last[0], " files: / (names with \"h\")");
-    assert_eq!(last[1].trim_end(), format!("{:40}+{}+", "", "-".repeat(38)));
-    assert_eq!(last[3].trim_end(), format!("{:40}|{:38}|", "", ""));
+    // The table has no lines left under its titles, and the panel is empty.
+    let titles = format!("{:24}{:>8} Changed", "Name ^", "Size");
+    assert_eq!(
+        last[1].trim_end(),
+        format!("{titles:44}+{}+", "-".repeat(34))
+    );
+    assert_eq!(last[3].trim_end(), format!("{:44}|{:34}|", "", ""));
     assert_eq!(last[23], "Deleted h");
     assert_eq!(
         screen.text(),
@@ -1508,6 +1515,19 @@ fn files_browses_opens_renames_and_deletes() {
          dev\n\
          g\n\
          tmp\n\
+         / $ files /bin\n\
          / $ exit"
     );
+    // s sorts by size: .. is still on top, and the sizes go up.
+    let lines: Vec<&str> = screen.left[3].lines().collect();
+    assert!(
+        lines[1].starts_with("Name                      Size ^"),
+        "{lines:?}"
+    );
+    assert!(lines[2].starts_with("../ "), "{lines:?}");
+    let sizes: Vec<u32> = lines[3..8]
+        .iter()
+        .map(|l| l[23..32].trim().parse().expect("a size"))
+        .collect();
+    assert!(sizes.is_sorted() && sizes[0] > 0, "{sizes:?}");
 }

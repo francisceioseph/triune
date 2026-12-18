@@ -162,7 +162,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
   - the canvas writes down each rectangle and line of text, and compares them with the last drawing;
   - it paints only the rectangles where they differ, from the back to the front;
   - `forget()` makes the next drawing paint everything.
-- **The look** is that of the design tokens of Ant Design, in one table of `Canvas`: the primary blue `#1677ff`, corners of 6 pixels on windows and 4 on controls, and buttons and fields 24 pixels high.
+- **The look** ([ADR-0059](../docs/adr/0059-look-of-the-kit.md)) is that of the design tokens of Ant Design, in one table of `Canvas`: the primary blue `#1677ff`, corners of 6 pixels on windows and 4 on controls, and buttons and fields 24 pixels high.
   - Each color is the nearest of the screen's 27 levels a channel.
   - A context draws what is around a view in `drawShadow`, `drawFocus` and `drawShade`; a view asks for it in `drawBehind(on:)`, in its superview's coordinates. A terminal has none of them.
 - **`TOCanvasKeyboard`** gives the keys of the terminal and the mouse of `/dev/pointer`:
@@ -182,7 +182,7 @@ class Desk : TOApplication {
 }
 ```
 
-The modules `Calculator`, `Browser` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `desk` shows all three on the screen.
+The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `desk` shows them all on the screen.
 
 A method of a subclass replaces one of the same name in the kit, even a `private` one, and the compiler does not say so. A `step()` in an application, for example, takes the place of the kit's loop.
 

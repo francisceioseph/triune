@@ -506,6 +506,23 @@ fn settle(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
     Ok(last.1 - start)
 }
 
+/// Runs `system` until its picture is not `before`, then settles: for what
+/// takes longer to start drawing than `settle` waits.
+fn settle_changed(
+    system: &mut System<Typed, Vec<u8>>,
+    before: &tvm::screen::Picture,
+) -> std::io::Result<u64> {
+    let start = system.steps();
+    while system.picture() == *before {
+        assert!(system.steps() < start + LIMIT, "the picture stays the same");
+        if system.run(Some(system.steps() + 20_000))? != Stop::StepLimit {
+            break;
+        }
+    }
+    settle(system)?;
+    Ok(system.steps() - start)
+}
+
 /// Types `keys`, and settles.
 fn settle_after(
     system: &mut System<Typed, Vec<u8>>,
@@ -797,12 +814,24 @@ fn desk_shows_files_and_calc_in_windows() {
             before == system.picture().pixels,
             "a click behind the windows changed the picture"
         );
-        // Files: the list's first line is selected. Enter opens bin.
+        // Files: the table's first line is selected. Enter opens bin.
         click(system, 60, 60);
         settle(system)?;
-        assert_eq!([at(system, 120, 30), at(system, 320, 74)], [pale, chosen]);
+        assert_eq!([at(system, 120, 30), at(system, 320, 98)], [pale, chosen]);
         input.type_in(b"\r");
         settle(system)?;
+        // A click on a title sorts by it, and another turns the lines around;
+        // the one selected stays so.
+        let mut before = system.picture();
+        for _ in 0..2 {
+            // The cursor moves at once: what is waited for is the lines.
+            system.push_pointer(PointerEvent::Move { x: 260, y: 78 });
+            settle(system)?;
+            before = system.picture();
+            click(system, 260, 78);
+            settle_changed(system, &before)?;
+        }
+        assert!(before != system.picture(), "the lines turned around");
         keep("desk-1", &system.picture());
         // The calculator opens over it, and is dragged away.
         click(system, 60, 98);
@@ -841,8 +870,15 @@ fn desk_shows_files_and_calc_in_windows() {
         settle_after(system, input, b"q")?;
         assert_eq!([at(system, 300, 200), at(system, 25, 20)], [slate, pale]);
         assert_eq!(at(system, 100, 150), white);
-        // Quit, and the shell has the terminal again.
+        // The gallery of controls.
         click(system, 60, 124);
+        settle(system)?;
+        keep("desk-6", &system.picture());
+        assert_ne!(at(system, 300, 200), slate);
+        settle_after(system, input, b"q")?;
+        assert_eq!(at(system, 300, 200), slate);
+        // Quit, and the shell has the terminal again.
+        click(system, 60, 156);
         settle(system)?;
         left = Some(at(system, 300, 200));
         input.type_in(b"echo back\nexit\n");

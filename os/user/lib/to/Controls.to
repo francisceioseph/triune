@@ -305,6 +305,12 @@ public class TOTable : TOList {
         _descending = false;
     }
 
+    // Changes the columns. Each row must have a cell for each; those beyond
+    // do not show.
+    public func setColumns(_ list: TOArray<TOColumn>) {
+        _columns = list;
+    }
+
     // Shows rows, each an array with a text for each column, with the first
     // selected.
     public func setRows(_ rows: TOArray<TOArray<TOString>>) {

@@ -189,10 +189,13 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 ### M16: The look
 
-- [ ] The design tokens of Ant Design, not its code (it is a React library, under MIT): the primary blue `#1677ff`, a radius of 6 px, a grid of 8 px, text at 14 px, soft shadows
-- [ ] Controls in that style: buttons (primary, default, dashed), inputs, selects, tables, modals and tabs
+[ADR-0059](../adr/0059-look-of-the-kit.md).
 
-**Demo:** the programs of M15 in the new style, side by side with their terminal versions.
+- [x] The design tokens of Ant Design, not its code (it is a React library, under MIT): the primary blue `#1677ff`, a radius of 6 px, a grid of 8 px, text at 14 px, soft shadows
+- [x] Controls in that style: buttons (primary, default, dashed, danger), inputs, selects, tables, modals and tabs
+- [x] `files` with a table, sorted by any column
+
+**Demo:** `gallery` shows every control in the terminal, and `desk` shows the same window on the screen, beside `calc` and `files` in the new style. Done.
 
 ### M17: The Workspace
 

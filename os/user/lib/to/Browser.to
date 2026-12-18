@@ -1,22 +1,66 @@
-// Browser: a window that browses folders in a list. files shows it in a
-// terminal, and desk on a screen of pixels (ADR-0054, ADR-0058).
-// The list shows the folder, with folders first and ending in /, and .. on
-// top; the panel beside it shows what the file system says of the selected
-// name. Enter or a double click enters a folder, or opens a file, as the
-// program that shows the window says; e opens it to edit; d deletes it, and
-// r renames it, after asking in an alert; / keeps only the names that hold
-// a text, and an empty text shows them all again. Tab goes between the
-// list and the panel's buttons. q closes the window, if it can be closed.
+// Browser: a window that browses folders in a table. files shows it in a
+// terminal, and desk on a screen of pixels (ADR-0054, ADR-0058, ADR-0059).
+// The table shows the folder, with .. on top, then the folders, which end in
+// /, then the files. A click on a title, or s, sorts each group by that
+// column, and the same title again turns it around. The panel beside it shows
+// the rest of what the file system says of the selected name. Enter or a
+// double click enters a folder, or opens a file, as the program that shows
+// the window says; e opens it to edit; d deletes it, and r renames it, after
+// asking in an alert; / keeps only the names that hold a text, and an empty
+// text shows them all again. Tab goes between the table and the panel's
+// buttons. q closes the window, if it can be closed.
 module Browser;
 
+import Controls;
 import System;
 import TUI;
 
-// What the file system says of a name, as labels in a box, with a button
+// The columns of the table.
+private int byName = 0;
+private int bySize = 1;
+private int byDate = 2;
+
+// A name in the folder, as the table shows it, and what it is sorted by.
+class Entry {
+    readonly TOString name;
+    readonly bool isFolder;
+    readonly long size;
+    readonly long modified;
+    // Its line of the table, made once.
+    readonly TOArray<TOString> cells;
+
+    init(_ n: TOString, status st: TOFileStatus?) {
+        super.init();
+        _isFolder = false;
+        guard let s = st else {
+            _name = n;
+            _cells = [n, "", ""];
+            return;
+        }
+        _isFolder = s.isDirectory;
+        _size = s.size;
+        _modified = s.modified;
+        _name = _isFolder ? n.appending("/") : n;
+        _cells = [_name, "\(_size)", TODate(seconds: _modified).formatted("%Y-%m-%d")];
+    }
+
+    // Which comes first by a column; names that are equal by it keep the
+    // order of their names.
+    func order(_ other: Entry, by column: int) -> trit {
+        if (column == bySize && _size != other.size) {
+            return _size <=> other.size;
+        }
+        if (column == byDate && _modified != other.modified) {
+            return _modified <=> other.modified;
+        }
+        return _name.compare(other.name);
+    }
+}
+
+// What the table does not say of a name, as labels in a box, with a button
 // for each thing to do with it.
 class Panel : TOBox {
     private TOLabel kind;
-    private TOLabel size;
     private TOLabel links;
     private TOLabel modified;
     readonly TOButton open;
@@ -30,18 +74,17 @@ class Panel : TOBox {
         int edge = x.cell(1);
         int across = inside.width - x.cell(2);
         kind = TOLabel(text: "", row: x.line(1), column: edge, width: across);
-        size = TOLabel(text: "", row: x.line(2), column: edge, width: across);
-        links = TOLabel(text: "", row: x.line(3), column: edge, width: across);
-        modified = TOLabel(text: "", row: x.line(4), column: edge, width: across);
+        links = TOLabel(text: "", row: x.line(2), column: edge, width: across);
+        modified = TOLabel(text: "", row: x.line(3), column: edge, width: across);
         inside.addSubview(kind);
-        inside.addSubview(size);
         inside.addSubview(links);
         inside.addSubview(modified);
-        _open = TOButton(title: "Open", row: x.line(6), column: edge);
-        _rename = TOButton(title: "Rename", row: x.line(6),
-                           column: _open.column + _open.width + x.cell(2));
-        _remove = TOButton(title: "Delete", row: x.line(6),
-                           column: _rename.column + _rename.width + x.cell(2));
+        _open = TOButton(title: "Open", row: x.line(5), column: edge);
+        _rename = TOButton(title: "Rename", row: x.line(5),
+                           column: _open.column + _open.width + x.cell(1));
+        _remove = TOButton(title: "Delete", row: x.line(5),
+                           column: _rename.column + _rename.width + x.cell(1));
+        _remove.kind = buttonDanger;
         inside.addSubview(_open);
         inside.addSubview(_rename);
         inside.addSubview(_remove);
@@ -51,7 +94,6 @@ class Panel : TOBox {
     func clear() {
         self.title = "";
         kind.text = "";
-        size.text = "";
         links.text = "";
         modified.text = "";
     }
@@ -61,14 +103,12 @@ class Panel : TOBox {
         self.title = name;
         guard let st = try? TOFileStatus.of(path) else {
             kind.text = "cannot be read";
-            size.text = "";
             links.text = "";
             modified.text = "";
             return;
         }
         kind.text = st.isDirectory ? "a folder" : st.isDevice ? "a device" : "a file";
-        size.text = "\(st.size) octets";
-        links.text = "\(st.links) links";
+        links.text = st.links == 1 ? "1 link" : "\(st.links) links";
         modified.text = "changed \(TODate(seconds: st.modified).formatted("%Y-%m-%d %H:%M"))";
     }
 }
@@ -81,7 +121,8 @@ public class TOBrowser : TOWindow {
     private TOString folder;
     private TOString filter;
     private TOLabel place;
-    private TOList list;
+    private TOTable table;
+    private TOArray<Entry> entries;
     private Panel panel;
     private TOLabel message;
 
@@ -108,20 +149,28 @@ public class TOBrowser : TOWindow {
         int columns = all.width;
         folder = f;
         filter = "";
+        entries = TOArray();
         place = TOLabel(text: "", row: 0, column: 0, width: columns);
         place.style = styleReverse;
         place.autoresizingMask = resizeWidth;
-        int half = columns / 2;
-        list = TOList(row: line, column: 0, height: rows - 2 * line, width: half);
-        list.autoresizingMask = resizeWidth + resizeMaxColumn + resizeHeight;
-        list.selectionChanged = { [weak self] (sender: TOControl) in
+        // The panel is as wide as its buttons need.
+        int half = columns - x.cell(6) - 2 * x.boxSide() - x.buttonWidth("Open")
+                   - x.buttonWidth("Rename") - x.buttonWidth("Delete");
+        table = TOTable(columns: self.columnsFor(half), row: line, column: 0,
+                        height: rows - 2 * line, width: half);
+        table.sortedColumn = byName;
+        table.autoresizingMask = resizeWidth + resizeHeight;
+        table.headerClicked = { [weak self] (sender: TOControl, column: int) in
+            self?.sort(by: column);
+        };
+        table.selectionChanged = { [weak self] (sender: TOControl) in
             self?.showSelected();
         };
-        list.action = { [weak self] (sender: TOControl) in
+        table.action = { [weak self] (sender: TOControl) in
             self?.openSelected(editing: false);
         };
         panel = Panel(row: line, column: half, height: rows - 2 * line, width: columns - half);
-        panel.autoresizingMask = resizeMinColumn + resizeWidth + resizeHeight;
+        panel.autoresizingMask = resizeMinColumn + resizeHeight;
         panel.open.action = { [weak self] (sender: TOControl) in
             self?.openSelected(editing: false);
         };
@@ -134,11 +183,32 @@ public class TOBrowser : TOWindow {
         message = TOLabel(text: "", row: rows - line, column: 0, width: columns);
         message.autoresizingMask = resizeWidth + resizeMinRow;
         all.addSubview(place);
-        all.addSubview(list);
+        all.addSubview(table);
         all.addSubview(panel);
         all.addSubview(message);
-        self.makeFirstResponder(list);
+        self.makeFirstResponder(table);
         self.load(selecting: nil);
+    }
+
+    // The columns for a table w wide: the date only if names keep enough room.
+    private func columnsFor(_ w: int) -> TOArray<TOColumn> {
+        TOContext x = drawingContext();
+        TOArray<TOColumn> list = [TOColumn(title: "Name", width: 0, right: false),
+                                  TOColumn(title: "Size", width: x.cell(9), right: true)];
+        if (w - x.cell(20) - x.barWidth() >= x.cell(12)) {
+            list.add(TOColumn(title: "Changed", width: x.cell(11), right: false));
+        }
+        return list;
+    }
+
+    // The table may have another width.
+    public func layout() {
+        table.setColumns(self.columnsFor(table.width));
+        if (table.sortedColumn >= table.columns.count()) {
+            table.sortedColumn = byName;
+            table.descending = false;
+        }
+        self.arrange(selecting: table.selectedItem());
     }
 
     // Says text on the last line until the next key.
@@ -163,8 +233,7 @@ public class TOBrowser : TOWindow {
 
     // Reads the folder again, selecting the name chosen if it is there.
     public func load(selecting chosen: TOString?) {
-        TOArray<TOString> folders = TOArray();
-        TOArray<TOString> others = TOArray();
+        entries = TOArray();
         do {
             try TOPath.setCurrent(folder);
             folder = try TOPath.current();
@@ -178,43 +247,54 @@ public class TOBrowser : TOWindow {
                     continue;
                 }
                 TOFileStatus? st = try? TOFileStatus.of(name);
-                if (st?.isDirectory) {
-                    folders.add(name.appending("/"));
-                } else {
-                    others.add(name);
-                }
+                entries.add(Entry(name, status: st));
             }
         } catch let e {
             message.text = e.description();
         }
-        TOArray<TOString> items = TOArray();
+        self.arrange(selecting: chosen);
+    }
+
+    // Puts what was read in the table, in order, selecting the name chosen
+    // if it is there.
+    private func arrange(selecting chosen: TOString?) {
+        int column = table.sortedColumn;
+        bool down = table.descending;
+        TOArray<Entry> all = entries.sorted(by: { (a: Entry, b: Entry) -> trit in
+            if (a.isFolder != b.isFolder) {
+                return a.isFolder ? (trit)-1 : (trit)1;
+            }
+            return down ? b.order(a, by: column) : a.order(b, by: column);
+        });
+        TOArray<TOArray<TOString>> rows = TOArray();
         if (!folder.isEqual("/")) {
-            items.add("../");
+            rows.add(["../", "", ""]);
         }
-        TOArray<TOString> a = folders.sorted();
-        TOArray<TOString> b = others.sorted();
-        for (int i = 0; i < a.count(); i++) {
-            items.add(a.at(i));
+        for (int i = 0; i < all.count(); i++) {
+            rows.add(all.at(i).cells);
         }
-        for (int i = 0; i < b.count(); i++) {
-            items.add(b.at(i));
-        }
-        list.setItems(items);
-        guard let want = chosen else {
-            self.showSelected();
-            return;
-        }
-        for (int i = 0; i < items.count(); i++) {
-            if (items.at(i).isEqual(want)) {
-                list.select(i);
+        table.setRows(rows);
+        if (chosen != nil) {
+            TOString want = chosen ?? "";
+            for (int i = 0; i < rows.count(); i++) {
+                if (rows.at(i).at(0).isEqual(want)) {
+                    table.select(i);
+                }
             }
         }
         self.showSelected();
     }
 
+    // Sorts by a column, or the other way around if it was sorted by it.
+    private func sort(by column: int) {
+        table.descending = column == table.sortedColumn && !table.descending;
+        table.sortedColumn = column;
+        self.arrange(selecting: table.selectedItem());
+    }
+
     // The selected name, without the / of a folder, or nil.
     func selectedName() -> TOString? {
-        TOString? item = list.selectedItem();
+        TOString? item = table.selectedItem();
         guard let name = item else {
             return nil;
         }
@@ -331,6 +411,8 @@ public class TOBrowser : TOWindow {
             self.removeSelected();
         } else if (k == 'r') {
             self.renameSelected();
+        } else if (k == 's') {
+            self.sort(by: (table.sortedColumn + 1) % table.columns.count());
         } else if (k == '/') {
             self.askFilter();
         } else if (k == 'q' && self.closable) {

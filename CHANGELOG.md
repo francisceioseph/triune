@@ -122,6 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Fixed: a click behind the windows of `desk` brought the main window of the kit to the top, where it covered them all. The main window now stays at the back.
 - M16a: the kit in pixels takes its look from the design tokens of Ant Design, the colors and measures and none of its code. `TOCanvas` draws round corners with smoothed edges, shadows under the windows and a ring around the control that gets the keys, and darkens what is behind an alert. `TOButton` gains a `kind`: default, primary, dashed or danger. A frame of a window of 420 × 360 dragged takes at most 620 000 instructions. In the terminal a primary or danger button is bold, and the rest looks as before.
 - M16b: `Controls`, a new library module, has a table (`TOTable`), tabs (`TOTabs`) and a choice from a list (`TOSelect`), in the terminal and in pixels. The choice opens in a `TOPopup`, a window that a click outside takes away. `gallery`, a new program, shows every control of the kit.
+- M16c: `files` shows a folder as a table with the name, the size and the date, which a click on a title or `s` sorts, with the folders first. `desk` gains a button for the gallery of controls. ADR-0059 (the look of the kit, and its new controls) is proposed. Milestone M16 is done.
 - ADR-0058 accepted as proposed.
 
 ### Changed

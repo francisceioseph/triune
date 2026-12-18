@@ -65,9 +65,9 @@ Sat Dec 12 20:04:32 UTC 2026
 | `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
 | `gallery` | every control of the kit the full-screen programs are made of |
 | `snake` | a game: the cursor keys turn the snake |
-| `files` | browses folders: Enter opens, `e` edits, `r` renames, `d` deletes, `/` filters; the mouse clicks too |
+| `files` | browses folders: Enter opens, `e` edits, `r` renames, `d` deletes, `s` sorts, `/` filters; the mouse clicks too |
 
-`tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `desk` shows the calculator and the browser of folders in windows that move and overlap. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
+`tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `desk` shows the calculator, the browser of folders and the gallery of controls in windows that move and overlap. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
 
 `exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
 
@@ -143,6 +143,7 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M13 | a user-interface kit in the style of NeXTSTEP: windows, a chain of responders, controls with closures, the mouse, and `files` |
 | M14 | a screen with a blitter and a pointer, shown in a window over X11, and `paint` |
 | M15 | the user-interface kit in pixels, with a font of its own, and `desk`, whose windows move and overlap |
+| M16 | the look of the kit in pixels, from the design tokens of Ant Design, with tables, tabs and selects, and `gallery` |
 
 ## Contributing
 
