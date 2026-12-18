@@ -1,6 +1,6 @@
 # ADR-0061: Make TVM's screen 1024 × 768 pixels
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** spec chapter 9, TVM
 

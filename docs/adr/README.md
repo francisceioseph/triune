@@ -64,11 +64,11 @@ Rules:
 | [0052](0052-tobjc-closures.md) | Closures in TObjC, which capture by value | Accepted |
 | [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Accepted |
 | [0054](0054-tui-kit.md) | Grow `TUI` into a kit in the style of NeXTSTEP: nested views, windows, a chain of responders, controls with closures, and the mouse | Accepted |
-| [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Accepted |
+| [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Accepted (screen size superseded by [0061](0061-a-larger-screen.md)) |
 | [0056](0056-basic-blocks.md) | Run decoded basic blocks in TVM, and keep the single step as the definition | Accepted |
 | [0057](0057-jit-compiler.md) | Put off a compiler of hot blocks to x86-64 machine code in TVM, and keep its design | Accepted |
 | [0058](0058-kit-over-pixels.md) | Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed | Accepted |
 | [0059](0059-look-of-the-kit.md) | Give the kit in pixels the design tokens of Ant Design, and add a table, tabs and a choice from a list | Accepted |
 | [0060](0060-choices-between-constants.md) | Let a choice between constants become a ternary value without a cast | Accepted |
-| [0061](0061-a-larger-screen.md) | Make TVM's screen 1024 × 768 pixels | Proposed |
-| [0062](0062-the-workspace.md) | Give Triune OS a Workspace, with a menu, a Dock and windows that float | Proposed |
+| [0061](0061-a-larger-screen.md) | Make TVM's screen 1024 × 768 pixels | Accepted |
+| [0062](0062-the-workspace.md) | Give Triune OS a Workspace, with a menu, a Dock and windows that float | Accepted |

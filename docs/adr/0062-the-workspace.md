@@ -1,6 +1,6 @@
 # ADR-0062: Give Triune OS a Workspace, with a menu, a Dock and windows that float
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** OS, TObjC libraries, `tos`
 
