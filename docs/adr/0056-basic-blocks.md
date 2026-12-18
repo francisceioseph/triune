@@ -69,7 +69,7 @@ QEMU adds such a table in front of the physical one. TVM remembers instead the p
 
 ### A just-in-time compiler
 
-It would run faster still, but needs `unsafe` code, memory that is both written and executed, and a back end for each host. It is left for a decision of its own.
+It would run faster still, but needs `unsafe` code, memory that is both written and executed, and a back end for each host. It is left for a decision of its own, [ADR-0057](0057-jit-compiler.md).
 
 ## Consequences
 
