@@ -1,0 +1,45 @@
+// draw: the `draw` workload of the speed benchmark. It drags a window with
+// a shadow and eight letters across the screen: 400 frames, each a list of
+// 12 commands that flush() sends to /dev/screen in one write.
+module Draw;
+
+import Pixels;
+
+private int frames = 400;
+private int side = 120;
+
+func main() -> int {
+    TOPixels screen = TOPixels();
+    if (!screen.isOpen()) {
+        return 1;
+    }
+    tryte letter[8];
+    packMask(c"######..##..##..##..##..##..######......######..##..##..##..##..######..", 72, letter);
+    tword desk = pixel(-4, 0, 4);
+    tword white = pixel(13, 13, 13);
+    tword blue = pixel(-11, -1, 13);
+    screen.fill(x: 0, y: 0, width: screen.width, height: screen.height, color: desk,
+                weight: opaque);
+    int x = 0;
+    int y = 40;
+    for (int frame = 0; frame < frames; frame++) {
+        screen.fill(x: x, y: y, width: side + 4, height: side + 4, color: desk, weight: opaque);
+        x = x + 3;
+        if (x > 500) {
+            x = 0;
+        }
+        y = 40 + frame % 200;
+        screen.fill(x: x + 4, y: y + 4, width: side, height: side, color: pixel(-13, -13, -13),
+                    weight: 9);
+        screen.fill(x: x, y: y, width: side, height: side, color: white, weight: opaque);
+        screen.fill(x: x, y: y, width: side, height: 20, color: blue, weight: opaque);
+        for (int i = 0; i < 8; i++) {
+            screen.glyph(mask: letter, width: 8, height: 9, x: x + 8 + 10 * i, y: y + 5,
+                         foreground: white, background: blue);
+        }
+        if (!screen.flush()) {
+            return 1;
+        }
+    }
+    return 0;
+}

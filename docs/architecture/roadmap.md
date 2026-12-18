@@ -162,7 +162,7 @@ The kit of the roadmap, in the style of NeXTSTEP's Application Kit, over the ter
 
 The goal: a desktop in the spirit of NeXTSTEP, with a modern look in the style of Ant Design. The steps below are ordered by return on effort. Each design choice in them is still open and needs an ADR.
 
-The platform has no screen of pixels and no pointer of its own today: the mouse of M13 comes through the terminal.
+Since M14 the platform has a screen of pixels and a pointer of its own. The kit of M13 still draws in the terminal, and its mouse comes through it.
 
 ### M14: A screen, a pointer and a blitter
 

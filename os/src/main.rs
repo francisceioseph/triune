@@ -5,8 +5,8 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -220,77 +220,118 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
 /// How often the machine shows its screen in the window.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// What the machine's thread and the window's two threads share.
+#[derive(Default)]
+struct Shared {
+    next: Mutex<Next>,
+    /// Told when `next` changes.
+    changed: Condvar,
+    /// Whether the window is gone.
+    closed: AtomicBool,
+}
+
+/// What the window is to show next.
+#[derive(Default)]
+struct Next {
+    /// The latest picture, until it is shown.
+    picture: Option<Picture>,
+    /// Whether the window lost what it showed.
+    exposed: bool,
+}
+
+impl Shared {
+    /// Changes what to show next, and wakes the thread that paints.
+    fn change(&self, f: impl FnOnce(&mut Next)) {
+        f(&mut self.next.lock().expect("no thread panics with the lock"));
+        self.changed.notify_one();
+    }
+}
+
 /// Runs the machine and shows its screen in `window` about 60 times a
-/// second, while a thread sends the window's keys to the console and its
-/// mouse to the pointer (ADR-0055). Closing the window stops the machine,
-/// which shows as [`Stop::StepLimit`].
+/// second, while one thread paints and another sends the window's keys to
+/// the console and its mouse to the pointer (ADR-0055). Closing the window
+/// stops the machine, which shows as [`Stop::StepLimit`].
 fn run_with_window(
     system: &mut System<HostInput, io::Stdout>,
     window: Window,
     events: Receiver<Event>,
     keys: Sender<io::Result<Vec<u8>>>,
 ) -> io::Result<Stop> {
-    let latest = Arc::new(Mutex::new(None));
-    let closed = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Shared::default());
     let pointer = system.pointer_sender();
     {
-        let (latest, closed) = (Arc::clone(&latest), Arc::clone(&closed));
-        thread::spawn(move || show(window, &events, &keys, &pointer, &latest, &closed));
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || pass_on(&events, &keys, &pointer, &shared));
+    }
+    {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || paint(window, &shared));
     }
     loop {
         if let Some(stop) = system.run_until(Instant::now() + FRAME)? {
             return Ok(stop);
         }
-        *latest.lock().expect("the window's thread does not panic") = Some(system.picture());
-        if closed.load(Ordering::Relaxed) {
+        let picture = system.picture();
+        shared.change(|next| next.picture = Some(picture));
+        if shared.closed.load(Ordering::Relaxed) {
             return Ok(Stop::StepLimit);
         }
     }
 }
 
-/// The window's thread: passes its events on, and shows the latest
-/// picture.
-fn show(
-    mut window: Window,
+/// Passes the window's events on to the machine, until the window closes.
+fn pass_on(
     events: &Receiver<Event>,
     keys: &Sender<io::Result<Vec<u8>>>,
     pointer: &Sender<PointerEvent>,
-    latest: &Mutex<Option<Picture>>,
-    closed: &AtomicBool,
+    shared: &Shared,
 ) {
-    loop {
-        let event = match events.recv_timeout(FRAME) {
-            Ok(event) => Some(event),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Event::Close),
-        };
+    for event in events {
         let to_pointer = match event {
-            Some(Event::Keys(octets)) => {
+            Event::Keys(octets) => {
                 let _ = keys.send(Ok(octets));
-                None
+                continue;
             }
-            Some(Event::Move { x, y }) => Some(PointerEvent::Move { x, y }),
-            Some(Event::Press { x, y, button }) => Some(PointerEvent::Press { x, y, button }),
-            Some(Event::Release { x, y, button }) => Some(PointerEvent::Release { x, y, button }),
-            Some(Event::Wheel { x, y, direction }) => Some(PointerEvent::Wheel { x, y, direction }),
-            Some(Event::Expose) => {
-                window.forget();
-                None
+            Event::Move { x, y } => PointerEvent::Move { x, y },
+            Event::Press { x, y, button } => PointerEvent::Press { x, y, button },
+            Event::Release { x, y, button } => PointerEvent::Release { x, y, button },
+            Event::Wheel { x, y, direction } => PointerEvent::Wheel { x, y, direction },
+            Event::Expose => {
+                shared.change(|next| next.exposed = true);
+                continue;
             }
-            Some(Event::Close) => {
-                closed.store(true, Ordering::Relaxed);
-                return;
-            }
-            Some(Event::Error(_)) | None => None,
+            Event::Close => break,
+            Event::Error(_) => continue,
         };
-        if let Some(e) = to_pointer {
-            let _ = pointer.send(e);
+        let _ = pointer.send(to_pointer);
+    }
+    shared.closed.store(true, Ordering::Relaxed);
+}
+
+/// Shows each picture as soon as there is one, or the latest if several
+/// came meanwhile, until the window is gone. A picture like the one shown
+/// costs only a comparison.
+fn paint(mut window: Window, shared: &Shared) {
+    let mut shown = None;
+    loop {
+        let (picture, exposed) = {
+            let next = shared.next.lock().expect("no thread panics with the lock");
+            let mut next = shared
+                .changed
+                .wait_while(next, |next| next.picture.is_none())
+                .expect("no thread panics with the lock");
+            (next.picture.take(), std::mem::take(&mut next.exposed))
+        };
+        if exposed {
+            window.forget();
+        } else if picture == shown {
+            continue;
         }
-        let picture = latest.lock().map_or(None, |mut p| p.take());
-        if let Some(picture) = picture
+        shown = picture;
+        if let Some(picture) = &shown
             && window.show(&picture.to_rgb()).is_err()
         {
-            closed.store(true, Ordering::Relaxed);
+            shared.closed.store(true, Ordering::Relaxed);
             return;
         }
     }

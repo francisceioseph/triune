@@ -103,17 +103,11 @@ pub const GRANULE: i64 = 243;
 /// What a granule of RAM held when code in it was decoded: while the
 /// version is the same, so is the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CodeVersion {
-    granule: u64,
-    epoch: u64,
-}
+pub struct CodeVersion(u64);
 
 impl CodeVersion {
     /// A version that no granule has.
-    pub const NONE: Self = Self {
-        granule: u64::MAX,
-        epoch: u64::MAX,
-    };
+    pub const NONE: Self = Self(u64::MAX);
 }
 
 /// A contiguous block of RAM: `size` trytes starting at `base`, all zero.
@@ -125,8 +119,6 @@ pub struct Ram {
     /// is kept. A write to an odd one makes it even, and watching it again
     /// makes it odd: so it never has the same odd value for two contents.
     versions: Vec<u64>,
-    /// Goes up when anything may have been written ([`Ram::as_mut_slice`]).
-    epoch: u64,
     /// Whether a write changed a granule whose code is kept.
     code_written: bool,
 }
@@ -150,7 +142,6 @@ impl Ram {
             base: base.value(),
             cells: vec![Tryte::ZERO; size],
             versions: vec![0; size.div_ceil(GRANULE as usize)],
-            epoch: 0,
             code_written: false,
         }
     }
@@ -160,10 +151,7 @@ impl Ram {
     #[must_use]
     #[inline]
     pub fn code_version(&self, granule: usize) -> Option<CodeVersion> {
-        Some(CodeVersion {
-            granule: *self.versions.get(granule)?,
-            epoch: self.epoch,
-        })
+        self.versions.get(granule).map(|&v| CodeVersion(v))
     }
 
     /// The number of the granule of `addr`, or `None` if it is not RAM.
@@ -181,10 +169,7 @@ impl Ram {
     /// Panics if there is no granule of that number.
     pub fn watch_code(&mut self, granule: usize) -> CodeVersion {
         self.versions[granule] |= 1;
-        CodeVersion {
-            granule: self.versions[granule],
-            epoch: self.epoch,
-        }
+        CodeVersion(self.versions[granule])
     }
 
     /// Whether a write changed code that was being watched, since the last
@@ -228,13 +213,22 @@ impl Ram {
         &self.cells
     }
 
-    /// The trytes of RAM, to change, from `base` upward: where the blitter
-    /// draws (spec §9.8).
+    /// The trytes of RAM from index `start`, `len` of them, to change: a
+    /// row where the blitter draws (spec §9.8).
+    ///
+    /// # Panics
+    ///
+    /// Panics if they are not all RAM.
     #[must_use]
-    pub fn as_mut_slice(&mut self) -> &mut [Tryte] {
-        self.epoch += 1;
-        self.code_written = true;
-        &mut self.cells
+    pub fn cells_mut(&mut self, start: usize, len: usize) -> &mut [Tryte] {
+        let end = start + len;
+        assert!(end <= self.cells.len(), "the trytes must be RAM");
+        if len > 0 {
+            for granule in start / GRANULE as usize..=(end - 1) / GRANULE as usize {
+                self.wrote(granule);
+            }
+        }
+        &mut self.cells[start..end]
     }
 
     /// The `len` trytes from `addr`, if they are all RAM: where a device
@@ -243,12 +237,7 @@ impl Ram {
     pub fn range_mut(&mut self, addr: Word, len: usize) -> Option<&mut [Tryte]> {
         let start = self.index(addr)?;
         let end = start.checked_add(len)?;
-        if len > 0 && end <= self.cells.len() {
-            for granule in start / GRANULE as usize..=(end - 1) / GRANULE as usize {
-                self.wrote(granule);
-            }
-        }
-        self.cells.get_mut(start..end)
+        (end <= self.cells.len()).then(|| self.cells_mut(start, len))
     }
 
     #[inline]
@@ -366,7 +355,10 @@ mod tests {
         check(&|r| _ = r.range_mut(at(0), 243), false);
         check(&|r| _ = r.range_mut(at(0), 244), true);
         check(&|r| _ = r.range_mut(at(0), 0), false);
-        check(&|r| _ = r.as_mut_slice(), true);
+        check(&|r| _ = r.cells_mut(485, 1), true);
+        check(&|r| _ = r.cells_mut(0, 243), false);
+        check(&|r| _ = r.cells_mut(486, 243), false);
+        check(&|r| _ = r.cells_mut(300, 0), false);
         check(&|r| _ = r.as_slice(), false);
     }
 

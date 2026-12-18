@@ -1,6 +1,6 @@
-//! The speed of TVM, in instructions a second, on four fixed workloads:
-//! booting Triune OS, a shell session that lists `/bin`, a loop of
-//! arithmetic and a loop of loads and stores.
+//! The speed of TVM, in instructions a second, on five fixed workloads:
+//! booting Triune OS, a shell session that lists `/bin`, a program that
+//! draws all the time, a loop of arithmetic and a loop of loads and stores.
 //!
 //! `cargo bench -p tos --bench speed` runs them all;
 //! `cargo bench -p tos --bench speed -- ls --runs 3` runs one, three times.
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use tisa::image::Image;
 use tisa::privileged::Csr;
 use tisa::{Reg, Word};
+use tos::mkfs::{Fs, FsError};
 use tvm::bus::Bus;
 use tvm::device::Disk;
 use tvm::machine::{Config, Stop};
@@ -119,9 +120,27 @@ fn on_thread(workload: &Workload) -> Run {
     })
 }
 
+/// A disk whose `init` starts the program `speed/draw.to` as its shell.
+fn draw_disk(dir: &Path) -> Result<Vec<u8>, Vec<String>> {
+    let (init, draw) = (
+        tos::program("init")?,
+        tos::objc_program(&dir.join("draw.to"))?,
+    );
+    let image = || -> Result<Vec<u8>, FsError> {
+        let mut fs = Fs::new(1000, 100);
+        fs.add_device("/dev/console", 1)?;
+        fs.add_device("/dev/screen", 2)?;
+        fs.add_file("/bin/init", &init.to_octets())?;
+        fs.add_file("/bin/sh", &draw.to_octets())?;
+        fs.image()
+    };
+    image().map_err(|e| vec![e.to_string()])
+}
+
 /// The workloads whose names are in `names`, or all of them.
 fn workloads(names: &[String]) -> Result<Vec<Workload>, Vec<String>> {
     let wanted = |name: &str| names.is_empty() || names.iter().any(|n| n == name);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/speed");
     let mut out = Vec::new();
     if wanted("boot") || wanted("ls") {
         let (firmware, kernel) = (tos::firmware()?, tos::kernel()?);
@@ -138,12 +157,20 @@ fn workloads(names: &[String]) -> Result<Vec<Workload>, Vec<String>> {
             }
         }
     }
+    if wanted("draw") {
+        out.push(Workload {
+            name: "draw",
+            firmware: tos::firmware()?,
+            kernel: Some(tos::kernel()?),
+            disk: Some(draw_disk(&dir)?),
+            input: "",
+        });
+    }
     for (name, source) in [
         ("arithmetic", include_str!("speed/arithmetic.s")),
         ("memory", include_str!("speed/memory.s")),
     ] {
         if wanted(name) {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/speed");
             let read = |p: &Path| std::fs::read_to_string(p);
             let assembly = tas::assemble_at(source, &dir, &read, tld::ORIGIN)
                 .map_err(|es| es.iter().map(ToString::to_string).collect::<Vec<_>>())?;

@@ -114,6 +114,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0056: TVM runs decoded basic blocks, and is 17 to 22 times faster than before any work on speed, with the same results. `step` stays the one full definition of an instruction. Random programs, the conformance suite and a session of Triune OS check that both ways leave the same machine. `conformance/platform/code.s` checks that a fetch sees code that a store, the disk, the blitter or a page table changed.
 - ADR-0057: TVM does not get a just-in-time compiler for now. The ADR keeps what one for x86-64 would bring and cost, with measured upper bounds, and its design.
 - ADR-0056 and ADR-0057 accepted.
+- Programs that draw run 2.5 times faster: the blitter names the rows it writes, so other decoded blocks stay valid, and it blends with less arithmetic. In `tos run --display`, a picture is shown as soon as it is ready, and a table gives the colors: from an event of the mouse to its picture takes 13 ms, where it took 31. The `speed` benchmark gains the workload `draw`. [tvm/README.md](tvm/README.md#speed) has the measurements.
 
 ### Changed
 

@@ -76,7 +76,7 @@ Principles the code follows:
 
 ## Speed
 
-`cargo bench -p tos --bench speed` runs four workloads that repeat exactly and prints their speed in instructions a second. It also prints a hash of the final state (registers, counters, `TIME`, console output and RAM): an optimization must change neither the hash nor the number of instructions. The sources are in [os/benches/](../os/benches/speed.rs).
+`cargo bench -p tos --bench speed` runs five workloads that repeat exactly and prints their speed in instructions a second. It also prints a hash of the final state (registers, counters, `TIME`, console output and RAM): an optimization must change neither the hash nor the number of instructions. The sources are in [os/benches/](../os/benches/speed.rs).
 
 The baseline, before any work on speed, was measured on 2026-12-18 on a Ryzen 7 5825U, as the median of 5 runs:
 
@@ -138,6 +138,24 @@ The second round runs basic blocks ([ADR-0056](../docs/adr/0056-basic-blocks.md)
 What made blocks faster, in million instructions a second on `ls`: a first version, 96; the most frequent instructions with a jump of their own and their memory accesses inlined, 109; no division to find a block or to translate an address in the same page, 128; fewer looks at the host, 130. Giving instructions a jump of their own *without* inlining their accesses was slower, 96.
 
 With a window open (`tos run --display`) and the machine busy, TVM ran as fast as without one: 125 and 124 million instructions a second. Publishing a picture takes the machine's thread 0.02 ms, 60 times a second.
+
+The third round is about drawing. A fifth workload, `draw`, drags a window with a shadow and eight letters through 400 frames, each a list of 12 commands: 12 253 047 instructions, state `46f2cd2d09a987a9`. Its time includes the blitter's own work, which is not counted in instructions. Each column adds to the one before, as the median of 7 interleaved runs of each build:
+
+| Workload | Before | Only the rows drawn | Faster blending |
+|----------|-------:|--------------------:|----------------:|
+| `draw` | 44.56 | 78.04 | 112.41 |
+
+- **Only the rows drawn.** A list that drew made every block be decoded again. Now the blitter names the rows it writes, and only the blocks in them are.
+- **Faster blending.** The channels of a pixel are the digits in base 27 of its value plus 9841, which is never negative, so a host divides it fast.
+
+The other workloads did not change. The window improved too, measured while `paint` runs and the mouse moves, as the median of 6 s:
+
+| | Before | Now |
+|--|-------:|----:|
+| from an event of the mouse to its picture sent to the X server | 31 ms | 13 ms |
+| a picture's pixels to colors | 4.0 ms | 0.32 ms |
+
+The thread that paints now waits for a picture, where it looked for one every 16 ms, and a table gives each pixel's color. Of the 13 ms that are left, most is the wait for the next of the 60 pictures a second.
 
 ## Not yet implemented
 

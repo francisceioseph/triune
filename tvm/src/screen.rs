@@ -100,6 +100,25 @@ pub fn blend(new: i64, old: i64, k: i64) -> i64 {
     pixel(c(0), c(1), c(2))
 }
 
+/// The channels of a pixel, each plus 13: digits in 0 … 26. A host divides
+/// small numbers that are not negative fast, and many at once.
+#[inline]
+const fn digits(pixel: Tryte) -> [u32; 3] {
+    let v = (pixel.value() as i32 + 9841) as u32; // 0 … 19 682
+    [v / 729, v / 27 % 27, v % 27]
+}
+
+/// [`blend`], from the digits of `new`.
+#[inline]
+fn mix(new: [u32; 3], old: Tryte, k: u32) -> Tryte {
+    // With n and o the channels, k·(n + 13) + (27 − k)·(o + 13) is
+    // k·n + (27 − k)·o + 27·13, so the result is the digit of the blend.
+    let old = digits(old);
+    let c = |i: usize| (k * new[i] + (27 - k) * old[i] + 13) / 27;
+    let v = 729 * c(0) + 27 * c(1) + c(2);
+    Tryte::new(i128::from(v as i32 - 9841)).unwrap_or_default() // always in range
+}
+
 /// Trit `i` (0 … 8) of a tryte's value.
 fn trit(mut v: i64, i: u32) -> i64 {
     for _ in 0..i {
@@ -368,15 +387,15 @@ fn fill(ram: &mut Ram, target: Surface, args: &[i64; 7]) -> Result<bool, Failed>
         return Ok(false);
     }
     let first = target.index(ram, 0, 0).ok_or(Failed)?;
-    let cells = ram.as_mut_slice();
     for row in y0..y1 {
         let start = first + idx((y + row) * target.stride + x + x0);
-        let line = &mut cells[start..start + idx(x1 - x0)];
+        let line = ram.cells_mut(start, idx(x1 - x0));
         if weight == OPAQUE {
             line.fill(color);
         } else {
+            let new = digits(color);
             for p in line {
-                *p = tryte(blend(color.value().into(), p.value().into(), weight));
+                *p = mix(new, *p, weight as u32);
             }
         }
     }
@@ -397,21 +416,20 @@ fn copy(ram: &mut Ram, source: Surface, target: Surface, args: &[i64; 7]) -> Res
     let from = source.index(ram, 0, 0).ok_or(Failed)?;
     let to = target.index(ram, 0, 0).ok_or(Failed)?;
     let len = idx(x1 - x0);
-    let cells = ram.as_mut_slice();
     let rows: Vec<Vec<Tryte>> = (y0..y1)
         .map(|row| {
             let start = from + idx((sy + row) * source.stride + sx + x0);
-            cells[start..start + len].to_vec()
+            ram.as_slice()[start..start + len].to_vec()
         })
         .collect();
     for (row, pixels) in (y0..y1).zip(rows) {
         let start = to + idx((y + row) * target.stride + x + x0);
-        let line = &mut cells[start..start + len];
+        let line = ram.cells_mut(start, len);
         if weight == OPAQUE {
             line.copy_from_slice(&pixels);
         } else {
             for (p, new) in line.iter_mut().zip(pixels) {
-                *p = tryte(blend(new.value().into(), p.value().into(), weight));
+                *p = mix(digits(new), *p, weight as u32);
             }
         }
     }
@@ -432,13 +450,13 @@ fn glyph(ram: &mut Ram, target: Surface, args: &[i64; 7]) -> Result<bool, Failed
         .ok_or(Failed)?
         .to_vec();
     let to = target.index(ram, 0, 0).ok_or(Failed)?;
-    let cells = ram.as_mut_slice();
     for row in y0..y1 {
-        for col in x0..x1 {
+        let start = to + idx((y + row) * target.stride + x + x0);
+        let line = ram.cells_mut(start, idx(x1 - x0));
+        for (p, col) in line.iter_mut().zip(x0..x1) {
             let bit = mask_trit(&mask, idx(row * width + col));
             if bit != 0 {
-                let at = to + idx((y + row) * target.stride + x + col);
-                cells[at] = if bit > 0 { fg } else { bg };
+                *p = if bit > 0 { fg } else { bg };
             }
         }
     }
@@ -448,11 +466,6 @@ fn glyph(ram: &mut Ram, target: Surface, args: &[i64; 7]) -> Result<bool, Failed
 /// A count or index that clipping keeps at 0 or more.
 fn idx(v: i64) -> usize {
     usize::try_from(v).expect("clipping keeps indices at 0 or more")
-}
-
-/// A pixel that blending keeps in range.
-fn tryte(v: i64) -> Tryte {
-    Tryte::new(v.into()).expect("a blend of two pixels is a pixel")
 }
 
 /// The cursor as the screen shows it.
@@ -486,18 +499,38 @@ pub fn brightness(c: i64) -> u32 {
     u32::try_from(((c + 13) * 255 + 13) / 26).expect("a channel is in −13 … 13")
 }
 
+/// [`rgb`] of each pixel from −9841 to 9841. Looking a pixel up is three
+/// times as fast as computing it.
+static RGB: [u32; 19_683] = {
+    let mut table = [0; 19_683];
+    let mut i = 0;
+    while i < table.len() {
+        let Some(pixel) = Tryte::new(i as i128 - 9841) else {
+            panic!("the table has one entry for each tryte");
+        };
+        table[i] = rgb(pixel);
+        i += 1;
+    }
+    table
+};
+
 /// A pixel as `0x00RRGGBB`.
 #[must_use]
-pub fn rgb(pixel: i64) -> u32 {
-    let [r, g, b] = channels(pixel);
-    brightness(r) << 16 | brightness(g) << 8 | brightness(b)
+pub const fn rgb(pixel: Tryte) -> u32 {
+    /// [`brightness`], from the digit of a channel.
+    const fn light(digit: u32) -> u32 {
+        (digit * 255 + 13) / 26
+    }
+    let [r, g, b] = digits(pixel);
+    light(r) << 16 | light(g) << 8 | light(b)
 }
 
 impl Picture {
     /// The picture with the cursor over it, as `0x00RRGGBB`, row by row.
     #[must_use]
     pub fn to_rgb(&self) -> Vec<u32> {
-        let mut out: Vec<u32> = self.pixels.iter().map(|p| rgb(p.value().into())).collect();
+        let look_up = |p: &Tryte| RGB[(i32::from(p.value()) + 9841) as usize];
+        let mut out: Vec<u32> = self.pixels.iter().map(look_up).collect();
         if let Some(c) = &self.cursor {
             for (i, &t) in c.mask.iter().enumerate() {
                 let i = i as i64;
@@ -731,9 +764,31 @@ mod tests {
         assert_eq!(channels(0), [0, 0, 0]);
         assert_eq!(channels(pixel(-11, -1, 13)), [-11, -1, 13]);
         assert_eq!(pixel(13, -13, -13), 9113);
-        assert_eq!(rgb(9841), 0x00FF_FFFF);
-        assert_eq!(rgb(-9841), 0);
-        assert_eq!(rgb(0), 0x0080_8080);
+        assert_eq!(rgb(Tryte::MAX), 0x00FF_FFFF);
+        assert_eq!(rgb(Tryte::MIN), 0);
+        assert_eq!(rgb(Tryte::ZERO), 0x0080_8080);
+    }
+
+    /// `rgb` and `mix` are fast forms of what `channels`, `brightness` and
+    /// `blend` define: they agree on every pixel and every weight.
+    #[test]
+    fn the_fast_forms_agree_with_the_definitions() {
+        for value in -9841..=9841 {
+            let old = Tryte::new(value.into()).unwrap();
+            let channels = channels(value);
+            assert_eq!(digits(old).map(|d| i64::from(d) - 13), channels);
+            let light = channels.map(brightness);
+            assert_eq!(rgb(old), light[0] << 16 | light[1] << 8 | light[2]);
+            assert_eq!(RGB[(value + 9841) as usize], rgb(old));
+            // Each channel meets another one, and so every pair of values of
+            // a channel is met.
+            let new = pixel(channels[1], channels[2], channels[0]);
+            let from = digits(Tryte::new(new.into()).unwrap());
+            for k in 0..=OPAQUE {
+                let mixed = mix(from, old, k as u32).value();
+                assert_eq!(i64::from(mixed), blend(new, value, k));
+            }
+        }
     }
 
     #[test]
