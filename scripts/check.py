@@ -16,7 +16,8 @@ Checks
    Counting-table rows of the form  | 5 | `1TT` | 9 − 3 − 1 |  are also checked.
 2. Links.  Every relative Markdown link must point to an existing file, and
    every `#anchor` must match a heading in the target (GitHub slug rules).
-3. The font.  os/user/lib/to/Font.to must be what scripts/font.py packs.
+3. The font and the icons.  os/user/lib/to/Font.to must be what scripts/font.py
+   packs, and Icons.to what scripts/icons.py packs.
 
 Only the Python standard library is used.
 """
@@ -28,6 +29,7 @@ import sys
 from pathlib import Path
 
 import font
+import icons
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -163,8 +165,7 @@ def main() -> int:
         text = f.read_text(encoding="utf-8")
         errors += check_literals(f.relative_to(ROOT), text)
         errors += check_links(f, text, cache)
-    if problem := font.stale():
-        errors.append(problem)
+    errors += [problem for problem in (font.stale(), icons.stale()) if problem]
     for e in errors:
         print(e)
     print(f"checked {len(files)} files: {'FAIL' if errors else 'ok'} ({len(errors)} problems)")

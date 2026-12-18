@@ -1,0 +1,40 @@
+// A menu in a terminal (ADR-0062): a click opens the menu of an item, where
+// the arrows and Enter choose. What was chosen shows on the last line.
+module Main;
+
+import Menu;
+import System;
+import TUI;
+
+class Show : TOApplication {
+    private TOLabel said;
+
+    init() {
+        super.init();
+        said = TOLabel(text: "nothing", row: 20, column: 0, width: 40);
+        self.add(said);
+        TOMenu menu = TOMenu(title: "Show", row: 1, column: 2, width: 16);
+        TOMenuItem off = self.item("Not now");
+        off.enabled = false;
+        TOMenuItem on = self.item("Checked");
+        on.checked = true;
+        menu.setItems([TOMenuItem(title: "More", items: [self.item("First"), off, on]),
+                       self.item("Direct")]);
+        self.show(menu);
+    }
+
+    private func item(_ title: TOString) -> TOMenuItem {
+        return TOMenuItem(title: title, key: "x", action: { [weak self] (item: TOMenuItem) in
+            self?.say("chose \(item.title)");
+        });
+    }
+
+    func say(_ text: TOString) {
+        said.text = text;
+    }
+}
+
+func main() -> int {
+    Show().run();
+    return 0;
+}

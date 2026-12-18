@@ -1,5 +1,5 @@
 // Gallery: a window with every control of the kit (milestone M16, ADR-0059).
-// gallery shows it in a terminal, and desk on a screen of pixels, to see the
+// gallery shows it in a terminal, and workspace on a screen of pixels, to see the
 // two side by side. q closes it, if it can be closed.
 module Gallery;
 

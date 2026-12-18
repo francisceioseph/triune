@@ -293,6 +293,20 @@ public class TOContext {
         return 0;
     }
 
+    // The line of a menu's title, one of its items, and how wide an item is
+    // with its key.
+    public func menuTop() -> int {
+        return 1;
+    }
+
+    public func menuItemHeight() -> int {
+        return 1;
+    }
+
+    public func menuItemWidth(_ title: TOString, key: TOString) -> int {
+        return title.length() + key.length() + 6;
+    }
+
     // Blanks everything.
     public func clear() {
     }
@@ -404,6 +418,22 @@ public class TOContext {
     // The bar of a view that shows height of total, from top on, when last
     // is the largest top.
     public func drawBar(column: int, height: int, total: int, top: int, last: int) {
+    }
+
+    // The edge, the background and the title of a menu.
+    public func drawMenu(title: TOString, height: int, width: int) {
+    }
+
+    // An item of a menu at row, with the key that does the same and, if more
+    // is true, a mark that it opens a menu of its own.
+    public func drawMenuItem(_ title: TOString, key: TOString, row: int, width: int,
+                             selected: bool, enabled: bool, checked: bool, more: bool) {
+    }
+
+    // A tile of the Dock at row, with the icon that starts at word mask.
+    // Only a context of pixels draws icons.
+    public func drawTile(_ title: TOString, icon mask: const tword *, row: int, height: int,
+                         width: int, running: bool) {
     }
 
     // Sends what changed since the last refresh.
@@ -654,6 +684,26 @@ public class TOScreen : TOContext {
     public func drawPopup(height: int, width: int) {
         self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: 0);
         self.box(row: 0, column: 0, height: height, width: width, style: 0);
+    }
+
+    public func drawMenu(title: TOString, height: int, width: int) {
+        self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: 0);
+        self.box(row: 0, column: 0, height: height, width: width, style: 0);
+        self.push(row: 0, column: 1, height: 1, width: width - 2);
+        self.put(title, row: 0, column: 1, style: styleBold);
+        self.pop();
+    }
+
+    public func drawMenuItem(_ title: TOString, key: TOString, row: int, width: int,
+                             selected: bool, enabled: bool, checked: bool, more: bool) {
+        int style = selected ? styleReverse : 0;
+        self.fill(row: row, column: 0, height: 1, width: width, octet: ' ', style: style);
+        self.put(enabled ? title : "(\(title))", row: row, column: enabled ? 2 : 1, style: style);
+        self.put(more ? ">" : key, row: row, column: width - 1 - (more ? 1 : key.length()),
+                 style: style);
+        if (checked) {
+            self.put("*", row: row, column: 0, style: style);
+        }
     }
 
     public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
@@ -1317,6 +1367,35 @@ private func gather(_ view: TOView, _ into: TOArray<TOView>) {
     }
 }
 
+// A line of a menu: its action, or a menu of its own with more items.
+public class TOMenuItem {
+    public readonly TOString title;
+    // The key that does the same in the window, to show beside the title.
+    public readonly TOString key;
+    public readonly ((TOMenuItem) -> void)? action;
+    public readonly TOArray<TOMenuItem>? items;
+    public bool enabled;
+    public bool checked;
+
+    public init(title t: TOString, key k: TOString, action act: (TOMenuItem) -> void) {
+        super.init();
+        _title = t;
+        _key = k;
+        _action = act;
+        _enabled = true;
+        _checked = false;
+    }
+
+    public init(title t: TOString, items list: TOArray<TOMenuItem>) {
+        super.init();
+        _title = t;
+        _key = "";
+        _items = list;
+        _enabled = list.count() > 0;
+        _checked = false;
+    }
+}
+
 // A view on the screen that holds others in its contentView, with or
 // without a frame and a title, and that knows which of them gets the keys
 // first. Tab and Shift-Tab move that to the next and the previous view
@@ -1338,6 +1417,12 @@ public class TOWindow : TOView {
     // as the key window. A click outside takes it away, and does nothing
     // else.
     public bool popup;
+    // What opened a window that pops up: a click there does not only take the
+    // window away, but goes on to it.
+    public weak TOView? opener;
+    // A window that floats is over the others, but under those that pop up,
+    // and never gets the keys: a menu, or the Dock.
+    public bool floating;
     // Whether it is the window that gets the keys; the application says.
     public bool key;
     // Whether its frame has a box that closes it, where the context draws
@@ -1380,6 +1465,11 @@ public class TOWindow : TOView {
         return self;
     }
 
+    // What a menu shows for the window while it gets the keys.
+    public func menuItems() -> TOArray<TOMenuItem> {
+        return TOArray();
+    }
+
     // Takes the window off the screen; a click on the box that closes it
     // sends this. A subclass may override it, to ask first.
     public func close() {
@@ -1392,9 +1482,16 @@ public class TOWindow : TOView {
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         TOContext x = drawingContext();
         closing = _bordered && _closable && x.isCloseBox(row: r, column: c, width: self.width);
-        dragRow = _bordered && !closing && r < x.frameTop() ? r : -1;
-        dragColumn = c;
+        self.grab(row: _bordered && !closing && r < x.frameTop() ? r : -1, column: c);
         return _bordered;
+    }
+
+    // Lets the mouse drag the window by the point at row and column, or not
+    // if row is −1.
+    public func grab(row r: int, column c: int) -> bool {
+        dragRow = r;
+        dragColumn = c;
+        return true;
     }
 
     // The title stays on the screen, and enough of it to drag it back.
@@ -2135,11 +2232,21 @@ public class TOApplication : TOResponder {
         _mainWindow.contentView.addSubview(view);
     }
 
-    // Shows window over the others, as the key window.
+    // How near the front a window stays: those that pop up or are modal are
+    // over those that float.
+    private func layer(_ window: TOWindow) -> trit {
+        return window.popup || window.modal ? 1 : window.floating ? 0 : -1;
+    }
+
+    // Shows window over the others, as the key window unless it floats.
     public func show(_ window: TOWindow) {
         self.close(window);
         window.application = self;
-        _windows.add(window);
+        int i = _windows.count();
+        while (i > 0 && self.layer(_windows.at(i - 1)) > self.layer(window)) {
+            i--;
+        }
+        _windows.insert(window, at: i);
         stale = true;
     }
 
@@ -2152,13 +2259,24 @@ public class TOApplication : TOResponder {
         }
     }
 
-    // The window that gets the keys: the last one shown.
+    // The window that gets the keys: the last one shown that does not float.
     public func keyWindow() -> TOWindow? {
-        int n = _windows.count();
-        if (n == 0) {
-            return nil;
+        for (int i = _windows.count() - 1; i >= 0; i--) {
+            if (!_windows.at(i).floating) {
+                return _windows.at(i);
+            }
         }
-        return _windows.at(n - 1);
+        return nil;
+    }
+
+    // The same, but for those that pop up, which belong to another.
+    public func activeWindow() -> TOWindow? {
+        for (int i = _windows.count() - 1; i >= 0; i--) {
+            if (!_windows.at(i).floating && !_windows.at(i).popup) {
+                return _windows.at(i);
+            }
+        }
+        return nil;
     }
 
     // Places the views for the screen's size, beyond what their masks do;
@@ -2226,6 +2344,7 @@ public class TOApplication : TOResponder {
             return;
         }
         TOView? hit = nil;
+        TOView? opener = nil;
         int i = _windows.count() - 1;
         for (; i >= 0; i--) {
             hit = _windows.at(i).hitTest(row: row, column: column);
@@ -2233,6 +2352,10 @@ public class TOApplication : TOResponder {
                 break;
             }
             if (_windows.at(i).popup) {
+                opener = _windows.at(i).opener;
+                if (opener?.hitTest(row: row, column: column) != nil) {
+                    continue;
+                }
                 if (k == keyMouse) {
                     self.close(_windows.at(i));
                 }
@@ -2244,7 +2367,7 @@ public class TOApplication : TOResponder {
         }
         TOWindow w = _windows.at(i);
         if (k == keyMouse) {
-            if (i != _windows.count() - 1 && w != _mainWindow) {
+            if (i != _windows.count() - 1 && w != _mainWindow && !w.floating) {
                 self.show(w);
             }
             if (v.acceptsFirstResponder()) {
@@ -2290,13 +2413,10 @@ public class TOApplication : TOResponder {
     public func draw() {
         _screen.clear();
         _screen.hideCursor();
-        int top = _windows.count() - 1;
-        while (top > 0 && _windows.at(top).popup) {
-            top--;
-        }
+        TOWindow? active = self.activeWindow();
         for (int i = 0; i < _windows.count(); i++) {
             TOWindow w = _windows.at(i);
-            w.key = i >= top;
+            w.key = w.popup || w == active;
             if (w.modal) {
                 _screen.drawShade();
             }

@@ -3,12 +3,16 @@
 module Main;
 
 import Canvas;
+import Dock;
 import Gallery;
+import Icons;
+import Menu;
 import System;
 import TUI;
 
 class Show : TOApplication {
     private TOCanvas canvas;
+    private TODockItem item;
 
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
@@ -17,6 +21,37 @@ class Show : TOApplication {
         TOGallery low = TOGallery(row: 618, column: 100);
         low.closable = true;
         self.show(low);
+        // At the right, where its menus open to the left.
+        TOMenu menu = TOMenu(title: "Menu", row: 8, column: 800, width: 120);
+        TOMenuItem first = self.opens("Gallery");
+        TOMenuItem off = self.opens("Off");
+        off.enabled = false;
+        TOMenuItem on = self.opens("Checked");
+        on.checked = true;
+        menu.setItems([TOMenuItem(title: "One", items: [first, off, on]),
+                       TOMenuItem(title: "Two", items: [self.opens("A much longer title")])]);
+        self.show(menu);
+        TODockItem files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
+            self?.add();
+        });
+        item = files;
+        self.show(TODock(items: [files, TODockItem(title: "Paint", icon: iconPaint,
+                                                   start: { () in
+        })]));
+    }
+
+    private func opens(_ title: TOString) -> TOMenuItem {
+        return TOMenuItem(title: title, key: "k", action: { [weak self] (sender: TOMenuItem) in
+            self?.add();
+        });
+    }
+
+    // One more window, under the menu and the Dock.
+    private func add() {
+        TOGallery g = TOGallery(row: 60, column: 560);
+        g.closable = true;
+        item.windows.add(g);
+        self.show(g);
     }
 
     func handle(key k: int) -> bool {

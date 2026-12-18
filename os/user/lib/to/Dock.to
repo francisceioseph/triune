@@ -1,0 +1,108 @@
+// Dock: the programs of the Workspace as tiles at the edge of the screen
+// (milestone M17, ADR-0062).
+module Dock;
+
+import Icons;
+import System;
+import TUI;
+
+// A program in the Dock: its name, its icon, what starts it, and the windows
+// of it that are open.
+public class TODockItem {
+    public readonly TOString title;
+    public readonly int icon;
+    public readonly () -> void start;
+    public readonly TOArray<TOWindow> windows;
+
+    public init(title t: TOString, icon i: int, start s: () -> void) {
+        super.init();
+        _title = t;
+        _icon = i;
+        _start = s;
+        _windows = TOArray();
+    }
+
+    // Starts the program, or opens one more window of it.
+    public func launch() {
+        () -> void begin = _start;
+        begin();
+    }
+}
+
+// The size of a tile, in pixels.
+private int tileHeight = 76;
+private int tileWidth = 80;
+
+// Tiles that float at the right edge. A click on one brings the last window
+// of its program to the front, or starts the program if it has none.
+public class TODock : TOWindow {
+    private TOArray<TODockItem> items;
+
+    public init(items list: TOArray<TODockItem>) {
+        TOContext x = drawingContext();
+        super.init(row: 8, column: x.columns - tileWidth - 8,
+                   height: list.count() * tileHeight + 8, width: tileWidth);
+        self.floating = true;
+        self.autoresizingMask = resizeMinColumn;
+        items = list;
+    }
+
+    // Takes out of item the windows that were closed, and returns whether
+    // any is left.
+    private func isRunning(_ item: TODockItem) -> bool {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return false;
+        }
+        for (int i = item.windows.count() - 1; i >= 0; i--) {
+            if (a.windows.index(of: item.windows.at(i)) < 0) {
+                item.windows.remove(at: i);
+            }
+        }
+        return item.windows.count() > 0;
+    }
+
+    public func drawBehind(on screen: TOContext) {
+        screen.drawShadow(row: self.row, column: self.column, height: self.height,
+                          width: self.width);
+    }
+
+    public func draw(on screen: TOContext) {
+        screen.drawPopup(height: self.height, width: self.width);
+        for (int i = 0; i < items.count(); i++) {
+            TODockItem item = items.at(i);
+            screen.drawTile(item.title, icon: iconMasks + item.icon * iconWords,
+                            row: 4 + i * tileHeight, height: tileHeight, width: self.width,
+                            running: self.isRunning(item));
+        }
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = (r - 4) / tileHeight;
+        if (r < 4 || i >= items.count()) {
+            return true;
+        }
+        TODockItem item = items.at(i);
+        TOApplication? app = (TOApplication?)self.application;
+        if (!self.isRunning(item)) {
+            item.launch();
+            return true;
+        }
+        // The one nearest the front.
+        guard let a = app else {
+            return true;
+        }
+        for (int j = a.windows.count() - 1; j >= 0; j--) {
+            if (item.windows.index(of: a.windows.at(j)) >= 0) {
+                a.show(a.windows.at(j));
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // It stays where it is.
+    public func mouseDragged(row r: int, column c: int) -> bool {
+        return false;
+    }
+}

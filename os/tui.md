@@ -174,7 +174,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
 A program on the screen gives both to its application:
 
 ```
-class Desk : TOApplication {
+class Show : TOApplication {
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         self.show(TOCalculator(row: 60, column: 130));
@@ -182,7 +182,20 @@ class Desk : TOApplication {
 }
 ```
 
-The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `desk` shows them all on the screen.
+The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `workspace` shows them all on the screen.
+
+### Menus and the Dock
+
+The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows that **float**: they stay over the others, and never get the keys.
+
+- **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, the key that does the same, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
+- A window overrides `menuItems()` to say what the menu shows while it is in front.
+- **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for each `TODockItem`: a title, an icon, and what starts the program. The program adds each window it opens to the item's `windows`.
+- **Icons** are drawn in [fonts/icons.txt](fonts/icons.txt). After a change there, `python3 scripts/icons.py` packs them into `Icons`.
+
+`TOMenu` draws in a terminal too; `TODock` needs pixels.
+
+A property that holds a closure is read, not called, by `item.start()`. Put it in a variable first: `() -> void begin = item.start; begin();`.
 
 A method of a subclass replaces one of the same name in the kit, even a `private` one, and the compiler does not say so. A `step()` in an application, for example, takes the place of the kit's loop.
 

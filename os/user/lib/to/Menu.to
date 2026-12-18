@@ -1,0 +1,205 @@
+// Menu: a menu in the style of NeXTSTEP, a list of titles that floats over the
+// windows and opens others at its side (milestone M17, ADR-0062).
+module Menu;
+
+import Controls;
+import System;
+import TUI;
+
+// The items of a menu that popped up.
+class MenuList : TOControl {
+    private TOArray<TOMenuItem> items;
+    private int selected;
+    ((TOMenuItem) -> void)? chosen;
+
+    init(_ list: TOArray<TOMenuItem>, row r: int, column c: int, width w: int) {
+        super.init(row: r, column: c, height: list.count() * drawingContext().menuItemHeight(),
+                   width: w);
+        items = list;
+        selected = -1;
+        self.move(1);
+    }
+
+    // Selects the next item that can be chosen, by step.
+    private func move(_ step: int) {
+        int n = items.count();
+        int i = selected < 0 ? (step > 0 ? -1 : n) : selected;
+        for (int tries = 0; tries < n; tries++) {
+            i = (i + step + n) % n;
+            if (items.at(i).enabled) {
+                selected = i;
+                return;
+            }
+        }
+    }
+
+    private func choose(_ i: int) {
+        guard let done = _chosen else {
+            return;
+        }
+        if (i >= 0 && i < items.count() && items.at(i).enabled) {
+            done(items.at(i));
+        }
+    }
+
+    public func draw(on screen: TOContext) {
+        int h = screen.menuItemHeight();
+        for (int i = 0; i < items.count(); i++) {
+            TOMenuItem item = items.at(i);
+            screen.drawMenuItem(item.title, key: item.key, row: i * h, width: self.width,
+                                selected: i == selected, enabled: item.enabled,
+                                checked: item.checked, more: false);
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == keyUp || k == keyDown) {
+            self.move(k == keyUp ? -1 : 1);
+            return true;
+        }
+        if (k == 13 || k == 10 || k == ' ') {
+            self.choose(selected);
+            return true;
+        }
+        return false;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        self.choose(r / drawingContext().menuItemHeight());
+        return true;
+    }
+}
+
+// The menu of an application. Its title drags it. A click on an item calls
+// its action, or opens its own menu, where the arrows and Enter, or a click,
+// choose, and Escape or a click outside close it.
+public class TOMenu : TOWindow {
+    private TOArray<TOMenuItem> items;
+    private TOPopup? shown;
+    private int open;
+    // Called before a click uses the items, to set them as things are now.
+    public (() -> void)? willOpen;
+
+    public init(title t: TOString, row r: int, column c: int, width w: int) {
+        super.init(row: r, column: c, height: drawingContext().menuTop(), width: w);
+        self.title = t;
+        self.floating = true;
+        items = TOArray();
+        open = -1;
+    }
+
+    public func setItems(_ list: TOArray<TOMenuItem>) {
+        TOContext x = drawingContext();
+        items = list;
+        self.setFrame(row: self.row, column: self.column,
+                      height: x.menuTop() + list.count() * x.menuItemHeight() + x.popupEdge(),
+                      width: self.width);
+    }
+
+    // Whether the menu of an item is on the screen.
+    private func isOpen() -> bool {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return false;
+        }
+        guard let p = shown else {
+            return false;
+        }
+        return a.windows.index(of: p) >= 0;
+    }
+
+    private func openItems(_ i: int) {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return;
+        }
+        guard let list = items.at(i).items else {
+            return;
+        }
+        TOContext x = drawingContext();
+        int edge = x.popupEdge();
+        int w = 0;
+        for (int j = 0; j < list.count(); j++) {
+            int need = x.menuItemWidth(list.at(j).title, key: list.at(j).key);
+            w = need > w ? need : w;
+        }
+        int h = list.count() * x.menuItemHeight() + 2 * edge;
+        int top = self.row + x.menuTop() + i * x.menuItemHeight() - edge;
+        int left = self.column + self.width + x.popupGap();
+        if (top + h > x.rows) {
+            top = x.rows - h;
+        }
+        if (left + w > x.columns) {
+            left = self.column - x.popupGap() - w;
+        }
+        TOPopup p = TOPopup(row: top, column: left, height: h, width: w);
+        p.opener = self;
+        MenuList view = MenuList(list, row: edge, column: 0, width: w);
+        view.chosen = { [weak self] (item: TOMenuItem) in
+            self?.run(item);
+        };
+        p.contentView.addSubview(view);
+        p.makeFirstResponder(view);
+        shown = p;
+        open = i;
+        a.show(p);
+    }
+
+    private func run(_ item: TOMenuItem) {
+        shown?.close();
+        shown = nil;
+        guard let act = item.action else {
+            return;
+        }
+        act(item);
+    }
+
+    public func drawBehind(on screen: TOContext) {
+        screen.drawShadow(row: self.row, column: self.column, height: self.height,
+                          width: self.width);
+    }
+
+    public func draw(on screen: TOContext) {
+        bool showing = self.isOpen();
+        int h = screen.menuItemHeight();
+        screen.drawMenu(title: self.title, height: self.height, width: self.width);
+        for (int i = 0; i < items.count(); i++) {
+            TOMenuItem item = items.at(i);
+            screen.drawMenuItem(item.title, key: item.key, row: screen.menuTop() + i * h,
+                                width: self.width, selected: showing && i == open,
+                                enabled: item.enabled, checked: item.checked,
+                                more: item.items != nil);
+        }
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        TOContext x = drawingContext();
+        bool showing = self.isOpen();
+        shown?.close();
+        shown = nil;
+        if (r < x.menuTop()) {
+            return self.grab(row: r, column: c);
+        }
+        self.grab(row: -1, column: c);
+        guard let prepare = _willOpen else {
+            return self.use(r, showing);
+        }
+        prepare();
+        return self.use(r, showing);
+    }
+
+    // A click at row r, when the menu of an item was on the screen or not.
+    private func use(_ r: int, _ showing: bool) -> bool {
+        TOContext x = drawingContext();
+        int i = (r - x.menuTop()) / x.menuItemHeight();
+        if (i >= items.count() || !items.at(i).enabled || showing && i == open) {
+            return true;
+        }
+        if (items.at(i).items != nil) {
+            self.openItems(i);
+        } else {
+            self.run(items.at(i));
+        }
+        return true;
+    }
+}

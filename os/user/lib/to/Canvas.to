@@ -12,11 +12,12 @@ cimport "string.h";
 cimport "sys/screen.h";
 cimport "time.h";
 import Font;
+import Icons;
 import Pixels;
 import System;
 import TUI;
 
-// A record is a few words: its kind plus 4 times how many words it has, the
+// A record is a few words: its kind plus 9 times how many words it has, the
 // rectangle it draws in (top, left, bottom and right), and then
 //   fill: the color and the weight;
 //   text: the row and column where it starts, its color, the color halfway
@@ -25,14 +26,19 @@ import TUI;
 //   round: the color and the weight, then the whole rectangle, which may be
 //         larger than what shows of it, the radius of its corners, and 1 if
 //         only its edges are drawn, as wide as the radius;
-//   dash: as fill: gaps along the edges of the rectangle, a pixel wide.
+//   dash: as fill: gaps along the edges of the rectangle, a pixel wide;
+//   mask: the color of its 1s and that of its −1s, then the row and column
+//         where it starts, its side in pixels, and the address of its words.
+private tword kinds = 9;
 private tword kindDash = 0;
 private tword kindFill = 1;
 private tword kindText = 2;
 private tword kindRound = 3;
+private tword kindMask = 4;
 private int fillWords = 7;
 private int textWords = 11;
 private int roundWords = 13;
+private int maskWords = 11;
 
 // How far to look for a record of one list in the other.
 private int lookAhead = 24;
@@ -380,6 +386,19 @@ public class TOCanvas : TOContext {
         return 4;
     }
 
+    public func menuTop() -> int {
+        return 28;
+    }
+
+    public func menuItemHeight() -> int {
+        return 24;
+    }
+
+    public func menuItemWidth(_ title: TOString, key: TOString) -> int {
+        return self.width(of: title, from: 0, to: title.length(), style: 0)
+               + self.width(of: key, from: 0, to: key.length(), style: 0) + 56;
+    }
+
     // Writing records down.
 
     // Where a record of n words goes.
@@ -419,7 +438,7 @@ public class TOCanvas : TOContext {
             return NULL;
         }
         tword *r = self.record((tword)n);
-        r[0] = (tword)n * 4 + kind;
+        r[0] = (tword)n * kinds + kind;
         r[1] = (tword)top;
         r[2] = (tword)left;
         r[3] = (tword)bottom;
@@ -472,7 +491,7 @@ public class TOCanvas : TOContext {
         int right = left + measure(s, n, bold);
         tword words = (tword)textWords + ((tword)n + 2) / 3;
         tword *r = self.record(words);
-        r[0] = words * 4 + kindText;
+        r[0] = words * kinds + kindText;
         r[1] = (tword)(top > region[2] ? top : region[2]);
         r[2] = (tword)(left > region[3] ? left : region[3]);
         r[3] = (tword)(bottom < region[4] ? bottom : region[4]);
@@ -697,6 +716,68 @@ public class TOCanvas : TOContext {
         self.framed(0, 0, height, width, windowRadius, pale, white);
     }
 
+    public func drawMenu(title: TOString, height: int, width: int) {
+        self.framed(0, 0, height, width, windowRadius, border, white);
+        int top = self.menuTop();
+        self.round(1, 1, top + windowRadius, width - 2, windowRadius - 1, page);
+        self.paint(top, 1, windowRadius + 1, width - 2, white);
+        self.paint(top - 1, 1, 1, width - 2, pale);
+        self.push(row: 0, column: 12, height: top, width: width - 20);
+        self.write(title, row: 6, column: 0, color: ink, behind: page, bold: true);
+        self.pop();
+    }
+
+    public func drawMenuItem(_ title: TOString, key: TOString, row: int, width: int,
+                             selected: bool, enabled: bool, checked: bool, more: bool) {
+        int h = self.menuItemHeight();
+        tword behind = selected ? chosen : white;
+        tword color = enabled ? (selected ? blue : ink) : gray;
+        if (selected) {
+            self.round(row, 4, h, width - 8, controlRadius, behind);
+        }
+        int top = row + (h - fontHeight) / 2;
+        self.write(title, row: top, column: 24, color: color, behind: behind, bold: false);
+        if (key.length() > 0) {
+            int w = self.width(of: key, from: 0, to: key.length(), style: 0);
+            self.write(key, row: top, column: width - 14 - w, color: enabled ? faint : gray,
+                       behind: behind, bold: false);
+        }
+        if (more) {
+            // A > of 8 pixels.
+            for (int i = 0; i < 4; i++) {
+                self.paint(row + h / 2 - 4 + i, width - 18 + i, 1, 2, enabled ? faint : gray);
+                self.paint(row + h / 2 + 3 - i, width - 18 + i, 1, 2, enabled ? faint : gray);
+            }
+        }
+        if (checked) {
+            for (int i = 0; i < 8; i++) {
+                int down = i < 3 ? i : 5 - i;
+                self.paint(row + h / 2 - 1 + down, 11 + i, 2, 1, blue);
+            }
+        }
+    }
+
+    public func drawTile(_ title: TOString, icon mask: const tword *, row: int, height: int,
+                         width: int, running: bool) {
+        tword *r = self.record(kindMask, maskWords, row + 4, (width - iconSide) / 2, iconSide,
+                               iconSide, blue, 0);
+        if (r != NULL) {
+            int region[6];
+            self.region(into: region);
+            r[6] = chosen;
+            r[7] = (tword)(region[0] + row + 4);
+            r[8] = (tword)(region[1] + (width - iconSide) / 2);
+            r[9] = (tword)iconSide;
+            r[10] = (tword)mask;
+        }
+        int w = self.width(of: title, from: 0, to: title.length(), style: 0);
+        self.write(title, row: row + height - fontHeight - 4, column: (width - w) / 2, color: ink,
+                   behind: white, bold: false);
+        if (running) {
+            self.round(row + height / 2 - 10, 3, 20, 6, 3, blue);
+        }
+    }
+
     public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
         self.framed(0, 0, height, width, controlRadius, focused && active ? blue : border, white);
         self.push(row: 0, column: 8, height: height, width: width - 32);
@@ -826,48 +907,48 @@ public class TOCanvas : TOContext {
         tword *enda = shown + shownUsed;
         tword *endb = wanted + used;
         while (a < enda && b < endb) {
-            if (a[0] == b[0] && same(a, b, a[0] / 4)) {
-                a = a + a[0] / 4;
-                b = b + b[0] / 4;
+            if (a[0] == b[0] && same(a, b, a[0] / kinds)) {
+                a = a + a[0] / kinds;
+                b = b + b[0] / kinds;
                 continue;
             }
             // Look for each in the other list, the nearest first.
-            tword *x = a + a[0] / 4;
-            tword *y = b + b[0] / 4;
+            tword *x = a + a[0] / kinds;
+            tword *y = b + b[0] / kinds;
             int found = 0;
             for (int i = 0; i < lookAhead && found == 0; i++) {
                 if (x < enda) {
-                    if (x[0] == b[0] && same(x, b, b[0] / 4)) {
+                    if (x[0] == b[0] && same(x, b, b[0] / kinds)) {
                         found = 1;
                         break;
                     }
-                    x = x + x[0] / 4;
+                    x = x + x[0] / kinds;
                 }
                 if (y < endb) {
-                    if (y[0] == a[0] && same(y, a, a[0] / 4)) {
+                    if (y[0] == a[0] && same(y, a, a[0] / kinds)) {
                         found = 2;
                         break;
                     }
-                    y = y + y[0] / 4;
+                    y = y + y[0] / kinds;
                 }
             }
             if (found != 2) {
-                tword *to = found == 1 ? x : a + a[0] / 4;
-                for (; a < to; a = a + a[0] / 4) {
+                tword *to = found == 1 ? x : a + a[0] / kinds;
+                for (; a < to; a = a + a[0] / kinds) {
                     self.spoil(a);
                 }
             }
             if (found != 1) {
-                tword *to = found == 2 ? y : b + b[0] / 4;
-                for (; b < to; b = b + b[0] / 4) {
+                tword *to = found == 2 ? y : b + b[0] / kinds;
+                for (; b < to; b = b + b[0] / kinds) {
                     self.spoil(b);
                 }
             }
         }
-        for (; a < enda; a = a + a[0] / 4) {
+        for (; a < enda; a = a + a[0] / kinds) {
             self.spoil(a);
         }
-        for (; b < endb; b = b + b[0] / 4) {
+        for (; b < endb; b = b + b[0] / kinds) {
             self.spoil(b);
         }
     }
@@ -922,6 +1003,30 @@ public class TOCanvas : TOContext {
             x = x + (tword)advance(c, i + 1 < n ? (int)(unsigned char)s[i + 1] : 0, bold);
         }
         listUsed = l - list;
+    }
+
+    // Adds the part of the mask record r inside the rectangle d.
+    private func draw(mask r: const tword *, in d: const tword *) {
+        tword side = r[9];
+        tword words = (side * side + 26) / 27;
+        self.reserve(12 + words);
+        tword *l = list + listUsed;
+        tword top = r[1] > d[0] ? r[1] : d[0];
+        tword left = r[2] > d[1] ? r[2] : d[1];
+        l[0] = SCREEN_CLIP;
+        l[1] = left;
+        l[2] = top;
+        l[3] = (r[4] < d[3] ? r[4] : d[3]) - left;
+        l[4] = (r[3] < d[2] ? r[3] : d[2]) - top;
+        l[5] = SCREEN_GLYPH;
+        l[6] = side;
+        l[7] = side;
+        l[8] = r[8];
+        l[9] = r[7];
+        l[10] = r[5];
+        l[11] = r[6];
+        memcpy(l + 12, (const tword *)r[10], (size_t)words * sizeof(tword));
+        listUsed = listUsed + 12 + words;
     }
 
     // Adds a rectangle of one color, cut to that of the bands.
@@ -1008,7 +1113,7 @@ public class TOCanvas : TOContext {
 
     // Whether record r leaves nothing of what is behind it in rectangle d.
     private func covers(_ r: const tword *, _ d: const tword *) -> bool {
-        tword kind = r[0] % 4;
+        tword kind = r[0] % kinds;
         if ((kind != kindFill && kind != kindRound) || r[6] != (tword)opaque || r[1] > d[0]
             || r[2] > d[1] || r[3] < d[2] || r[4] < d[3]) {
             return false;
@@ -1026,18 +1131,23 @@ public class TOCanvas : TOContext {
     private func draw(in d: const tword *) {
         tword *end = wanted + used;
         tword *from = wanted;
-        for (tword *r = wanted; r < end; r = r + r[0] / 4) {
+        for (tword *r = wanted; r < end; r = r + r[0] / kinds) {
             if (self.covers(r, d)) {
                 from = r;
             }
         }
         bool cut = false;
-        for (tword *r = from; r < end; r = r + r[0] / 4) {
+        for (tword *r = from; r < end; r = r + r[0] / kinds) {
             if (r[1] >= d[2] || r[3] <= d[0] || r[2] >= d[3] || r[4] <= d[1]) {
                 continue;
             }
-            if (r[0] % 4 == kindText) {
+            if (r[0] % kinds == kindText) {
                 self.draw(text: r, in: d);
+                cut = true;
+                continue;
+            }
+            if (r[0] % kinds == kindMask) {
+                self.draw(mask: r, in: d);
                 cut = true;
                 continue;
             }
@@ -1057,7 +1167,7 @@ public class TOCanvas : TOContext {
             bandLeft = r[2] > d[1] ? r[2] : d[1];
             bandBottom = r[3] < d[2] ? r[3] : d[2];
             bandRight = r[4] < d[3] ? r[4] : d[3];
-            tword kind = r[0] % 4;
+            tword kind = r[0] % kinds;
             if (kind == kindFill) {
                 self.band(bandTop, bandLeft, bandBottom, bandRight, r[5], r[6]);
             } else if (kind == kindRound) {
@@ -1081,7 +1191,7 @@ public class TOCanvas : TOContext {
     public func refresh() {
         if (cursorShown) {
             tword *r = self.record((tword)fillWords);
-            r[0] = (tword)fillWords * 4 + kindFill;
+            r[0] = (tword)fillWords * kinds + kindFill;
             r[1] = (tword)cursorRow;
             r[2] = (tword)cursorColumn;
             r[3] = (tword)cursorRow + (tword)self.lineHeight();

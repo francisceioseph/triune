@@ -1,5 +1,5 @@
 // Browser: a window that browses folders in a table. files shows it in a
-// terminal, and desk on a screen of pixels (ADR-0054, ADR-0058, ADR-0059).
+// terminal, and workspace on a screen of pixels (ADR-0054, ADR-0058, ADR-0059).
 // The table shows the folder, with .. on top, then the folders, which end in
 // /, then the files. A click on a title, or s, sorts each group by that
 // column, and the same title again turns it around. The panel beside it shows
@@ -118,6 +118,8 @@ public class TOBrowser : TOWindow {
     // Shows the file at a path, whose name in the folder is the second: to
     // edit it, if the third is true.
     public ((TOString, TOString, bool) -> void)? openFile;
+    // Whether openFile can edit.
+    public bool canEdit;
     private TOString folder;
     private TOString filter;
     private TOLabel place;
@@ -147,6 +149,7 @@ public class TOBrowser : TOWindow {
         int line = x.lineHeight();
         int rows = all.height;
         int columns = all.width;
+        _canEdit = true;
         folder = f;
         filter = "";
         entries = TOArray();
@@ -403,9 +406,47 @@ public class TOBrowser : TOWindow {
         self.load(selecting: nil);
     }
 
+    // An item of a menu that does what key k does.
+    private func item(_ title: TOString, _ k: int, _ key: TOString) -> TOMenuItem {
+        return TOMenuItem(title: title, key: key, action: { [weak self] (sender: TOMenuItem) in
+            self?.handle(key: k);
+        });
+    }
+
+    public func menuItems() -> TOArray<TOMenuItem> {
+        TOString? now = self.selectedName();
+        bool some = now != nil;
+        bool named = some && !now?.isEqual("..");
+        TOMenuItem open = TOMenuItem(title: "Open", key: "Enter",
+                                     action: { [weak self] (sender: TOMenuItem) in
+            self?.openSelected(editing: false);
+        });
+        TOMenuItem edit = self.item("Edit", 'e', "e");
+        TOMenuItem rename = self.item("Rename...", 'r', "r");
+        TOMenuItem remove = self.item("Delete...", 'd', "d");
+        open.enabled = some;
+        edit.enabled = named && _canEdit;
+        rename.enabled = named;
+        remove.enabled = named;
+        TOArray<TOMenuItem> view = TOArray();
+        for (int i = 0; i < table.columns.count(); i++) {
+            TOMenuItem by = TOMenuItem(title: "By \(table.columns.at(i).title)", key: "",
+                                       action: { [weak self] (sender: TOMenuItem) in
+                self?.sort(by: i);
+            });
+            by.checked = i == table.sortedColumn;
+            view.add(by);
+        }
+        TOMenuItem only = self.item("Filter...", '/', "/");
+        only.checked = filter.length() > 0;
+        view.add(only);
+        return [TOMenuItem(title: "File", items: [open, edit, rename, remove]),
+                TOMenuItem(title: "View", items: view)];
+    }
+
     public func handle(key k: int) -> bool {
         message.text = "";
-        if (k == 'e') {
+        if (k == 'e' && _canEdit) {
             self.openSelected(editing: true);
         } else if (k == 'd') {
             self.removeSelected();

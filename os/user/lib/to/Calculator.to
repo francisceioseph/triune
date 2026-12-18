@@ -1,5 +1,5 @@
 // Calculator: a window that shows each result in decimal, in balanced
-// ternary and in heptavintimal. calc shows it in a terminal, and desk on a
+// ternary and in heptavintimal. calc shows it in a terminal, and workspace on a
 // screen of pixels (ADR-0048, ADR-0058).
 // Type an expression and Enter: + - * / %, parentheses, a minus sign, and
 // numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z).

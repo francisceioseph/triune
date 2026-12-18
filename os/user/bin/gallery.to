@@ -2,7 +2,7 @@
 // M16, ADR-0059).
 //   gallery
 // The arrows go between the tabs, and Tab through the controls of one. q
-// quits. desk shows the same window on the screen.
+// quits. workspace shows the same window on the screen.
 module Main;
 
 import Gallery;

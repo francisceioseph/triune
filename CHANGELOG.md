@@ -126,6 +126,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0060 (accepted): a conditional between integer constants, such as `c ? -1 : 1`, becomes a ternary value without a cast in an assignment, an initialization, an argument or a `return`, if every constant fits. Spec §11.7 changes.
 - `TOTable` keeps the way its rows are sorted in one `trit`, `order`, instead of the `bool` `descending`, and `turn(by:)` changes it as a click on a title does.
 - ADR-0061 (proposed): TVM's screen has 1024 × 768 pixels instead of 640 × 480 (M17a). Spec §9.8 changes in the line that gives the size. `paint` keeps its palette at the bottom of any screen.
+- M17b: `workspace`, a new program, takes the place of `desk` (ADR-0062, proposed). Its Dock starts programs, and its menu shows what the window in front can do. `tos run --display` starts in it, unless `--shell` is given, and Log Out goes back to the shell. The kit gains windows that float, and the library modules `Menu`, `Dock` and `Icons`. `scripts/icons.py` packs the icons, which are ternary masks.
 - ADR-0058 accepted as proposed.
 
 ### Changed

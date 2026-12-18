@@ -19,7 +19,7 @@ use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 
 const USAGE: &str = "\
 Usage: tos [DIR]
-       tos run [--fresh] [--display] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
+       tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 (firmware.tim), the kernel (kernel.tim) and the system disk (disk.img).
@@ -35,8 +35,10 @@ the console shows the size of this terminal.
 Options of run:
   --fresh            build a new disk.img even if one exists
   --display          show the machine's screen in a window of the X server
-                     of $DISPLAY; the window's keys reach the console, and
-                     closing it stops the machine
+                     of $DISPLAY, with the Workspace in it, as if the
+                     command workspace were typed first; the window's keys
+                     reach the console, and closing it stops the machine
+  --shell            with --display, start in the shell instead
   --epoch <SECONDS>  the clock's time at reset, in seconds since 1970
                      [default: the host's time]
   --no-realtime      let the clock count instructions, as tests do, instead
@@ -53,13 +55,21 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
+/// Whether a window shows the machine's screen, and what starts in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Display {
+    None,
+    Workspace,
+    Shell,
+}
+
 /// What `run` was asked for.
 struct RunOptions {
     dir: PathBuf,
     fresh: bool,
     epoch: i64,
     realtime: bool,
-    display: bool,
+    display: Display,
     config: Config,
 }
 
@@ -69,10 +79,11 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         fresh: false,
         epoch: now(),
         realtime: true,
-        display: false,
+        display: Display::None,
         config: Config::default(),
     };
     let mut dir = None;
+    let (mut display, mut shell) = (false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
@@ -83,7 +94,8 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         match arg.as_str() {
             "--fresh" => options.fresh = true,
             "--no-realtime" => options.realtime = false,
-            "--display" => options.display = true,
+            "--display" => display = true,
+            "--shell" => shell = true,
             "--epoch" => options.epoch = value("--epoch")?,
             "--ram" => {
                 let ram = value("--ram")?;
@@ -98,6 +110,12 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
     if let Some(dir) = dir {
         options.dir = dir;
     }
+    options.display = match (display, shell) {
+        (true, false) => Display::Workspace,
+        (true, true) => Display::Shell,
+        (false, false) => Display::None,
+        (false, true) => return Err("--shell is for --display".into()),
+    };
     Ok(options)
 }
 
@@ -174,15 +192,20 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
         .open(&path)
         .map_err(|e| vec![format!("{}: {e}", path.display())])?;
     let disk = Disk::new(Box::new(file)).map_err(|e| vec![format!("{}: {e}", path.display())])?;
-    let window = if options.display {
+    let window = if options.display == Display::None {
+        None
+    } else {
         let size = |v: i64| u16::try_from(v).expect("the screen's size fits");
         let (window, events) = Window::open("TRIUNE", size(WIDTH_PIXELS), size(HEIGHT_PIXELS))
             .map_err(|e| vec![format!("--display: {e}")])?;
         Some((window, events))
-    } else {
-        None
     };
     let (keys, input) = HostInput::channel();
+    if options.display == Display::Workspace {
+        // The session is still the shell's: leaving the Workspace goes back
+        // to it (ADR-0062).
+        let _ = keys.send(Ok(b"workspace\n".to_vec()));
+    }
     HostInput::feed(io::stdin(), keys.clone());
     let mut system = System::boot(
         options.config,

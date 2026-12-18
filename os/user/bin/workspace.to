@@ -1,0 +1,179 @@
+// workspace: the desktop of Triune OS on the screen (milestone M17, ADR-0062).
+//   workspace
+// The Dock at the right starts programs, as windows here or, for paint, on the
+// whole screen. The menu at the left shows what the window that gets the keys
+// can do. A window's title drags it, and the box in its corner, or q, closes
+// it. Log Out goes back to the shell. tos run --display starts it.
+module Main;
+
+import Browser;
+import Calculator;
+import Canvas;
+import Dock;
+import Gallery;
+import Icons;
+import Menu;
+import System;
+import TUI;
+import Viewer;
+
+// What is behind the windows.
+class Backdrop : TOView {
+    func draw(on screen: TOContext) {
+        screen.drawDesk(height: self.height, width: self.width);
+    }
+}
+
+class Workspace : TOApplication {
+    private TOMenu menu;
+    private TOArray<TODockItem> programs;
+    private TODockItem files;
+    // The window the menu is for.
+    private weak TOWindow? shown;
+    // How many windows were opened: each a little off the one before.
+    private int opened;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        opened = 0;
+        Backdrop back = Backdrop(row: 0, column: 0, height: c.rows, width: c.columns);
+        back.autoresizingMask = resizeWidth + resizeHeight;
+        self.add(back);
+        files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
+            self?.browse();
+        });
+        TODockItem calculator = TODockItem(title: "Calculator", icon: iconCalculator,
+                                           start: { [weak self] () in
+            self?.calculate();
+        });
+        TODockItem gallery = TODockItem(title: "Gallery", icon: iconGallery,
+                                        start: { [weak self] () in
+            self?.showControls();
+        });
+        TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
+            self?.runProgram(["/bin/paint"]);
+        });
+        programs = [files, calculator, gallery, paint];
+        self.show(TODock(items: programs));
+        menu = TOMenu(title: "Workspace", row: 8, column: 8, width: 128);
+        menu.willOpen = { [weak self] () in
+            self?.fillMenu();
+        };
+        self.show(menu);
+        self.browse();
+    }
+
+    // Shows a window of program, a little off the one opened before.
+    private func open(_ window: TOWindow, of program: TODockItem) {
+        int off = 24 * (opened % 6);
+        opened++;
+        window.closable = true;
+        window.setFrame(row: 40 + off, column: 160 + off, height: window.height,
+                        width: window.width);
+        program.windows.add(window);
+        self.show(window);
+    }
+
+    func browse() {
+        TOBrowser b = TOBrowser(folder: "/", row: 0, column: 0);
+        b.canEdit = false;
+        b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
+            self?.read(path, name: name);
+        };
+        self.open(b, of: files);
+    }
+
+    func calculate() {
+        self.open(TOCalculator(row: 0, column: 0), of: programs.at(1));
+    }
+
+    func showControls() {
+        self.open(TOGallery(row: 0, column: 0), of: programs.at(2));
+    }
+
+    // A file belongs to Files, which opened it.
+    func read(_ path: TOString, name: TOString) {
+        self.open(TOViewer(path: path, name: name, row: 0, column: 0), of: files);
+    }
+
+    // The menu: what the window that gets the keys can do, then what the
+    // Workspace can.
+    private func fillMenu() {
+        TOWindow? active = self.activeWindow();
+        shown = active;
+        bool none = active == self.mainWindow;
+        TOArray<TOMenuItem> list = TOArray();
+        TOArray<TOMenuItem> others = TOArray();
+        others.add(TOMenuItem(title: "Close", key: "q", action: { [weak self] (item: TOMenuItem) in
+            self?.activeWindow()?.close();
+        }));
+        others.at(0).enabled = !none;
+        for (int i = 0; i < self.windows.count(); i++) {
+            TOWindow w = self.windows.at(i);
+            if (w == self.mainWindow || w.floating || w.popup) {
+                continue;
+            }
+            TOMenuItem item = TOMenuItem(title: w.title, key: "",
+                                         action: { [weak self, weak w] (item: TOMenuItem) in
+                guard let window = w else {
+                    return;
+                }
+                self?.show(window);
+            });
+            item.checked = w == active;
+            others.add(item);
+        }
+        if (!none) {
+            guard let w = active else {
+                return;
+            }
+            menu.title = w.title;
+            TOArray<TOMenuItem> mine = w.menuItems();
+            for (int i = 0; i < mine.count(); i++) {
+                list.add(mine.at(i));
+            }
+        } else {
+            menu.title = "Workspace";
+        }
+        TOArray<TOMenuItem> starts = TOArray();
+        for (int i = 0; i < programs.count(); i++) {
+            TODockItem program = programs.at(i);
+            starts.add(TOMenuItem(title: program.title, key: "", action: { (item: TOMenuItem) in
+                program.launch();
+            }));
+        }
+        list.add(TOMenuItem(title: "Open", items: starts));
+        list.add(TOMenuItem(title: "Windows", items: others));
+        list.add(TOMenuItem(title: "Log Out", key: "", action: { [weak self] (item: TOMenuItem) in
+            self?.stop();
+        }));
+        menu.setItems(list);
+    }
+
+    func draw() {
+        if (self.activeWindow() != shown) {
+            self.fillMenu();
+        }
+        super.draw();
+    }
+
+    // Only the menu and Ctrl-C leave: q closes windows.
+    func handle(key k: int) -> bool {
+        return k == 'q' ? false : super.handle(key: k);
+    }
+}
+
+func main() -> int {
+    if (!TOTerminal.standardInput().isTerminal()) {
+        try? TOFile.standardError().write("workspace: standard input is not a terminal\n");
+        return 1;
+    }
+    TOCanvas canvas = TOCanvas();
+    if (!canvas.isOpen()) {
+        canvas.end();
+        try? TOFile.standardError().write("workspace: there is no /dev/screen\n");
+        return 1;
+    }
+    Workspace(canvas: canvas).run();
+    return 0;
+}

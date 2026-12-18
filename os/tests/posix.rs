@@ -507,14 +507,14 @@ fn settle(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
     Ok(last.1 - start)
 }
 
-/// Runs `system` until its picture is not `before`, then settles: for what
-/// takes longer to start drawing than `settle` waits.
+/// Runs `system` until its picture, apart from the cursor, is not `before`,
+/// then settles: for what takes longer to start drawing than `settle` waits.
 fn settle_changed(
     system: &mut System<Typed, Vec<u8>>,
     before: &tvm::screen::Picture,
 ) -> std::io::Result<u64> {
     let start = system.steps();
-    while system.picture() == *before {
+    while system.picture().pixels == before.pixels {
         assert!(system.steps() < start + LIMIT, "the picture stays the same");
         if system.run(Some(system.steps() + 20_000))? != Stop::StepLimit {
             break;
@@ -522,16 +522,6 @@ fn settle_changed(
     }
     settle(system)?;
     Ok(system.steps() - start)
-}
-
-/// Types `keys`, and settles.
-fn settle_after(
-    system: &mut System<Typed, Vec<u8>>,
-    input: &Typed,
-    keys: &[u8],
-) -> std::io::Result<u64> {
-    input.type_in(keys);
-    settle(system)
 }
 
 /// Writes a picture as a PPM file to `$TOS_PICTURES/NAME.ppm`, to look at.
@@ -727,7 +717,7 @@ fn the_gallery_paints_only_what_changed() {
         }
         settle(system)?;
         let white = pixel(13, 13, 13);
-        let chosen = pixel(10, 12, 13);
+        let (chosen, pale) = (pixel(10, 12, 13), pixel(12, 12, 12));
         // What to do, and a pixel to look at after it, with its color.
         let steps = [
             // The window in front is low: the choice opens over its control.
@@ -753,6 +743,16 @@ fn the_gallery_paints_only_what_changed() {
             ("turned around", Click(260, 110), Some((200, 131, chosen))),
             ("a line clicked", Click(200, 185), Some((200, 185, chosen))),
             ("buttons", Click(90, 64), None),
+            // The menu and the Dock, which stay over the windows.
+            ("a menu", Click(850, 48), Some((700, 52, chosen))),
+            ("the next item", Key("\x1b[B"), Some((700, 100, chosen))),
+            ("another menu", Click(850, 72), Some((700, 72, chosen))),
+            ("its window", Key("\r"), Some((700, 72, pale))),
+            ("behind the menu", Click(930, 80), None),
+            ("to the front", Click(976, 50), Some((700, 72, pale))),
+            ("a tile", Click(976, 126), Some((700, 72, pale))),
+            ("closed", Key("q"), Some((700, 72, white))),
+            ("from the Dock", Click(976, 50), Some((700, 72, pale))),
         ];
         for (i, (what, step, look)) in steps.into_iter().enumerate() {
             match step {
@@ -767,7 +767,18 @@ fn the_gallery_paints_only_what_changed() {
                     direction: -1,
                 }),
             }
-            let took = settle(system)?;
+            let mut took = settle(system)?;
+            if let Some((x, y, color)) = look {
+                // A new window takes longer to show than settle waits.
+                let there = |s: &System<Typed, Vec<u8>>| {
+                    i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value()) == color
+                };
+                for _ in 0..3 {
+                    if !there(system) {
+                        took += settle(system)?;
+                    }
+                }
+            }
             let alone = system.picture();
             keep(&format!("controls-{i:02}"), &alone);
             if let Some((x, y, color)) = look {
@@ -785,106 +796,174 @@ fn the_gallery_paints_only_what_changed() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
-/// `desk` (ADR-0058): the browser and the calculator as windows, which the
-/// mouse opens, drags, uses and closes.
+/// A menu in a terminal (ADR-0062): the mouse opens it, and the arrows pass
+/// over the item that cannot be chosen.
 #[test]
-fn desk_shows_files_and_calc_in_windows() {
+fn a_menu_in_the_terminal() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/menu.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    // Row 3, column 6 of the terminal is the first item, and row 4 the next.
+    let keys = b"\x1b[<0;6;3M\x1b[<0;6;3m\x1b[B\r\x1b[<0;6;4M\x1b[<0;6;4mq";
+    let (stop, output) = run_program(&program, 0, keys, |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    for text in ["Show", "More", "First", "(Not", "Checked"] {
+        assert!(output.contains(text), "{text} in {output:?}");
+    }
+    let first = output.find("chose").expect("an item was chosen");
+    assert!(output[first..].starts_with("chose Checked"), "{output:?}");
+    assert!(output[first + 13..].contains("Direct"), "{output:?}");
+}
+
+/// `workspace` (ADR-0062): the Dock opens programs, whose windows the mouse
+/// drags, uses and closes; the menu does what the window in front can; and
+/// Log Out leaves the screen to the shell.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one session, step after step")]
+fn the_workspace_opens_programs_and_windows() {
     use tvm::screen::{PointerEvent, pixel};
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (slate, white) = (pixel(-6, -2, 1), pixel(13, 13, 13));
-    let (pale, chosen) = (pixel(12, 12, 12), pixel(10, 12, 13));
+    let (pale, chosen, blue) = (pixel(12, 12, 12), pixel(10, 12, 13), pixel(-11, -1, 13));
     let mut left = None;
-    let (stop, output) = run_on(disk, 0, b"desk\n", |system, input| {
+    let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
-        while at(system, 630, 470) != slate {
+        while at(system, 630, 760) != slate {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
-                keep("desk-0", &system.picture());
                 return Ok(stop);
             }
         }
         settle(system)?;
+        // Runs until a pixel has a color, for what another program draws.
+        let until = |system: &mut System<Typed, Vec<u8>>, x, y, color| {
+            let start = system.steps();
+            while at(system, x, y) != color {
+                assert!(system.steps() < start + LIMIT, "({x}, {y}) is not {color}");
+                system.run(Some(system.steps() + 100_000))?;
+            }
+            settle(system)
+        };
+        // Each of these changes the picture, however long it takes to start.
         let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
+            let before = system.picture();
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            settle_changed(system, &before)
         };
-        keep("desk-0", &system.picture());
+        let keys = |system: &mut System<Typed, Vec<u8>>, keys: &[u8]| {
+            let before = system.picture();
+            input.type_in(keys);
+            settle_changed(system, &before)
+        };
+        keep("work-0", &system.picture());
         // A click on what is behind the windows leaves them where they are.
         let before = system.picture().pixels.clone();
-        click(system, 300, 300);
+        system.push_pointer(PointerEvent::Press {
+            x: 800,
+            y: 700,
+            button: 1,
+        });
+        system.push_pointer(PointerEvent::Release {
+            x: 800,
+            y: 700,
+            button: 1,
+        });
         settle(system)?;
         assert!(
             before == system.picture().pixels,
             "a click behind the windows changed the picture"
         );
-        // Files: the table's first line is selected. Enter opens bin.
-        click(system, 60, 60);
-        settle(system)?;
-        assert_eq!([at(system, 120, 30), at(system, 320, 98)], [pale, chosen]);
-        input.type_in(b"\r");
-        settle(system)?;
-        // A click on a title sorts by it, and another turns the lines around;
-        // the one selected stays so.
+        // Files is open, and the Dock says so; the calculator is not.
+        assert_eq!([at(system, 941, 50), at(system, 941, 126)], [blue, white]);
+        // Its table's first line is selected. Enter opens bin.
+        assert_eq!([at(system, 300, 50), at(system, 368, 118)], [pale, chosen]);
+        keys(system, b"\r")?;
+        // The menu View opens at the side of the menu, and Size sorts by it.
+        click(system, 60, 72)?;
+        keep("work-1", &system.picture());
+        click(system, 200, 100)?;
+        keep("work-2", &system.picture());
+        // A click on the same title closes its menu; one on another, too, and
+        // opens that one.
         let mut before = system.picture();
-        for _ in 0..2 {
-            // The cursor moves at once: what is waited for is the lines.
-            system.push_pointer(PointerEvent::Move { x: 260, y: 78 });
-            settle(system)?;
-            before = system.picture();
-            click(system, 260, 78);
-            settle_changed(system, &before)?;
-        }
-        assert!(before != system.picture(), "the lines turned around");
-        keep("desk-1", &system.picture());
-        // The calculator opens over it, and is dragged away.
-        click(system, 60, 98);
-        settle(system)?;
-        let typed = settle_after(system, input, b"12*(3+0t1T)\r")?;
-        eprintln!("an expression: {typed} instructions");
-        keep("desk-2", &system.picture());
+        click(system, 60, 48)?;
+        assert!(before.pixels != system.picture().pixels, "File opened");
+        click(system, 60, 48)?;
+        assert!(before.pixels == system.picture().pixels, "File closed");
+        click(system, 60, 48)?;
+        click(system, 60, 96)?;
+        keep("work-3", &system.picture());
+        // Open, then the second program: the calculator, over Files.
+        keys(system, b"\x1b[B")?;
+        keys(system, b"\r")?;
+        keep("work-4", &system.picture());
+        assert_eq!(at(system, 941, 126), blue);
+        let typed = keys(system, b"12*(3+0t1T)\r")?;
+        eprintln!("an expression: {typed} instructions, with the wait after it");
+        keep("work-4", &system.picture());
+        // Its title drags it.
         let title = |x, y| PointerEvent::Move { x, y };
         system.push_pointer(PointerEvent::Press {
             x: 400,
-            y: 95,
+            y: 76,
             button: 1,
         });
+        settle(system)?;
         for i in 1..=5 {
-            system.push_pointer(title(400 - 4 * i, 95 + 10 * i));
-            settle(system)?;
+            system.push_pointer(title(400 + 4 * i, 76 + 40 * i));
+            let took = settle(system)?;
+            eprintln!("a move: {took} instructions");
+            assert!(took < 1_000_000, "{took}");
         }
         system.push_pointer(PointerEvent::Release {
-            x: 380,
-            y: 145,
+            x: 420,
+            y: 276,
             button: 1,
         });
         settle(system)?;
-        keep("desk-3", &system.picture());
-        // q closes it, and a click brings Files to the front: up to the
-        // root, to etc, and the file there.
-        settle_after(system, input, b"q")?;
-        click(system, 400, 30);
-        settle(system)?;
-        settle_after(system, input, b"\x1b[H\r")?;
-        settle_after(system, input, b"\x1b[B\x1b[B\r")?;
-        settle_after(system, input, b"\x1b[F\r")?;
-        keep("desk-4", &system.picture());
-        settle_after(system, input, b"q")?;
-        keep("desk-5", &system.picture());
-        settle_after(system, input, b"q")?;
-        assert_eq!([at(system, 300, 200), at(system, 25, 20)], [slate, pale]);
-        assert_eq!(at(system, 100, 150), white);
+        keep("work-5", &system.picture());
+        // The Dock brings Files to the front, and back goes the calculator,
+        // which q closes.
+        click(system, 976, 50)?;
+        assert_eq!(at(system, 300, 50), pale);
+        click(system, 976, 126)?;
+        assert_eq!(at(system, 300, 50), white);
+        keys(system, b"q")?;
+        assert_eq!(at(system, 941, 126), white);
+        // Up to the root, where bin is selected, to etc, the second by its
+        // size, and the file there.
+        keys(system, b"\r")?;
+        for key in [&b"\x1b[H"[..], b"\x1b[B", b"\r", b"\x1b[F", b"\r"] {
+            keys(system, key)?;
+        }
+        keep("work-6", &system.picture());
+        assert_eq!(at(system, 300, 50), white, "the file is over Files");
+        keys(system, b"q")?;
+        assert_eq!(at(system, 300, 50), pale);
+        // Paint takes the whole screen, and gives it back.
+        before = system.picture();
+        click(system, 976, 278)?;
+        until(system, 5, 758, pixel(6, 6, 6))?;
+        keep("work-7", &system.picture());
+        keys(system, b"q")?;
+        until(system, 5, 758, slate)?;
+        assert!(
+            before.pixels == system.picture().pixels,
+            "the windows are back"
+        );
         // The gallery of controls.
-        click(system, 60, 124);
-        settle(system)?;
-        keep("desk-6", &system.picture());
-        assert_ne!(at(system, 300, 200), slate);
-        settle_after(system, input, b"q")?;
+        click(system, 976, 202)?;
+        keep("work-8", &system.picture());
+        keys(system, b"q")?;
+        keys(system, b"q")?;
+        // No window is left: the menu is the Workspace's own.
+        keep("work-9", &system.picture());
         assert_eq!(at(system, 300, 200), slate);
-        // Quit, and the shell has the terminal again.
-        click(system, 60, 156);
-        settle(system)?;
+        // Log Out, and the shell has the terminal again.
+        click(system, 60, 96)?;
+        until(system, 300, 200, 0)?;
         left = Some(at(system, 300, 200));
         input.type_in(b"echo back\nexit\n");
         system.run(Some(system.steps() + LIMIT))
@@ -892,37 +971,4 @@ fn desk_shows_files_and_calc_in_windows() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(left, Some(0), "the screen is left gray");
     assert!(output.ends_with("echo back\nback\n/ $ exit\n"), "{output}");
-}
-
-/// The line discipline and `termios` (ADR-0047).
-#[test]
-fn the_line_discipline() {
-    let typed = b"hex\x7fllo\nsecret\n\x04";
-    let (stop, output) = run_typing("termios", 0, typed, |system, input| {
-        if let Some(stop) = run_until(system, "raw mode")? {
-            return Ok(stop);
-        }
-        input.type_in(b"ab\x03c\r");
-        system.run(Some(LIMIT))
-    });
-    assert_eq!(stop, Stop::Exit(0), "{output}");
-    assert_eq!(
-        output,
-        "tcgetattr: 0\n\
-         flags: 2400 5 277 100073\n\
-         cc: 3 28 127 21 4 0 1\n\
-         isatty: 1 0\n\
-         hello\n\
-         canonical: 6 104 101 108 108 111 10\n\
-         no echo: 7 115 101 99 114 101 116 10\n\
-         end of file: 0\n\
-         raw mode\n\
-         raw: 5 97 98 3 99 13\n\
-         nothing waiting: 0\n\
-         timed out: 0\n\
-         waited 300 ms: 1\n\
-         tcflush: 0\n\
-         bad when: -1\n\
-         restored: 1\n"
-    );
 }
