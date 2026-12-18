@@ -199,6 +199,32 @@ The platform has no screen of pixels and no pointer of its own today: the mouse 
 
 **Demo:** a session that starts in the Workspace, opens programs from the Dock, and moves files between folders.
 
+### Programs for the desktop
+
+Candidates for M17 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first three to write after the Workspace are marked.
+
+| Program | Does | Status |
+|---------|------|--------|
+| **The desktop** | | |
+| Workspace | Browses files and starts programs, with the Dock | grows from `files` (M17) |
+| Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | **first** |
+| Edit | Edits text | `edit`, to move to pixels |
+| Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, to move to pixels (M15) |
+| Preferences | Sets colors, the background and the clock | idea |
+| Monitor | Shows processes and memory | idea |
+| **Ternary** | | |
+| Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | **first** |
+| Librarian | Searches and reads the specification and the teaching material inside Triune OS | **first** |
+| Logic Lab | Connects ternary gates and shows their truth tables | idea |
+| TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
+| **Play** | | |
+| Paint | Draws with the mouse | `paint` (M14) |
+| Icon Builder | Draws icons as ternary masks | idea |
+| Mandelbrot | Explores the set in fixed point | idea |
+| Games | `snake`, and others | `snake`, to move to pixels |
+
+Mail and a web browser need a network, which the platform does not have. An interface builder needs a mature kit.
+
 ### Later
 
 - A window server in its own process, with IPC between it and the programs
