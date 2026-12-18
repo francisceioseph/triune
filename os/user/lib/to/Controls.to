@@ -1,0 +1,396 @@
+// Controls: a table, tabs and a choice from a list, for the kit of TUI
+// (milestone M16, ADR-0059). They are in a module of their own, so that a
+// program that has none of them does not carry them. See os/tui.md.
+module Controls;
+
+import System;
+import TUI;
+
+// A window without a title that shows over the others until something in it
+// is chosen. Escape, Tab and a click outside take it away. It keeps every key
+// but the control ones, which go on to the application.
+public class TOPopup : TOWindow {
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        self.popup = true;
+    }
+
+    public func drawBehind(on screen: TOContext) {
+        screen.drawShadow(row: self.row, column: self.column, height: self.height,
+                          width: self.width);
+    }
+
+    public func draw(on screen: TOContext) {
+        screen.drawPopup(height: self.height, width: self.width);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 27 || k == 9 || k == keyBackTab) {
+            self.close();
+            return true;
+        }
+        return k >= 32;
+    }
+}
+
+// The lines of a choice: one click is enough.
+class Choices : TOList {
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = self.top + r / drawingContext().lineHeight();
+        if (i < self.items.count()) {
+            self.select(i);
+            self.sendAction();
+        }
+        return true;
+    }
+}
+
+// The most lines a choice shows at once; the others scroll.
+private int mostLines = 8;
+
+// One of a list of texts. Enter, a blank, Down or a click show the list;
+// there the arrows and Enter, or a click, choose, and the action is called.
+public class TOSelect : TOControl {
+    public readonly TOArray<TOString> items;
+    // The line chosen, or −1 when there are none.
+    public readonly int selected;
+    private TOPopup? shown;
+
+    public init(items list: TOArray<TOString>, row r: int, column c: int, width w: int) {
+        super.init(row: r, column: c, height: drawingContext().fieldHeight(), width: w);
+        _items = list;
+        _selected = list.count() > 0 ? 0 : -1;
+    }
+
+    public func selectedItem() -> TOString? {
+        if (_selected < 0) {
+            return nil;
+        }
+        return _items.at(_selected);
+    }
+
+    // Chooses line i, without calling the action.
+    public func select(_ i: int) {
+        if (i >= 0 && i < _items.count()) {
+            _selected = i;
+        }
+    }
+
+    public func drawBehind(on screen: TOContext) {
+        if (self.isFocused()) {
+            screen.drawFocus(row: self.row, column: self.column, height: self.height,
+                             width: self.width);
+        }
+    }
+
+    public func draw(on screen: TOContext) {
+        screen.drawSelect(text: self.selectedItem() ?? "", height: self.height,
+                          width: self.width, focused: self.isFocused());
+    }
+
+    private func owner() -> TOApplication? {
+        TOWindow? w = (TOWindow?)self.window();
+        return (TOApplication?)w?.application;
+    }
+
+    // Shows the list under the control, or over it if there is more room.
+    private func showItems() {
+        TOApplication? app = self.owner();
+        guard let a = app else {
+            return;
+        }
+        if (_items.count() == 0) {
+            return;
+        }
+        TOContext x = drawingContext();
+        int edge = x.popupEdge();
+        int above = self.rowOnScreen() - x.popupGap();
+        int under = self.rowOnScreen() + self.height + x.popupGap();
+        int n = _items.count() < mostLines ? _items.count() : mostLines;
+        bool up = under + x.line(n) + 2 * edge > x.rows && above > x.rows - under;
+        int space = (up ? above : x.rows - under) - 2 * edge;
+        if (x.line(n) > space) {
+            n = space / x.lineHeight();
+        }
+        if (n < 1) {
+            n = 1;
+        }
+        int h = x.line(n) + 2 * edge;
+        TOPopup p = TOPopup(row: up ? above - h : under, column: self.columnOnScreen(),
+                            height: h, width: self.width);
+        Choices list = Choices(row: edge, column: edge, height: x.line(n),
+                               width: self.width - 2 * edge);
+        list.setItems(_items);
+        list.select(_selected);
+        list.action = { [weak self] (sender: TOControl) in
+            TOList l = (TOList)sender;
+            self?.take(l.selected);
+        };
+        p.contentView.addSubview(list);
+        p.makeFirstResponder(list);
+        shown = p;
+        a.show(p);
+    }
+
+    private func take(_ i: int) {
+        shown?.close();
+        shown = nil;
+        self.select(i);
+        self.sendAction();
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 13 || k == 10 || k == ' ' || k == keyDown) {
+            self.showItems();
+            return true;
+        }
+        return false;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        if (self.enabled) {
+            self.showItems();
+        }
+        return true;
+    }
+}
+
+// The tabs of a TOTabs, which get the keys. It says which one was picked.
+class Strip : TOControl {
+    readonly TOArray<TOString> titles;
+    int selected;
+    ((int) -> void)? picked;
+
+    init(width w: int) {
+        super.init(row: 0, column: 0, height: drawingContext().tabHeight(), width: w);
+        _titles = TOArray();
+        _selected = 0;
+    }
+
+    public func draw(on screen: TOContext) {
+        screen.drawTabs(height: self.height, width: self.width);
+        int at = 0;
+        for (int i = 0; i < _titles.count(); i++) {
+            TOString title = _titles.at(i);
+            int w = screen.tabWidth(title);
+            screen.drawTab(title, column: at, width: w, selected: i == _selected,
+                           focused: self.isFocused());
+            at = at + w;
+        }
+    }
+
+    private func pick(_ i: int) {
+        guard let p = _picked else {
+            return;
+        }
+        p(i);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k != keyLeft && k != keyRight) {
+            return false;
+        }
+        self.pick(_selected + (k == keyRight ? 1 : -1));
+        return true;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        TOContext x = drawingContext();
+        int at = 0;
+        for (int i = 0; i < _titles.count(); i++) {
+            at = at + x.tabWidth(_titles.at(i));
+            if (c < at) {
+                self.pick(i);
+                break;
+            }
+        }
+        return true;
+    }
+}
+
+// Views that take turns in one place, with a strip of tabs over them. Left
+// and Right, or a click, change the tab, and Tab goes on into its view.
+public class TOTabs : TOView {
+    private TOArray<TOView> pages;
+    private Strip strip;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        pages = TOArray();
+        strip = Strip(width: w);
+        strip.picked = { [weak self] (i: int) in
+            self?.select(i);
+        };
+        strip.autoresizingMask = resizeWidth;
+        self.addSubview(strip);
+    }
+
+    // Adds a tab, and returns the view to fill, under the strip.
+    public func addTab(_ title: TOString) -> TOView {
+        int top = strip.height;
+        TOView page = TOView(row: top, column: 0, height: self.height - top, width: self.width);
+        page.autoresizingMask = resizeWidth + resizeHeight;
+        page.hidden = pages.count() > 0;
+        strip.titles.add(title);
+        pages.add(page);
+        self.addSubview(page);
+        return page;
+    }
+
+    // The tab that shows.
+    public func selected() -> int {
+        return strip.selected;
+    }
+
+    // The view that gets the keys for the tabs, to make it the window's
+    // first responder.
+    public func control() -> TOControl {
+        return strip;
+    }
+
+    // Shows tab i, if there is one. If the view that gets the keys is in the
+    // tab that goes away, the strip gets them.
+    public func select(_ i: int) {
+        if (i < 0 || i >= pages.count() || i == strip.selected) {
+            return;
+        }
+        TOView old = pages.at(strip.selected);
+        TOView? f = self.focusedView();
+        while (f != nil && f != old) {
+            f = f?.superview();
+        }
+        if (f != nil) {
+            TOWindow? w = (TOWindow?)self.window();
+            w?.makeFirstResponder(strip);
+        }
+        old.hidden = true;
+        strip.selected = i;
+        pages.at(i).hidden = false;
+    }
+}
+
+// A column of a table: its title, its width, or 0 for what the others leave,
+// and whether its text is at the right, as numbers are.
+public class TOColumn {
+    public readonly TOString title;
+    public readonly int width;
+    public readonly bool right;
+
+    public init(title t: TOString, width w: int, right r: bool) {
+        super.init();
+        _title = t;
+        _width = w;
+        _right = r;
+    }
+}
+
+// Lines of cells under titles. It is a list, whose items are the first cells:
+// the same keys and clicks choose and open a line. A click on a title calls
+// headerClicked with its column, for the program to sort the rows.
+public class TOTable : TOList {
+    public readonly TOArray<TOColumn> columns;
+    public readonly TOArray<TOArray<TOString>> cells;
+    public ((TOControl, int) -> void)? headerClicked;
+    // The column the rows are sorted by, or −1, and whether they go down by
+    // it. They only say what the titles show.
+    public int sortedColumn;
+    public bool descending;
+
+    public init(columns list: TOArray<TOColumn>, row r: int, column c: int, height h: int,
+                width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        _columns = list;
+        _cells = TOArray();
+        _sortedColumn = -1;
+        _descending = false;
+    }
+
+    // Shows rows, each an array with a text for each column, with the first
+    // selected.
+    public func setRows(_ rows: TOArray<TOArray<TOString>>) {
+        TOArray<TOString> names = TOArray();
+        for (int i = 0; i < rows.count(); i++) {
+            names.add(rows.at(i).at(0));
+        }
+        _cells = rows;
+        self.setItems(names);
+    }
+
+    // How many lines show under the titles.
+    public func lines() -> int {
+        TOContext x = drawingContext();
+        return (self.height - x.headerHeight()) / x.lineHeight();
+    }
+
+    // The width of the lines: the bar is beside them if not all show.
+    private func across() -> int {
+        return _cells.count() > self.lines() ? self.width - drawingContext().barWidth()
+                                             : self.width;
+    }
+
+    // The width of column i.
+    private func widthOf(_ i: int) -> int {
+        int w = _columns.at(i).width;
+        if (w > 0) {
+            return w;
+        }
+        int rest = self.across();
+        for (int j = 0; j < _columns.count(); j++) {
+            rest = rest - _columns.at(j).width;
+        }
+        return rest;
+    }
+
+    public func draw(on screen: TOContext) {
+        bool focused = self.isFocused();
+        int shown = self.lines();
+        int step = screen.lineHeight();
+        int top = screen.headerHeight();
+        int all = self.across();
+        int n = _cells.count();
+        for (int r = 0; r < shown && self.top + r < n; r++) {
+            screen.drawItem("", row: top + r * step, width: all,
+                            selected: self.top + r == self.selected, focused: focused);
+        }
+        int at = 0;
+        for (int i = 0; i < _columns.count(); i++) {
+            TOColumn c = _columns.at(i);
+            int w = self.widthOf(i);
+            int order = i != _sortedColumn ? 0 : (_descending ? -1 : 1);
+            screen.drawHeader(c.title, column: at, width: w, right: c.right, order: order);
+            for (int r = 0; r < shown && self.top + r < n; r++) {
+                int line = self.top + r;
+                screen.drawCell(_cells.at(line).at(i), row: top + r * step, column: at, width: w,
+                                right: c.right, selected: line == self.selected,
+                                focused: focused);
+            }
+            at = at + w;
+        }
+        if (all < self.width) {
+            screen.drawHeader("", column: all, width: self.width - all, right: false, order: 0);
+            screen.push(row: top, column: 0, height: self.height - top, width: self.width);
+            screen.drawBar(column: all, height: shown * step, total: n * step, top: self.top,
+                           last: n - shown);
+            screen.pop();
+        }
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int top = drawingContext().headerHeight();
+        if (r >= top) {
+            return super.mouseDown(row: r - top, column: c, clicks: n);
+        }
+        guard let clicked = _headerClicked else {
+            return true;
+        }
+        int at = 0;
+        for (int i = 0; i < _columns.count(); i++) {
+            at = at + self.widthOf(i);
+            if (c < at) {
+                clicked(self, i);
+                break;
+            }
+        }
+        return true;
+    }
+}

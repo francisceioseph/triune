@@ -1,0 +1,38 @@
+// The window of every control of the kit on the screen (ADR-0059), low enough
+// for a choice to open over its control. Ctrl-R paints everything again.
+module Main;
+
+import Canvas;
+import Gallery;
+import System;
+import TUI;
+
+class Show : TOApplication {
+    private TOCanvas canvas;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        self.show(TOGallery(row: 20, column: 60));
+        TOGallery low = TOGallery(row: 330, column: 100);
+        low.closable = true;
+        self.show(low);
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
+func main() -> int {
+    TOCanvas c = TOCanvas();
+    if (!c.isOpen()) {
+        return 1;
+    }
+    Show(canvas: c).run();
+    return 0;
+}

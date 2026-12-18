@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncalc\ncat\nclear\ncp\ndate\ndesk\necho\nedit\nenv\nfalse\nfault\nfiles\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npaint\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncalc\ncat\nclear\ncp\ndate\ndesk\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npaint\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1329,6 +1329,73 @@ fn calc_shows_ternary() {
     assert_eq!(
         lines[13..],
         [" 0t1T0+0h1Z = 32", " 12*3 = 36", " 0t1T0+0h1Z*2 = 58"]
+    );
+}
+
+/// The table, the tabs and the choice from a list in a terminal (ADR-0059).
+#[test]
+fn gallery_shows_every_control() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/gallery", "gallery"),
+    ]);
+    // Rows and columns of a click are counted from 1.
+    let click =
+        |row: usize, column: usize| format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
+    // Fields: a name; a choice, where q does nothing; and another, which a
+    // click outside, on the tab of the table, only takes away.
+    let fields = format!("\x1b[C\tAda\t\r\x1b[Bq\r\r{}\x1b[Z\x1b[Zq", click(6, 41));
+    // The table: a click on a title turns the lines around. Then a button.
+    let table = format!("\x1b[C\x1b[C\t{}\x1b[B\x1b[Bq", click(8, 17));
+    let parts: [(&str, &[u8]); 6] = [
+        ("$ ", b"gallery\n"),
+        ("Dashed", fields.as_bytes()),
+        ("$ ", b"gallery\n"),
+        ("Dashed", table.as_bytes()),
+        ("$ ", b"gallery\n"),
+        ("Dashed", b"\t\t\rq"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // The text inside the window, from its first line of controls on.
+    let inside = |i: usize| -> Vec<String> {
+        screen.left[i]
+            .lines()
+            .skip(7)
+            .map(|l| l.trim_matches([' ', '|', '+', '-']).trim_end().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    assert_eq!(screen.left.len(), 3);
+    assert_eq!(
+        inside(0),
+        [
+            "Name      Ada",
+            "Trit      zero                   v",
+            "[x] Balanced",
+            "a trit of zero"
+        ]
+    );
+    let lines = inside(1);
+    assert_eq!(
+        lines[..3],
+        [
+            "Power of 3 v         Decimal           Ternary",
+            "12                    531441   0t1000000000000 #",
+            "11                    177147    0t100000000000 #",
+        ]
+    );
+    assert_eq!(lines.len(), 9);
+    assert_eq!(
+        inside(2),
+        [
+            "[ Default ]  [ Primary ]  [ Dashed ]",
+            "[ Danger ]  [ Disabled ]",
+            "pressed: Primary"
+        ]
     );
 }
 

@@ -63,6 +63,7 @@ Sat Dec 12 20:04:32 UTC 2026
 | `edit notes.txt` | a text editor: Ctrl-S saves, Ctrl-Q quits, Ctrl-F finds, a click places the cursor |
 | `ls /bin \| more` | a pager: space, `b`, `/text`, `q` |
 | `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
+| `gallery` | every control of the kit the full-screen programs are made of |
 | `snake` | a game: the cursor keys turn the snake |
 | `files` | browses folders: Enter opens, `e` edits, `r` renames, `d` deletes, `/` filters; the mouse clicks too |
 

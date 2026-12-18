@@ -1,0 +1,23 @@
+// gallery: every control of the kit in a window of the terminal (milestone
+// M16, ADR-0059).
+//   gallery
+// The arrows go between the tabs, and Tab through the controls of one. q
+// quits. desk shows the same window on the screen.
+module Main;
+
+import Gallery;
+import System;
+import TUI;
+
+func main() -> int {
+    if (!TOTerminal.standardInput().isTerminal()) {
+        try? TOFile.standardError().write("gallery: standard input is not a terminal\n");
+        return 1;
+    }
+    TOApplication app = TOApplication();
+    TOGallery g = TOGallery(row: 0, column: 0);
+    g.center(rows: app.screen.rows, columns: app.screen.columns);
+    app.show(g);
+    app.run();
+    return 0;
+}

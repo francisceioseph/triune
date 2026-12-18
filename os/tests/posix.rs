@@ -683,6 +683,86 @@ fn windows_move_overlap_and_close() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
+/// The table, the tabs and the choice from a list in pixels (ADR-0059). After
+/// each event the picture is the one that painting everything leaves.
+#[test]
+fn the_gallery_paints_only_what_changed() {
+    use tvm::screen::{PointerEvent, pixel};
+    enum Do {
+        Key(&'static str),
+        Click(i64, i64),
+        Wheel(i64, i64),
+    }
+    use Do::{Click, Key, Wheel};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/gallery.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while system.picture().pixels[0] != tisa::Tryte::MAX {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let white = pixel(13, 13, 13);
+        let chosen = pixel(10, 12, 13);
+        // What to do, and a pixel to look at after it, with its color.
+        let steps = [
+            // The window in front is low: the choice opens over its control.
+            ("fields", Key("\x1b[C"), None),
+            ("name", Key("\tx"), None),
+            ("the choice", Key("\t"), None),
+            ("open", Key("\r"), Some((370, 388, chosen))),
+            ("down", Key("\x1b[B"), Some((370, 406, chosen))),
+            ("swallowed", Key("q"), Some((370, 406, chosen))),
+            ("chosen", Key("\r"), Some((370, 406, white))),
+            ("open by mouse", Click(250, 456), Some((370, 406, chosen))),
+            ("outside", Click(250, 345), Some((370, 406, white))),
+            ("open again", Click(250, 456), Some((370, 406, chosen))),
+            ("last line", Click(250, 424), Some((370, 424, white))),
+            // The other, with its table.
+            ("in front", Click(250, 30), None),
+            ("to the table", Key("\x1b[C\x1b[C"), None),
+            ("its lines", Key("\t"), Some((200, 131, chosen))),
+            ("a line", Key("\x1b[B"), Some((200, 149, chosen))),
+            ("the last", Key("\x1b[F"), Some((200, 257, chosen))),
+            ("the wheel", Wheel(200, 180), None),
+            ("sorted", Click(260, 110), Some((200, 131, chosen))),
+            ("turned around", Click(260, 110), Some((200, 131, chosen))),
+            ("a line clicked", Click(200, 185), Some((200, 185, chosen))),
+            ("buttons", Click(90, 64), None),
+        ];
+        for (i, (what, step, look)) in steps.into_iter().enumerate() {
+            match step {
+                Key(k) => input.type_in(k.as_bytes()),
+                Click(x, y) => {
+                    system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                    system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+                }
+                Wheel(x, y) => system.push_pointer(PointerEvent::Wheel {
+                    x,
+                    y,
+                    direction: -1,
+                }),
+            }
+            let took = settle(system)?;
+            let alone = system.picture();
+            keep(&format!("controls-{i:02}"), &alone);
+            if let Some((x, y, color)) = look {
+                let found = i64::from(alone.pixels[(y * 640 + x) as usize].value());
+                assert_eq!(found, color, "{i}, {what}: at ({x}, {y})");
+            }
+            input.type_in(b"\x12");
+            let all = settle(system)?;
+            assert!(system.picture().pixels == alone.pixels, "after {i}, {what}");
+            eprintln!("{what}: {took} instructions, all: {all}");
+        }
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
 /// `desk` (ADR-0058): the browser and the calculator as windows, which the
 /// mouse opens, drags, uses and closes.
 #[test]

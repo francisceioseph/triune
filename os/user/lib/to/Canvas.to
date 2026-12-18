@@ -360,6 +360,26 @@ public class TOCanvas : TOContext {
         return 12;
     }
 
+    public func tabHeight() -> int {
+        return 32;
+    }
+
+    public func tabWidth(_ title: TOString) -> int {
+        return self.width(of: title, from: 0, to: title.length(), style: 0) + 24;
+    }
+
+    public func headerHeight() -> int {
+        return 24;
+    }
+
+    public func popupEdge() -> int {
+        return 4;
+    }
+
+    public func popupGap() -> int {
+        return 4;
+    }
+
     // Writing records down.
 
     // Where a record of n words goes.
@@ -669,6 +689,78 @@ public class TOCanvas : TOContext {
         }
         self.write(text, row: row + margin, column: 8, color: selected && focused ? blue : ink,
                    behind: behind, bold: false);
+    }
+
+    // A window that pops up gets the keys.
+    public func drawPopup(height: int, width: int) {
+        active = true;
+        self.framed(0, 0, height, width, windowRadius, pale, white);
+    }
+
+    public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
+        self.framed(0, 0, height, width, controlRadius, focused && active ? blue : border, white);
+        self.push(row: 0, column: 8, height: height, width: width - 32);
+        self.write(text, row: (height - fontHeight) / 2, column: 0, color: ink, behind: white,
+                   bold: false);
+        self.pop();
+        // A v of 8 pixels.
+        for (int i = 0; i < 4; i++) {
+            self.paint(height / 2 - 2 + i, width - 16 + i, 2, 1, faint);
+            self.paint(height / 2 - 2 + i, width - 9 - i, 2, 1, faint);
+        }
+    }
+
+    public func drawTabs(height: int, width: int) {
+        self.paint(0, 0, height, width, white);
+        self.paint(height - 1, 0, 1, width, pale);
+    }
+
+    public func drawTab(_ title: TOString, column: int, width: int, selected: bool,
+                        focused: bool) {
+        tword behind = white;
+        int h = self.tabHeight();
+        if (selected) {
+            if (focused && active) {
+                behind = chosen;
+                self.round(4, column + 4, h - 8, width - 8, controlRadius, behind);
+            }
+            self.paint(h - 2, column + 12, 2, width - 24, blue);
+        }
+        self.write(title, row: (h - fontHeight) / 2, column: column + 12,
+                   color: selected ? blue : ink, behind: behind, bold: false);
+    }
+
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+        int h = self.headerHeight();
+        self.paint(0, column, h, width, page);
+        self.paint(h - 1, column, 1, width, pale);
+        int w = self.width(of: title, from: 0, to: title.length(), style: styleBold);
+        int at = right ? width - 8 - w : 8;
+        self.push(row: 0, column: column, height: h, width: width);
+        self.write(title, row: (h - fontHeight) / 2, column: at, color: ink, behind: page,
+                   bold: true);
+        if (order != 0) {
+            // A triangle that points up or down, on the side with room.
+            int mark = right ? at - 12 : at + w + 5;
+            for (int i = 0; i < 4; i++) {
+                int half = order > 0 ? i : 3 - i;
+                self.paint(h / 2 - 2 + i, mark + 3 - half, 1, 2 * half + 1, blue);
+            }
+        }
+        self.pop();
+    }
+
+    public func drawCell(_ text: TOString, row: int, column: int, width: int, right: bool,
+                         selected: bool, focused: bool) {
+        focused = focused && active;
+        int at = 8;
+        if (right) {
+            at = width - 8 - self.width(of: text, from: 0, to: text.length(), style: 0);
+        }
+        self.push(row: row, column: column, height: self.lineHeight(), width: width);
+        self.write(text, row: margin, column: at, color: selected && focused ? blue : ink,
+                   behind: selected ? (focused ? chosen : page) : white, bold: false);
+        self.pop();
     }
 
     public func drawBar(column: int, height: int, total: int, top: int, last: int) {

@@ -1,0 +1,142 @@
+// Gallery: a window with every control of the kit (milestone M16, ADR-0059).
+// gallery shows it in a terminal, and desk on a screen of pixels, to see the
+// two side by side. q closes it, if it can be closed.
+module Gallery;
+
+import Controls;
+import System;
+import TUI;
+
+public class TOGallery : TOWindow {
+    private TOLabel pressed;
+    private TOLabel chose;
+    private TOTable table;
+
+    public init(row r: int, column c: int) {
+        TOContext x = drawingContext();
+        super.init(title: "Gallery", row: r, column: c,
+                   height: x.frameTop() + x.line(14) + x.frameBottom(), width: x.cell(54));
+        TOView all = self.contentView;
+        TOTabs tabs = TOTabs(row: 0, column: 0, height: all.height, width: all.width);
+        self.fillButtons(tabs.addTab("Buttons"));
+        self.fillFields(tabs.addTab("Fields"));
+        self.fillTable(tabs.addTab("Table"));
+        all.addSubview(tabs);
+        self.makeFirstResponder(tabs.control());
+    }
+
+    // Adds a button that says it was pressed, and returns the column after it.
+    private func add(_ title: TOString, kind: int, to page: TOView, row: int, column: int) -> int {
+        TOButton b = TOButton(title: title, row: row, column: column);
+        b.kind = kind;
+        b.action = { [weak self] (sender: TOControl) in
+            self?.note(title);
+        };
+        page.addSubview(b);
+        return column + b.width + drawingContext().cell(2);
+    }
+
+    private func note(_ title: TOString) {
+        pressed.text = "pressed: \(title)";
+    }
+
+    private func fillButtons(_ page: TOView) {
+        TOContext x = drawingContext();
+        int left = x.cell(2);
+        int at = self.add("Default", kind: buttonDefault, to: page, row: x.line(1), column: left);
+        at = self.add("Primary", kind: buttonPrimary, to: page, row: x.line(1), column: at);
+        self.add("Dashed", kind: buttonDashed, to: page, row: x.line(1), column: at);
+        TOButton erase = TOButton(title: "Danger", row: x.line(3), column: left);
+        erase.kind = buttonDanger;
+        erase.action = { [weak self] (sender: TOControl) in
+            self?.ask();
+        };
+        page.addSubview(erase);
+        TOButton off = TOButton(title: "Disabled", row: x.line(3),
+                                column: left + erase.width + x.cell(2));
+        off.enabled = false;
+        page.addSubview(off);
+        pressed = TOLabel(text: "", row: x.line(6), column: left, width: page.width - 2 * left);
+        page.addSubview(pressed);
+    }
+
+    private func ask() {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return;
+        }
+        TOAlert alert = TOAlert(title: "Danger", message: "This cannot be undone.",
+                                buttons: ["Go on", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        self.note(a.runModal(alert) == 0 ? "Danger" : "Cancel");
+    }
+
+    private func fillFields(_ page: TOView) {
+        TOContext x = drawingContext();
+        int left = x.cell(2);
+        int second = x.cell(12);
+        int down = (x.fieldHeight() - x.lineHeight()) / 2;
+        page.addSubview(TOLabel(text: "Name", row: x.line(1) + down, column: left,
+                                width: x.cell(9)));
+        page.addSubview(TOTextField(text: "", row: x.line(1), column: second,
+                                    width: x.cell(24)));
+        page.addSubview(TOLabel(text: "Trit", row: x.line(3) + down, column: left,
+                                width: x.cell(9)));
+        TOSelect pick = TOSelect(items: ["minus one", "zero", "one"], row: x.line(3),
+                                 column: second, width: x.cell(24));
+        pick.action = { [weak self] (sender: TOControl) in
+            TOSelect s = (TOSelect)sender;
+            self?.said("a trit of \(s.selectedItem() ?? "")");
+        };
+        page.addSubview(pick);
+        TOCheckbox box = TOCheckbox(title: "Balanced", row: x.line(5), column: second);
+        box.checked = true;
+        page.addSubview(box);
+        chose = TOLabel(text: "", row: x.line(8), column: left, width: page.width - 2 * left);
+        page.addSubview(chose);
+    }
+
+    private func said(_ text: TOString) {
+        chose.text = text;
+    }
+
+    private func fillTable(_ page: TOView) {
+        TOContext x = drawingContext();
+        int left = x.cell(2);
+        table = TOTable(columns: [TOColumn(title: "Power of 3", width: 0, right: false),
+                                  TOColumn(title: "Decimal", width: x.cell(12), right: true),
+                                  TOColumn(title: "Ternary", width: x.cell(18), right: true)],
+                        row: x.line(1), column: left,
+                        height: x.headerHeight() + x.line(8), width: page.width - 2 * left);
+        table.headerClicked = { [weak self] (sender: TOControl, column: int) in
+            self?.sort(by: column);
+        };
+        page.addSubview(table);
+        self.sort(by: 0);
+    }
+
+    // Every column goes up with the first: a click on the one that the rows
+    // are sorted by turns them around.
+    private func sort(by column: int) {
+        table.descending = column == table.sortedColumn && !table.descending;
+        table.sortedColumn = column;
+        TOArray<TOArray<TOString>> rows = TOArray();
+        TOString zeros = "";
+        long value = 1;
+        for (int i = 0; i <= 12; i++) {
+            TOArray<TOString> row = ["\(i)", "\(value)", "0t1\(zeros)"];
+            rows.insert(row, at: table.descending ? 0 : i);
+            zeros = zeros.appending("0");
+            value = value * 3;
+        }
+        table.setRows(rows);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 'q' && self.closable) {
+            self.close();
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}

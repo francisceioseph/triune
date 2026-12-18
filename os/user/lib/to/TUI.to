@@ -269,6 +269,30 @@ public class TOContext {
         return 1;
     }
 
+    // The height of a strip of tabs, and the width of one.
+    public func tabHeight() -> int {
+        return 1;
+    }
+
+    public func tabWidth(_ title: TOString) -> int {
+        return title.length() + 4;
+    }
+
+    // The height of the titles of a table.
+    public func headerHeight() -> int {
+        return 1;
+    }
+
+    // What the edge of a window that pops up takes on each side, and how far
+    // it is from what it belongs to.
+    public func popupEdge() -> int {
+        return 1;
+    }
+
+    public func popupGap() -> int {
+        return 0;
+    }
+
     // Blanks everything.
     public func clear() {
     }
@@ -349,6 +373,32 @@ public class TOContext {
 
     // A line of a list at row.
     public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
+    }
+
+    // The edge and the background of a window that pops up.
+    public func drawPopup(height: int, width: int) {
+    }
+
+    // A control that shows what was chosen from a list.
+    public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
+    }
+
+    // What is behind a strip of tabs, and one tab at column.
+    public func drawTabs(height: int, width: int) {
+    }
+
+    public func drawTab(_ title: TOString, column: int, width: int, selected: bool,
+                        focused: bool) {
+    }
+
+    // The title of a table's column at column. order is 1 if the rows go up
+    // by it, -1 if they go down, and 0 if neither.
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+    }
+
+    // The text of a cell, over what drawItem drew for the whole line.
+    public func drawCell(_ text: TOString, row: int, column: int, width: int, right: bool,
+                         selected: bool, focused: bool) {
     }
 
     // The bar of a view that shows height of total, from top on, when last
@@ -599,6 +649,47 @@ public class TOScreen : TOContext {
         int style = selected ? (focused ? styleReverse : styleBold) : 0;
         self.fill(row: row, column: 0, height: 1, width: width, octet: ' ', style: style);
         self.put(text, row: row, column: 0, style: style);
+    }
+
+    public func drawPopup(height: int, width: int) {
+        self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: 0);
+        self.box(row: 0, column: 0, height: height, width: width, style: 0);
+    }
+
+    public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
+        int style = focused ? styleReverse : styleUnderline;
+        self.fill(row: 0, column: 0, height: 1, width: width, octet: ' ', style: style);
+        self.push(row: 0, column: 0, height: 1, width: width - 2);
+        self.put(text, row: 0, column: 0, style: style);
+        self.pop();
+        self.put("v", row: 0, column: width - 1, style: style);
+    }
+
+    public func drawTabs(height: int, width: int) {
+        self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: 0);
+    }
+
+    public func drawTab(_ title: TOString, column: int, width: int, selected: bool,
+                        focused: bool) {
+        int style = selected ? (focused ? styleReverse : styleBold + styleUnderline) : 0;
+        self.put(" \(title) ", row: 0, column: column + 1, style: style);
+    }
+
+    public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: int) {
+        int style = styleBold + styleUnderline;
+        self.fill(row: 0, column: column, height: 1, width: width, octet: ' ', style: style);
+        TOString all = order == 0 ? title : title.appending(order > 0 ? " ^" : " v");
+        self.push(row: 0, column: column, height: 1, width: width - 1);
+        self.put(all, row: 0, column: right ? width - 1 - all.length() : 0, style: style);
+        self.pop();
+    }
+
+    public func drawCell(_ text: TOString, row: int, column: int, width: int, right: bool,
+                         selected: bool, focused: bool) {
+        int style = selected ? (focused ? styleReverse : styleBold) : 0;
+        self.push(row: row, column: column, height: 1, width: width - 1);
+        self.put(text, row: 0, column: right ? width - 1 - text.length() : 0, style: style);
+        self.pop();
     }
 
     // A column of '|' with a block of '#' where the rows shown are.
@@ -1243,6 +1334,10 @@ public class TOWindow : TOView {
     // while it runs, is set (see TOApplication's runModal(_:)).
     public bool modal;
     public int result;
+    // A window that pops up belongs to the one under it, which still looks
+    // as the key window. A click outside takes it away, and does nothing
+    // else.
+    public bool popup;
     // Whether it is the window that gets the keys; the application says.
     public bool key;
     // Whether its frame has a box that closes it, where the context draws
@@ -2137,6 +2232,12 @@ public class TOApplication : TOResponder {
             if (hit != nil || _windows.at(i).modal) {
                 break;
             }
+            if (_windows.at(i).popup) {
+                if (k == keyMouse) {
+                    self.close(_windows.at(i));
+                }
+                return;
+            }
         }
         guard let v = hit else {
             return;
@@ -2189,9 +2290,13 @@ public class TOApplication : TOResponder {
     public func draw() {
         _screen.clear();
         _screen.hideCursor();
+        int top = _windows.count() - 1;
+        while (top > 0 && _windows.at(top).popup) {
+            top--;
+        }
         for (int i = 0; i < _windows.count(); i++) {
             TOWindow w = _windows.at(i);
-            w.key = i == _windows.count() - 1;
+            w.key = i >= top;
             if (w.modal) {
                 _screen.drawShade();
             }
@@ -2213,8 +2318,12 @@ public class TOApplication : TOResponder {
         self.follow(fromHeight: oh, width: ow);
     }
 
-    // Resizes the windows by their masks, from a screen of oh × ow.
+    // Resizes the windows by their masks, from a screen of oh × ow. Those
+    // that pop up go away: what they belong to may have moved.
     private func follow(fromHeight oh: int, width ow: int) {
+        while (_windows.count() > 0 && _windows.at(_windows.count() - 1).popup) {
+            self.close(_windows.at(_windows.count() - 1));
+        }
         for (int i = 0; i < _windows.count(); i++) {
             _windows.at(i).autoresize(fromHeight: oh, width: ow, toHeight: _screen.rows,
                                       width: _screen.columns);

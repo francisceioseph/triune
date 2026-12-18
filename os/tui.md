@@ -100,6 +100,18 @@ save.action = { [weak self] (sender: TOControl) in
 | `TOAlert` | a window with a title, a message whose lines are centered, buttons, and `addField(_:)` for a line of text | Tab or the arrows move between the buttons; the first letter of a button, in lower case, chooses it; Escape chooses the last |
 | `TOBox` | not a control: a frame with a title around a `contentView` | |
 
+The module [Controls](user/lib/to/Controls.to) has three more. They are apart so that a program without them does not carry them:
+
+| View | What it is | Keys and clicks |
+|------|------------|-----------------|
+| `TOTable` | a `TOList` of lines of cells, with a `TOColumn` for each title, width and side of the text. `setRows(_:)` sets the cells; `sortedColumn` and `descending` say what the titles show | as a list; a click on a title calls `headerClicked` with its column, for the program to sort the rows |
+| `TOTabs` | views that take turns in one place: `addTab(_:)` returns the one to fill | Left, Right and a click change the tab, and Tab goes on into its view |
+| `TOSelect` | one of `items`, the `selected` one | Enter, a blank, Down or a click show the list, under the control or over it if there is more room; the arrows and Enter, or a click, choose and call the action; Escape, Tab or a click outside leave it as it was |
+
+The list of a `TOSelect` is in a `TOPopup`, a window whose `popup` is true: the window under it still looks as the key window, and a click outside takes the popup away and does nothing else. It keeps every key but the control ones, such as Ctrl-C.
+
+`gallery` shows every control in a window, the library's `TOGallery`.
+
 `runModal(_:)` of the application shows a window, such as an alert, in the middle of the screen:
 - the window gets every key and every click until a button sets its `result`;
 - `runModal(_:)` then takes it away and returns the result, the index of the button;
