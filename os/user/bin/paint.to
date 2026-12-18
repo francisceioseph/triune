@@ -13,12 +13,13 @@ cimport "unistd.h";
 import System;
 import Pixels;
 
-// The top bar, the canvas and the palette, in rows of the screen.
+// The top bar, the canvas and the palette, in rows of the screen. The palette
+// is at the bottom, wherever that is.
 private int barHeight = 40;
-private int paletteTop = 430;
+private int paletteTop = 0;
 private int swatch = 20;
 private int swatchStep = 23;
-private int swatchTop = 445;
+private int swatchTop = 0;
 private int swatchLeft = 12;
 
 // The letters of "TRIUNE", 5 × 7 pixels each, row by row.
@@ -73,6 +74,8 @@ class Paint {
         super.init();
         screen = s;
         pointer = p;
+        paletteTop = s.height - 50;
+        swatchTop = s.height - 35;
         chosen = 22;
         weight = 27;
         dragging = false;

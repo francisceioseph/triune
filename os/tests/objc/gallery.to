@@ -14,7 +14,7 @@ class Show : TOApplication {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         canvas = c;
         self.show(TOGallery(row: 20, column: 60));
-        TOGallery low = TOGallery(row: 330, column: 100);
+        TOGallery low = TOGallery(row: 618, column: 100);
         low.closable = true;
         self.show(low);
     }

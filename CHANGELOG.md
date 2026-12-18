@@ -125,6 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M16c: `files` shows a folder as a table with the name, the size and the date, which a click on a title or `s` sorts, with the folders first. `desk` gains a button for the gallery of controls. ADR-0059 (the look of the kit, and its new controls) is accepted. Milestone M16 is done.
 - ADR-0060 (accepted): a conditional between integer constants, such as `c ? -1 : 1`, becomes a ternary value without a cast in an assignment, an initialization, an argument or a `return`, if every constant fits. Spec §11.7 changes.
 - `TOTable` keeps the way its rows are sorted in one `trit`, `order`, instead of the `bool` `descending`, and `turn(by:)` changes it as a click on a title does.
+- ADR-0061 (proposed): TVM's screen has 1024 × 768 pixels instead of 640 × 480 (M17a). Spec §9.8 changes in the line that gives the size. `paint` keeps its palette at the bottom of any screen.
 - ADR-0058 accepted as proposed.
 
 ### Changed

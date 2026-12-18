@@ -18,10 +18,10 @@ fn small(v: i64) -> Word {
     Word::new(v.into()).expect("a small integer fits a word")
 }
 
-/// The pixels in a row of TVM's screen: 640 = `0t10T0T01` (spec §9.8).
-pub const WIDTH_PIXELS: i64 = 640;
-/// The rows of TVM's screen: 480 = `0t1T00T10`.
-pub const HEIGHT_PIXELS: i64 = 480;
+/// The pixels in a row of TVM's screen: 1024 = `0t111T0T1` (spec §9.8).
+pub const WIDTH_PIXELS: i64 = 1024;
+/// The rows of TVM's screen: 768 = `0t1001110`.
+pub const HEIGHT_PIXELS: i64 = 768;
 
 /// The offset of `WIDTH`.
 pub const WIDTH: Offset = 0;
@@ -815,7 +815,7 @@ mod tests {
         assert_eq!(s.read(COMMAND), Word::ZERO);
         assert!(Screen::has(CURSOR));
         assert!(!Screen::has(27));
-        assert_eq!(Screen::default().read(WIDTH), w(640));
+        assert_eq!(Screen::default().read(WIDTH), w(1024));
     }
 
     #[test]

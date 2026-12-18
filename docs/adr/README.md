@@ -70,3 +70,4 @@ Rules:
 | [0058](0058-kit-over-pixels.md) | Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed | Accepted |
 | [0059](0059-look-of-the-kit.md) | Give the kit in pixels the design tokens of Ant Design, and add a table, tabs and a choice from a list | Accepted |
 | [0060](0060-choices-between-constants.md) | Let a choice between constants become a ternary value without a cast | Accepted |
+| [0061](0061-a-larger-screen.md) | Make TVM's screen 1024 × 768 pixels | Proposed |

@@ -284,7 +284,7 @@ A **pixel** is a tryte:
 
 - The framebuffer is the `WIDTH` × `HEIGHT` trytes from `BASE`, row by row: pixel (*x*, *y*) is at `BASE` + *y* × `WIDTH` + *x*. If they are not all RAM, the screen shows black.
 - The screen shows what the framebuffer holds, whether the hart or the blitter wrote it. How soon a change appears is up to the implementation.
-- On TVM `WIDTH` is 640 = `0t10T0T01` and `HEIGHT` is 480 = `0t1T00T10`.
+- On TVM `WIDTH` is 1024 = `0t111T0T1` and `HEIGHT` is 768 = `0t1001110` ([ADR-0061](../docs/adr/0061-a-larger-screen.md)).
 - At reset `BASE`, `LIST`, `STATUS`, `CURSOR_X`, `CURSOR_Y` and `CURSOR` are 0.
 
 #### Masks

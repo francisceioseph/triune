@@ -42,7 +42,7 @@ int main(void) {
 
     __tword black = SCREEN_PIXEL(-13, -13, -13);
     __tword white = SCREEN_PIXEL(13, 13, 13);
-    w(SCREEN_FILL), w(0), w(0), w(640), w(480), w(black), w(SCREEN_OPAQUE);
+    w(SCREEN_FILL), w(0), w(0), w(1024), w(768), w(black), w(SCREEN_OPAQUE);
     w(SCREEN_FILL), w(10), w(20), w(3), w(2), w(white), w(SCREEN_OPAQUE);
     /* A mask of 3 × 1: trits 1, −1, 0, the tryte 1 − 3 = −2. */
     w(SCREEN_GLYPH), w(3), w(1), w(0), w(0), w(SCREEN_PIXEL(13, -13, -13)),

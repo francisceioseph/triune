@@ -59,7 +59,7 @@ int main(void) {
         mask[i] = (__tryte)(i * 1501 - 8000);
     for (int i = 0; i < 100; i++)
         pixels[i] = (__tryte)(i * 190 - 9000);
-    fill(0, 0, 640, 480, 0, SCREEN_OPAQUE);
+    fill(0, 0, 1024, 768, 0, SCREEN_OPAQUE);
     for (int i = 0; i < 12; i++)
         fill(600 + i, 400, 1, 12, (__tword)i * 700, SCREEN_OPAQUE);
     /* Whole, around (100, 100), and cut to the square, around (200, 100). */
@@ -70,7 +70,7 @@ int main(void) {
     w(SCREEN_CLIP), w(-10), w(-10), w(20), w(20);
     draw(-10, -10);
     /* Outside the screen, and empty: nothing is drawn. */
-    w(SCREEN_CLIP), w(700), w(100), w(20), w(20);
+    w(SCREEN_CLIP), w(1100), w(100), w(20), w(20);
     draw(300, 100);
     w(SCREEN_CLIP), w(300), w(100), w(0), w(20);
     draw(300, 100);

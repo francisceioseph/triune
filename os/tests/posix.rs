@@ -11,6 +11,7 @@ use tos::mkfs::Fs;
 use tvm::device::{Arrival, Disk, Input};
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
+use tvm::screen::WIDTH_PIXELS;
 
 /// No program here needs more instructions than this.
 const LIMIT: u64 = 100_000_000;
@@ -299,7 +300,7 @@ fn the_screen_and_the_pointer() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
         output,
-        "size: 0 640x480\n\
+        "size: 0 1024x768\n\
          draw: 138 of 138\n\
          bad weight: -1 Invalid argument\n\
          bad command: -1 Invalid argument\n\
@@ -311,7 +312,7 @@ fn the_screen_and_the_pointer() {
          event 2 at 5,6 button 1 buttons 1\n"
     );
     let picture = picture.expect("the program got ready");
-    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * WIDTH_PIXELS + x) as usize].value());
     let (black, white) = (pixel(-13, -13, -13), pixel(13, 13, 13));
     assert_eq!(
         [at(9, 20), at(10, 20), at(12, 21), at(13, 21)],
@@ -359,7 +360,7 @@ fn the_screen_clips() {
          not mapped: -1 Bad address\n"
     );
     let picture = picture.expect("the program ran");
-    let at = |x: i64, y: i64| picture.pixels[(y * 640 + x) as usize].value();
+    let at = |x: i64, y: i64| picture.pixels[(y * WIDTH_PIXELS + x) as usize].value();
     let mut colors = std::collections::BTreeSet::new();
     for y in -10..30 {
         for x in -10..30 {
@@ -406,10 +407,10 @@ fn paint_draws_with_the_mouse() {
     let mut after = None;
     let (stop, output) = run_program(&paint, 0, b"", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
-            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
         // The palette's background shows once paint has drawn.
-        while at(system, 5, 470) != pixel(6, 6, 6) {
+        while at(system, 5, 758) != pixel(6, 6, 6) {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -419,12 +420,12 @@ fn paint_draws_with_the_mouse() {
             // Swatch 2, −11 = 0tTT1 in trits: blue.
             PointerEvent::Press {
                 x: 12 + 2 * 23 + 5,
-                y: 450,
+                y: 738,
                 button: 1,
             },
             PointerEvent::Release {
                 x: 12 + 2 * 23 + 5,
-                y: 450,
+                y: 738,
                 button: 1,
             },
             PointerEvent::Press {
@@ -456,7 +457,7 @@ fn paint_draws_with_the_mouse() {
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let picture = seen.expect("paint drew");
-    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * WIDTH_PIXELS + x) as usize].value());
     let blue = pixel(-13, -13, 13);
     // The rectangle, its shadow where the rectangle is not, and the canvas:
     // black at a weight of 9 over white is (9 × −13 + 18 × 13) / 27 = 4.33…,
@@ -562,7 +563,8 @@ fn the_canvas_paints_only_what_changed() {
         settle(system)?;
         let picture = system.picture();
         keep("gallery", &picture);
-        let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+        let at =
+            |x: i64, y: i64| i64::from(picture.pixels[(y * WIDTH_PIXELS + x) as usize].value());
         let (pale, blue) = (pixel(12, 12, 12), pixel(-11, -1, 13));
         // The bar of the key window's title, the outline of the field that
         // gets the keys, and the list's selected line.
@@ -625,7 +627,7 @@ fn windows_move_overlap_and_close() {
         }
         settle(system)?;
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
-            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
@@ -642,7 +644,7 @@ fn windows_move_overlap_and_close() {
             ("drag", drag(450, 250)),
             ("drag", drag(300, 120)),
             ("off the left", drag(5, 60)),
-            ("off the bottom", drag(400, 479)),
+            ("off the bottom", drag(400, 767)),
             ("back", drag(560, 420)),
             ("dropped", release(560, 420)),
             ("not held", drag(100, 400)),
@@ -691,7 +693,10 @@ fn windows_move_overlap_and_close() {
         }
         settle(system)?;
         keep("windows-closed", &system.picture());
-        assert_eq!(i64::from(before.pixels[425 * 640 + 590].value()), pale);
+        assert_eq!(
+            i64::from(before.pixels[425 * WIDTH_PIXELS as usize + 590].value()),
+            pale
+        );
         assert_eq!(at(system, 590, 425), white, "the window closed");
         // The field has the keys, and passes Ctrl-C on.
         input.type_in(b"\x03");
@@ -729,14 +734,14 @@ fn the_gallery_paints_only_what_changed() {
             ("fields", Key("\x1b[C"), None),
             ("name", Key("\tx"), None),
             ("the choice", Key("\t"), None),
-            ("open", Key("\r"), Some((370, 388, chosen))),
-            ("down", Key("\x1b[B"), Some((370, 406, chosen))),
-            ("swallowed", Key("q"), Some((370, 406, chosen))),
-            ("chosen", Key("\r"), Some((370, 406, white))),
-            ("open by mouse", Click(250, 456), Some((370, 406, chosen))),
-            ("outside", Click(250, 345), Some((370, 406, white))),
-            ("open again", Click(250, 456), Some((370, 406, chosen))),
-            ("last line", Click(250, 424), Some((370, 424, white))),
+            ("open", Key("\r"), Some((370, 676, chosen))),
+            ("down", Key("\x1b[B"), Some((370, 694, chosen))),
+            ("swallowed", Key("q"), Some((370, 694, chosen))),
+            ("chosen", Key("\r"), Some((370, 694, white))),
+            ("open by mouse", Click(250, 744), Some((370, 694, chosen))),
+            ("outside", Click(250, 633), Some((370, 694, white))),
+            ("open again", Click(250, 744), Some((370, 694, chosen))),
+            ("last line", Click(250, 712), Some((370, 712, white))),
             // The other, with its table.
             ("in front", Click(250, 30), None),
             ("to the table", Key("\x1b[C\x1b[C"), None),
@@ -766,7 +771,7 @@ fn the_gallery_paints_only_what_changed() {
             let alone = system.picture();
             keep(&format!("controls-{i:02}"), &alone);
             if let Some((x, y, color)) = look {
-                let found = i64::from(alone.pixels[(y * 640 + x) as usize].value());
+                let found = i64::from(alone.pixels[(y * WIDTH_PIXELS + x) as usize].value());
                 assert_eq!(found, color, "{i}, {what}: at ({x}, {y})");
             }
             input.type_in(b"\x12");
@@ -791,7 +796,7 @@ fn desk_shows_files_and_calc_in_windows() {
     let mut left = None;
     let (stop, output) = run_on(disk, 0, b"desk\n", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
-            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
         while at(system, 630, 470) != slate {
             let stop = system.run(Some(system.steps() + 100_000))?;

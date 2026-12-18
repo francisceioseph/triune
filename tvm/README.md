@@ -137,7 +137,7 @@ The second round runs basic blocks ([ADR-0056](../docs/adr/0056-basic-blocks.md)
 
 What made blocks faster, in million instructions a second on `ls`: a first version, 96; the most frequent instructions with a jump of their own and their memory accesses inlined, 109; no division to find a block or to translate an address in the same page, 128; fewer looks at the host, 130. Giving instructions a jump of their own *without* inlining their accesses was slower, 96.
 
-With a window open (`tos run --display`) and the machine busy, TVM ran as fast as without one: 125 and 124 million instructions a second. Publishing a picture takes the machine's thread 0.02 ms, 60 times a second.
+With a window open (`tos run --display`) and the machine busy, TVM ran as fast as without one: 125 and 124 million instructions a second. Publishing a picture takes the machine's thread 0.02 ms, 60 times a second. That was with a screen of 640 × 480 pixels; with one of 1024 × 768 ([ADR-0061](../docs/adr/0061-a-larger-screen.md)), copying the picture takes 2.2 times as long.
 
 The third round is about drawing. A fifth workload, `draw`, drags a window with a shadow and eight letters through 400 frames, each a list of 12 commands: 12 253 047 instructions, state `46f2cd2d09a987a9`. Its time includes the blitter's own work, which is not counted in instructions. Each column adds to the one before, as the median of 7 interleaved runs of each build:
 

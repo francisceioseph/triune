@@ -654,13 +654,13 @@ mod tests {
     fn the_screen_and_the_pointer_are_on_the_bus() {
         let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h91\n");
         let config = Config {
-            ram_size: 20 * RAM_QUANTUM,
+            ram_size: 50 * RAM_QUANTUM,
         };
         let mut system = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
         let reg = |base: Word, offset: i64| w(base.value() + offset);
         let board = &mut system.board;
-        assert_eq!(board.read_word(SCREEN_BASE), Ok(w(640)));
-        assert_eq!(board.read_word(reg(SCREEN_BASE, 3)), Ok(w(480)));
+        assert_eq!(board.read_word(SCREEN_BASE), Ok(w(1024)));
+        assert_eq!(board.read_word(reg(SCREEN_BASE, 3)), Ok(w(768)));
         // A list at 0h2000 (= 39366) fills the framebuffer's first pixel,
         // at 0h3000 (= 59049), with white: 9841.
         for (i, v) in [3, 0, 0, 1, 1, 9841, 27, 0].into_iter().enumerate() {

@@ -37,7 +37,7 @@ static void time_list(int fd, const char *what, int commands) {
 int main(void) {
     int fd = open("/dev/screen", O_WRONLY);
     time_list(fd, "nothing", 0);
-    fill(0, 640);
+    fill(0, 1024);
     time_list(fd, "the screen", 1);
     fill(0, 10);
     time_list(fd, "one fill", 1);
