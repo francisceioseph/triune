@@ -1,6 +1,6 @@
 # Full-screen programs: the `TUI` library
 
-**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which the full-screen programs of milestone M11 are written: `more`, `edit`, `calc` and `snake`. Decided in [ADR-0048](../docs/adr/0048-tui-library.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
+**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which the full-screen programs are written: `more`, `edit`, `calc` and `snake` of milestone M11, and `files` of M13. Decided in [ADR-0048](../docs/adr/0048-tui-library.md) and, for the kit of views, windows and controls, [ADR-0054](../docs/adr/0054-tui-kit.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
 
 A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047-termios.md)), draws on the whole window, whose size the console knows ([ADR-0046](../docs/adr/0046-console-size-and-real-time.md)), and reads keys one at a time. `TUI` does these three things, and adds a user-interface kit in the style of NeXTSTEP.
 
@@ -125,7 +125,18 @@ The screen is drawn again only after a key, a click, a tick, a resize, or a wind
 
 `SIGTERM`, `SIGHUP` and `SIGQUIT` end the program after leaving the alternate screen. A program subclasses `TOApplication` and overrides `layout()`, `handle(key:)`, `tick()` or `draw()`.
 
+### Running another program
+
+`runProgram(_:)` of the application gives the terminal to another program and waits for it, as `files` does to show a file with `more`:
+1. The screen ends, so the program finds the terminal as the shell leaves it.
+2. The program runs in a child process; its path is `arguments.at(0)`.
+3. The screen takes the terminal again with `resume()`, the windows follow a change of size, and everything is drawn again.
+
+It returns the exit status, 128 plus the signal that ended the program, or 127 if the program could not run.
+
 ## An example
+
+A window with a field and a button; the button greets the name typed, and `q` quits:
 
 ```
 module Greeting;
@@ -134,13 +145,27 @@ import System;
 import TUI;
 
 class Hello : TOApplication {
-    func draw() {
-        self.screen.clear();
-        self.screen.box(row: 0, column: 0, height: self.screen.rows,
-                        width: self.screen.columns, style: 0);
-        self.screen.put("Hello, ternary world. Press q.", row: 2, column: 2,
-                        style: styleBold);
-        self.screen.refresh();
+    private TOTextField name;
+    private TOLabel answer;
+
+    init() {
+        super.init();
+        TOWindow w = TOWindow(title: "Hello", row: 2, column: 4, height: 8, width: 40);
+        name = TOTextField(text: "", row: 1, column: 1, width: 20);
+        answer = TOLabel(text: "", row: 3, column: 1, width: 36);
+        TOButton greet = TOButton(title: "Greet", row: 5, column: 1);
+        greet.action = { [weak self] (sender: TOControl) in
+            self?.greet();
+        };
+        w.contentView.addSubview(name);
+        w.contentView.addSubview(answer);
+        w.contentView.addSubview(greet);
+        w.makeFirstResponder(name);
+        self.show(w);
+    }
+
+    func greet() {
+        answer.text = "Hello, \(name.text), from a ternary machine.";
     }
 }
 
@@ -150,6 +175,8 @@ func main() -> int {
 }
 ```
 
+Tab goes from the field to the button, Enter or a click on it greets, and the field takes letters, `q` among them: `q` quits only when the button has the keys.
+
 ## Testing
 
-The boot tests play a program's output into a small VT100, [tests/screen/mod.rs](tests/screen/mod.rs). They compare the screens it shows, not the escape sequences, so a change in how the library draws does not break them. The tests type the keys after the command, and leave TVM's real-time mode off, so each run repeats exactly.
+The boot tests play a program's output into a small VT100, [tests/screen/mod.rs](tests/screen/mod.rs). They compare the screens it shows, not the escape sequences, so a change in how the library draws does not break them. The tests type the keys after the command, and leave TVM's real-time mode off, so each run repeats exactly. A test types the next keys once a marker shows in the output. The screen sends only the cells that change, so a marker is text that the program draws in one piece, such as a new title, and not words between unchanged blanks. Clicks are typed as their escape sequences, such as `ESC [ < 0 ; 3 ; 8 M`.

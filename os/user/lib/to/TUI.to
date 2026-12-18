@@ -420,6 +420,14 @@ public class TOScreen {
         self.flush();
     }
 
+    // Takes the terminal again after end(), as at the start, and draws
+    // everything at the next refresh.
+    public func resume() {
+        try? terminal.makeRaw(signals: false);
+        self.emit(c"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        self.resize();
+    }
+
     // Gives the terminal back: the normal screen, the cursor, the modes.
     public func end() {
         self.emit(c"\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
@@ -445,6 +453,12 @@ public class TOKeyboard {
     public init() {
         super.init();
         terminal = TOTerminal.standardInput();
+        waiting = -2;
+    }
+
+    // Forgets how long reads wait, after another program has used the
+    // terminal.
+    public func forget() {
         waiting = -2;
     }
 
@@ -1723,10 +1737,55 @@ public class TOApplication : TOResponder {
         int oh = _screen.rows;
         int ow = _screen.columns;
         _screen.resize();
+        self.follow(fromHeight: oh, width: ow);
+    }
+
+    // Resizes the windows by their masks, from a screen of oh × ow.
+    private func follow(fromHeight oh: int, width ow: int) {
         for (int i = 0; i < _windows.count(); i++) {
             _windows.at(i).autoresize(fromHeight: oh, width: ow, toHeight: _screen.rows,
                                       width: _screen.columns);
         }
+    }
+
+    // Runs the program arguments.at(0), a path, with the arguments, on
+    // the terminal as the program found it, and waits for it to end; then
+    // takes the terminal again and draws everything. Returns the program's
+    // exit status, 128 plus the signal that ended it, or 127 if it could
+    // not run.
+    public func runProgram(_ arguments: TOArray<TOString>) -> int {
+        int oh = _screen.rows;
+        int ow = _screen.columns;
+        _screen.end();
+        int pid = -1;
+        do {
+            pid = try TOProcess.fork();
+        } catch let e {
+            pid = -1;
+        }
+        if (pid == 0) {
+            do {
+                try TOProcess.execute(arguments);
+            } catch let e {
+                e.report(program: arguments.at(0));
+            }
+            _exit(127);
+        }
+        int status = 127;
+        if (pid > 0) {
+            TOProcessStatus? done = try? TOProcess.wait(for: pid);
+            if (done != nil) {
+                int sig = done?.signal;
+                status = sig != 0 ? 128 + sig : done?.exitStatus;
+            }
+        }
+        _screen.resume();
+        _keyboard.forget();
+        resized = 0;
+        self.follow(fromHeight: oh, width: ow);
+        self.layout();
+        stale = true;
+        return status;
     }
 
     // One turn of the loop: a resize, a drawing, and a key or a tick.

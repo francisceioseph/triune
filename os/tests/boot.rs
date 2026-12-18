@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
+         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1346,4 +1346,63 @@ fn clear_clears_the_screen() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     assert_eq!(screen.text(), "/ $ echo after\nafter\n/ $ exit");
+}
+
+#[test]
+fn files_browses_opens_renames_and_deletes() {
+    let disk = disk_with(
+        &[
+            ("/bin/init", "init"),
+            ("/bin/sh", "sh"),
+            ("/bin/files", "files"),
+            ("/bin/more", "more"),
+            ("/bin/ls", "ls"),
+        ],
+        &[("/f", "hello\n"), ("/g", "world\n")],
+    );
+    // Keep the names with f, and show f with more. Rename it h, show all
+    // the names, keep those with h, and delete h. The screen sends only
+    // the cells that change, so each marker is text drawn in one piece.
+    let parts: [(&str, &[u8]); 15] = [
+        ("$ ", b"files /\n"),
+        (" files: /", b"/"),
+        ("Filter", b"f\r"),
+        ("\"f\")", b"\r"),
+        ("(END)", b"q"),
+        (" files: /", b"r"),
+        ("Rename", b"\x15h\r"),
+        ("Renamed", b"/"),
+        ("Filter", b"\x15\r"),
+        ("bin/", b"/"),
+        ("Filter", b"h\r"),
+        ("\"h\")", b"d"),
+        ("Delete", b"d"),
+        ("Deleted", b"q"),
+        ("$ ", b"ls /\nexit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    // files leaves the screen to more, and at the end. more showed f; files
+    // showed the names with h, none after h was deleted.
+    assert_eq!(screen.left.len(), 3, "{:?}", screen.left);
+    let more: Vec<&str> = screen.left[1].lines().collect();
+    assert!(more[0].starts_with("hello "), "{more:?}");
+    assert_eq!(more[23], " f (END)");
+    let last: Vec<&str> = screen.left[2].lines().collect();
+    assert_eq!(last[0], " files: / (names with \"h\")");
+    assert_eq!(last[1].trim_end(), format!("{:40}+{}+", "", "-".repeat(38)));
+    assert_eq!(last[3].trim_end(), format!("{:40}|{:38}|", "", ""));
+    assert_eq!(last[23], "Deleted h");
+    assert_eq!(
+        screen.text(),
+        "/ $ files /\n\
+         / $ ls /\n\
+         bin\n\
+         dev\n\
+         g\n\
+         tmp\n\
+         / $ exit"
+    );
 }

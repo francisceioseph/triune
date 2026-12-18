@@ -41,7 +41,7 @@ cargo run --release -p tos -- run
 
 ```
 / $ ls /bin | wc -l
-     40
+     41
 / $ for f in /bin/c*; do echo found $f; done
 found /bin/calc
 found /bin/cat
@@ -60,10 +60,11 @@ Sat Dec 12 20:04:32 UTC 2026
 
 | Command | What it is |
 |---------|------------|
-| `edit notes.txt` | a text editor: Ctrl-S saves, Ctrl-Q quits, Ctrl-F finds |
+| `edit notes.txt` | a text editor: Ctrl-S saves, Ctrl-Q quits, Ctrl-F finds, a click places the cursor |
 | `ls /bin \| more` | a pager: space, `b`, `/text`, `q` |
 | `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
 | `snake` | a game: the cursor keys turn the snake |
+| `files` | browses folders: Enter opens, `e` edits, `r` renames, `d` deletes, `/` filters; the mouse clicks too |
 
 `exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
 
@@ -135,6 +136,7 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M10 | POSIX: the environment, file calls and utilities, a shell with variables and control flow, clocks, signals and Ctrl-C |
 | M11 | the terminal: `termios`, a text user interface, `edit`, `calc` and `snake` |
 | M12 | the languages: fewer casts and clearer errors, closures, a faster runtime, programs 28% smaller |
+| M13 | a user-interface kit in the style of NeXTSTEP: windows, a chain of responders, controls with closures, the mouse, and `files` |
 
 ## Contributing
 

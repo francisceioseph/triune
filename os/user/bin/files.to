@@ -1,0 +1,307 @@
+// files: browses directories in a full-screen list, over the TUI kit
+// (ADR-0054).
+//   files [DIR]
+// The list shows the directory, folders first and ending in /, with ..
+// on top; the panel beside it shows what the file system says of the
+// selected name. Enter or a double click enters a folder, or shows a file
+// with more; e edits it with edit; d deletes it, and r renames it, after
+// asking in an alert; / keeps only the names that hold a text, and an
+// empty text shows them all again. Tab goes between the list and the
+// panel's buttons. q or Ctrl-C quits.
+module Files;
+
+import System;
+import TUI;
+
+// What the file system says of a name, as labels in a box, with a button
+// for each thing to do with it.
+class Panel : TOBox {
+    private TOLabel kind;
+    private TOLabel size;
+    private TOLabel links;
+    private TOLabel modified;
+    readonly TOButton open;
+    readonly TOButton rename;
+    readonly TOButton remove;
+
+    init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(title: "", row: r, column: c, height: h, width: w);
+        TOView inside = self.contentView;
+        kind = TOLabel(text: "", row: 1, column: 1, width: w - 4);
+        size = TOLabel(text: "", row: 2, column: 1, width: w - 4);
+        links = TOLabel(text: "", row: 3, column: 1, width: w - 4);
+        modified = TOLabel(text: "", row: 4, column: 1, width: w - 4);
+        inside.addSubview(kind);
+        inside.addSubview(size);
+        inside.addSubview(links);
+        inside.addSubview(modified);
+        _open = TOButton(title: "Open", row: 6, column: 1);
+        _rename = TOButton(title: "Rename", row: 6, column: 11);
+        _remove = TOButton(title: "Delete", row: 6, column: 23);
+        inside.addSubview(_open);
+        inside.addSubview(_rename);
+        inside.addSubview(_remove);
+    }
+
+    // Shows nothing, as when no name is selected.
+    func clear() {
+        self.title = "";
+        kind.text = "";
+        size.text = "";
+        links.text = "";
+        modified.text = "";
+    }
+
+    // Shows what the file system says of path, called name.
+    func show(_ name: TOString, at path: TOString) {
+        self.title = name;
+        guard let st = try? TOFileStatus.of(path) else {
+            kind.text = "cannot be read";
+            size.text = "";
+            links.text = "";
+            modified.text = "";
+            return;
+        }
+        kind.text = st.isDirectory ? "a folder" : st.isDevice ? "a device" : "a file";
+        size.text = "\(st.size) octets";
+        links.text = "\(st.links) links";
+        modified.text = "changed \(TODate(seconds: st.modified).formatted("%Y-%m-%d %H:%M"))";
+    }
+}
+
+class Browser : TOApplication {
+    private TOString folder;
+    private TOString filter;
+    private TOLabel place;
+    private TOList list;
+    private Panel panel;
+    private TOLabel message;
+
+    init(folder f: TOString) {
+        super.init();
+        int rows = self.screen.rows;
+        int columns = self.screen.columns;
+        folder = f;
+        filter = "";
+        place = TOLabel(text: "", row: 0, column: 0, width: columns);
+        place.style = styleReverse;
+        place.autoresizingMask = resizeWidth;
+        int half = columns / 2;
+        list = TOList(row: 1, column: 0, height: rows - 2, width: half);
+        list.autoresizingMask = resizeWidth + resizeMaxColumn + resizeHeight;
+        list.selectionChanged = { [weak self] (sender: TOControl) in
+            self?.showSelected();
+        };
+        list.action = { [weak self] (sender: TOControl) in
+            self?.openSelected(editing: false);
+        };
+        panel = Panel(row: 1, column: half, height: rows - 2, width: columns - half);
+        panel.autoresizingMask = resizeMinColumn + resizeWidth + resizeHeight;
+        panel.open.action = { [weak self] (sender: TOControl) in
+            self?.openSelected(editing: false);
+        };
+        panel.rename.action = { [weak self] (sender: TOControl) in
+            self?.renameSelected();
+        };
+        panel.remove.action = { [weak self] (sender: TOControl) in
+            self?.removeSelected();
+        };
+        message = TOLabel(text: "", row: rows - 1, column: 0, width: columns);
+        message.autoresizingMask = resizeWidth + resizeMinRow;
+        self.add(place);
+        self.add(list);
+        self.add(panel);
+        self.add(message);
+        self.mainWindow.makeFirstResponder(list);
+        self.load(selecting: nil);
+    }
+
+    // Reads the folder again, selecting the name chosen if it is there.
+    func load(selecting chosen: TOString?) {
+        TOArray<TOString> folders = TOArray();
+        TOArray<TOString> others = TOArray();
+        do {
+            try TOPath.setCurrent(folder);
+            folder = try TOPath.current();
+            TOArray<TOString> names = try TODirectory.names(at: ".");
+            for (int i = 0; i < names.count(); i++) {
+                TOString name = names.at(i);
+                if (name.isEqual(".") || name.isEqual("..")) {
+                    continue;
+                }
+                if (filter.length() > 0 && !name.contains(filter)) {
+                    continue;
+                }
+                TOFileStatus? st = try? TOFileStatus.of(name);
+                if (st?.isDirectory) {
+                    folders.add(name.appending("/"));
+                } else {
+                    others.add(name);
+                }
+            }
+        } catch let e {
+            message.text = e.description();
+        }
+        TOArray<TOString> items = TOArray();
+        if (!folder.isEqual("/")) {
+            items.add("../");
+        }
+        TOArray<TOString> a = folders.sorted();
+        TOArray<TOString> b = others.sorted();
+        for (int i = 0; i < a.count(); i++) {
+            items.add(a.at(i));
+        }
+        for (int i = 0; i < b.count(); i++) {
+            items.add(b.at(i));
+        }
+        list.setItems(items);
+        guard let want = chosen else {
+            self.showSelected();
+            return;
+        }
+        for (int i = 0; i < items.count(); i++) {
+            if (items.at(i).isEqual(want)) {
+                list.select(i);
+            }
+        }
+        self.showSelected();
+    }
+
+    // The selected name, without the / of a folder, or nil.
+    func selectedName() -> TOString? {
+        TOString? item = list.selectedItem();
+        guard let name = item else {
+            return nil;
+        }
+        if (name.length() > 1 && name.octet(at: name.length() - 1) == '/') {
+            return name.substring(from: 0, to: name.length() - 1);
+        }
+        return name;
+    }
+
+    func showSelected() {
+        TOString shown = filter.length() > 0 ? " (names with \"\(filter)\")" : "";
+        place.text = " files: \(folder)\(shown)";
+        guard let name = self.selectedName() else {
+            panel.clear();
+            return;
+        }
+        panel.show(name, at: name);
+    }
+
+    func openSelected(editing: bool) {
+        guard let name = self.selectedName() else {
+            return;
+        }
+        TOFileStatus? st = try? TOFileStatus.of(name);
+        if (st?.isDirectory) {
+            TOString from = "";
+            if (name.isEqual("..")) {
+                int at = folder.length() - 1;
+                while (at > 0 && folder.octet(at: at) != '/') {
+                    at--;
+                }
+                from = folder.substring(from: at + 1).appending("/");
+            }
+            folder = TOPath.joining(folder, name);
+            filter = "";
+            self.load(selecting: from);
+            return;
+        }
+        TOString program = editing ? "/bin/edit" : "/bin/more";
+        int status = self.runProgram([program, name]);
+        message.text = status == 0 ? "" : "\(program) ended with \(status)";
+        self.load(selecting: name);
+    }
+
+    func removeSelected() {
+        guard let name = self.selectedName() else {
+            return;
+        }
+        if (name.isEqual("..")) {
+            return;
+        }
+        TOAlert alert = TOAlert(title: "Delete", message: "Delete \(name)?",
+                                buttons: ["Delete", "Cancel"]);
+        if (self.runModal(alert) != 0) {
+            return;
+        }
+        TOFileStatus? st = try? TOFileStatus.of(name);
+        do {
+            if (st?.isDirectory) {
+                try TODirectory.remove(name);
+            } else {
+                try TOFile.remove(name);
+            }
+            message.text = "Deleted \(name)";
+        } catch let e {
+            message.text = e.description();
+        }
+        self.load(selecting: nil);
+    }
+
+    func renameSelected() {
+        guard let name = self.selectedName() else {
+            return;
+        }
+        if (name.isEqual("..")) {
+            return;
+        }
+        TOAlert alert = TOAlert(title: "Rename", message: "A new name for \(name):",
+                                buttons: ["Rename", "Cancel"]);
+        TOTextField field = alert.addField(name);
+        if (self.runModal(alert) != 0 || field.text.length() == 0) {
+            return;
+        }
+        do {
+            try TOFile.rename(name, to: field.text);
+            message.text = "Renamed \(name) to \(field.text)";
+            self.load(selecting: field.text);
+        } catch let e {
+            message.text = e.description();
+        }
+    }
+
+    func askFilter() {
+        TOAlert alert = TOAlert(title: "Filter", message: "Show the names that hold:",
+                                buttons: ["Show", "Cancel"]);
+        TOTextField field = alert.addField(filter);
+        if (self.runModal(alert) != 0) {
+            return;
+        }
+        filter = field.text;
+        self.load(selecting: nil);
+    }
+
+    func handle(key k: int) -> bool {
+        message.text = "";
+        if (k == 'e') {
+            self.openSelected(editing: true);
+        } else if (k == 'd') {
+            self.removeSelected();
+        } else if (k == 'r') {
+            self.renameSelected();
+        } else if (k == '/') {
+            self.askFilter();
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() > 2) {
+        try? TOFile.standardError().write("usage: files [DIR]\n");
+        return 2;
+    }
+    if (!TOTerminal.standardInput().isTerminal()) {
+        try? TOFile.standardError().write("files: standard input is not a terminal\n");
+        return 1;
+    }
+    TOString folder = args.count() == 2 ? args.at(1) : ".";
+    Browser browser = Browser(folder: folder);
+    browser.run();
+    return 0;
+}

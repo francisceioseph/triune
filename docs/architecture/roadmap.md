@@ -146,6 +146,18 @@ What writing M10 and M11 showed that Tri-C and TObjC lacked.
 
 **Demo:** `sort` orders its lines with a closure. An empty line in `sh` takes 31 164 instructions instead of 155 879, `ls -l /bin` 3.6 million instead of 10.1, and the programs of `/bin` are 28% smaller. Done.
 
+## M13: A user-interface kit
+
+The kit of the roadmap, in the style of NeXTSTEP's Application Kit, over the terminal of M11 ([ADR-0054](../adr/0054-tui-kit.md), [os/tui.md](../../os/tui.md)).
+
+- [x] Views in a tree, each drawn from its own corner and cut at its edges; windows that stack; a chain of responders, with Tab and Shift-Tab; springs and struts
+- [x] Controls that call closures: buttons, boxes to check, fields of text, lists, views that scroll, and modal alerts
+- [x] The mouse: clicks, double clicks and the wheel, in xterm's mode 1006
+- [x] `more`, `edit`, `calc` and `snake` built from the kit
+- [x] `files`, which browses folders, opens files in `more` or `edit`, and renames and deletes them
+
+**Demo:** in `tos run`, `files /bin` lists the programs, and a double click opens one in `more`. `edit` asks in an alert whether to save, and its buttons answer to clicks. `calc` takes an expression again from its history, and `snake` asks whether to play again. Done.
+
 ## Beyond
 
 - TObjC: actors and `async`/`await`
@@ -153,4 +165,4 @@ What writing M10 and M11 showed that Tri-C and TObjC lacked.
 - A native ternary text encoding
 - An FPGA implementation, emulating trits in binary logic
 - A graphical front end for TVM once the platform has a framebuffer, for example through FFI or TVM compiled to WebAssembly in a web page; it needs its own ADR
-- A user interface kit in TObjC in the style of NeXTSTEP (`TOApplication`, `TOWindow`, `TOView`, a responder chain, target and action), first over the terminal of M11, then over a framebuffer
+- The kit of M13 over a framebuffer, with windows that move and overlap in pixels

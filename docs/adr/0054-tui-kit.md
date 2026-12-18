@@ -44,16 +44,20 @@ A kit would let each of them be built from views, and show the language at work.
 5. **Controls act through closures.**
    - `TOControl` is a view with `enabled` and `action: ((TOControl) -> void)?`, which `sendAction()` calls.
    - `TOButton`, `TOCheckbox`, `TOTextField`, `TOList` and `TOScrollView` are the controls.
-   - `TOAlert` is a window in the middle of the screen, with a message and buttons. `runModal()` runs a loop of its own until a button is chosen, and returns its index.
+   - `TOAlert` is a window in the middle of the screen, with a message, buttons, and a field if the program adds one. The application's `runModal(_:)` runs the loop until a button is chosen, and returns its index. The first letter of a button, in lower case, chooses it, and Escape chooses the last.
+   - `TOBox` draws a frame with a title around a `contentView`.
    - A closure that captures its owner is written with `[weak self]`, so that neither keeps the other alive.
 6. **The mouse.**
    - `TOScreen` asks the terminal for clicks in the SGR form, `ESC [ ? 1000 h` and `ESC [ ? 1006 h`, and stops them in `end()`.
    - `TOKeyboard` decodes `ESC [ < b ; x ; y M` and `m` into `keyMouse`, with the row, column, button and whether it was pressed.
    - The application finds the deepest view under the click with `hitTest(row:column:)`. That view becomes the first responder, if it accepts it, and gets `mouseDown(row:column:)` in its own coordinates. A click outside a modal alert does nothing.
-7. **The programs.**
-   - `more`, `edit`, `calc` and `snake` are built from views, windows and controls.
+7. **Drawing and other programs.**
+   - The application draws the screen again only after a key, a click, a tick, a resize, or a window shown or closed. Each drawing hides the cursor first, and the first responder shows it where it needs it.
+   - `runProgram(_:)` gives the terminal to another program and waits for it, then takes the terminal again with the screen's `resume()`.
+8. **The programs.**
+   - `more`, `edit`, `calc` and `snake` are built from views, windows and controls. `edit` asks in an alert whether to save its changes before it quits.
    - A new program, `files`, lists a directory and opens its files in `more` or `edit`.
-8. **`TOArray`** gains `insert(_:at:)`, `remove(at:)` and `index(of:)`, which compares objects by identity.
+9. **`TOArray`** gains `insert(_:at:)`, `remove(at:)` and `index(of:)`, which compares objects by identity.
 
 ## Alternatives considered
 
@@ -79,5 +83,17 @@ NeXTSTEP's `keyDown:` calls `[super keyDown:]`, which passes the key on. Here th
 - A program that draws by hand in `draw()` keeps working.
 - `TOView`'s coordinates are now relative to the superview. A view of M11 drawn at its own `row` and `column` must draw from 0.
 - `TOApplication` no longer has `views` and `focus`. No program used `focus`.
-- Each redraw walks the tree of views, which costs more than M11's flat list.
+- `edit`'s `^Q ^Q`, which quit without saving, becomes an alert with Save, Don't save and Cancel.
+- Each redraw walks the tree of views, which costs more than M11's flat list. A key in `edit` took 207 300 instructions before the kit and takes 273 332 after it, 32% more.
+- The full-screen programs grow by about 20 000 trytes of text each: the windows, the chain of responders, the mouse and the alert. A program links only the classes it names, so `snake` has no list and no field. Measured with `os/tests/measure.rs`:
+
+| Program | Text before M13 (trytes) | Text after (trytes) |
+|---------|------------------------:|--------------------:|
+| `calc` | 28 798 | 49 973 |
+| `edit` | 37 783 | 62 266 |
+| `more` | 34 632 | 52 147 |
+| `snake` | 28 789 | 48 933 |
+| `sh` | 77 370 | 78 787 |
+
+- `sh` uses only `TOKeyboard`, and grows by 2%.
 - Windows overlap only on the terminal's grid of cells. A framebuffer remains for later, as the roadmap says.
