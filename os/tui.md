@@ -92,7 +92,7 @@ save.action = { [weak self] (sender: TOControl) in
 | Control | What it is | Keys and clicks |
 |---------|------------|-----------------|
 | `TOControl` | the base: `enabled`, `action`, `sendAction()` | accepts the first responder when enabled |
-| `TOButton` | `[ title ]`, in reverse when focused. Its `kind` is `buttonDefault`, `buttonPrimary`, `buttonDashed` or `buttonDanger`; the second and the last are bold | Enter, a blank or a click call the action |
+| `TOButton` | `[ title ]`, in reverse when focused. Its `kind` is `buttonDefault`, `buttonPrimary` or `buttonDanger`; the last two are bold. `sizeToFit()` after a change of kind or title | Enter, a blank or a click call the action; a click does when the mouse lets go, and moving away before gives it up |
 | `TOCheckbox` | `[x] title`, with `checked` | Enter, a blank or a click change it, then call the action |
 | `TOTextField` | a line of `text` to edit, which scrolls when it is wider than the field | the arrows, Home and End (or Ctrl-A and Ctrl-E), Backspace, Delete and Ctrl-U edit; Enter calls the action; a click places the cursor |
 | `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection and call `selectionChanged`; Enter or a double click call the action; the wheel scrolls |
@@ -164,8 +164,11 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
   - the canvas writes down each rectangle and line of text, and compares them with the last drawing;
   - it paints only the rectangles where they differ, from the back to the front;
   - `forget()` makes the next drawing paint everything.
-- **The look** ([ADR-0059](../docs/adr/0059-look-of-the-kit.md)) is that of the design tokens of Ant Design, in one table of `Canvas`: the primary blue `#1677ff`, corners of 6 pixels on windows and 4 on controls, and buttons and fields 24 pixels high.
-  - Each color is the nearest of the screen's 27 levels a channel.
+- **The look** ([ADR-0064](../docs/adr/0064-day-night-and-depth.md)) is that of NeXTSTEP, with one line of light where it had thick edges:
+  - **Depth says what a thing is for.** What is raised can be pressed, what is flat says something, and what is sunken holds content. What cannot be used is not raised. A view that holds content calls `drawWell`, and what it draws after that is on the sunken color: `surface` of the context is −1 there, and 0 elsewhere.
+  - **One title bar is black**, that of the window with the keys; by night it is white.
+  - **One color points**, `accent`. Gray does the rest.
+  - The colors are in [a table](#colors), and `setNight(_:)` of `TOCanvas` goes from those of the day to those of the night.
   - A context draws what is around a view in `drawShadow`, `drawFocus` and `drawShade`; a view asks for it in `drawBehind(on:)`, in its superview's coordinates. A terminal has none of them.
 - **`TOCanvasKeyboard`** gives the keys of the terminal and the mouse of `/dev/pointer`:
   - the view that used `mouseDown` gets `mouseDragged(row:column:)` while the button is held, and `mouseUp(row:column:)`;
@@ -173,6 +176,38 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
 - **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
 - **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
 - **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
+
+### Colors
+
+Each is one of the screen's 27 levels a channel. `scripts/check.py` compares this table with [Canvas](user/lib/to/Canvas.to), and checks the contrast of what is read together: at least 4.5 to 1 for text, and 3 to 1 for outlines.
+
+| Color | Day | Night | Use |
+|-------|-----|-------|-----|
+| `desktop` | `#4e4e4e` | `#141414` | Behind every window. Nothing is written on it. |
+| `window-edge` | `#272727` | `#000000` | The line around windows, menus, popups and the Dock. |
+| `surface` | `#e2e2e2` | `#3b3b3b` | Depth 0: the body of windows, panels and menus. |
+| `surface-raised` | `#f5f5f5` | `#4e4e4e` | Depth +1: what can be pressed, such as buttons, the thumb of a slider and Dock tiles. |
+| `surface-sunken` | `#ffffff` | `#1d1d1d` | Depth −1: what holds content, such as fields, lists, tables and documents. |
+| `surface-bar` | `#cecece` | `#313131` | Toolbars, table headers and status lines, against `surface`. |
+| `title-key` | `#141414` | `#ebebeb` | The title bar of the one window that gets the keys: the strongest contrast on the screen, black by day and white by night. |
+| `on-title-key` | `#ffffff` | `#141414` | The title and the close box on `title-key`. |
+| `title-idle` | `#c4c4c4` | `#4e4e4e` | The title bar of every other window. |
+| `on-title-idle` | `#454545` | `#cecece` | The title on `title-idle`. |
+| `ink` | `#1d1d1d` | `#f5f5f5` | Text on `surface`, `surface-raised`, `surface-sunken`, `surface-bar` and `selection`. |
+| `ink-secondary` | `#4e4e4e` | `#cecece` | Labels, captions and key hints on `surface`, `surface-raised`, `surface-sunken`, `surface-bar` and `selection`. It is also how a caption is made smaller: the size stays. |
+| `ink-disabled` | `#898989` | `#898989` | What cannot be used now. Below 4.5:1 on purpose; never for text that must be read. |
+| `edge` | `#767676` | `#a7a7a7` | The outline of controls and wells. At least 3:1 on `surface`, `surface-raised` and `surface-sunken`. |
+| `edge-lit` | `#ffffff` | `#767676` | One pixel along the top of what is raised. Light comes from above. |
+| `edge-shade` | `#bababa` | `#000000` | One pixel along the top of what is sunken. |
+| `divider` | `#b1b1b1` | `#626262` | Lines between parts of one surface. Decorative: never the only sign of a control. |
+| `accent` | `#0a58d8` | `#9dc4ff` | The one color that means “this acts” or “this is chosen”: the primary button, the focus ring, the running mark in the Dock. Reads as text on `surface`, `surface-raised` and `surface-sunken`. |
+| `on-accent` | `#ffffff` | `#141414` | Text and marks on `accent`. |
+| `selection` | `#c4e2ff` | `#1d4e89` | Behind what is selected in the view that has the focus. Text on it stays `ink`. |
+| `selection-idle` | `#cecece` | `#585858` | Behind what is selected in a view without the focus. Text on it stays `ink`. |
+| `trit-minus` | `#b13b00` | `#ff9d4e` | A trit of −1, always with its sign. Reads on `surface` and `surface-sunken`. |
+| `on-trit-minus` | `#ffffff` | `#141414` | The sign on `trit-minus`. |
+| `trit-zero` | `#626262` | `#b1b1b1` | The outline and the sign of a trit of 0, which is hollow. Reads on `surface-sunken` and `surface`. |
+| `danger` | `#b1141d` | `#ffb1b1` | The title of an action that cannot be undone, on `surface` and `surface-raised`. Never a fill, and never without a word. |
 
 A program on the screen gives both to its application:
 
@@ -204,7 +239,7 @@ The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows th
 
 - **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, the key that does the same, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
 - A window overrides `menuItems()` to say what the menu shows while it is in front.
-- **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for each `TODockItem`: a title, an icon, and what starts the program. The program adds each window it opens to the item's `windows`.
+- **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what starts the program. A dot says that it runs. The program adds each window it opens to the item's `windows`.
 - **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
 
 `TOMenu` draws in a terminal too; `TODock` needs pixels.

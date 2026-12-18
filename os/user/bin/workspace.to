@@ -17,6 +17,40 @@ import System;
 import TUI;
 import Viewer;
 
+// The folder of the user: HOME, or /home if that is the root, as init sets it.
+private func home() -> TOString {
+    TOString folder = TOProcess.variable(named: "HOME") ?? "/";
+    return folder.isEqual("/") ? "/home" : folder;
+}
+
+// Where what the user prefers is kept, in lines of a name and a value.
+private func preferences() -> TOString {
+    return TOPath.joining(home(), ".workspace");
+}
+
+// Whether the user chose the colors of the night. Without a file that says so,
+// it is day.
+private func wantsNight() -> bool {
+    do {
+        TOFile f = try TOFile.reading(preferences());
+        TOString? line = try f.readLine();
+        f.close();
+        return line?.isEqual("look night\n");
+    } catch let e {
+        return false;
+    }
+}
+
+// Keeps the choice. Throws if it cannot be written.
+private func keepNight(_ yes: bool) throws {
+    if (!TOFile.exists(home())) {
+        try TODirectory.make(home());
+    }
+    TOFile f = try TOFile.writing(preferences());
+    try f.write(yes ? "look night\n" : "look day\n");
+    f.close();
+}
+
 // What is behind the windows.
 class Backdrop : TOView {
     func draw(on screen: TOContext) {
@@ -25,6 +59,7 @@ class Backdrop : TOView {
 }
 
 class Workspace : TOApplication {
+    private TOCanvas canvas;
     private TOMenu menu;
     private TODock dock;
     private TOArray<TODockItem> programs;
@@ -37,6 +72,8 @@ class Workspace : TOApplication {
 
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        c.setNight(wantsNight());
         opened = 0;
         browsers = TOArray();
         Backdrop back = Backdrop(row: 0, column: 0, height: c.rows, width: c.columns);
@@ -58,6 +95,9 @@ class Workspace : TOApplication {
         });
         programs = [files, calculator, gallery, paint];
         dock = TODock(items: programs);
+        dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
+            return self?.systemMenu() ?? TOArray();
+        };
         self.show(dock);
         menu = TOMenu(title: "Workspace", row: 8, column: 8, width: 128);
         menu.willOpen = { [weak self] () in
@@ -65,6 +105,36 @@ class Workspace : TOApplication {
         };
         self.show(menu);
         self.browse();
+    }
+
+    // Day, Night and Log Out.
+    func systemMenu() -> TOArray<TOMenuItem> {
+        TOMenuItem day = TOMenuItem(title: "Day", key: "", action: { [weak self] (item: TOMenuItem) in
+            self?.setNight(false);
+        });
+        TOMenuItem night = TOMenuItem(title: "Night", key: "",
+                                      action: { [weak self] (item: TOMenuItem) in
+            self?.setNight(true);
+        });
+        TOMenuItem leave = TOMenuItem(title: "Log Out", key: "",
+                                      action: { [weak self] (item: TOMenuItem) in
+            self?.stop();
+        });
+        day.checked = !canvas.isNight();
+        night.checked = canvas.isNight();
+        leave.startsGroup = true;
+        return [day, night, leave];
+    }
+
+    private func setNight(_ yes: bool) {
+        canvas.setNight(yes);
+        do {
+            try keepNight(yes);
+        } catch let e {
+            TOAlert why = TOAlert(title: "The choice was not kept", message: e.description(),
+                                  buttons: ["Go On"]);
+            self.runModal(why);
+        }
     }
 
     // Shows a window of program, a little off the one opened before.

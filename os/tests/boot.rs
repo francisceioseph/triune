@@ -1350,11 +1350,11 @@ fn gallery_shows_every_control() {
     let table = format!("\x1b[C\x1b[C\t{}\x1b[B\x1b[Bq", click(8, 17));
     let parts: [(&str, &[u8]); 6] = [
         ("$ ", b"gallery\n"),
-        ("Dashed", fields.as_bytes()),
+        ("Disabled", fields.as_bytes()),
         ("$ ", b"gallery\n"),
-        ("Dashed", table.as_bytes()),
+        ("Disabled", table.as_bytes()),
         ("$ ", b"gallery\n"),
-        ("Dashed", b"\t\t\rq"),
+        ("Disabled", b"\t\t\rq"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
     let mut screen = screen::Screen::new(24, 80);
@@ -1392,7 +1392,7 @@ fn gallery_shows_every_control() {
     assert_eq!(
         inside(2),
         [
-            "[ Default ]  [ Primary ]  [ Dashed ]",
+            "[ Default ]  [ Primary ]",
             "[ Danger ]  [ Disabled ]",
             "pressed: Primary"
         ]

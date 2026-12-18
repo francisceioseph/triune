@@ -17,7 +17,8 @@ Checks
 2. Links.  Every relative Markdown link must point to an existing file, and
    every `#anchor` must match a heading in the target (GitHub slug rules).
 3. The font and the icons.  os/user/lib/to/Font.to must be what scripts/font.py
-   packs, and Icons.to what scripts/icons.py packs.
+   packs, and Icons.to what scripts/icons.py packs. The colors of Canvas.to must be
+   those of the table of os/tui.md, with enough contrast (scripts/look.py).
 
 Only the Python standard library is used.
 """
@@ -30,6 +31,7 @@ from pathlib import Path
 
 import font
 import icons
+import look
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -166,6 +168,7 @@ def main() -> int:
         errors += check_literals(f.relative_to(ROOT), text)
         errors += check_links(f, text, cache)
     errors += [problem for problem in (font.stale(), icons.stale()) if problem]
+    errors += look.problems()
     for e in errors:
         print(e)
     print(f"checked {len(files)} files: {'FAIL' if errors else 'ok'} ({len(errors)} problems)")

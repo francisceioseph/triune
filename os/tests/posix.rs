@@ -19,6 +19,27 @@ const LIMIT: u64 = 100_000_000;
 /// RAM for the tests: 3¹⁴ trytes, 2187 pages.
 const RAM: usize = 4_782_969;
 
+/// Colors of the look of the kit (ADR-0064), by day.
+mod look {
+    const fn gray(v: i64) -> i64 {
+        757 * v
+    }
+    pub const DESKTOP: i64 = gray(-5);
+    pub const SURFACE: i64 = gray(10);
+    pub const SUNKEN: i64 = gray(13);
+    pub const TITLE_KEY: i64 = gray(-11);
+    pub const TITLE_IDLE: i64 = gray(7);
+    pub const IDLE: i64 = gray(8);
+    pub const RAISED: i64 = gray(12);
+    /// (−12, −4, 9)
+    pub const ACCENT: i64 = -12 * 729 - 4 * 27 + 9;
+    /// (7, 10, 13)
+    pub const SELECTION: i64 = 7 * 729 + 10 * 27 + 13;
+    /// The body of windows, and the desktop, by night.
+    pub const NIGHT_SURFACE: i64 = gray(-7);
+    pub const NIGHT_DESKTOP: i64 = gray(-11);
+}
+
 /// Boots Triune OS with the C program `os/tests/posix/NAME.c` as the shell
 /// that `init` starts; returns how the machine stopped and what the program
 /// wrote.
@@ -591,7 +612,7 @@ fn letters_are_as_drawn() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/letters.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (stop, output) = run_program(&program, 0, b"", |system, input| {
-        while system.picture().pixels[0] != tisa::Tryte::MAX {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -605,10 +626,10 @@ fn letters_are_as_drawn() {
         // The face of each group of lines, its ink and its paper, by channel.
         let dark = [-10; 3];
         let groups = [
-            (0, dark, [13; 3]),
-            (1, dark, [13; 3]),
-            (2, dark, [13; 3]),
-            (0, [9, 4, -10], [-11, -1, 13]),
+            (0, dark, [10; 3]),
+            (1, dark, [10; 3]),
+            (2, dark, [10; 3]),
+            (0, [9, 4, -10], [-12, -4, 9]),
         ];
         let mut top = 0;
         let mut inked = 0;
@@ -657,11 +678,10 @@ fn letters_are_as_drawn() {
 /// painted alone, and must leave what painting everything leaves.
 #[test]
 fn the_canvas_paints_only_what_changed() {
-    use tvm::screen::pixel;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/canvas.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (stop, output) = run_program(&program, 0, b"", |system, input| {
-        while system.picture().pixels[0] != tisa::Tryte::MAX {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -672,10 +692,12 @@ fn the_canvas_paints_only_what_changed() {
         keep("gallery", &picture);
         let at =
             |x: i64, y: i64| i64::from(picture.pixels[(y * WIDTH_PIXELS + x) as usize].value());
-        let (pale, blue) = (pixel(12, 12, 12), pixel(-11, -1, 13));
-        // The bar of the key window's title, the outline of the field that
+        // The bar of the key window's title, the ring around the field that
         // gets the keys, and the list's selected line.
-        assert_eq!([at(70, 50), at(140, 80), at(200, 160)], [pale, blue, pale]);
+        assert_eq!(
+            [at(70, 50), at(140, 78), at(200, 160)],
+            [look::TITLE_KEY, look::ACCENT, look::IDLE]
+        );
         let keys = [
             "A",
             "d",
@@ -722,11 +744,11 @@ fn the_canvas_paints_only_what_changed() {
 /// event the picture is the one that painting everything leaves.
 #[test]
 fn windows_move_overlap_and_close() {
-    use tvm::screen::{PointerEvent, pixel};
+    use tvm::screen::PointerEvent;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/canvas.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (stop, output) = run_program(&program, 0, b"", |system, input| {
-        while system.picture().pixels[0] != tisa::Tryte::MAX {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -739,10 +761,12 @@ fn windows_move_overlap_and_close() {
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
         let drag = |x, y| PointerEvent::Move { x, y };
-        let (pale, white) = (pixel(12, 12, 12), pixel(13, 13, 13));
         // A pixel of the title bar of the window "Under", at (400, 300), and
         // of the gallery's, at (60, 40).
-        assert_eq!([at(system, 590, 305), at(system, 70, 45)], [white, pale]);
+        assert_eq!(
+            [at(system, 590, 305), at(system, 70, 45)],
+            [look::TITLE_IDLE, look::TITLE_KEY]
+        );
         let events = [
             ("front", press(550, 310)),
             ("down", release(550, 310)),
@@ -783,7 +807,10 @@ fn windows_move_overlap_and_close() {
         let took = settle(system)?;
         eprintln!("40 moves: {took} instructions");
         assert!(took < 3_000_000, "{took}");
-        assert_eq!([at(system, 125, 84), at(system, 82, 62)], [pale, white]);
+        assert_eq!(
+            [at(system, 125, 84), at(system, 82, 62)],
+            [look::TITLE_KEY, look::SURFACE]
+        );
         // The box in the corner of "Under", at (586, 416), closes it when the
         // button goes up on it. A click on the title brings it to the front.
         for event in [press(560, 430), release(560, 430)] {
@@ -801,10 +828,10 @@ fn windows_move_overlap_and_close() {
         settle(system)?;
         keep("windows-closed", &system.picture());
         assert_eq!(
-            i64::from(before.pixels[425 * WIDTH_PIXELS as usize + 590].value()),
-            pale
+            i64::from(before.pixels[420 * WIDTH_PIXELS as usize + 587].value()),
+            look::TITLE_KEY
         );
-        assert_eq!(at(system, 590, 425), white, "the window closed");
+        assert_eq!(at(system, 587, 420), look::SURFACE, "the window closed");
         // The field has the keys, and passes Ctrl-C on.
         input.type_in(b"\x03");
         system.run(Some(system.steps() + LIMIT))
@@ -817,7 +844,7 @@ fn windows_move_overlap_and_close() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "one session, step after step")]
 fn the_gallery_paints_only_what_changed() {
-    use tvm::screen::{PointerEvent, pixel};
+    use tvm::screen::PointerEvent;
     enum Do {
         Key(&'static str),
         Click(i64, i64),
@@ -830,16 +857,16 @@ fn the_gallery_paints_only_what_changed() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/gallery.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (stop, output) = run_program(&program, 0, b"", |system, input| {
-        while system.picture().pixels[0] != tisa::Tryte::MAX {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
             }
         }
         settle(system)?;
-        let white = pixel(13, 13, 13);
-        let (chosen, pale) = (pixel(10, 12, 13), pixel(12, 12, 12));
-        let blue = pixel(-11, -1, 13);
+        let (white, chosen) = (look::SUNKEN, look::SELECTION);
+        let (key, body, blue) = (look::TITLE_KEY, look::SURFACE, look::ACCENT);
+        let night = look::NIGHT_SURFACE;
         // What to do, and a pixel to look at after it, with its color.
         let steps = [
             // The window in front is low: the choice opens over its control.
@@ -849,17 +876,17 @@ fn the_gallery_paints_only_what_changed() {
             ("open", Key("\r"), Some((370, 676, chosen))),
             ("down", Key("\x1b[B"), Some((370, 694, chosen))),
             ("swallowed", Key("q"), Some((370, 694, chosen))),
-            ("chosen", Key("\r"), Some((370, 694, white))),
+            ("chosen", Key("\r"), Some((370, 694, body))),
             ("open by mouse", Click(250, 744), Some((370, 694, chosen))),
-            ("outside", Click(250, 633), Some((370, 694, white))),
+            ("outside", Click(250, 600), Some((370, 694, body))),
             ("open again", Click(250, 744), Some((370, 694, chosen))),
             ("last line", Click(250, 712), Some((370, 712, white))),
             // The other, with its table.
             ("in front", Click(250, 30), None),
             ("to the table", Key("\x1b[C\x1b[C"), None),
             ("its lines", Key("\t"), Some((200, 131, chosen))),
-            ("a line", Key("\x1b[B"), Some((200, 149, chosen))),
-            ("the last", Key("\x1b[F"), Some((200, 257, chosen))),
+            ("a line", Key("\x1b[B"), Some((200, 163, chosen))),
+            ("the last", Key("\x1b[F"), Some((200, 285, chosen))),
             ("the wheel", Wheel(200, 180), None),
             ("sorted", Click(260, 110), Some((200, 131, chosen))),
             ("turned around", Click(260, 110), Some((200, 131, chosen))),
@@ -869,21 +896,27 @@ fn the_gallery_paints_only_what_changed() {
             ("a menu", Click(850, 48), Some((700, 52, chosen))),
             ("the next item", Key("\x1b[B"), Some((700, 100, chosen))),
             ("another menu", Click(850, 72), Some((700, 72, chosen))),
-            ("its window", Key("\r"), Some((700, 72, pale))),
+            ("its window", Key("\r"), Some((700, 72, key))),
             ("behind the menu", Click(930, 80), None),
-            ("to the front", Click(976, 50), Some((700, 72, pale))),
-            ("a tile", Click(976, 126), Some((700, 72, pale))),
-            ("closed", Key("q"), Some((700, 72, white))),
-            ("from the Dock", Click(976, 50), Some((700, 72, pale))),
+            ("to the front", Click(982, 105), Some((700, 72, key))),
+            ("a tile", Click(982, 170), Some((700, 72, key))),
+            ("closed", Key("q"), Some((700, 72, body))),
+            ("from the Dock", Click(982, 105), Some((700, 72, key))),
             // A drag over a list, and the desktop: the window's contents start
-            // at (601, 428), and a line is 18 high from (609, 436).
+            // at (601, 428), and a line is 22 high from (612, 439).
             ("held", Press(700, 463), Some((700, 463, chosen))),
-            ("dragged", Move(690, 483), Some((610, 483, blue))),
-            ("over the first", Move(690, 445), Some((610, 483, white))),
-            ("under the last", Move(690, 560), Some((610, 483, blue))),
-            ("outside", Move(500, 700), Some((610, 483, white))),
-            ("over a line", Move(640, 500), Some((610, 500, blue))),
+            ("dragged", Move(690, 483), Some((613, 484, blue))),
+            ("over the first", Move(690, 445), Some((613, 484, white))),
+            ("under the last", Move(690, 560), Some((613, 484, blue))),
+            ("outside", Move(500, 700), Some((613, 484, white))),
+            ("over a line", Move(640, 500), Some((613, 500, blue))),
             ("dropped", Release(640, 500), Some((700, 500, chosen))),
+            // Ctrl-N goes from day to night, and back.
+            ("night", Key("\x0e"), Some((10, 700, night))),
+            ("a line by night", Key("\x1b[A"), None),
+            ("a menu by night", Click(850, 48), None),
+            ("closed by night", Key("\x1b"), None),
+            ("day", Key("\x0e"), Some((10, 700, body))),
         ];
         for (i, (what, step, look)) in steps.into_iter().enumerate() {
             match step {
@@ -957,14 +990,12 @@ fn a_menu_in_the_terminal() {
 fn the_workspace_opens_programs_and_windows() {
     use tvm::screen::{PointerEvent, pixel};
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let (slate, white) = (pixel(-6, -2, 1), pixel(13, 13, 13));
-    let (pale, chosen, blue) = (pixel(12, 12, 12), pixel(10, 12, 13), pixel(-11, -1, 13));
     let mut left = None;
     let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
-        while at(system, 630, 760) != slate {
+        while at(system, 630, 760) != look::DESKTOP {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -1011,34 +1042,50 @@ fn the_workspace_opens_programs_and_windows() {
             "a click behind the windows changed the picture"
         );
         // Files is open, and the Dock says so; the calculator is not.
-        assert_eq!([at(system, 941, 50), at(system, 941, 126)], [blue, white]);
+        assert_eq!(
+            [at(system, 958, 130), at(system, 958, 195)],
+            [look::ACCENT, look::RAISED]
+        );
         // It shows the root in a column, with bin selected, and bin in the
         // next. Right goes there, and Down selects a file.
-        assert_eq!([at(system, 300, 50), at(system, 300, 95)], [pale, chosen]);
+        assert_eq!(
+            [at(system, 300, 50), at(system, 300, 112)],
+            [look::TITLE_KEY, look::SELECTION]
+        );
         keys(system, b"\x1b[C")?;
-        assert_eq!([at(system, 300, 95), at(system, 460, 95)], [pale, chosen]);
+        assert_eq!(
+            [at(system, 300, 112), at(system, 520, 112)],
+            [look::IDLE, look::SELECTION]
+        );
         keys(system, b"\x1b[B")?;
-        assert_eq!(at(system, 460, 113), chosen);
+        assert_eq!(at(system, 520, 134), look::SELECTION);
         keep("columns-0", &system.picture());
         // A click on a folder in the first column goes back there.
-        click(system, 200, 131)?;
+        click(system, 200, 156)?;
         assert_eq!(
-            [at(system, 300, 131), at(system, 460, 113)],
-            [chosen, white]
+            [at(system, 300, 156), at(system, 520, 134)],
+            [look::SELECTION, look::SUNKEN]
         );
         keep("columns-1", &system.picture());
         // etc has one file, which Right, then Enter, shows.
         keys(system, b"\x1b[C")?;
         keys(system, b"\r")?;
         keep("columns-2", &system.picture());
-        assert_eq!(at(system, 170, 50), white, "the file is over Files");
+        assert_eq!(
+            at(system, 170, 50),
+            look::TITLE_IDLE,
+            "the file is over Files"
+        );
         keys(system, b"q")?;
         keys(system, b"\x1b[D")?;
         keys(system, b"\x1b[H")?;
         // As a table, whose first line is selected. Enter opens bin.
         keys(system, b"v")?;
         keep("columns-3", &system.picture());
-        assert_eq!([at(system, 300, 50), at(system, 368, 118)], [pale, chosen]);
+        assert_eq!(
+            [at(system, 300, 50), at(system, 368, 136)],
+            [look::TITLE_KEY, look::SELECTION]
+        );
         keys(system, b"\r")?;
         // The menu View opens at the side of the menu, and Size sorts by it.
         click(system, 60, 96)?; // View
@@ -1059,7 +1106,7 @@ fn the_workspace_opens_programs_and_windows() {
         keys(system, b"\x1b[B")?;
         keys(system, b"\r")?;
         keep("work-4", &system.picture());
-        assert_eq!(at(system, 941, 126), blue);
+        assert_eq!(at(system, 958, 195), look::ACCENT);
         let typed = keys(system, b"12*(3+0t1T)\r")?;
         eprintln!("an expression: {typed} instructions, with the wait after it");
         keep("work-4", &system.picture());
@@ -1086,12 +1133,12 @@ fn the_workspace_opens_programs_and_windows() {
         keep("work-5", &system.picture());
         // The Dock brings Files to the front, and back goes the calculator,
         // which q closes.
-        click(system, 976, 50)?;
-        assert_eq!(at(system, 300, 50), pale);
-        click(system, 976, 126)?;
-        assert_eq!(at(system, 300, 50), white);
+        click(system, 982, 105)?;
+        assert_eq!(at(system, 300, 50), look::TITLE_KEY);
+        click(system, 982, 170)?;
+        assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
         keys(system, b"q")?;
-        assert_eq!(at(system, 941, 126), white);
+        assert_eq!(at(system, 958, 195), look::RAISED);
         // Up to the root, where bin is selected, to etc, the second by its
         // size, and the file there.
         keys(system, b"\r")?;
@@ -1099,28 +1146,32 @@ fn the_workspace_opens_programs_and_windows() {
             keys(system, key)?;
         }
         keep("work-6", &system.picture());
-        assert_eq!(at(system, 300, 50), white, "the file is over Files");
+        assert_eq!(
+            at(system, 300, 50),
+            look::TITLE_IDLE,
+            "the file is over Files"
+        );
         keys(system, b"q")?;
-        assert_eq!(at(system, 300, 50), pale);
+        assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         // Paint takes the whole screen, and gives it back.
         before = system.picture();
-        click(system, 976, 278)?;
+        click(system, 982, 300)?;
         until(system, 5, 758, pixel(6, 6, 6))?;
         keep("work-7", &system.picture());
         keys(system, b"q")?;
-        until(system, 5, 758, slate)?;
+        until(system, 5, 758, look::DESKTOP)?;
         assert!(
             before.pixels == system.picture().pixels,
             "the windows are back"
         );
         // The gallery of controls.
-        click(system, 976, 202)?;
+        click(system, 982, 235)?;
         keep("work-8", &system.picture());
         keys(system, b"q")?;
         keys(system, b"q")?;
         // No window is left: the menu is the Workspace's own.
         keep("work-9", &system.picture());
-        assert_eq!(at(system, 300, 200), slate);
+        assert_eq!(at(system, 300, 200), look::DESKTOP);
         // Log Out, and the shell has the terminal again.
         click(system, 60, 96)?;
         until(system, 300, 200, 0)?;
@@ -1138,16 +1189,14 @@ fn the_workspace_opens_programs_and_windows() {
 /// it was dropped.
 #[test]
 fn the_mouse_moves_files_between_folders() {
-    use tvm::screen::{PointerEvent, pixel};
+    use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let (slate, white, blue) = (pixel(-6, -2, 1), pixel(13, 13, 13), pixel(-11, -1, 13));
-    let pale = pixel(12, 12, 12);
     let start = b"mkdir /a\nmkdir /b\necho hello > /a/f\nworkspace\n";
     let (stop, output) = run_on(disk, 0, start, |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
         };
-        while at(system, 630, 760) != slate {
+        while at(system, 630, 760) != look::DESKTOP {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
@@ -1165,29 +1214,35 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-start", &system.picture());
         // The root, with a selected, and f in the next column. A press selects
         // f, and a move takes it over b, which is outlined.
-        send(system, press(420, 95))?;
+        send(system, press(420, 112))?;
         send(system, drag(300, 100))?;
-        let took = send(system, drag(200, 113))?;
+        let took = send(system, drag(200, 134))?;
         eprintln!("a move of a file: {took} instructions, with the wait after it");
         keep("drag-0", &system.picture());
-        assert_eq!([at(system, 161, 113), at(system, 161, 131)], [blue, white]);
+        assert_eq!(
+            [at(system, 176, 134), at(system, 176, 156)],
+            [look::ACCENT, look::SUNKEN]
+        );
         // Over a, where it is, nothing is outlined; and Escape gives it up.
-        send(system, drag(200, 95))?;
-        assert_eq!([at(system, 161, 95), at(system, 161, 113)], [pale, white]);
+        send(system, drag(200, 112))?;
+        assert_eq!(
+            [at(system, 176, 112), at(system, 176, 134)],
+            [look::IDLE, look::SUNKEN]
+        );
         let before = system.picture();
         input.type_in(b"\x1b");
         settle_changed(system, &before)?;
-        system.push_pointer(release(200, 113));
+        system.push_pointer(release(200, 134));
         settle(system)?;
         keep("drag-1", &system.picture());
         // Again, and dropped there. The second column is left empty. f is still
         // selected, so this press changes nothing.
-        system.push_pointer(press(420, 95));
+        system.push_pointer(press(420, 112));
         settle(system)?;
-        send(system, drag(200, 113))?;
-        send(system, release(200, 113))?;
+        send(system, drag(200, 134))?;
+        send(system, release(200, 134))?;
         keep("drag-2", &system.picture());
-        assert_eq!(at(system, 161, 113), white);
+        assert_eq!(at(system, 176, 134), look::SUNKEN);
         // One more window of folders, over the first, makes a folder in the
         // root; and the first shows it, as the last line.
         send(system, press(60, 120))?;
@@ -1199,9 +1254,9 @@ fn the_mouse_moves_files_between_folders() {
         system.push_pointer(release(168, 50));
         settle(system)?;
         keep("drag-3", &system.picture());
-        let line = |s: &System<Typed, Vec<u8>>, y| (168..190).any(|x| at(s, x, y) != white);
+        let line = |s: &System<Typed, Vec<u8>>, y| (180..200).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 203) && !line(system, 221),
+            line(system, 244) && !line(system, 266),
             "w is in the first window"
         );
         // Log Out.
@@ -1216,4 +1271,53 @@ fn the_mouse_moves_files_between_folders() {
         output.ends_with("/ $ ls /a\n/ $ cat /b/f\nhello\n/ $ exit\n"),
         "{output}"
     );
+}
+
+/// The colors of the night (ADR-0064), chosen in the menu of the system's tile,
+/// are kept for the next session.
+#[test]
+fn the_night_is_kept() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
+        // Runs until the desktop, at the bottom, has a color.
+        let until = |system: &mut System<Typed, Vec<u8>>, color| {
+            let start = system.steps();
+            let at = (760 * WIDTH_PIXELS + 630) as usize;
+            while i64::from(system.picture().pixels[at].value()) != color {
+                assert!(system.steps() < start + LIMIT, "the desktop is not {color}");
+                if system.run(Some(system.steps() + 100_000))? != Stop::StepLimit {
+                    break;
+                }
+            }
+            settle(system)
+        };
+        let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            settle(system)
+        };
+        until(system, look::DESKTOP)?;
+        click(system, 982, 40)?;
+        click(system, 900, 48)?; // Night
+        until(system, look::NIGHT_DESKTOP)?;
+        keep("night", &system.picture());
+        // Log Out, in the same menu; and the Workspace again.
+        click(system, 982, 40)?;
+        click(system, 900, 72)?;
+        input.type_in(b"cat /home/.workspace\nworkspace\n");
+        until(system, 0)?;
+        until(system, look::NIGHT_DESKTOP)?;
+        // Day, and out.
+        click(system, 982, 40)?;
+        click(system, 900, 24)?;
+        until(system, look::DESKTOP)?;
+        click(system, 982, 40)?;
+        click(system, 900, 72)?;
+        input.type_in(b"cat /home/.workspace\nexit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let night = output.find("look night\n").expect("the night is kept");
+    assert!(output[night..].contains("look day\n"), "{output}");
 }

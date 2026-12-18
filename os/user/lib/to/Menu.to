@@ -49,6 +49,9 @@ class MenuList : TOControl {
             screen.drawMenuItem(item.title, key: item.key, row: i * h, width: self.width,
                                 selected: i == selected, enabled: item.enabled,
                                 checked: item.checked, more: false);
+            if (item.startsGroup) {
+                screen.drawRule(row: i * h, width: self.width);
+            }
         }
     }
 
@@ -67,6 +70,36 @@ class MenuList : TOControl {
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         self.choose(r / drawingContext().menuItemHeight());
         return true;
+    }
+}
+
+// A window that pops up with items, for another window, its opener: the first
+// item at row, and its left edge at left, or its right edge at right if it does
+// not fit there. A click or Enter on one gives it to chosen.
+public class TOMenuPopup : TOPopup {
+    public init(items list: TOArray<TOMenuItem>, opener: TOWindow, row r: int, left: int,
+                right: int, chosen: (TOMenuItem) -> void) {
+        TOContext x = drawingContext();
+        int edge = x.popupEdge();
+        int w = 0;
+        for (int j = 0; j < list.count(); j++) {
+            int need = x.menuItemWidth(list.at(j).title, key: list.at(j).key);
+            w = need > w ? need : w;
+        }
+        int h = list.count() * x.menuItemHeight() + 2 * edge;
+        int top = r - edge;
+        if (top + h > x.rows) {
+            top = x.rows - h;
+        }
+        if (left + w > x.columns) {
+            left = right - w;
+        }
+        super.init(row: top, column: left, height: h, width: w);
+        self.opener = opener;
+        MenuList view = MenuList(list, row: edge, column: 0, width: w);
+        view.chosen = chosen;
+        self.contentView.addSubview(view);
+        self.makeFirstResponder(view);
     }
 }
 
@@ -117,29 +150,13 @@ public class TOMenu : TOWindow {
             return;
         }
         TOContext x = drawingContext();
-        int edge = x.popupEdge();
-        int w = 0;
-        for (int j = 0; j < list.count(); j++) {
-            int need = x.menuItemWidth(list.at(j).title, key: list.at(j).key);
-            w = need > w ? need : w;
-        }
-        int h = list.count() * x.menuItemHeight() + 2 * edge;
-        int top = self.row + x.menuTop() + i * x.menuItemHeight() - edge;
-        int left = self.column + self.width + x.popupGap();
-        if (top + h > x.rows) {
-            top = x.rows - h;
-        }
-        if (left + w > x.columns) {
-            left = self.column - x.popupGap() - w;
-        }
-        TOPopup p = TOPopup(row: top, column: left, height: h, width: w);
-        p.opener = self;
-        MenuList view = MenuList(list, row: edge, column: 0, width: w);
-        view.chosen = { [weak self] (item: TOMenuItem) in
+        TOMenuPopup p = TOMenuPopup(items: list, opener: self,
+                              row: self.row + x.menuTop() + i * x.menuItemHeight(),
+                              left: self.column + self.width + x.popupGap(),
+                              right: self.column - x.popupGap(),
+                              chosen: { [weak self] (item: TOMenuItem) in
             self?.run(item);
-        };
-        p.contentView.addSubview(view);
-        p.makeFirstResponder(view);
+        });
         shown = p;
         open = i;
         a.show(p);
@@ -169,6 +186,9 @@ public class TOMenu : TOWindow {
                                 width: self.width, selected: showing && i == open,
                                 enabled: item.enabled, checked: item.checked,
                                 more: item.items != nil);
+            if (item.startsGroup) {
+                screen.drawRule(row: screen.menuTop() + i * h, width: self.width);
+            }
         }
     }
 

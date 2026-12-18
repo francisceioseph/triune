@@ -1,6 +1,6 @@
 # ADR-0058: Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed
 
-- **Status:** Accepted; its font (decision 4) is superseded by [ADR-0063](0063-smooth-letters-and-icons.md)
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library modules `TUI`, `Pixels`, `Canvas` and `Font`, `scripts/check.py`, `calc`, `edit`, `files`, `more`, `snake`, the new program `desk` (does not affect the specification)
 

@@ -27,11 +27,9 @@ import TUI;
 //   round: the color and the weight, then the whole rectangle, which may be
 //         larger than what shows of it, the radius of its corners, and 1 if
 //         only its edges are drawn, as wide as the radius;
-//   dash: as fill: gaps along the edges of the rectangle, a pixel wide;
 //   mask: its four colors, as of text, then the row and column where it
 //         starts, its side in pixels, and the address of its two masks.
 private tword kinds = 9;
-private tword kindDash = 0;
 private tword kindFill = 1;
 private tword kindText = 2;
 private tword kindRound = 3;
@@ -67,22 +65,20 @@ private func measure(_ s: const char *, _ n: int, _ face: int) -> int {
     return w;
 }
 
-// The corners of radius 3, 4, 5, 6, 8, 10 and 13. For each row from the edge:
+// The corners of radius 3, 4, 5, 6, 8, 10, 13, 2 and 9. For each row from the edge:
 // how many pixels are left out, and the weights of the last three of those,
 // from the inside out, which smooth the edge: how much of the pixel is in the
 // circle, of 27.
-private tryte corners[196] = {
-    2, 16, 1, 0, 1, 16, 0, 0, 0, 0, 0, 0,
-    3, 19, 4, 0, 2, 25, 4, 0, 1, 19, 0, 0, 0, 0, 0, 0,
-    4, 20, 9, 0, 2, 15, 0, 0, 1, 9, 0, 0, 1, 20, 0, 0, 0, 0, 0, 0,
-    5, 22, 12, 1, 3, 22, 3, 0, 2, 22, 1, 0, 1, 12, 0, 0, 1, 22, 0, 0, 0, 0, 0, 0,
-    7, 23, 16, 5, 4, 16, 1, 0, 3, 20, 1, 0, 2, 16, 0, 0, 1, 5, 0, 0, 1, 16, 0, 0,
-    1, 23, 0, 0, 0, 0, 0, 0,
-    9, 24, 18, 10, 6, 24, 9, 0, 4, 16, 0, 0, 3, 16, 0, 0, 2, 9, 0, 0, 2, 24, 1, 0,
-    1, 10, 0, 0, 1, 18, 0, 0, 1, 24, 0, 0, 0, 0, 0, 0,
-    12, 25, 20, 14, 8, 21, 7, 0, 6, 17, 1, 0, 5, 21, 2, 0, 4, 21, 1, 0, 3, 17, 0, 0,
-    2, 7, 0, 0, 2, 21, 0, 0, 1, 5, 0, 0, 1, 14, 0, 0, 1, 20, 0, 0, 1, 25, 0, 0,
-    0, 0, 0, 0,
+private tryte corners[240] = {
+    2, 16, 1, 0, 1, 16, 0, 0, 0, 0, 0, 0, 3, 19, 4, 0, 2, 25, 4, 0, 1, 19, 0, 0, 0, 0, 0, 0, 4,
+    20, 9, 0, 2, 15, 0, 0, 1, 9, 0, 0, 1, 20, 0, 0, 0, 0, 0, 0, 5, 22, 12, 1, 3, 22, 3, 0, 2,
+    22, 1, 0, 1, 12, 0, 0, 1, 22, 0, 0, 0, 0, 0, 0, 7, 23, 16, 5, 4, 16, 1, 0, 3, 20, 1, 0, 2,
+    16, 0, 0, 1, 5, 0, 0, 1, 16, 0, 0, 1, 23, 0, 0, 0, 0, 0, 0, 9, 24, 18, 10, 6, 24, 9, 0, 4,
+    16, 0, 0, 3, 16, 0, 0, 2, 9, 0, 0, 2, 24, 1, 0, 1, 10, 0, 0, 1, 18, 0, 0, 1, 24, 0, 0, 0, 0,
+    0, 0, 12, 25, 20, 14, 8, 21, 7, 0, 6, 17, 1, 0, 5, 21, 2, 0, 4, 21, 1, 0, 3, 17, 0, 0, 2, 7,
+    0, 0, 2, 21, 0, 0, 1, 5, 0, 0, 1, 14, 0, 0, 1, 20, 0, 0, 1, 25, 0, 0, 0, 0, 0, 0, 2, 25, 8,
+    0, 1, 25, 0, 0, 8, 23, 17, 8, 5, 21, 4, 0, 3, 7, 0, 0, 2, 4, 0, 0, 2, 21, 0, 0, 1, 8, 0, 0,
+    1, 17, 0, 0, 1, 23, 0, 0, 0, 0, 0, 0,
 };
 
 // Where the rows of a radius start in corners.
@@ -100,6 +96,10 @@ private func cornerOf(_ radius: tword) -> int {
         return 72;
     case 10:
         return 104;
+    case 2:
+        return 196;
+    case 9:
+        return 204;
     default:
         return 144;
     }
@@ -110,59 +110,130 @@ private func cornerOf(_ radius: tword) -> int {
 private int closeEdge = 6;
 private int closeSide = 16;
 
-// The radii of windows and of controls.
+// The radii of windows, of controls, of checkboxes and lines chosen, and of the
+// Dock.
 private int windowRadius = 6;
 private int controlRadius = 4;
+private int markRadius = 3;
+private int dockRadius = 10;
 // How far a shadow falls below what casts it.
 private int shadowDrop = 2;
 
-// The look of the kit: the design tokens of Ant Design (ADR-0059), each color
-// the nearest of 27 levels a channel. Nothing else in the kit names a color.
-private tword white = 9841;         // #ffffff: 13, 13, 13
-private tword black = -9841;        // #000000, of shadows: −13, −13, −13
-private tword ink = -7570;          // #1f1f1f, text: −10, −10, −10
-private tword faint = 757;          // #8c8c8c, text of less weight: 1, 1, 1
-private tword gray = 4542;          // #bfbfbf, what is disabled: 6, 6, 6
-private tword border = 6813;        // #d9d9d9, outlines: 9, 9, 9
-private tword pale = 8327;          // #f0f0f0, lines between parts: 11, 11, 11
-private tword page = 9084;          // #f5f5f5, behind what is disabled: 12, 12, 12
-private tword blue = -8033;         // #1677ff, the primary color: −11, −1, 13
-private tword ring = 1687;          // #91caff, around what has the keys: 2, 8, 13
-private tword chosen = 7627;        // #e6f4ff, behind what is selected: 10, 12, 13
-private tword danger = 9337;        // #ff4d4f, what cannot be undone: 13, −5, −5
-private tword slate = -4427;        // the desktop: −6, −2, 1
+// The look of the kit (ADR-0064): its colors, by day and by night, each one of
+// the screen's 27 levels a channel. Nothing else in the kit names a color.
+// os/tui.md says what each is for, and scripts/check.py compares the two.
+private tword look[50] = {
+    -3785, -8327,      // desktop: #4e4e4e, #141414
+    -6813, -9841,      // window-edge: #272727, #000000
+    7570, -5299,       // surface: #e2e2e2, #3b3b3b
+    9084, -3785,       // surface-raised: #f5f5f5, #4e4e4e
+    9841, -7570,       // surface-sunken: #ffffff, #1d1d1d
+    6056, -6056,       // surface-bar: #cecece, #313131
+    -8327, 8327,       // title-key: #141414, #ebebeb
+    9841, -8327,       // on-title-key: #ffffff, #141414
+    5299, -3785,       // title-idle: #c4c4c4, #4e4e4e
+    -4542, 6056,       // on-title-idle: #454545, #cecece
+    -7570, 9084,       // ink: #1d1d1d, #f5f5f5
+    -3785, 6056,       // ink-secondary: #4e4e4e, #cecece
+    757, 757,          // ink-disabled: #898989, #898989
+    -757, 3028,        // edge: #767676, #a7a7a7
+    9841, -757,        // edge-lit: #ffffff, #767676
+    4542, -9841,       // edge-shade: #bababa, #000000
+    3785, -2271,       // divider: #b1b1b1, #626262
+    -8847, 2389,       // accent: #0a58d8, #9dc4ff
+    9841, -8327,       // on-accent: #ffffff, #141414
+    5386, -7424,       // selection: #c4e2ff, #1d4e89
+    6056, -3028,       // selection-idle: #cecece, #585858
+    3443, 9553,        // trit-minus: #b13b00, #ff9d4e
+    9841, -8327,       // on-trit-minus: #ffffff, #141414
+    -2271, 3785,       // trit-zero: #626262, #b1b1b1
+    3338, 9617,        // danger: #b1141d, #ffb1b1
+};
 
+// The colors in use: those of the day until setNight(true).
+private tword desktop;
+private tword windowEdge;
+private tword surfaceColor;
+private tword surfaceRaised;
+private tword surfaceSunken;
+private tword surfaceBar;
+private tword titleKey;
+private tword onTitleKey;
+private tword titleIdle;
+private tword onTitleIdle;
+private tword ink;
+private tword inkSecondary;
+private tword inkDisabled;
+private tword edge;
+private tword edgeLit;
+private tword edgeShade;
+private tword divider;
+private tword accent;
+private tword onAccent;
+private tword selection;
+private tword selectionIdle;
+private tword tritMinus;
+private tword onTritMinus;
+private tword tritZero;
+private tword danger;
+private tword black = -9841;        // of shadows
+private int shadowWeight;           // of 27, for each of three edges
+private bool atNight = false;
+
+private func useLook(_ night: bool) {
+    int at = night ? 1 : 0;
+    atNight = night;
+    shadowWeight = night ? 8 : 3;
+    desktop = look[0 + at];
+    windowEdge = look[2 + at];
+    surfaceColor = look[4 + at];
+    surfaceRaised = look[6 + at];
+    surfaceSunken = look[8 + at];
+    surfaceBar = look[10 + at];
+    titleKey = look[12 + at];
+    onTitleKey = look[14 + at];
+    titleIdle = look[16 + at];
+    onTitleIdle = look[18 + at];
+    ink = look[20 + at];
+    inkSecondary = look[22 + at];
+    inkDisabled = look[24 + at];
+    edge = look[26 + at];
+    edgeLit = look[28 + at];
+    edgeShade = look[30 + at];
+    divider = look[32 + at];
+    accent = look[34 + at];
+    onAccent = look[36 + at];
+    selection = look[38 + at];
+    selectionIdle = look[40 + at];
+    tritMinus = look[42 + at];
+    onTritMinus = look[44 + at];
+    tritZero = look[46 + at];
+    danger = look[48 + at];
+}
+
+// The color of an ANSI color, or otherwise if there is none. Red and blue are
+// those of the look.
 private func ansi(_ c: int, _ otherwise: tword) -> tword {
     switch (c) {
     case 1:
         return pixel(-13, -13, -13);
     case 2:
-        return pixel(8, -9, -9);
+        return danger;
     case 3:
-        return pixel(-9, 5, -9);
+        return atNight ? pixel(-2, 10, -2) : pixel(-9, 1, -9);
     case 4:
-        return pixel(9, 4, -10);
+        return atNight ? pixel(13, 8, -5) : pixel(9, 4, -10);
     case 5:
-        return blue;
+        return accent;
     case 6:
-        return pixel(6, -9, 6);
+        return atNight ? pixel(13, 3, 13) : pixel(6, -9, 6);
     case 7:
-        return pixel(-10, 5, 7);
+        return atNight ? pixel(-2, 11, 12) : pixel(-10, -1, 1);
     case 8:
-        return white;
+        return pixel(13, 13, 13);
     default:
         return otherwise;
     }
-}
-
-// The color of text of a style, and the color behind it. Text in reverse
-// without colors is dark on a gray, as a line that says where one is.
-private func inkOf(_ style: int) -> tword {
-    return style / 4 % 2 == 1 ? ansi(style / 256 % 16, ink) : ansi(style / 16 % 16, ink);
-}
-
-private func paperOf(_ style: int) -> tword {
-    return style / 4 % 2 == 1 ? ansi(style / 16 % 16, pale) : ansi(style / 256 % 16, white);
 }
 
 // The channel of v that is the lowest, in −13 … 13.
@@ -258,6 +329,7 @@ public class TOCanvas : TOContext {
         shownUsed = 0;
         listUsed = 0;
         cursorShown = false;
+        useLook(atNight);
         self.resume();
     }
 
@@ -290,6 +362,15 @@ public class TOCanvas : TOContext {
                      weight: opaque);
         _pixels.flush();
         terminal.restore();
+    }
+
+    // Takes the colors of the night, or those of the day.
+    public func setNight(_ yes: bool) {
+        useLook(yes);
+    }
+
+    public func isNight() -> bool {
+        return atNight;
     }
 
     // Paints everything again at the next refresh, changed or not.
@@ -354,7 +435,7 @@ public class TOCanvas : TOContext {
     }
 
     public func checkboxWidth(_ title: TOString) -> int {
-        return self.width(of: title, from: 0, to: title.length(), style: 0) + 28;
+        return self.width(of: title, from: 0, to: title.length(), style: 0) + 30;
     }
 
     public func fieldHeight() -> int {
@@ -362,7 +443,7 @@ public class TOCanvas : TOContext {
     }
 
     public func fieldPadding() -> int {
-        return 4;
+        return 6;
     }
 
     public func buttonMargin() -> int {
@@ -378,11 +459,27 @@ public class TOCanvas : TOContext {
     }
 
     public func tabWidth(_ title: TOString) -> int {
-        return self.width(of: title, from: 0, to: title.length(), style: 0) + 24;
+        return self.width(of: title, from: 0, to: title.length(), style: styleBold) + 24;
     }
 
     public func headerHeight() -> int {
         return 24;
+    }
+
+    public func rowHeight() -> int {
+        return 22;
+    }
+
+    public func wellEdge() -> int {
+        return 3;
+    }
+
+    public func margin() -> int {
+        return 12;
+    }
+
+    public func signWidth() -> int {
+        return signSide + 6;
     }
 
     public func popupEdge() -> int {
@@ -404,6 +501,22 @@ public class TOCanvas : TOContext {
     public func menuItemWidth(_ title: TOString, key: TOString) -> int {
         return self.width(of: title, from: 0, to: title.length(), style: 0)
                + self.width(of: key, from: 0, to: key.length(), style: 0) + 56;
+    }
+
+    // The color behind what is drawn now.
+    private func here() -> tword {
+        return self.surface < 0 ? surfaceSunken : surfaceColor;
+    }
+
+    // The color of text of a style, and the color behind it. Text in reverse
+    // without colors is on a bar, as a line that says where one is.
+    private func inkOf(_ style: int) -> tword {
+        return style / 4 % 2 == 1 ? ansi(style / 256 % 16, ink) : ansi(style / 16 % 16, ink);
+    }
+
+    private func paperOf(_ style: int) -> tword {
+        return style / 4 % 2 == 1 ? ansi(style / 16 % 16, surfaceBar)
+                                  : ansi(style / 256 % 16, self.here());
     }
 
     // Writing records down.
@@ -527,7 +640,7 @@ public class TOCanvas : TOContext {
 
     public func clear() {
         used = 0;
-        self.paint(0, 0, self.rows, self.columns, white);
+        self.paint(0, 0, self.rows, self.columns, surfaceColor);
     }
 
     public func put(_ text: TOString, row: int, column: int, style: int) {
@@ -536,9 +649,9 @@ public class TOCanvas : TOContext {
     }
 
     public func put(octets s: const char *, count n: tword, row: int, column: int, style: int) {
-        tword color = inkOf(style);
+        tword color = self.inkOf(style);
         int face = faceOf(style);
-        self.write(s, (int)n, row + margin, column, color, paperOf(style), face);
+        self.write(s, (int)n, row + margin, column, color, self.paperOf(style), face);
         if (style / 2 % 2 == 1) {
             self.paint(row + margin + (face == 190 ? 27 : 13), column, 1, measure(s, (int)n, face),
                        color);
@@ -548,11 +661,11 @@ public class TOCanvas : TOContext {
     // A blank fills with the color behind the text, and any other octet with
     // the text's.
     public func fill(row: int, column: int, height: int, width: int, octet ch: int, style: int) {
-        self.paint(row, column, height, width, ch == ' ' ? paperOf(style) : inkOf(style));
+        self.paint(row, column, height, width, ch == ' ' ? self.paperOf(style) : self.inkOf(style));
     }
 
     public func box(row: int, column: int, height: int, width: int, style: int) {
-        tword color = inkOf(style);
+        tword color = self.inkOf(style);
         self.paint(row, column, 1, width, color);
         self.paint(row + height - 1, column, 1, width, color);
         self.paint(row, column, height, 1, color);
@@ -577,7 +690,7 @@ public class TOCanvas : TOContext {
     // The parts of the controls.
 
     public func drawDesk(height: int, width: int) {
-        self.paint(0, 0, height, width, slate);
+        self.paint(0, 0, height, width, desktop);
     }
 
     // What is around the windows: three edges, each wider and as faint.
@@ -585,7 +698,7 @@ public class TOCanvas : TOContext {
         for (int i = 2; i >= 0; i--) {
             int e = i == 0 ? 2 : (i == 1 ? 4 : 7);
             tword *r = self.record(kindRound, roundWords, row - e + shadowDrop, column - e,
-                                   height + 2 * e, width + 2 * e, black, 2);
+                                   height + 2 * e, width + 2 * e, black, shadowWeight);
             if (r != NULL) {
                 r[11] = (tword)(e + windowRadius);
                 r[12] = 1;
@@ -599,30 +712,51 @@ public class TOCanvas : TOContext {
 
     public func drawFocus(row: int, column: int, height: int, width: int) {
         if (active) {
-            self.round(row - 2, column - 2, height + 4, width + 4, windowRadius, ring);
+            self.framed(row - 3, column - 3, height + 6, width + 6, windowRadius, accent, accent);
+            self.round(row - 1, column - 1, height + 2, width + 2, 5, self.here());
         }
+    }
+
+    // What can be pressed: over the surface, with light on its top edge.
+    private func raised(_ row: int, _ column: int, _ height: int, _ width: int, _ radius: int) {
+        self.framed(row, column, height, width, radius, edge, surfaceRaised);
+        self.paint(row + 1, column + radius - 1, 1, width - 2 * radius + 2, edgeLit);
+    }
+
+    // What holds content: under the surface, with a shade on its top edge.
+    private func sunken(_ row: int, _ column: int, _ height: int, _ width: int, _ radius: int) {
+        self.framed(row, column, height, width, radius, edge, surfaceSunken);
+        self.paint(row + 1, column + radius - 1, 1, width - 2 * radius + 2, edgeShade);
+    }
+
+    // The bar with a title at the top of a window or a menu, width wide.
+    private func bar(_ height: int, _ width: int, _ color: tword) {
+        self.round(1, 1, height + windowRadius, width - 2, windowRadius - 1, color);
+        self.paint(height, 1, windowRadius + 1, width - 2, surfaceColor);
     }
 
     public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
                            key: bool, closable: bool) {
         active = key;
-        tword paper = paperOf(style);
+        tword paper = self.paperOf(style);
         if (!bordered) {
             self.paint(0, 0, height, width, paper);
             return;
         }
-        self.framed(0, 0, height, width, windowRadius, border, paper);
+        self.framed(0, 0, height, width, windowRadius, windowEdge, paper);
         int top = self.frameTop();
-        tword bar = key ? page : white;
-        if (bar != paper) {
-            self.round(1, 1, top + windowRadius, width - 2, windowRadius - 1, bar);
-            self.paint(top, 1, windowRadius + 1, width - 2, paper);
-        }
-        tword color = key ? ink : faint;
-        self.write(title, row: 6, column: 12, color: color, behind: bar, bold: true);
-        self.paint(top - 1, 1, 1, width - 2, pale);
+        tword behind = key ? titleKey : titleIdle;
+        tword color = key ? onTitleKey : onTitleIdle;
+        self.bar(top, width, behind);
+        int room = width - 2 * (closeEdge + closeSide + 4);
+        int w = self.width(of: title, from: 0, to: title.length(), style: styleBold);
+        int left = closeEdge + closeSide + 4;
+        self.push(row: 0, column: left, height: top, width: room);
+        self.write(title, row: 6, column: w < room ? (room - w) / 2 : 0, color: color,
+                   behind: behind, bold: true);
+        self.pop();
         if (closable) {
-            self.sign(signClose, closeEdge, width - closeEdge - closeSide, key ? faint : gray, bar);
+            self.sign(signClose, closeEdge, width - closeEdge - closeSide, color, behind);
         }
     }
 
@@ -656,223 +790,245 @@ public class TOCanvas : TOContext {
                && column < left + closeSide;
     }
 
+    // A box is a group: its title, and a line under it.
     public func drawBox(title: TOString, height: int, width: int, style: int) {
-        self.write(title, row: 2, column: 0, color: inkOf(style), behind: paperOf(style),
-                   bold: true);
-        int top = self.boxTop() - 1;
-        self.framed(top, 0, height - top, width, windowRadius, pale, paperOf(style));
+        self.write(title, row: 2, column: 0, color: self.inkOf(style),
+                   behind: self.paperOf(style), bold: true);
+        self.paint(self.boxTop() - 1, 0, 1, width, divider);
     }
 
+    public func drawWell(height: int, width: int) {
+        self.sunken(0, 0, height, width, controlRadius);
+        self.surface = -1;
+    }
+
+    // What cannot be used is not raised.
     public func drawButton(title: TOString, kind: int, height: int, width: int, focused: bool,
-                           enabled: bool) {
-        tword behind = white;
-        tword color = ink;
-        tword edge = border;
+                           enabled: bool, pressed: bool) {
+        tword behind = surfaceRaised;
+        tword color = kind == buttonDanger ? danger : ink;
+        bool primary = kind == buttonPrimary && enabled;
         if (!enabled) {
-            behind = page;
-            color = gray;
-        } else if (kind == buttonPrimary) {
-            behind = blue;
-            color = white;
-            edge = blue;
-        } else if (kind == buttonDanger) {
-            color = danger;
-            edge = danger;
-        } else if (focused && active) {
-            color = blue;
-            edge = blue;
-        }
-        if (edge == behind) {
+            behind = self.here();
+            color = inkDisabled;
+            self.framed(0, 0, height, width, controlRadius, divider, behind);
+        } else if (primary) {
+            behind = accent;
+            color = onAccent;
             self.round(0, 0, height, width, controlRadius, behind);
-        } else {
+        } else if (pressed) {
+            behind = surfaceBar;
             self.framed(0, 0, height, width, controlRadius, edge, behind);
-        }
-        if (kind == buttonDashed) {
-            self.record(kindDash, fillWords, 0, 0, height, width, behind, opaque);
+            self.paint(1, controlRadius - 1, 1, width - 2 * controlRadius + 2, edgeShade);
+        } else {
+            self.raised(0, 0, height, width, controlRadius);
         }
         int w = self.width(of: title, from: 0, to: title.length(), style: 0);
-        self.write(title, row: (height - fontHeight) / 2, column: (width - w) / 2, color: color,
+        int all = w;
+        if (primary && width >= w + self.signWidth() + 16) {
+            all = w + self.signWidth();
+            self.sign(signReturn, (height - signSide) / 2, (width - all) / 2 + w + 6, color, behind);
+        }
+        self.write(title, row: (height - fontHeight) / 2, column: (width - all) / 2, color: color,
                    behind: behind, bold: false);
+        if (primary && pressed) {
+            self.record(kindFill, fillWords, 1, 1, height - 2, width - 2, black, 5);
+        }
     }
 
     public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
                              focused: bool) {
-        int top = (height - 16) / 2;
-        self.paint(0, 0, height, width, white);
-        if (focused && active) {
-            self.round(top - 2, 0, 20, 20, windowRadius, ring);
+        int top = (height - signSide) / 2;
+        if (focused) {
+            self.drawFocus(row: top, column: 3, height: 16, width: 16);
         }
         if (checked) {
-            self.round(top, 2, 16, 16, controlRadius, blue);
-            self.sign(signCheck, top, 2, white, blue);
+            self.round(top, 3, 16, 16, markRadius, accent);
+            self.sign(signCheck, top, 3, onAccent, accent);
         } else {
-            self.framed(top, 2, 16, 16, controlRadius, focused && active ? blue : border, white);
+            self.framed(top, 3, 16, 16, markRadius, edge, surfaceSunken);
         }
-        self.write(title, row: (height - fontHeight) / 2, column: 26, color: ink, behind: white,
-                   bold: false);
+        self.write(title, row: (height - fontHeight) / 2, column: 27, color: ink,
+                   behind: self.here(), bold: false);
     }
 
     public func drawField(text: TOString, from first: int, height: int, width: int,
                           focused: bool) {
-        self.framed(0, 0, height, width, controlRadius, focused && active ? blue : border, white);
+        self.sunken(0, 0, height, width, controlRadius);
         int pad = self.fieldPadding();
         self.push(row: 0, column: pad, height: height, width: width - 2 * pad);
         self.write(text.cString() + first, text.length() - first, (height - fontHeight) / 2, 0,
-                   ink, white, 0);
+                   ink, surfaceSunken, 0);
         self.pop();
     }
 
+    // The color behind a line of a list.
+    private func lineColor(_ selected: bool, _ focused: bool) -> tword {
+        return selected ? (focused && active ? selection : selectionIdle) : self.here();
+    }
+
     public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
-        focused = focused && active;
-        tword behind = selected ? (focused ? chosen : page) : white;
+        tword behind = self.lineColor(selected, focused);
+        int h = self.rowHeight();
         if (selected) {
-            self.round(row, 0, self.lineHeight(), width, controlRadius, behind);
-        } else {
-            self.paint(row, 0, self.lineHeight(), width, behind);
+            self.round(row, 0, h, width, markRadius, behind);
         }
-        self.write(text, row: row + margin, column: 8, color: selected && focused ? blue : ink,
-                   behind: behind, bold: false);
+        self.write(text, row: row + (h - fontHeight) / 2, column: 6, color: ink, behind: behind,
+                   bold: false);
     }
 
     // A window that pops up gets the keys.
     public func drawPopup(height: int, width: int) {
         active = true;
-        self.framed(0, 0, height, width, windowRadius, pale, white);
+        self.framed(0, 0, height, width, windowRadius, windowEdge, surfaceColor);
     }
 
     public func drawEdge(column: int, height: int) {
-        self.paint(0, column, height, 1, pale);
+        self.paint(0, column, height, 1, divider);
+    }
+
+    public func drawRule(row: int, width: int) {
+        self.paint(row, 8, 1, width - 16, divider);
     }
 
     public func drawTarget(row: int, height: int, width: int) {
-        self.paint(row, 0, 2, width, blue);
-        self.paint(row + height - 2, 0, 2, width, blue);
-        self.paint(row, 0, height, 2, blue);
-        self.paint(row, width - 2, height, 2, blue);
+        self.paint(row, 0, 2, width, accent);
+        self.paint(row + height - 2, 0, 2, width, accent);
+        self.paint(row, 0, height, 2, accent);
+        self.paint(row, width - 2, height, 2, accent);
     }
 
     public func drawDrag(_ title: TOString, row: int, column: int) {
         int w = self.width(of: title, from: 0, to: title.length(), style: 0) + 16;
-        self.framed(row + 12, column + 12, 24, w, controlRadius, blue, chosen);
-        self.write(title, row: row + 16, column: column + 20, color: blue, behind: chosen,
+        self.framed(row + 12, column + 12, 24, w, controlRadius, accent, surfaceRaised);
+        self.write(title, row: row + 16, column: column + 20, color: ink, behind: surfaceRaised,
                    bold: false);
     }
 
     public func drawMenu(title: TOString, height: int, width: int) {
-        self.framed(0, 0, height, width, windowRadius, border, white);
+        self.framed(0, 0, height, width, windowRadius, windowEdge, surfaceColor);
         int top = self.menuTop();
-        self.round(1, 1, top + windowRadius, width - 2, windowRadius - 1, page);
-        self.paint(top, 1, windowRadius + 1, width - 2, white);
-        self.paint(top - 1, 1, 1, width - 2, pale);
+        self.bar(top, width, titleKey);
         self.push(row: 0, column: 12, height: top, width: width - 20);
-        self.write(title, row: 6, column: 0, color: ink, behind: page, bold: true);
+        self.write(title, row: 6, column: 0, color: onTitleKey, behind: titleKey, bold: true);
         self.pop();
     }
 
     public func drawMenuItem(_ title: TOString, key: TOString, row: int, width: int,
                              selected: bool, enabled: bool, checked: bool, more: bool) {
         int h = self.menuItemHeight();
-        tword behind = selected ? chosen : white;
-        tword color = enabled ? (selected ? blue : ink) : gray;
+        tword behind = selected ? selection : surfaceColor;
+        tword color = enabled ? ink : inkDisabled;
+        tword second = enabled ? inkSecondary : inkDisabled;
         if (selected) {
-            self.round(row, 4, h, width - 8, controlRadius, behind);
+            self.round(row, 4, h, width - 8, markRadius, behind);
         }
         int top = row + (h - fontHeight) / 2;
-        self.write(title, row: top, column: 24, color: color, behind: behind, bold: false);
+        self.write(title, row: top, column: 26, color: color, behind: behind, bold: false);
         if (key.length() > 0) {
             int w = self.width(of: key, from: 0, to: key.length(), style: 0);
-            self.write(key, row: top, column: width - 14 - w, color: enabled ? faint : gray,
-                       behind: behind, bold: false);
+            self.write(key, row: top, column: width - 12 - w, color: second, behind: behind,
+                       bold: false);
         }
         if (more) {
-            self.sign(signRight, row + (h - signSide) / 2, width - 24, enabled ? faint : gray,
-                      behind);
+            self.sign(signRight, top, width - 24, second, behind);
         }
         if (checked) {
-            self.sign(signCheck, row + (h - signSide) / 2, 6, blue, behind);
+            self.sign(signCheck, top, 8, color, behind);
         }
     }
 
-    public func drawTile(_ title: TOString, icon mask: const tword *, row: int, height: int,
-                         width: int, running: bool) {
+    public func drawDock(height: int, width: int) {
+        self.framed(0, 0, height, width, dockRadius, windowEdge, surfaceRaised);
+    }
+
+    // The tile of the system, at the top, has its mark: the base of its numbers.
+    public func drawTile(icon mask: const tword *, row: int, height: int, width: int,
+                         running: bool) {
+        if (mask == NULL) {
+            self.round(row, 1, height, width - 2, dockRadius - 1, titleKey);
+            self.paint(row + dockRadius, 1, height - dockRadius, width - 2, titleKey);
+            int w = self.width(of: "3", from: 0, to: 1, style: styleLarge);
+            self.write("3".cString(), 1, row + (height - displayHeight) / 2, (width - w) / 2,
+                       onTitleKey, titleKey, 190);
+            return;
+        }
+        self.paint(row - 1, 1, 1, width - 2, edge);
+        self.paint(row, 1, 1, width - 2, edgeLit);
         // What is inside the lines, the lines over it, and those over the tile.
         int left = (width - iconSide) / 2;
+        int top = row + (height - iconSide) / 2;
         int step = iconWords / 3;
-        self.mask(mask, iconSide, row + 4, left, chosen, white);
-        self.mask(mask + step, iconSide, row + 4, left, blue, chosen);
-        self.mask(mask + 2 * step, iconSide, row + 4, left, blue, white);
-        int w = self.width(of: title, from: 0, to: title.length(), style: 0);
-        self.write(title, row: row + height - fontHeight - 4, column: (width - w) / 2, color: ink,
-                   behind: white, bold: false);
+        self.mask(mask, iconSide, top, left, selection, surfaceRaised);
+        self.mask(mask + step, iconSide, top, left, ink, selection);
+        self.mask(mask + 2 * step, iconSide, top, left, ink, surfaceRaised);
         if (running) {
-            self.round(row + height / 2 - 10, 3, 20, 6, 3, blue);
+            self.round(row + height - 12, 5, 8, 8, controlRadius, accent);
         }
     }
 
     public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
-        self.framed(0, 0, height, width, controlRadius, focused && active ? blue : border, white);
+        self.raised(0, 0, height, width, controlRadius);
         self.push(row: 0, column: 8, height: height, width: width - 32);
-        self.write(text, row: (height - fontHeight) / 2, column: 0, color: ink, behind: white,
-                   bold: false);
+        self.write(text, row: (height - fontHeight) / 2, column: 0, color: ink,
+                   behind: surfaceRaised, bold: false);
         self.pop();
-        self.sign(signDown, (height - signSide) / 2, width - 20, faint, white);
+        self.sign(signUpDown, (height - signSide) / 2, width - 22, inkSecondary, surfaceRaised);
     }
 
-    public func drawTabs(height: int, width: int) {
-        self.paint(0, 0, height, width, white);
-        self.paint(height - 1, 0, 1, width, pale);
+    // Tabs are a sunken track with the one that shows raised out of it.
+    public func drawTabs(height: int, width: int, across: int) {
+        self.sunken(4, 0, height - 8, across, controlRadius);
     }
 
     public func drawTab(_ title: TOString, column: int, width: int, selected: bool,
                         focused: bool) {
-        tword behind = white;
         int h = self.tabHeight();
+        tword behind = surfaceSunken;
         if (selected) {
+            behind = surfaceRaised;
             if (focused && active) {
-                behind = chosen;
-                self.round(4, column + 4, h - 8, width - 8, controlRadius, behind);
+                self.framed(4, column, h - 8, width, controlRadius, accent, accent);
+                self.round(6, column + 2, h - 12, width - 4, 2, behind);
+            } else {
+                self.raised(4, column, h - 8, width, controlRadius);
             }
-            self.paint(h - 2, column + 12, 2, width - 24, blue);
         }
-        self.write(title, row: (h - fontHeight) / 2, column: column + 12,
-                   color: selected ? blue : ink, behind: behind, bold: false);
+        int w = self.width(of: title, from: 0, to: title.length(), style: selected ? styleBold : 0);
+        self.write(title, row: (h - fontHeight) / 2, column: column + (width - w) / 2, color: ink,
+                   behind: behind, bold: selected);
     }
 
     public func drawHeader(_ title: TOString, column: int, width: int, right: bool, order: trit) {
         int h = self.headerHeight();
-        self.paint(0, column, h, width, page);
-        self.paint(h - 1, column, 1, width, pale);
+        self.paint(0, column, h, width, surfaceBar);
+        self.paint(h - 1, column, 1, width, edge);
         int w = self.width(of: title, from: 0, to: title.length(), style: styleBold);
-        int at = right ? width - 8 - w : 8;
+        int at = right ? width - 8 - w : 6;
         self.push(row: 0, column: column, height: h, width: width);
-        self.write(title, row: (h - fontHeight) / 2, column: at, color: ink, behind: page,
+        self.write(title, row: (h - fontHeight) / 2, column: at, color: ink, behind: surfaceBar,
                    bold: true);
         if (order != 0) {
-            // A triangle that points up or down, on the side with room.
-            int mark = right ? at - 12 : at + w + 5;
-            for (int i = 0; i < 4; i++) {
-                int half = order > 0 ? i : 3 - i;
-                self.paint(h / 2 - 2 + i, mark + 3 - half, 1, 2 * half + 1, blue);
-            }
+            self.sign(order > 0 ? signUp : signDown, (h - signSide) / 2,
+                      right ? at - 18 : at + w + 2, ink, surfaceBar);
         }
         self.pop();
     }
 
     public func drawCell(_ text: TOString, row: int, column: int, width: int, right: bool,
                          selected: bool, focused: bool) {
-        focused = focused && active;
-        int at = 8;
+        int h = self.rowHeight();
+        int at = 6;
         if (right) {
             at = width - 8 - self.width(of: text, from: 0, to: text.length(), style: 0);
         }
-        self.push(row: row, column: column, height: self.lineHeight(), width: width);
-        self.write(text, row: margin, column: at, color: selected && focused ? blue : ink,
-                   behind: selected ? (focused ? chosen : page) : white, bold: false);
+        self.push(row: row, column: column, height: h, width: width);
+        self.write(text, row: (h - fontHeight) / 2, column: at, color: ink,
+                   behind: self.lineColor(selected, focused), bold: false);
         self.pop();
     }
 
     public func drawBar(column: int, height: int, total: int, top: int, last: int) {
-        self.paint(0, column, height, self.barWidth(), white);
         if (total <= height || height == 0) {
             return;
         }
@@ -880,7 +1036,7 @@ public class TOCanvas : TOContext {
         if (size < 16) {
             size = 16;
         }
-        self.round((height - size) * top / last + 1, column + 3, size - 2, 6, 3, gray);
+        self.round((height - size) * top / last + 1, column + 3, size - 2, 6, markRadius, edge);
     }
 
     // Painting what changed.
@@ -1143,19 +1299,6 @@ public class TOCanvas : TOContext {
         }
     }
 
-    // Adds the gaps that make the edge of rectangle r dashed: 3 pixels of
-    // every 6, away from the corners.
-    private func draw(dash r: const tword *) {
-        for (tword x = r[2] + 6; x + 6 < r[4]; x = x + 6) {
-            self.band(r[1], x, r[1] + 1, x + 3, r[5], r[6]);
-            self.band(r[3] - 1, x, r[3], x + 3, r[5], r[6]);
-        }
-        for (tword y = r[1] + 6; y + 6 < r[3]; y = y + 6) {
-            self.band(y, r[2], y + 3, r[2] + 1, r[5], r[6]);
-            self.band(y, r[4] - 1, y + 3, r[4], r[5], r[6]);
-        }
-    }
-
     // Whether record r leaves nothing of what is behind it in rectangle d.
     private func covers(_ r: const tword *, _ d: const tword *) -> bool {
         tword kind = r[0] % kinds;
@@ -1215,10 +1358,8 @@ public class TOCanvas : TOContext {
             tword kind = r[0] % kinds;
             if (kind == kindFill) {
                 self.band(bandTop, bandLeft, bandBottom, bandRight, r[5], r[6]);
-            } else if (kind == kindRound) {
-                self.draw(round: r);
             } else {
-                self.draw(dash: r);
+                self.draw(round: r);
             }
         }
         if (cut) {

@@ -70,6 +70,10 @@ class Show : TOApplication {
     }
 
     func handle(key k: int) -> bool {
+        if (k == 14) {
+            canvas.setNight(!canvas.isNight());
+            return true;
+        }
         if (k == 18) {
             canvas.forget();
             return true;

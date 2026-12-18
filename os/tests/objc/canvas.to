@@ -73,7 +73,6 @@ class Gallery : TOApplication {
         off.enabled = false;
         in.addSubview(off);
         TOButton add = TOButton(title: "Add one more", row: 240, column: 220);
-        add.kind = buttonDashed;
         in.addSubview(add);
         TOButton primary = TOButton(title: "Save", row: 280, column: 220);
         primary.kind = buttonPrimary;

@@ -172,10 +172,11 @@ public class TOBrowser : TOWindow {
         place.style = styleReverse;
         place.autoresizingMask = resizeWidth;
         // The panel is as wide as its buttons need.
-        int half = columns - x.cell(6) - 2 * x.boxSide() - x.buttonWidth("Open")
+        int gap = x.margin();
+        int half = columns - 3 * gap - x.cell(6) - 2 * x.boxSide() - x.buttonWidth("Open")
                    - x.buttonWidth("Rename") - x.buttonWidth("Delete");
-        table = TOTable(columns: self.columnsFor(half), row: line, column: 0,
-                        height: rows - 2 * line, width: half);
+        table = TOTable(columns: self.columnsFor(half), row: line + gap, column: gap,
+                        height: rows - 2 * line - 2 * gap, width: half);
         table.sortedColumn = byName;
         table.order = 1;
         table.autoresizingMask = resizeWidth + resizeHeight;
@@ -188,7 +189,8 @@ public class TOBrowser : TOWindow {
         table.action = { [weak self] (sender: TOControl) in
             self?.openSelected(editing: false);
         };
-        viewer = TOColumns(row: line, column: 0, height: rows - 2 * line, width: half);
+        viewer = TOColumns(row: line + gap, column: gap, height: rows - 2 * line - 2 * gap,
+                           width: half);
         viewer.autoresizingMask = resizeWidth + resizeHeight;
         viewer.hidden = true;
         viewer.selectionChanged = { [weak self] () in
@@ -222,7 +224,8 @@ public class TOBrowser : TOWindow {
             self?.openSelected(editing: false);
         };
         _showsColumns = false;
-        panel = Panel(row: line, column: half, height: rows - 2 * line, width: columns - half);
+        panel = Panel(row: line + gap, column: half + 2 * gap, height: rows - 2 * line - 2 * gap,
+                      width: columns - half - 3 * gap);
         panel.autoresizingMask = resizeMinColumn + resizeHeight;
         panel.open.action = { [weak self] (sender: TOControl) in
             self?.openSelected(editing: false);

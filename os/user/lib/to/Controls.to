@@ -36,8 +36,8 @@ public class TOPopup : TOWindow {
 // The lines of a choice: one click is enough.
 class Choices : TOList {
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        int i = self.top + r / drawingContext().lineHeight();
-        if (i < self.items.count()) {
+        int i = self.line(at: r);
+        if (i >= 0) {
             self.select(i);
             self.sendAction();
         }
@@ -107,19 +107,21 @@ public class TOSelect : TOControl {
         int above = self.rowOnScreen() - x.popupGap();
         int under = self.rowOnScreen() + self.height + x.popupGap();
         int n = _items.count() < mostLines ? _items.count() : mostLines;
-        bool up = under + x.line(n) + 2 * edge > x.rows && above > x.rows - under;
+        int row = x.rowHeight();
+        bool up = under + n * row + 2 * edge > x.rows && above > x.rows - under;
         int space = (up ? above : x.rows - under) - 2 * edge;
-        if (x.line(n) > space) {
-            n = space / x.lineHeight();
+        if (n * row > space) {
+            n = space / row;
         }
         if (n < 1) {
             n = 1;
         }
-        int h = x.line(n) + 2 * edge;
+        int h = n * row + 2 * edge;
         TOPopup p = TOPopup(row: up ? above - h : under, column: self.columnOnScreen(),
                             height: h, width: self.width);
-        Choices list = Choices(row: edge, column: edge, height: x.line(n),
+        Choices list = Choices(row: edge, column: edge, height: n * row,
                                width: self.width - 2 * edge);
+        list.framed = false;
         list.setItems(_items);
         list.select(_selected);
         list.action = { [weak self] (sender: TOControl) in
@@ -168,8 +170,12 @@ class Strip : TOControl {
     }
 
     public func draw(on screen: TOContext) {
-        screen.drawTabs(height: self.height, width: self.width);
         int at = 0;
+        for (int i = 0; i < _titles.count(); i++) {
+            at = at + screen.tabWidth(_titles.at(i));
+        }
+        screen.drawTabs(height: self.height, width: self.width, across: at);
+        at = 0;
         for (int i = 0; i < _titles.count(); i++) {
             TOString title = _titles.at(i);
             int w = screen.tabWidth(title);
@@ -217,7 +223,9 @@ public class TOTabs : TOView {
     public init(row r: int, column c: int, height h: int, width w: int) {
         super.init(row: r, column: c, height: h, width: w);
         pages = TOArray();
-        strip = Strip(width: w);
+        int gap = drawingContext().margin();
+        strip = Strip(width: w - 2 * gap);
+        strip.setFrame(row: gap / 2, column: gap, height: strip.height, width: strip.width);
         strip.picked = { [weak self] (i: int) in
             self?.select(i);
         };
@@ -227,7 +235,7 @@ public class TOTabs : TOView {
 
     // Adds a tab, and returns the view to fill, under the strip.
     public func addTab(_ title: TOString) -> TOView {
-        int top = strip.height;
+        int top = strip.row + strip.height;
         TOView page = TOView(row: top, column: 0, height: self.height - top, width: self.width);
         page.autoresizingMask = resizeWidth + resizeHeight;
         page.hidden = pages.count() > 0;
@@ -333,13 +341,13 @@ public class TOTable : TOList {
     // How many lines show under the titles.
     public func lines() -> int {
         TOContext x = drawingContext();
-        return (self.height - x.headerHeight()) / x.lineHeight();
+        return (self.height - 2 * self.edge() - x.headerHeight()) / x.rowHeight();
     }
 
     // The width of the lines: the bar is beside them if not all show.
     private func across() -> int {
-        return _cells.count() > self.lines() ? self.width - drawingContext().barWidth()
-                                             : self.width;
+        int all = self.width - 2 * self.edge();
+        return _cells.count() > self.lines() ? all - drawingContext().barWidth() : all;
     }
 
     // The width of column i.
@@ -358,10 +366,15 @@ public class TOTable : TOList {
     public func draw(on screen: TOContext) {
         bool focused = self.isFocused();
         int shown = self.lines();
-        int step = screen.lineHeight();
+        int step = screen.rowHeight();
         int top = screen.headerHeight();
         int all = self.across();
+        int e = self.edge();
+        int width = self.width - 2 * e;
+        int height = self.height - 2 * e;
         int n = _cells.count();
+        screen.drawWell(height: self.height, width: self.width);
+        screen.push(row: e, column: e, height: height, width: width);
         for (int r = 0; r < shown && self.top + r < n; r++) {
             screen.drawItem("", row: top + r * step, width: all,
                             selected: self.top + r == self.selected, focused: focused);
@@ -381,13 +394,14 @@ public class TOTable : TOList {
             at = at + w;
         }
         self.showTarget(on: screen, under: top);
-        if (all < self.width) {
-            screen.drawHeader("", column: all, width: self.width - all, right: false, order: 0);
-            screen.push(row: top, column: 0, height: self.height - top, width: self.width);
+        if (all < width) {
+            screen.drawHeader("", column: all, width: width - all, right: false, order: 0);
+            screen.push(row: top, column: 0, height: height - top, width: width);
             screen.drawBar(column: all, height: shown * step, total: n * step, top: self.top,
                            last: n - shown);
             screen.pop();
         }
+        screen.pop();
     }
 
     public func line(at r: int) -> int {
@@ -396,8 +410,9 @@ public class TOTable : TOList {
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         int top = drawingContext().headerHeight();
-        if (r >= top) {
-            return super.mouseDown(row: r - top, column: c, clicks: n);
+        c = c - self.edge();
+        if (r >= top + self.edge()) {
+            return super.mouseDown(row: r, column: c, clicks: n);
         }
         guard let clicked = _headerClicked else {
             return true;

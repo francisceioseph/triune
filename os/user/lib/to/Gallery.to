@@ -15,7 +15,8 @@ public class TOGallery : TOWindow {
     public init(row r: int, column c: int) {
         TOContext x = drawingContext();
         super.init(title: "Gallery", row: r, column: c,
-                   height: x.frameTop() + x.line(14) + x.frameBottom(), width: x.cell(54));
+                   height: x.frameTop() + x.tabHeight() + x.headerHeight() + x.listHeight(8)
+                           + x.line(4) + x.frameBottom(), width: x.cell(54));
         TOView all = self.contentView;
         TOTabs tabs = TOTabs(row: 0, column: 0, height: all.height, width: all.width);
         self.fillButtons(tabs.addTab("Buttons"));
@@ -29,6 +30,7 @@ public class TOGallery : TOWindow {
     private func add(_ title: TOString, kind: int, to page: TOView, row: int, column: int) -> int {
         TOButton b = TOButton(title: title, row: row, column: column);
         b.kind = kind;
+        b.sizeToFit();
         b.action = { [weak self] (sender: TOControl) in
             self?.note(title);
         };
@@ -44,8 +46,7 @@ public class TOGallery : TOWindow {
         TOContext x = drawingContext();
         int left = x.cell(2);
         int at = self.add("Default", kind: buttonDefault, to: page, row: x.line(1), column: left);
-        at = self.add("Primary", kind: buttonPrimary, to: page, row: x.line(1), column: at);
-        self.add("Dashed", kind: buttonDashed, to: page, row: x.line(1), column: at);
+        self.add("Primary", kind: buttonPrimary, to: page, row: x.line(1), column: at);
         TOButton erase = TOButton(title: "Danger", row: x.line(3), column: left);
         erase.kind = buttonDanger;
         erase.action = { [weak self] (sender: TOControl) in
@@ -107,7 +108,7 @@ public class TOGallery : TOWindow {
                                   TOColumn(title: "Decimal", width: x.cell(12), right: true),
                                   TOColumn(title: "Ternary", width: x.cell(18), right: true)],
                         row: x.line(1), column: left,
-                        height: x.headerHeight() + x.line(8), width: page.width - 2 * left);
+                        height: x.headerHeight() + x.listHeight(8), width: page.width - 2 * left);
         table.headerClicked = { [weak self] (sender: TOControl, column: int) in
             self?.sort(by: column);
         };

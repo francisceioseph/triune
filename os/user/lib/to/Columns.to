@@ -27,8 +27,8 @@ class Column : TOList {
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        int i = self.top + r / drawingContext().lineHeight();
-        if (i < self.items.count()) {
+        int i = self.line(at: r);
+        if (i >= 0) {
             self.select(i);
             self.tell();
             if (n >= 2) {
@@ -46,6 +46,7 @@ public class TOColumns : TOView {
     // The column that gets the keys, and the first that shows.
     public readonly int level;
     private int first;
+    private int shown;
     // The selection changed, in column level: those after it are gone.
     public (() -> void)? selectionChanged;
     // Enter, or a double click, on a line of column level.
@@ -88,6 +89,7 @@ public class TOColumns : TOView {
     // Adds a column of items, with the one called chosen selected, or none.
     public func add(_ items: TOArray<TOString>, selecting chosen: TOString?) {
         Column c = Column(row: 0, column: 0, height: self.height, width: self.width);
+        c.framed = false;
         c.setItems(items);
         c.clearSelection();
         TOString want = chosen ?? "";
@@ -186,11 +188,13 @@ public class TOColumns : TOView {
 
     public func layout() {
         TOContext x = drawingContext();
-        int shown = self.width / x.cell(20);
+        int e = x.wellEdge();
+        int width = self.width - 2 * e;
+        shown = width / x.cell(20);
         if (shown < 1) {
             shown = 1;
         }
-        int each = self.width / shown;
+        int each = width / shown;
         int n = columns.count();
         int last = _level + 1 < n ? _level + 1 : _level;
         if (first > _level - 1) {
@@ -202,13 +206,17 @@ public class TOColumns : TOView {
         for (int i = 0; i < n; i++) {
             Column c = columns.at(i);
             c.hidden = i < first || i >= first + shown;
-            c.setFrame(row: 0, column: (i - first) * each, height: self.height,
+            c.setFrame(row: e, column: e + (i - first) * each, height: self.height - 2 * e,
                        width: each - x.barWidth());
         }
     }
 
     public func draw(on screen: TOContext) {
-        int step = screen.lineHeight();
+        int step = screen.rowHeight();
+        int e = screen.wellEdge();
+        int height = self.height - 2 * e;
+        screen.drawWell(height: self.height, width: self.width);
+        screen.push(row: e, column: 0, height: height, width: self.width - e);
         for (int i = 0; i < columns.count(); i++) {
             Column c = columns.at(i);
             if (!c.hidden) {
@@ -216,12 +224,13 @@ public class TOColumns : TOView {
                 screen.drawBar(column: c.column + c.width, height: c.lines() * step,
                                total: n * step, top: c.top, last: n - c.lines());
                 // In a terminal the edge and the bar are in the same cells.
-                if (screen.barWidth() > 1 || n <= c.lines()) {
+                if (screen.barWidth() > 1 ? i < first + shown - 1 : n <= c.lines()) {
                     screen.drawEdge(column: c.column + c.width + screen.barWidth() - 1,
-                                    height: self.height);
+                                    height: height);
                 }
             }
         }
+        screen.pop();
     }
 
     public func handle(key k: int) -> bool {

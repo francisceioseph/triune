@@ -1,8 +1,10 @@
 // Dock: the programs of the Workspace as tiles at the edge of the screen
-// (milestone M17, ADR-0062).
+// (milestone M17, ADR-0062, ADR-0064).
 module Dock;
 
+import Controls;
 import Icons;
+import Menu;
 import System;
 import TUI;
 
@@ -29,19 +31,23 @@ public class TODockItem {
     }
 }
 
-// The size of a tile, in pixels.
-private int tileHeight = 76;
-private int tileWidth = 80;
+// The side of a tile, in pixels, and how far apart two are: a line parts them.
+private int tileSide = 64;
+private int tileStep = 65;
 
-// Tiles that float at the right edge. A click on one brings the last window
-// of its program to the front, or starts the program if it has none.
+// Tiles that float at the right edge. The first is the system's, and opens a
+// menu. A click on another brings the last window of its program to the front,
+// or starts the program if it has none.
 public class TODock : TOWindow {
     private TOArray<TODockItem> items;
+    // What the menu of the system holds, asked for when it opens.
+    public (() -> TOArray<TOMenuItem>)? systemItems;
+    private TOPopup? shown;
 
     public init(items list: TOArray<TODockItem>) {
         TOContext x = drawingContext();
-        super.init(row: 8, column: x.columns - tileWidth - 8,
-                   height: list.count() * tileHeight + 8, width: tileWidth);
+        super.init(row: 8, column: x.columns - tileSide - 10,
+                   height: (list.count() + 1) * tileStep + 1, width: tileSide + 2);
         self.floating = true;
         self.autoresizingMask = resizeMinColumn;
         items = list;
@@ -68,18 +74,68 @@ public class TODock : TOWindow {
     }
 
     public func draw(on screen: TOContext) {
-        screen.drawPopup(height: self.height, width: self.width);
+        screen.drawDock(height: self.height, width: self.width);
+        screen.drawTile(icon: NULL, row: 1, height: tileSide, width: self.width, running: false);
         for (int i = 0; i < items.count(); i++) {
             TODockItem item = items.at(i);
-            screen.drawTile(item.title, icon: iconMasks + item.icon * iconWords,
-                            row: 4 + i * tileHeight, height: tileHeight, width: self.width,
-                            running: self.isRunning(item));
+            screen.drawTile(icon: iconMasks + item.icon * iconWords, row: 1 + (i + 1) * tileStep,
+                            height: tileSide, width: self.width, running: self.isRunning(item));
         }
     }
 
+    // Opens the menu of the system at the left of its tile, or closes it.
+    private func showSystem() {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return;
+        }
+        guard let ask = _systemItems else {
+            return;
+        }
+        int edge = drawingContext().popupEdge();
+        shown = TOMenuPopup(items: ask(), opener: self, row: self.row + edge, left: a.screen.columns,
+                          right: self.column - drawingContext().popupGap(),
+                          chosen: { [weak self] (item: TOMenuItem) in
+            self?.choose(item);
+        });
+        guard let p = shown else {
+            return;
+        }
+        a.show(p);
+    }
+
+    private func choose(_ item: TOMenuItem) {
+        shown?.close();
+        shown = nil;
+        guard let act = item.action else {
+            return;
+        }
+        act(item);
+    }
+
+    private func isOpen() -> bool {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return false;
+        }
+        guard let p = shown else {
+            return false;
+        }
+        return a.windows.index(of: p) >= 0;
+    }
+
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        int i = (r - 4) / tileHeight;
-        if (r < 4 || i >= items.count()) {
+        bool open = self.isOpen();
+        shown?.close();
+        shown = nil;
+        int i = (r - 1) / tileStep - 1;
+        if (i < 0) {
+            if (!open) {
+                self.showSystem();
+            }
+            return true;
+        }
+        if (i >= items.count()) {
             return true;
         }
         TODockItem item = items.at(i);
