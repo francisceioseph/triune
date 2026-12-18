@@ -158,11 +158,52 @@ The kit of the roadmap, in the style of NeXTSTEP's Application Kit, over the ter
 
 **Demo:** in `tos run`, `files /bin` lists the programs, and a double click opens one in `more`. `edit` asks in an alert whether to save, and its buttons answer to clicks. `calc` takes an expression again from its history, and `snake` asks whether to play again. Done.
 
+## Toward a graphical workspace
+
+The goal: a desktop in the spirit of NeXTSTEP, with a modern look in the style of Ant Design. The steps below are ordered by return on effort. Each design choice in them is still open and needs an ADR.
+
+The platform has no screen of pixels and no pointer of its own today: the mouse of M13 comes through the terminal.
+
+### M14: A screen, a pointer and a blitter
+
+- [ ] A framebuffer device in [spec §9.8](../../spec/09-platform.md#98-devices): resolution, pixel format (for example a tryte per channel, or RGB in one word), place in the memory map
+- [ ] A pointer device: position, buttons and wheel, as events with an interrupt
+- [ ] A blitter: fill a rectangle, copy a rectangle, draw a glyph from a mask. TVM is an interpreter, so a loop over pixels in software would be too slow; the blitter matters most.
+- [ ] A host display: TVM compiled to WebAssembly, drawing into a `<canvas>` in a web page. It needs no new crate, only `std` and a little hand-written JavaScript. A native window would need new dependencies, such as `minifb` or SDL.
+- [ ] A measure of what a full redraw costs, to size the screen and the blitter
+
+**Demo:** a program on Triune OS fills rectangles and follows the pointer in a web page.
+
+### M15: The kit over pixels
+
+- [ ] A graphics context in the kit, with two back ends: the cells of the terminal and the pixels of the framebuffer. `TOView`, `TOWindow`, the chain of responders, the controls, springs and struts carry over almost whole; this is where M13 pays off.
+- [ ] Text: a proportional bitmap font, with simple kerning. It needs no floating point.
+- [ ] Windows that overlap: dragging, order of stacking, and repainting only the regions that changed, in one process
+
+**Demo:** `calc` and `files` run in windows that move and overlap.
+
+### M16: The look
+
+- [ ] The design tokens of Ant Design, not its code (it is a React library, under MIT): the primary blue `#1677ff`, a radius of 6 px, a grid of 8 px, text at 14 px, soft shadows
+- [ ] Controls in that style: buttons (primary, default, dashed), inputs, selects, tables, modals and tabs
+
+**Demo:** the programs of M15 in the new style, side by side with their terminal versions.
+
+### M17: The Workspace
+
+- [ ] A Dock, and the vertical menus of NeXTSTEP
+- [ ] `files` as the file viewer of the Workspace
+
+**Demo:** a session that starts in the Workspace, opens programs from the Dock, and moves files between folders.
+
+### Later
+
+- A window server in its own process, with IPC between it and the programs
+- Antialiased text and vector fonts, which want floating point or careful fixed point
+
 ## Beyond
 
 - TObjC: actors and `async`/`await`
 - Ternary floating point extension
 - A native ternary text encoding
 - An FPGA implementation, emulating trits in binary logic
-- A graphical front end for TVM once the platform has a framebuffer, for example through FFI or TVM compiled to WebAssembly in a web page; it needs its own ADR
-- The kit of M13 over a framebuffer, with windows that move and overlap in pixels
