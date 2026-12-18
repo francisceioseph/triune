@@ -65,5 +65,5 @@ Rules:
 | [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Accepted |
 | [0054](0054-tui-kit.md) | Grow `TUI` into a kit in the style of NeXTSTEP: nested views, windows, a chain of responders, controls with closures, and the mouse | Accepted |
 | [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Accepted |
-| [0056](0056-basic-blocks.md) | Run decoded basic blocks in TVM, and keep the single step as the definition | Proposed |
-| [0057](0057-jit-compiler.md) | Compile hot blocks to x86-64 machine code in TVM | Proposed |
+| [0056](0056-basic-blocks.md) | Run decoded basic blocks in TVM, and keep the single step as the definition | Accepted |
+| [0057](0057-jit-compiler.md) | Put off a compiler of hot blocks to x86-64 machine code in TVM, and keep its design | Accepted |

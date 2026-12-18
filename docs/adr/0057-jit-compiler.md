@@ -1,10 +1,10 @@
-# ADR-0057: Compile hot blocks to x86-64 machine code in TVM
+# ADR-0057: Put off a compiler of hot blocks to x86-64 machine code in TVM, and keep its design
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
-- **Affects:** TVM, a new crate `tjit`, the rule against `unsafe` (does not affect the specification)
+- **Affects:** TVM (does not affect the specification)
 
-Nothing of this ADR is implemented. It describes what a just-in-time compiler (JIT) would be and what it would bring, so that the project owner can accept it, reject it or put it off. The author recommends to [put it off](#recommendation).
+TVM has no just-in-time compiler (JIT), and this ADR decides not to build one now. It keeps the measurements and the design for the next time the question comes up.
 
 ## Context
 
@@ -38,6 +38,14 @@ A boot takes 16 ms today. Compiling every block would spend a good part of what 
 Fifteen instructions make up 93% of those that run: `ADDI`, `B3`, `SW`, `LW`, `ADD`, `CMPI`, `LT`, `JAL`, `MUL`, `BSHI`, `ST`, `WRAP`, `SUB`, `JALR` and `AUIPC`.
 
 ## Decision
+
+**TVM does not get a JIT now.** It would be two to three times faster on work that already takes milliseconds, at the price of the guarantee that a guest cannot harm the host, code for one host only, and a compiler to maintain. Drawing, the heaviest work of the desktop the roadmap plans, is done by the blitter in native code already.
+
+The question comes up again when a real use is measured to be too slow on blocks: for example a compiler that runs on Triune OS itself, or an animation that misses its frames because of the guest's instructions and not the blitter's. Building the JIT then takes a new ADR that supersedes this one.
+
+## The design put off
+
+This is what that ADR would start from. Nothing here is implemented.
 
 ### The crate and `unsafe`
 
@@ -81,15 +89,15 @@ Fifteen instructions make up 93% of those that run: `ADDI`, `B3`, `SW`, `LW`, `A
 
 ### Steps, with a place to stop
 
-1. The region of memory, the encoder, and the sequences for `ADDI`, `ADD`, `B3`, `JAL`, `LW` and `SW`, which are 68% of the instructions. **If `ls` does not run at least 1.5 times faster, stop and reject this ADR.**
+1. The region of memory, the encoder, and the sequences for `ADDI`, `ADD`, `B3`, `JAL`, `LW` and `SW`, which are 68% of the instructions. **If `ls` does not run at least 1.5 times faster, stop and drop the JIT.**
 2. The other nine, the threshold and the compilation in groups.
 3. Only then, if measurements ask for it, guest registers kept in host registers within a block.
 
 ## Alternatives considered
 
-### Leave it at blocks
+### Build it now
 
-TVM boots Triune OS in 16 ms and waits for the user most of the time. The interpreter has no `unsafe` code, runs on every host, and can be read as teaching material. This is the [recommendation](#recommendation).
+TVM boots Triune OS in 16 ms and waits for the user most of the time. The interpreter has no `unsafe` code, runs on every host, and can be read as teaching material. A JIT would give up part of that for speed that no use asks for yet.
 
 ### More work on the interpreter
 
@@ -103,19 +111,14 @@ A compiler library would give better code and several back ends. The crates use 
 
 A tool could translate a known kernel and its programs into source code. It could not run programs that the guest itself loads or writes, such as everything Triune OS starts from its disk.
 
-## Recommendation
-
-Put it off. A JIT would be two to three times faster on work that already takes milliseconds, at the price of the guarantee that a guest cannot harm the host, code for one host only, and a compiler to maintain. Drawing, the heaviest work of the desktop the roadmap plans, is done by the blitter in native code already.
-
-Take it up again when a real use is measured to be too slow on blocks: for example a compiler that runs on Triune OS itself, or an animation that misses its frames because of the guest's instructions and not the blitter's.
-
 ## Consequences
 
-If accepted:
+- TVM stays at the speed of its blocks, without `unsafe` code, on every host.
+- A program that computes for long does not get the two to three times a JIT would give.
+
+If the JIT is built one day:
 
 - Programs that compute for long would run two to three times faster on x86-64 Linux.
 - The project would have `unsafe` code for the first time, in one crate, which every change must review with care.
 - Each new instruction would have up to three forms: `step`, the block and the compiled sequence. Only the first is required.
 - A failure in compiled code is harder to find than one in the interpreter.
-
-If put off, nothing changes, and this document keeps the numbers for the next time the question comes up.
