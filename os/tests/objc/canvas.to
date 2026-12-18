@@ -15,7 +15,7 @@ class Gallery : TOApplication {
     private int step;
 
     init(canvas c: TOCanvas) {
-        super.init(context: c, keyboard: TOKeyboard());
+        super.init(context: c, keyboard: TOCanvasKeyboard());
         canvas = c;
         step = 0;
         TOWindow w = TOWindow(title: "Gallery", row: 40, column: 60, height: 360, width: 420);
@@ -54,6 +54,7 @@ class Gallery : TOApplication {
         w.makeFirstResponder(name);
         self.show(w);
         TOWindow under = TOWindow(title: "Under", row: 300, column: 400, height: 140, width: 200);
+        under.closable = true;
         under.contentView.addSubview(TOLabel(text: "half hidden", row: 60, column: 20,
                                              width: 120));
         self.show(under);

@@ -574,6 +574,98 @@ fn the_canvas_paints_only_what_changed() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
+/// Windows in pixels (ADR-0058): a click brings one to the front, its title
+/// drags it, also partly off the screen, and its box closes it. After each
+/// event the picture is the one that painting everything leaves.
+#[test]
+fn windows_move_overlap_and_close() {
+    use tvm::screen::{PointerEvent, pixel};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/canvas.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while system.picture().pixels[0] != tisa::Tryte::MAX {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+        };
+        let press = |x, y| PointerEvent::Press { x, y, button: 1 };
+        let release = |x, y| PointerEvent::Release { x, y, button: 1 };
+        let drag = |x, y| PointerEvent::Move { x, y };
+        let (pale, white) = (pixel(11, 11, 11), pixel(13, 13, 13));
+        // A pixel of the title bar of the window "Under", at (400, 300), and
+        // of the gallery's, at (60, 40).
+        assert_eq!([at(system, 590, 305), at(system, 70, 45)], [white, pale]);
+        let events = [
+            ("front", press(550, 310)),
+            ("down", release(550, 310)),
+            ("drag", press(550, 310)),
+            ("drag", drag(540, 305)),
+            ("drag", drag(450, 250)),
+            ("drag", drag(300, 120)),
+            ("off the left", drag(5, 60)),
+            ("off the bottom", drag(400, 479)),
+            ("back", drag(560, 420)),
+            ("dropped", release(560, 420)),
+            ("not held", drag(100, 400)),
+            ("gallery", press(70, 45)),
+            ("gallery", drag(90, 65)),
+            ("gallery", release(90, 65)),
+            ("under", press(590, 425)),
+            ("under", release(590, 425)),
+        ];
+        for (i, (what, event)) in events.into_iter().enumerate() {
+            system.push_pointer(event);
+            let took = settle(system)?;
+            let alone = system.picture();
+            keep(&format!("windows-{i:02}"), &alone);
+            input.type_in(b"\x12");
+            let all = settle(system)?;
+            assert!(
+                system.picture().pixels == alone.pixels,
+                "after {i}, {what}, {event:?}"
+            );
+            eprintln!("{what} {event:?}: {took} instructions, all: {all}");
+        }
+        // Forty moves at once are drawn as a few.
+        system.push_pointer(press(90, 65));
+        for i in 0..40 {
+            system.push_pointer(drag(90 + i, 65 + i / 2));
+        }
+        system.push_pointer(release(129, 84));
+        let took = settle(system)?;
+        eprintln!("40 moves: {took} instructions");
+        assert!(took < 3_000_000, "{took}");
+        assert_eq!([at(system, 125, 84), at(system, 82, 62)], [pale, white]);
+        // The box in the corner of "Under", at (410, 410), closes it when the
+        // button goes up on it. A click on the title brings it to the front.
+        for event in [press(590, 430), release(590, 430)] {
+            system.push_pointer(event);
+        }
+        for event in [press(424, 424), drag(300, 300), release(300, 300)] {
+            system.push_pointer(event);
+        }
+        settle(system)?;
+        keep("windows-open", &system.picture());
+        let before = system.picture();
+        for event in [press(424, 424), release(424, 424)] {
+            system.push_pointer(event);
+        }
+        settle(system)?;
+        keep("windows-closed", &system.picture());
+        assert_eq!(i64::from(before.pixels[425 * 640 + 590].value()), pale);
+        assert_eq!(at(system, 590, 425), white, "the window closed");
+        // The field has the keys, and passes Ctrl-C on.
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
 /// The line discipline and `termios` (ADR-0047).
 #[test]
 fn the_line_discipline() {

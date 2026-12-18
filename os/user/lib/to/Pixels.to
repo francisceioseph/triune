@@ -56,6 +56,11 @@ public func packMask(pattern: const char *, count: int, out: tryte *) {
     }
 }
 
+// The arrow of the cursor: '#' white, '.' black, and the rest clear.
+private func arrow() -> const char * {
+    return c".               ..              .#.             .##.            .###.           .####.          .#####.         .######.        .#######.       .########.      .#####.....     .##.##.         .#. .##.        ..  .##.        .    .##.            ...        ";
+}
+
 // The screen: commands gathered in a list, which flush() draws.
 public class TOPixels {
     private int fd;
@@ -212,6 +217,13 @@ public class TOPixels {
         ioctl(fd, SCREEN_CURSOR, &c);
     }
 
+    // Shows an arrow whose point follows the pointer.
+    public func setArrow() {
+        tryte cursor[29];
+        packMask(arrow(), 256, cursor);
+        self.setCursor(mask: cursor, hotX: 0, hotY: 0);
+    }
+
     public func hideCursor() {
         ioctl(fd, SCREEN_CURSOR, (void *)0);
     }
@@ -256,6 +268,32 @@ public class TOPointer {
         _button = (int)e->button;
         _buttons = (int)e->buttons;
         return waitedEvent;
+    }
+
+    // Takes the moves that follow a move and have arrived already, so that a
+    // program draws once for many. The first event of another kind is left
+    // for the next wait.
+    public func mergeMoves() {
+        struct pollfd p;
+        p.fd = fd;
+        p.events = POLLIN;
+        while (_kind == pointerMove) {
+            if (next == count) {
+                if (poll(&p, 1, 0) <= 0) {
+                    return;
+                }
+                long n = read(fd, events, 16 * sizeof(struct pointer_event));
+                if (n <= 0) {
+                    return;
+                }
+                count = (int)(n / (long)sizeof(struct pointer_event));
+                next = 0;
+            }
+            if ((int)events[next].kind != pointerMove) {
+                return;
+            }
+            self.take();
+        }
     }
 
     // Waits up to ms milliseconds, or for ever if ms is negative, for an

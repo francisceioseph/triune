@@ -37,11 +37,6 @@ func letter(_ c: char) -> const char * {
     return c"######    #    #### #    #    #####";
 }
 
-// The arrow of the cursor: '#' white, '.' black, and the rest clear.
-func arrow() -> const char * {
-    return c".               ..              .#.             .##.            .###.           .####.          .#####.         .######.        .#######.       .########.      .#####.....     .##.##.         .#. .##.        ..  .##.        .    .##.            ...        ";
-}
-
 // Whether pixel (x, y) of letter p is set.
 func inside(_ p: const char *, _ x: int, _ y: int) -> bool {
     return x >= 0 && x < 5 && y >= 0 && y < 7 && p[y * 5 + x] == '#';
@@ -210,9 +205,7 @@ class Paint {
         self.drawBar();
         self.clear();
         self.drawPalette();
-        tryte cursor[29];
-        packMask(arrow(), 256, cursor);
-        screen.setCursor(mask: cursor, hotX: 0, hotY: 0);
+        screen.setArrow();
         screen.flush();
         while (!done) {
             int w = pointer.wait(milliseconds: -1);

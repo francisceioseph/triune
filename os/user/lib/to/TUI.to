@@ -38,6 +38,9 @@ public int keyBackTab = 1012;
 public int keyMouse = 1013;
 public int keyWheelUp = 1014;
 public int keyWheelDown = 1015;
+// The mouse moved with a button held, where the context reports it: the
+// terminal does not.
+public int keyMouseDragged = 1016;
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -293,10 +296,17 @@ public class TOContext {
 
     // The parts of the controls, each from the present origin.
 
-    // A window's background and, if it is bordered, its frame and title.
-    // key says whether it is the window that gets the keys.
+    // A window's background and, if it is bordered, its frame and title,
+    // with a box that closes it if it is closable. key says whether it is
+    // the window that gets the keys.
     public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
-                           key: bool) {
+                           key: bool, closable: bool) {
+    }
+
+    // Whether row and column of a window are on the box that closes it. A
+    // terminal has none.
+    public func isCloseBox(row: int, column: int) -> bool {
+        return false;
     }
 
     // The frame of a box, with its title.
@@ -522,7 +532,7 @@ public class TOScreen : TOContext {
     }
 
     public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
-                           key: bool) {
+                           key: bool, closable: bool) {
         self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: style);
         if (!bordered) {
             return;
@@ -713,11 +723,43 @@ public class TOKeyboard {
     public readonly bool mousePressed;
     public readonly int clicks;
     private int pressedAt;    // when, in tenths of a second
+    // How far from the first a second click may be.
+    public int slop;
 
     public init() {
         super.init();
         terminal = TOTerminal.standardInput();
         waiting = -2;
+        _slop = 0;
+    }
+
+    // Notes that a button went down at row and column.
+    public func noteDown(row: int, column: int, button: int) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int now = (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
+        int dr = row - _mouseRow;
+        int dc = column - _mouseColumn;
+        bool again = _clicks == 1 && dr <= _slop && -dr <= _slop && dc <= _slop && -dc <= _slop
+                     && button == _mouseButton && now - pressedAt <= 5;
+        _clicks = again ? 2 : 1;
+        pressedAt = now;
+        _mousePressed = true;
+        self.noteMouse(row: row, column: column);
+        _mouseButton = button;
+    }
+
+    // Notes that a button went up.
+    public func noteUp(row: int, column: int, button: int) {
+        _mousePressed = false;
+        self.noteMouse(row: row, column: column);
+        _mouseButton = button;
+    }
+
+    // Notes where the mouse is.
+    public func noteMouse(row: int, column: int) {
+        _mouseRow = row;
+        _mouseColumn = column;
     }
 
     // Forgets how long reads wait, after another program has used the
@@ -776,19 +818,11 @@ public class TOKeyboard {
         }
         int row = v[2] - 1;
         int column = v[1] - 1;
-        _mousePressed = c == 'M';
-        if (_mousePressed) {
-            struct timespec ts;
-            clock_gettime(CLOCK_MONOTONIC, &ts);
-            int now = (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
-            bool again = _clicks == 1 && row == _mouseRow && column == _mouseColumn
-                         && v[0] % 4 == _mouseButton && now - pressedAt <= 5;
-            _clicks = again ? 2 : 1;
-            pressedAt = now;
+        if (c == 'M') {
+            self.noteDown(row: row, column: column, button: v[0] % 4);
+        } else {
+            self.noteUp(row: row, column: column, button: v[0] % 4);
         }
-        _mouseRow = row;
-        _mouseColumn = column;
-        _mouseButton = v[0] % 4;
         return keyMouse;
     }
 
@@ -1024,6 +1058,18 @@ public class TOView : TOResponder {
         return false;
     }
 
+    // The mouse moved to row and column of the view, perhaps outside of it,
+    // with the button held that went down on the view; returns whether the
+    // view used it. Only a context of pixels reports it.
+    public func mouseDragged(row r: int, column c: int) -> bool {
+        return false;
+    }
+
+    // The button that went down on the view went up at row and column.
+    public func mouseUp(row r: int, column c: int) -> bool {
+        return false;
+    }
+
     // The wheel turned by lines, up when negative; returns whether the
     // view used it.
     public func scrollWheel(_ lines: int) -> bool {
@@ -1170,6 +1216,14 @@ public class TOWindow : TOView {
     public int result;
     // Whether it is the window that gets the keys; the application says.
     public bool key;
+    // Whether its frame has a box that closes it, where the context draws
+    // one.
+    public bool closable;
+    // Where the button went down on the title, while it drags the window,
+    // or −1; and whether it went down on the box that closes it.
+    private int dragRow;
+    private int dragColumn;
+    private bool closing;
 
     // A window without a frame.
     public init(row r: int, column c: int, height h: int, width w: int) {
@@ -1199,6 +1253,50 @@ public class TOWindow : TOView {
 
     public func window() -> TOView? {
         return self;
+    }
+
+    // Takes the window off the screen; a click on the box that closes it
+    // sends this. A subclass may override it, to ask first.
+    public func close() {
+        TOApplication? app = (TOApplication?)_application;
+        app?.close(self);
+    }
+
+    // A button that goes down on the title drags the window, and one on the
+    // box closes it when it goes up there.
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        TOContext x = drawingContext();
+        closing = _bordered && _closable && x.isCloseBox(row: r, column: c);
+        dragRow = _bordered && !closing && r < x.frameTop() ? r : -1;
+        dragColumn = c;
+        return _bordered;
+    }
+
+    // The title stays on the screen, and enough of it to drag it back.
+    public func mouseDragged(row r: int, column c: int) -> bool {
+        if (dragRow < 0) {
+            return false;
+        }
+        TOContext x = drawingContext();
+        int row = self.row + r - dragRow;
+        int column = self.column + c - dragColumn;
+        int lowest = x.rows - x.frameTop();
+        int left = x.cell(6) - self.width;
+        int right = x.columns - x.cell(6);
+        self.row = row < 0 ? 0 : (row > lowest ? lowest : row);
+        self.column = column < left ? left : (column > right ? right : column);
+        return true;
+    }
+
+    public func mouseUp(row r: int, column c: int) -> bool {
+        dragRow = -1;
+        if (closing && drawingContext().isCloseBox(row: r, column: c)) {
+            closing = false;
+            self.close();
+            return true;
+        }
+        closing = false;
+        return false;
     }
 
     public func focusedView() -> TOView? {
@@ -1267,7 +1365,7 @@ public class TOWindow : TOView {
 
     public func draw(on screen: TOContext) {
         screen.drawWindow(title: _title, height: self.height, width: self.width, style: _style,
-                          bordered: _bordered, key: _key);
+                          bordered: _bordered, key: _key, closable: _closable);
     }
 }
 
@@ -1828,6 +1926,8 @@ public class TOApplication : TOResponder {
     public int interval;
     private bool running;
     private bool stale;
+    // The view a button went down on, until it goes up.
+    private TOView? grabbed;
 
     // A program in the terminal.
     public init() {
@@ -1988,6 +2088,7 @@ public class TOApplication : TOResponder {
             if (k == keyMouse) {
                 if (x.mouseDown(row: row - x.rowOnScreen(), column: column - x.columnOnScreen(),
                                 clicks: _keyboard.clicks)) {
+                    grabbed = x;
                     return;
                 }
             } else if (x.scrollWheel(k == keyWheelUp ? -3 : 3)) {
@@ -1995,6 +2096,22 @@ public class TOApplication : TOResponder {
             }
             at = x.superview();
         }
+    }
+
+    // The mouse moved, or its button went up, after it went down on a view,
+    // which gets it wherever the mouse is. Returns whether the view used
+    // it.
+    private func follow(up: bool) -> bool {
+        guard let v = grabbed else {
+            return false;
+        }
+        int row = _keyboard.mouseRow - v.rowOnScreen();
+        int column = _keyboard.mouseColumn - v.columnOnScreen();
+        if (up) {
+            grabbed = nil;
+            return v.mouseUp(row: row, column: column);
+        }
+        return v.mouseDragged(row: row, column: column);
     }
 
     // Draws every window, the last on top, and refreshes the screen. The
@@ -2093,7 +2210,10 @@ public class TOApplication : TOResponder {
             }
             return;
         }
-        if (k == keyMouse && !_keyboard.mousePressed) {
+        if (k == keyMouseDragged || k == keyMouse && !_keyboard.mousePressed) {
+            if (self.follow(up: k == keyMouse)) {
+                stale = true;
+            }
             return;
         }
         self.send(key: k);

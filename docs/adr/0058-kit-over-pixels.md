@@ -42,6 +42,13 @@ Two things stood in the way:
 - A glyph's −1 trit, which `GLYPH` paints in its second color, is the color **halfway** between the text and what is behind it. So a ternary mask holds a smoothed glyph at no cost.
 - The drawing is text, `os/fonts/triune.txt`. `scripts/font.py` packs it into the module `Font`, and `scripts/check.py` fails if the two do not match.
 
+### 5. The mouse in pixels
+
+- `TOCanvasKeyboard` waits for a key and for the pointer together. It gives a move only while a button is held, as `keyMouseDragged`, and takes the moves that have arrived as one, so a slow program skips frames and does not lag.
+- The view that uses `mouseDown` gets `mouseDragged` and `mouseUp` until the button goes up, wherever the mouse is.
+- A window's title drags it, and some of the title always stays on the screen. A window that is `closable` has a box in its corner, as in NeXTSTEP, which closes it when the button goes up there.
+- A terminal reports no moves, so its windows stay where they are.
+
 ## Alternatives considered
 
 ### Views that say when they change
