@@ -877,13 +877,38 @@ fn the_workspace_opens_programs_and_windows() {
         );
         // Files is open, and the Dock says so; the calculator is not.
         assert_eq!([at(system, 941, 50), at(system, 941, 126)], [blue, white]);
-        // Its table's first line is selected. Enter opens bin.
+        // It shows the root in a column, with bin selected, and bin in the
+        // next. Right goes there, and Down selects a file.
+        assert_eq!([at(system, 300, 50), at(system, 300, 95)], [pale, chosen]);
+        keys(system, b"\x1b[C")?;
+        assert_eq!([at(system, 300, 95), at(system, 460, 95)], [pale, chosen]);
+        keys(system, b"\x1b[B")?;
+        assert_eq!(at(system, 460, 113), chosen);
+        keep("columns-0", &system.picture());
+        // A click on a folder in the first column goes back there.
+        click(system, 200, 131)?;
+        assert_eq!(
+            [at(system, 300, 131), at(system, 460, 113)],
+            [chosen, white]
+        );
+        keep("columns-1", &system.picture());
+        // etc has one file, which Right, then Enter, shows.
+        keys(system, b"\x1b[C")?;
+        keys(system, b"\r")?;
+        keep("columns-2", &system.picture());
+        assert_eq!(at(system, 170, 50), white, "the file is over Files");
+        keys(system, b"q")?;
+        keys(system, b"\x1b[D")?;
+        keys(system, b"\x1b[H")?;
+        // As a table, whose first line is selected. Enter opens bin.
+        keys(system, b"v")?;
+        keep("columns-3", &system.picture());
         assert_eq!([at(system, 300, 50), at(system, 368, 118)], [pale, chosen]);
         keys(system, b"\r")?;
         // The menu View opens at the side of the menu, and Size sorts by it.
         click(system, 60, 72)?;
         keep("work-1", &system.picture());
-        click(system, 200, 100)?;
+        click(system, 200, 144)?;
         keep("work-2", &system.picture());
         // A click on the same title closes its menu; one on another, too, and
         // opens that one.
@@ -907,19 +932,19 @@ fn the_workspace_opens_programs_and_windows() {
         let title = |x, y| PointerEvent::Move { x, y };
         system.push_pointer(PointerEvent::Press {
             x: 400,
-            y: 76,
+            y: 100,
             button: 1,
         });
         settle(system)?;
         for i in 1..=5 {
-            system.push_pointer(title(400 + 4 * i, 76 + 40 * i));
+            system.push_pointer(title(400 + 4 * i, 100 + 40 * i));
             let took = settle(system)?;
             eprintln!("a move: {took} instructions");
             assert!(took < 1_000_000, "{took}");
         }
         system.push_pointer(PointerEvent::Release {
             x: 420,
-            y: 276,
+            y: 300,
             button: 1,
         });
         settle(system)?;

@@ -201,7 +201,8 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 - [x] A screen of 1024 × 768 pixels ([ADR-0061](../adr/0061-a-larger-screen.md))
 - [x] A Dock, and the vertical menus of NeXTSTEP, in `workspace`, where `tos run --display` starts ([ADR-0062](../adr/0062-the-workspace.md))
-- [ ] `files` as the file viewer of the Workspace
+- [x] `files` as the file viewer of the Workspace, in columns or as a table
+- [ ] Moving and copying files, with the mouse and the keyboard
 
 **Demo:** a session that starts in the Workspace, opens programs from the Dock, and moves files between folders.
 

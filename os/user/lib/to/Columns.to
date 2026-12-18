@@ -1,0 +1,192 @@
+// Columns: lists side by side, as the file viewer of NeXTSTEP shows folders
+// (milestone M17, ADR-0062). What is selected in one says what the next holds.
+module Columns;
+
+import System;
+import TUI;
+
+// A column. It says when it was used: the column after it depends on that.
+class Column : TOList {
+    int level;
+    ((int) -> void)? picked;
+
+    private func tell() {
+        guard let say = _picked else {
+            return;
+        }
+        say(_level);
+    }
+
+    public func handle(key k: int) -> bool {
+        int was = self.selected;
+        bool used = super.handle(key: k);
+        if (self.selected != was) {
+            self.tell();
+        }
+        return used;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = self.top + r / drawingContext().lineHeight();
+        if (i < self.items.count()) {
+            self.select(i);
+            self.tell();
+            if (n >= 2) {
+                self.sendAction();
+            }
+        }
+        return true;
+    }
+}
+
+// The columns. Left and Right go from one to the next. As many show as fit,
+// always with those at both sides of the one that gets the keys.
+public class TOColumns : TOView {
+    private TOArray<Column> columns;
+    // The column that gets the keys, and the first that shows.
+    public readonly int level;
+    private int first;
+    // The selection changed, in column level: those after it are gone.
+    public (() -> void)? selectionChanged;
+    // Enter, or a double click, on a line of column level.
+    public (() -> void)? action;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        columns = TOArray();
+        _level = 0;
+        first = 0;
+    }
+
+    public func count() -> int {
+        return columns.count();
+    }
+
+    // The line selected in column i, or nil.
+    public func selectedItem(in i: int) -> TOString? {
+        if (i < 0 || i >= columns.count()) {
+            return nil;
+        }
+        return columns.at(i).selectedItem();
+    }
+
+    // Takes away the columns from i on.
+    public func cut(from i: int) {
+        while (columns.count() > i) {
+            columns.at(columns.count() - 1).removeFromSuperview();
+            columns.removeLast();
+        }
+        if (_level >= i && i > 0) {
+            _level = i - 1;
+        }
+    }
+
+    // Adds a column of items, with the one called chosen selected, or none.
+    public func add(_ items: TOArray<TOString>, selecting chosen: TOString?) {
+        Column c = Column(row: 0, column: 0, height: self.height, width: self.width);
+        c.setItems(items);
+        c.clearSelection();
+        TOString want = chosen ?? "";
+        for (int i = 0; i < items.count() && chosen != nil; i++) {
+            if (items.at(i).isEqual(want)) {
+                c.select(i);
+            }
+        }
+        c.level = columns.count();
+        c.picked = { [weak self] (i: int) in
+            self?.use(i);
+        };
+        c.action = { [weak self] (sender: TOControl) in
+            self?.act();
+        };
+        columns.add(c);
+        self.addSubview(c);
+        self.layout();
+    }
+
+    private func use(_ i: int) {
+        _level = i;
+        self.cut(from: i + 1);
+        guard let changed = _selectionChanged else {
+            return;
+        }
+        changed();
+        self.layout();
+    }
+
+    private func act() {
+        guard let a = _action else {
+            return;
+        }
+        a();
+    }
+
+    // Gives the keys to column i, with its first line selected if none is.
+    public func focus(_ i: int) {
+        if (i < 0 || i >= columns.count()) {
+            return;
+        }
+        Column c = columns.at(i);
+        if (i > _level && c.items.count() == 0) {
+            return;
+        }
+        TOWindow? w = (TOWindow?)self.window();
+        w?.makeFirstResponder(c);
+        if (c.selected < 0) {
+            c.select(0);
+        }
+        self.use(i);
+    }
+
+    public func layout() {
+        TOContext x = drawingContext();
+        int shown = self.width / x.cell(20);
+        if (shown < 1) {
+            shown = 1;
+        }
+        int each = self.width / shown;
+        int n = columns.count();
+        int last = _level + 1 < n ? _level + 1 : _level;
+        if (first > _level - 1) {
+            first = _level > 0 && shown > 2 ? _level - 1 : _level;
+        }
+        if (first < last - shown + 1) {
+            first = last - shown + 1;
+        }
+        for (int i = 0; i < n; i++) {
+            Column c = columns.at(i);
+            c.hidden = i < first || i >= first + shown;
+            c.setFrame(row: 0, column: (i - first) * each, height: self.height,
+                       width: each - x.barWidth());
+        }
+    }
+
+    public func draw(on screen: TOContext) {
+        int step = screen.lineHeight();
+        for (int i = 0; i < columns.count(); i++) {
+            Column c = columns.at(i);
+            if (!c.hidden) {
+                int n = c.items.count();
+                screen.drawBar(column: c.column + c.width, height: c.lines() * step,
+                               total: n * step, top: c.top, last: n - c.lines());
+                // In a terminal the edge and the bar are in the same cells.
+                if (screen.barWidth() > 1 || n <= c.lines()) {
+                    screen.drawEdge(column: c.column + c.width + screen.barWidth() - 1,
+                                    height: self.height);
+                }
+            }
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == keyLeft) {
+            self.focus(_level - 1);
+            return true;
+        }
+        if (k == keyRight) {
+            self.focus(_level + 1);
+            return true;
+        }
+        return false;
+    }
+}

@@ -11,6 +11,7 @@
 // buttons. q closes the window, if it can be closed.
 module Browser;
 
+import Columns;
 import Controls;
 import System;
 import TUI;
@@ -55,6 +56,12 @@ class Entry {
         }
         return _name.compare(other.name);
     }
+}
+
+// Whether a name is shown as a folder's, with a slash.
+private func isFolder(_ name: TOString) -> bool {
+    int n = name.length();
+    return n > 1 && name.octet(at: n - 1) == '/';
 }
 
 // What the table does not say of a name, as labels in a box, with a button
@@ -123,7 +130,10 @@ public class TOBrowser : TOWindow {
     private TOString folder;
     private TOString filter;
     private TOLabel place;
+    // The folder as a table, or in columns: one of the two shows.
     private TOTable table;
+    private TOColumns viewer;
+    public readonly bool showsColumns;
     private TOArray<Entry> entries;
     private Panel panel;
     private TOLabel message;
@@ -137,10 +147,11 @@ public class TOBrowser : TOWindow {
     // With a frame.
     public init(folder f: TOString, row r: int, column c: int) {
         TOContext x = drawingContext();
-        super.init(title: "Files", row: r, column: c, height: x.frameTop() + x.line(17) + x.frameBottom(),
-                   width: x.cell(66));
+        super.init(title: "Files", row: r, column: c, height: x.frameTop() + x.line(20) + x.frameBottom(),
+                   width: x.cell(90));
         self.closable = true;
         self.build(folder: f);
+        self.show(inColumns: true);
     }
 
     private func build(folder f: TOString) {
@@ -173,6 +184,16 @@ public class TOBrowser : TOWindow {
         table.action = { [weak self] (sender: TOControl) in
             self?.openSelected(editing: false);
         };
+        viewer = TOColumns(row: line, column: 0, height: rows - 2 * line, width: half);
+        viewer.autoresizingMask = resizeWidth + resizeHeight;
+        viewer.hidden = true;
+        viewer.selectionChanged = { [weak self] () in
+            self?.showNext();
+        };
+        viewer.action = { [weak self] () in
+            self?.openSelected(editing: false);
+        };
+        _showsColumns = false;
         panel = Panel(row: line, column: half, height: rows - 2 * line, width: columns - half);
         panel.autoresizingMask = resizeMinColumn + resizeHeight;
         panel.open.action = { [weak self] (sender: TOControl) in
@@ -188,6 +209,7 @@ public class TOBrowser : TOWindow {
         message.autoresizingMask = resizeWidth + resizeMinRow;
         all.addSubview(place);
         all.addSubview(table);
+        all.addSubview(viewer);
         all.addSubview(panel);
         all.addSubview(message);
         self.makeFirstResponder(table);
@@ -207,6 +229,9 @@ public class TOBrowser : TOWindow {
 
     // The table may have another width.
     public func layout() {
+        if (_showsColumns) {
+            return;
+        }
         table.setColumns(self.columnsFor(table.width));
         if (table.sortedColumn >= table.columns.count()) {
             table.sortedColumn = byName;
@@ -241,6 +266,10 @@ public class TOBrowser : TOWindow {
         do {
             try TOPath.setCurrent(folder);
             folder = try TOPath.current();
+            if (_showsColumns) {
+                self.fillColumns(selecting: chosen);
+                return;
+            }
             TOArray<TOString> names = try TODirectory.names(at: ".");
             for (int i = 0; i < names.count(); i++) {
                 TOString name = names.at(i);
@@ -257,6 +286,96 @@ public class TOBrowser : TOWindow {
             message.text = e.description();
         }
         self.arrange(selecting: chosen);
+    }
+
+    // What a column shows of the folder at path.
+    private func listing(_ path: TOString) -> TOArray<TOString> {
+        TOArray<TOString> all = TOArray();
+        do {
+            all = try TODirectory.listing(at: path);
+        } catch let e {
+            message.text = e.description();
+        }
+        if (filter.length() == 0 || !path.isEqual(folder)) {
+            return all;
+        }
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).contains(filter)) {
+                out.add(all.at(i));
+            }
+        }
+        return out;
+    }
+
+    // One of names as it shows: a folder has a slash, with which chosen may
+    // come or not.
+    private func find(_ chosen: TOString?, in names: TOArray<TOString>) -> TOString? {
+        guard let want = chosen else {
+            return nil;
+        }
+        for (int i = 0; i < names.count(); i++) {
+            TOString name = names.at(i);
+            if (name.isEqual(want) || name.isEqual(want.appending("/"))) {
+                return name;
+            }
+        }
+        return nil;
+    }
+
+    // Shows a column for each folder from the root to this one, which gets
+    // the keys.
+    private func fillColumns(selecting chosen: TOString?) {
+        viewer.cut(from: 0);
+        TOArray<TOString> parts = folder.components(separatedBy: "/");
+        TOString path = "/";
+        for (int i = 0; i < parts.count(); i++) {
+            TOString part = parts.at(i);
+            if (part.length() > 0) {
+                viewer.add(self.listing(path), selecting: part.appending("/"));
+                path = path.length() == 1 ? path.appending(part) : TOPath.joining(path, part);
+            }
+        }
+        TOArray<TOString> names = self.listing(path);
+        viewer.add(names, selecting: self.find(chosen, in: names));
+        viewer.focus(viewer.count() - 1);
+    }
+
+    // The folder that column i shows: what is selected in those before it.
+    private func pathOf(_ i: int) -> TOString {
+        TOString path = "/";
+        for (int j = 0; j < i; j++) {
+            path = path.appending(viewer.selectedItem(in: j) ?? "");
+        }
+        int n = path.length();
+        return n > 1 ? path.substring(from: 0, to: n - 1) : path;
+    }
+
+    // Something else was selected in a column, or another has the keys: the
+    // next one shows what is in it, if it is a folder.
+    private func showNext() {
+        TOString now = self.pathOf(viewer.level);
+        if (!now.isEqual(folder)) {
+            folder = now;
+            filter = "";
+        }
+        TOString? item = viewer.selectedItem(in: viewer.level);
+        if (item != nil && isFolder(item ?? "")) {
+            viewer.add(self.listing(self.pathOf(viewer.level + 1)), selecting: nil);
+        }
+        self.showSelected();
+    }
+
+    // Shows the folder in columns or as a table.
+    public func show(inColumns yes: bool) {
+        TOString? name = self.selectedName();
+        _showsColumns = yes;
+        viewer.hidden = !yes;
+        table.hidden = yes;
+        if (!yes) {
+            self.makeFirstResponder(table);
+        }
+        self.load(selecting: name);
     }
 
     // Puts what was read in the table, in order, selecting the name chosen
@@ -278,12 +397,10 @@ public class TOBrowser : TOWindow {
             rows.add(all.at(i).cells);
         }
         table.setRows(rows);
-        if (chosen != nil) {
-            TOString want = chosen ?? "";
-            for (int i = 0; i < rows.count(); i++) {
-                if (rows.at(i).at(0).isEqual(want)) {
-                    table.select(i);
-                }
+        TOString? found = self.find(chosen, in: table.items);
+        for (int i = 0; i < rows.count() && found != nil; i++) {
+            if (rows.at(i).at(0).isEqual(found ?? "")) {
+                table.select(i);
             }
         }
         self.showSelected();
@@ -297,14 +414,12 @@ public class TOBrowser : TOWindow {
 
     // The selected name, without the / of a folder, or nil.
     func selectedName() -> TOString? {
-        TOString? item = table.selectedItem();
+        TOString? item = _showsColumns ? viewer.selectedItem(in: viewer.level)
+                                       : table.selectedItem();
         guard let name = item else {
             return nil;
         }
-        if (name.length() > 1 && name.octet(at: name.length() - 1) == '/') {
-            return name.substring(from: 0, to: name.length() - 1);
-        }
-        return name;
+        return isFolder(name) ? name.substring(from: 0, to: name.length() - 1) : name;
     }
 
     func showSelected() {
@@ -324,6 +439,10 @@ public class TOBrowser : TOWindow {
         }
         self.enter();
         TOFileStatus? st = try? TOFileStatus.of(name);
+        if (st?.isDirectory && _showsColumns) {
+            viewer.focus(viewer.level + 1);
+            return;
+        }
         if (st?.isDirectory) {
             TOString from = "";
             if (name.isEqual("..")) {
@@ -341,7 +460,8 @@ public class TOBrowser : TOWindow {
         guard let show = _openFile else {
             return;
         }
-        show(TOPath.joining(folder, name), name, editing);
+        show(folder.isEqual("/") ? folder.appending(name) : TOPath.joining(folder, name), name,
+             editing);
     }
 
     func removeSelected() {
@@ -428,13 +548,20 @@ public class TOBrowser : TOWindow {
         edit.enabled = named && _canEdit;
         rename.enabled = named;
         remove.enabled = named;
-        TOArray<TOMenuItem> view = TOArray();
+        TOMenuItem columns = self.item("Columns", 'v', _showsColumns ? "" : "v");
+        TOMenuItem rows = self.item("Table", 'v', _showsColumns ? "v" : "");
+        columns.checked = _showsColumns;
+        columns.enabled = !_showsColumns;
+        rows.checked = !_showsColumns;
+        rows.enabled = _showsColumns;
+        TOArray<TOMenuItem> view = [columns, rows];
         for (int i = 0; i < table.columns.count(); i++) {
             TOMenuItem by = TOMenuItem(title: "By \(table.columns.at(i).title)", key: "",
                                        action: { [weak self] (sender: TOMenuItem) in
                 self?.sort(by: i);
             });
             by.checked = i == table.sortedColumn;
+            by.enabled = !_showsColumns;
             view.add(by);
         }
         TOMenuItem only = self.item("Filter...", '/', "/");
@@ -452,7 +579,9 @@ public class TOBrowser : TOWindow {
             self.removeSelected();
         } else if (k == 'r') {
             self.renameSelected();
-        } else if (k == 's') {
+        } else if (k == 'v') {
+            self.show(inColumns: !_showsColumns);
+        } else if (k == 's' && !_showsColumns) {
             self.sort(by: (table.sortedColumn + 1) % table.columns.count());
         } else if (k == '/') {
             self.askFilter();

@@ -716,6 +716,10 @@ public class TOCanvas : TOContext {
         self.framed(0, 0, height, width, windowRadius, pale, white);
     }
 
+    public func drawEdge(column: int, height: int) {
+        self.paint(0, column, height, 1, pale);
+    }
+
     public func drawMenu(title: TOString, height: int, width: int) {
         self.framed(0, 0, height, width, windowRadius, border, white);
         int top = self.menuTop();

@@ -108,6 +108,8 @@ The module [Controls](user/lib/to/Controls.to) has three more. They are apart so
 | `TOTabs` | views that take turns in one place: `addTab(_:)` returns the one to fill | Left, Right and a click change the tab, and Tab goes on into its view |
 | `TOSelect` | one of `items`, the `selected` one | Enter, a blank, Down or a click show the list, under the control or over it if there is more room; the arrows and Enter, or a click, choose and call the action; Escape, Tab or a click outside leave it as it was |
 
+`TOColumns`, of the module [Columns](user/lib/to/Columns.to), is a row of lists, as the folders of a file viewer: `add(_:selecting:)` adds one after the last, and `cut(from:)` takes away those from one on. `selectionChanged` is called when the selection changes in column `level`, or another gets the keys, for the program to add what comes after it.
+
 The list of a `TOSelect` is in a `TOPopup`, a window whose `popup` is true: the window under it still looks as the key window, and a click outside takes the popup away and does nothing else. It keeps every key but the control ones, such as Ctrl-C.
 
 `gallery` shows every control in a window, the library's `TOGallery`.

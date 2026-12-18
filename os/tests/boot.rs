@@ -1531,3 +1531,44 @@ fn files_browses_opens_renames_and_deletes() {
         .collect();
     assert!(sizes.is_sorted() && sizes[0] > 0, "{sizes:?}");
 }
+
+/// `files` in columns (ADR-0062): `v` shows them, Left and Right go between
+/// them, those that do not fit leave at the left, and Enter opens a file.
+#[test]
+fn files_shows_folders_in_columns() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/files", "files"),
+        ("/bin/mkdir", "mkdir"),
+    ]);
+    let make = "mkdir /a\nmkdir /a/b\nmkdir /a/b/c\necho z > /a/b/c/zed\necho y > /a/why\n";
+    let last = |keys: &[u8]| {
+        let start = format!("{make}files /a/b/c\n");
+        let parts = [("$ ", start.as_bytes()), ("zed", keys), ("$ ", b"exit\n")];
+        let (stop, output) = boot_typing(&disk, &parts);
+        assert_eq!(stop, Stop::Exit(0), "{output}");
+        let mut screen = screen::Screen::new(24, 80);
+        screen.play(&output);
+        screen.left[0]
+            .lines()
+            .take(4)
+            .map(|l| l[..l.len().min(44)].trim_end().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Two columns fit: /a/b, and /a/b/c with its file selected.
+    assert_eq!(
+        last(b"vq")[..2],
+        [
+            " files: /a/b/c",
+            "c/                   |zed                  |"
+        ]
+    );
+    // Left twice: /a, where b is selected, and what is in b.
+    let two = last(b"v\x1b[D\x1b[Dq");
+    assert_eq!(
+        two[..2],
+        [" files: /a", "b/                   |c/                   |"]
+    );
+    assert_eq!(two[2], "why                  |                     |");
+}

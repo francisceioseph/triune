@@ -420,6 +420,10 @@ public class TOContext {
     public func drawBar(column: int, height: int, total: int, top: int, last: int) {
     }
 
+    // A line between two parts of a window, at column.
+    public func drawEdge(column: int, height: int) {
+    }
+
     // The edge, the background and the title of a menu.
     public func drawMenu(title: TOString, height: int, width: int) {
     }
@@ -684,6 +688,10 @@ public class TOScreen : TOContext {
     public func drawPopup(height: int, width: int) {
         self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: 0);
         self.box(row: 0, column: 0, height: height, width: width, style: 0);
+    }
+
+    public func drawEdge(column: int, height: int) {
+        self.fill(row: 0, column: column, height: height, width: 1, octet: '|', style: 0);
     }
 
     public func drawMenu(title: TOString, height: int, width: int) {
@@ -1831,6 +1839,11 @@ public class TOList : TOControl {
         _items = list;
         _top = 0;
         _selected = list.count() > 0 ? 0 : -1;
+    }
+
+    // Leaves no line selected.
+    public func clearSelection() {
+        _selected = -1;
     }
 
     // The selected line, or nil.

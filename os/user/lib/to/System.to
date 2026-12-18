@@ -574,6 +574,34 @@ public class TODirectory {
         return out;
     }
 
+    // The same without "." and "..", and with a slash after the name of each
+    // directory: the directories first, then the rest, each by their names.
+    public class func listing(at path: TOString) throws -> TOArray<TOString> {
+        DIR *d = opendir(path.cString());
+        if (!d) {
+            throw TOSystemError(code: errno, name: path);
+        }
+        TOArray<TOString> folders = TOArray();
+        TOArray<TOString> files = TOArray();
+        struct dirent *e = readdir(d);
+        while (e) {
+            TOString name = TOString(cString: e->d_name);
+            if (e->d_type != DT_DIR) {
+                files.add(name);
+            } else if (!name.isEqual(".") && !name.isEqual("..")) {
+                folders.add(name.appending("/"));
+            }
+            e = readdir(d);
+        }
+        closedir(d);
+        folders = folders.sorted();
+        files = files.sorted();
+        for (int i = 0; i < files.count(); i++) {
+            folders.add(files.at(i));
+        }
+        return folders;
+    }
+
     // Makes a directory at path.
     public class func make(_ path: TOString) throws {
         if (mkdir(path.cString(), 0755) < 0) {

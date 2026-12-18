@@ -26,6 +26,7 @@ class Backdrop : TOView {
 
 class Workspace : TOApplication {
     private TOMenu menu;
+    private TODock dock;
     private TOArray<TODockItem> programs;
     private TODockItem files;
     // The window the menu is for.
@@ -54,7 +55,8 @@ class Workspace : TOApplication {
             self?.runProgram(["/bin/paint"]);
         });
         programs = [files, calculator, gallery, paint];
-        self.show(TODock(items: programs));
+        dock = TODock(items: programs);
+        self.show(dock);
         menu = TOMenu(title: "Workspace", row: 8, column: 8, width: 128);
         menu.willOpen = { [weak self] () in
             self?.fillMenu();
@@ -68,7 +70,10 @@ class Workspace : TOApplication {
         int off = 24 * (opened % 6);
         opened++;
         window.closable = true;
-        window.setFrame(row: 40 + off, column: 160 + off, height: window.height,
+        // The Dock must not hide the box that closes it.
+        int right = dock.column - window.width - 8;
+        int left = 160 + off;
+        window.setFrame(row: 40 + off, column: left < right ? left : right, height: window.height,
                         width: window.width);
         program.windows.add(window);
         self.show(window);

@@ -64,6 +64,11 @@ fn instructions() {
     // A folder of programs read and shown by files, beyond an empty one.
     let files = |folder: &str| steps(&disk, &format!("files {folder}\nq"));
     eprintln!("files /bin, beyond /tmp: {}", files("/bin") - files("/tmp"));
+    let deep = |keys: &str| steps(&disk, &format!("files /bin\n{keys}q"));
+    eprintln!(
+        "/bin in columns, beyond the table: {}",
+        deep("v") - deep("")
+    );
     let sort = |keys: &str| steps(&disk, &format!("files /bin\n{keys}q"));
     eprintln!("sorting /bin in files: {}", sort("s") - sort(""));
     // A key typed in edit, as the difference between 20 keys and none.

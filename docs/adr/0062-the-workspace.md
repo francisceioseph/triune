@@ -34,7 +34,14 @@ Everything still runs in one process. A window server with processes of their ow
 - An icon is a mask of 48 × 48 trits: 1 is a line, −1 what is inside the lines, and 0 clear. `GLYPH` of the blitter draws it in two colors in one command.
 - They are drawn in `os/fonts/icons.txt`, which `scripts/icons.py` packs into the module `Icons`. `scripts/check.py` checks that the two match.
 
-### 5. The session
+### 5. The file viewer in columns
+
+- `TOColumns` is a row of lists. What is selected in one says what the next holds. Left and Right go between them, and as many show as fit.
+- The window of `files` shows a folder in columns or as the table of ADR-0059, and `v` changes it. The Workspace starts with columns and the terminal with the table.
+- A column reads only the names and which are folders, as `getdents64` gives them. The panel reads the status of the one selected.
+- Letters do not search in a column, since they are the keys of `files`. `/` filters.
+
+### 6. The session
 
 - `tos run --display` types `workspace` before anything else, so the session starts there. Log Out goes back to the shell. With `--shell` it starts in the shell.
 - `init`, the kernel and the disk do not know whether someone looks at the screen: the machine always has one.
