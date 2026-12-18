@@ -8,7 +8,8 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 
 | Class | What it is |
 |-------|------------|
-| `TOScreen` | the terminal's window as a grid of cells, each an octet and a style |
+| `TOContext` | what views draw on: it measures text and draws the parts of the controls ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)) |
+| `TOScreen` | the context of the terminal: its window as a grid of cells, each an octet and a style |
 | `TOKeyboard` | the keys typed, the cursor keys decoded |
 | `TOResponder` | something that handles keys, or passes them on |
 | `TOView` | a rectangle of the screen that draws itself and holds other views |

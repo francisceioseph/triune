@@ -173,9 +173,10 @@ The screen shows a framebuffer of `WIDTH` × `HEIGHT` pixels that the kernel kee
 | 4 | `SCREEN_COPY` | *sx*, *sy*, *w*, *h*, *x*, *y*, *weight* | copies a rectangle of the screen to (*x*, *y*); the two may overlap |
 | 5 | `SCREEN_GLYPH` | *w*, *h*, *x*, *y*, *fg*, *bg*, then the mask | draws a mask of *w* × *h* trits, nine to a tryte, padded to a whole word: 1 as *fg*, −1 as *bg*, 0 leaves the pixel |
 | 6 | `SCREEN_IMAGE` | *w*, *h*, *x*, *y*, *weight*, then the pixels | copies *w* × *h* pixels, row by row, padded to a whole word, to (*x*, *y*) |
+| 7 | `SCREEN_CLIP` | *x*, *y*, *w*, *h* | cuts the commands after it in the list at the edges of a rectangle of the screen; another `SCREEN_CLIP` takes its place |
 
-- Rectangles are cut at the edges of the screen. A *weight* *k* in 0 … 27 blends: each channel becomes (*k* × *new* + (27 − *k*) × *old*) / 27, rounded to the nearest; 27 replaces the pixel.
-- `write` returns the count, or `EINVAL` at the first command that is not in the table, has a weight outside 0 … 27 or a color outside a tryte, a glyph of more than 19 683 trits, or an image wider than 2187 pixels. The commands before it have drawn. A count that is not a multiple of 3 is `EINVAL`.
+- Rectangles are cut at the edges of the screen, or of the last `SCREEN_CLIP`. It cuts where a command draws, and not what `SCREEN_COPY` reads. Each list starts with the whole screen. A *weight* *k* in 0 … 27 blends: each channel becomes (*k* × *new* + (27 − *k*) × *old*) / 27, rounded to the nearest; 27 replaces the pixel.
+- `write` returns the count, or `EINVAL` at the first command that is not in the table, has a weight outside 0 … 27 or a color outside a tryte, a glyph of more than 19 683 trits, or an image wider than 2187 pixels, or that ends after the list does. The commands before it have drawn. A count or an address that is not a multiple of 3 is `EINVAL`.
 
 `ioctl` on `/dev/screen`:
 

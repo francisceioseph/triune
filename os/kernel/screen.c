@@ -3,9 +3,11 @@
    The framebuffer takes the last pages of RAM, reserved before kinit.
    /dev/screen takes lists of commands in words, as the blitter does, but
    only those that draw on the screen: a program names no address. The
-   kernel copies glyphs and images into a page of its own and runs one
-   short list of the device's for each command, waiting by reading STATUS
-   as the disk driver does.
+   kernel checks each command and puts it in a list of the device's, which
+   it runs when the list's page is full and at the end, waiting by reading
+   STATUS as the disk driver does. The device reads glyphs and images from
+   the program's own pages, or from a page of the kernel's when they cross
+   from one page to the next.
 
    /dev/pointer gives the mouse's events, five words each. The kernel takes
    them from the device at its interrupt, and moves the cursor to the
@@ -32,12 +34,15 @@
 
 /* The operations of the device's lists. */
 #define OP_END 0
+#define OP_TARGET 1
 #define OP_SOURCE 2
 #define OP_FILL 3
 #define OP_COPY 4
 #define OP_GLYPH 5
-/* An operation of /dev/screen's lists only: pixels that follow it. */
+/* Operations of /dev/screen's lists only: pixels that follow it, and the
+   rectangle that cuts the commands after it. */
 #define OP_IMAGE 6
+#define OP_CLIP 7
 
 #define CURSOR_TRYTES 29
 
@@ -65,17 +70,68 @@ void screeninit(void) {
         panic("screeninit");
 }
 
-/* Runs the list in the list page: 0, or −EINVAL if the device refused
-   it. */
-static word run(void) {
+/* The list being gathered: its words, and the trytes of the data page that
+   its commands read. */
+static word used, data_used;
+/* Where the program's list is read: the page that holds src, and where it
+   is in memory. */
+static word src_page, src_frame;
+/* The corner of the clip, from which the device counts. */
+static word clip_x, clip_y;
+/* Whether the source surface is the screen, as a list of the device's
+   starts. */
+static word source_is_screen;
+
+/* The longest command of the device's: SOURCE and COPY, and the END. */
+#define ROOM 14
+
+/* Runs the list in the list page, and starts another with the same
+   clip. */
+static void run(void) {
+    list[used] = OP_END;
     *LIST = (word)list;
     *COMMAND = 1;
-    word status;
-    do {
-        status = *STATUS;
-    } while (status == 0);
+    while (*STATUS == 0) {
+    }
+    /* Every command was checked, so the device took them all. */
+    if (*STATUS != 1)
+        panic("screen");
     *STATUS = 0;
-    return status == 1 ? 0 : -EINVAL;
+    used = 5;                 /* TARGET stays */
+    data_used = 0;
+    source_is_screen = 1;
+}
+
+/* Sets the target to the rectangle w × h at x, y of the screen. */
+static void clip(word x, word y, word w, word h) {
+    word width = *WIDTH;
+    word height = *HEIGHT;
+    word right = x + w;
+    word bottom = y + h;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    if (right > width)
+        right = width;
+    if (bottom > height)
+        bottom = height;
+    if (right <= x || bottom <= y) {
+        x = 0;
+        y = 0;
+        right = 0;
+        bottom = 0;
+    }
+    if (used > 5)
+        run();
+    clip_x = x;
+    clip_y = y;
+    list[0] = OP_TARGET;
+    list[1] = *BASE + y * width + x;
+    list[2] = width;
+    list[3] = right - x;
+    list[4] = bottom - y;
+    used = 5;
 }
 
 /* Copies n words from user address src to dst. */
@@ -83,70 +139,188 @@ static word fetch_words(word *dst, word src, word n) {
     return copyin(myproc()->root, (tryte *)dst, src, 3 * n);
 }
 
+/* The n trytes at user address src, where the kernel can read them: in the
+   program's page, or copied to spare if they cross into another. NULL if
+   they are not mapped. */
+static tryte *reach(word src, word n, tryte *spare) {
+    word at = src - src_page;
+    if (at < 0 || at >= PAGE) {
+        src_page = src / PAGE * PAGE;
+        src_frame = walkaddr(myproc()->root, src_page);
+        if (src_frame == 0) {
+            src_page = -PAGE;
+            return NULL;
+        }
+        at = src - src_page;
+    }
+    if (at + n <= PAGE)
+        return (tryte *)(src_frame + at);
+    if (copyin(myproc()->root, spare, src, n) < 0)
+        return NULL;
+    return spare;
+}
+
 /* The trytes of whole words that hold n trytes. */
 static word in_words(word n) {
-    if (n <= 0)
-        return 0;
     return (n + 2) / 3 * 3;
 }
 
-/* GLYPH w h x y fg bg, then the mask: copies it to the data page. */
-static word glyph(word src, word *a, word *used) {
-    word w = a[0];
-    word h = a[1];
-    word len = 0;
-    if (w > 0 && h > 0)
-        len = (w * h + 8) / 9;
-    if (len > PAGE)
-        return -EINVAL;
-    *used = in_words(len);
-    if (len == 0)
-        return 0;
-    if (copyin(myproc()->root, (tryte *)data, src, len) < 0)
-        return -EFAULT;
-    list[0] = OP_GLYPH;
-    list[1] = data;
-    for (word i = 0; i < 6; i++)
-        list[2 + i] = a[i];
-    list[8] = OP_END;
-    return run();
+/* As reach, for n trytes that the device reads when the list runs: those
+   that cross a page go to the data page. */
+static tryte *reach_data(word src, word n) {
+    if (data_used + n > PAGE)
+        run();
+    tryte *spare = (tryte *)(data + data_used);
+    tryte *t = reach(src, n, spare);
+    if (t == spare)
+        data_used = data_used + in_words(n);
+    return t;
 }
 
-/* IMAGE w h x y weight, then w × h pixels: copies them to the data page a
-   band of rows at a time. */
-static word image(word src, word *a, word *used) {
+/* Whether a color and a weight may be given to the device. */
+#define IS_COLOR(c) ((c) >= -9841 && (c) <= 9841)
+#define IS_WEIGHT(k) ((k) >= 0 && (k) <= 27)
+
+/* GLYPH w h x y fg bg, then the mask at src. Gives the trytes of the mask,
+   padded to words, or −errno. */
+static word glyph(word src, word end, const word *a) {
     word w = a[0];
     word h = a[1];
-    if (w > PAGE || h > 19683)
+    if (!IS_COLOR(a[4]) || !IS_COLOR(a[5]))
         return -EINVAL;
-    *used = 0;
     if (w <= 0 || h <= 0)
         return 0;
-    *used = in_words(w * h);
+    if (w > 19683 || h > 19683 || w * h > 19683)
+        return -EINVAL;
+    word len = in_words((w * h + 8) / 9);
+    if (src + len > end)
+        return -EINVAL;
+    tryte *mask = reach_data(src, len);
+    if (mask == NULL)
+        return -EFAULT;
+    word *l = list + used;
+    l[0] = OP_GLYPH;
+    l[1] = (word)mask;
+    l[2] = w;
+    l[3] = h;
+    l[4] = a[2] - clip_x;
+    l[5] = a[3] - clip_y;
+    l[6] = a[4];
+    l[7] = a[5];
+    used = used + 8;
+    return len;
+}
+
+/* IMAGE w h x y weight, then w × h pixels at src, a band of rows at a
+   time. Gives the trytes of the pixels, padded to words, or −errno. */
+static word image(word src, word end, const word *a) {
+    word w = a[0];
+    word h = a[1];
+    word x = a[2] - clip_x;
+    word y = a[3] - clip_y;
+    word weight = a[4];
+    if (w > PAGE || h > 19683 || !IS_WEIGHT(weight))
+        return -EINVAL;
+    if (w <= 0 || h <= 0)
+        return 0;
+    word len = in_words(w * h);
+    if (src + len > end)
+        return -EINVAL;
     word band = PAGE / w;
     for (word row = 0; row < h; row = row + band) {
         word rows = h - row;
         if (rows > band)
             rows = band;
-        if (copyin(myproc()->root, (tryte *)data, src + row * w, w * rows) < 0)
+        if (used + ROOM > PAGE / 3)
+            run();
+        tryte *pixels = reach_data(src + row * w, w * rows);
+        if (pixels == NULL)
             return -EFAULT;
-        list[0] = OP_SOURCE;
-        list[1] = data;
-        list[2] = w;
-        list[3] = w;
-        list[4] = rows;
-        list[5] = OP_COPY;
-        list[6] = 0;
-        list[7] = 0;
-        list[8] = w;
-        list[9] = rows;
-        list[10] = a[2];
-        list[11] = a[3] + row;
-        list[12] = a[4];
-        list[13] = OP_END;
-        word r = run();
-        if (r < 0)
-            return r;
+        word *l = list + used;
+        l[0] = OP_SOURCE;
+        l[1] = (word)pixels;
+        l[2] = w;
+        l[3] = w;
+        l[4] = rows;
+        l[5] = OP_COPY;
+        l[6] = 0;
+        l[7] = 0;
+        l[8] = w;
+        l[9] = rows;
+        l[10] = x;
+        l[11] = y + row;
+        l[12] = weight;
+        used = used + 13;
+        source_is_screen = 0;
+    }
+    return len;
+}
+
+/* Puts the commands of the program's list, from src to end, in lists of the
+   device's. Returns 0, or −errno at the first that is wrong. */
+static word gather(word src, word end) {
+    word spare[7];
+    while (src < end) {
+        word *a = (word *)reach(src, 3, (tryte *)spare);
+        if (a == NULL)
+            return -EFAULT;
+        word op = *a;
+        src = src + 3;
+        word count = 0;
+        if (op == OP_FILL || op == OP_GLYPH)
+            count = 6;
+        else if (op == OP_COPY)
+            count = 7;
+        else if (op == OP_IMAGE)
+            count = 5;
+        else if (op == OP_CLIP)
+            count = 4;
+        else
+            return op == OP_END ? 0 : -EINVAL;
+        if (src + 3 * count > end)
+            return -EINVAL;
+        a = (word *)reach(src, 3 * count, (tryte *)spare);
+        if (a == NULL)
+            return -EFAULT;
+        src = src + 3 * count;
+        if (used + ROOM > PAGE / 3)
+            run();
+        word *l = list + used;
+        if (op == OP_FILL) {
+            if (!IS_COLOR(a[4]) || !IS_WEIGHT(a[5]))
+                return -EINVAL;
+            l[0] = OP_FILL;
+            l[1] = a[0] - clip_x;
+            l[2] = a[1] - clip_y;
+            l[3] = a[2];
+            l[4] = a[3];
+            l[5] = a[4];
+            l[6] = a[5];
+            used = used + 7;
+        } else if (op == OP_COPY) {
+            if (!IS_WEIGHT(a[6]))
+                return -EINVAL;
+            if (!source_is_screen) {
+                run();
+                l = list + used;
+            }
+            l[0] = OP_COPY;
+            l[1] = a[0];
+            l[2] = a[1];
+            l[3] = a[2];
+            l[4] = a[3];
+            l[5] = a[4] - clip_x;
+            l[6] = a[5] - clip_y;
+            l[7] = a[6];
+            used = used + 8;
+        } else if (op == OP_CLIP) {
+            clip(a[0], a[1], a[2], a[3]);
+        } else {
+            word n = op == OP_GLYPH ? glyph(src, end, a) : image(src, end, a);
+            if (n < 0)
+                return n;
+            src = src + n;
+        }
     }
     return 0;
 }
@@ -155,47 +329,17 @@ static word image(word src, word *a, word *used) {
    its end. Returns n, or −errno at the first command that fails; the
    commands before it have drawn. */
 word screenwrite(word src, word n) {
-    if (n % 3 != 0)
+    if (n < 0 || n % 3 != 0 || src % 3 != 0)
         return -EINVAL;
-    word end = src + n;
-    while (src < end) {
-        word op;
-        if (fetch_words(&op, src, 1) < 0)
-            return -EFAULT;
-        src = src + 3;
-        word count = 0;
-        if (op == OP_END)
-            return n;
-        else if (op == OP_FILL || op == OP_GLYPH)
-            count = 6;
-        else if (op == OP_COPY)
-            count = 7;
-        else if (op == OP_IMAGE)
-            count = 5;
-        else
-            return -EINVAL;
-        word a[7];
-        if (fetch_words(a, src, count) < 0)
-            return -EFAULT;
-        src = src + 3 * count;
-        word r = 0;
-        word used = 0;
-        if (op == OP_GLYPH) {
-            r = glyph(src, a, &used);
-        } else if (op == OP_IMAGE) {
-            r = image(src, a, &used);
-        } else {
-            list[0] = op;
-            for (word i = 0; i < count; i++)
-                list[1 + i] = a[i];
-            list[1 + count] = OP_END;
-            r = run();
-        }
-        if (r < 0)
-            return r;
-        src = src + used;
-    }
-    return n;
+    src_page = -PAGE;         /* no page of a program */
+    used = 0;
+    data_used = 0;
+    source_is_screen = 1;
+    clip(0, 0, *WIDTH, *HEIGHT);
+    word r = gather(src, src + n);
+    if (used > 5)
+        run();
+    return r < 0 ? r : n;
 }
 
 /* ioctl on /dev/screen (os/interface.md §3):

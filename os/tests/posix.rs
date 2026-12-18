@@ -327,6 +327,64 @@ fn the_screen_and_the_pointer() {
     assert_eq!((cursor.x, cursor.y), (4, 5));
 }
 
+/// `SCREEN_CLIP` (ADR-0058) cuts every command at the edges of its
+/// rectangle, lists may take many pages, and a wrong command ends one.
+#[test]
+fn the_screen_clips() {
+    let mut picture = None;
+    let (stop, output) = run_with("clip", 0, |system| {
+        let stop = system.run(Some(LIMIT));
+        picture = Some(system.picture());
+        stop
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "clips: 1\n\
+         long: 1\n\
+         images: 1\n\
+         bad color: -1 Invalid argument\n\
+         cut short: -1 Invalid argument\n\
+         not a word: -1 Invalid argument\n\
+         not mapped: -1 Bad address\n"
+    );
+    let picture = picture.expect("the program ran");
+    let at = |x: i64, y: i64| picture.pixels[(y * 640 + x) as usize].value();
+    let mut colors = std::collections::BTreeSet::new();
+    for y in -10..30 {
+        for x in -10..30 {
+            let inside = (0..20).contains(&x) && (0..20).contains(&y);
+            let whole = at(100 + x, 100 + y);
+            assert_eq!(at(200 + x, 100 + y), if inside { whole } else { 0 });
+            assert_eq!(at(300 + x, 100 + y), 0);
+            if x >= 10 && y >= 10 {
+                // The square at (−10, −10) of the screen.
+                let shown = if inside { whole } else { 0 };
+                assert_eq!(at(x - 10, y - 10), shown, "{x} {y}");
+            }
+            colors.insert(whole);
+        }
+    }
+    assert!(colors.len() > 50, "every command drew");
+    for i in 0..400 {
+        assert_eq!(i64::from(at(i % 40 * 2, 200 + i / 40 * 2)), i + 1);
+    }
+    for i in 0..30 {
+        for p in [0, 37, 99] {
+            let (x, y) = (i * 12 + p % 10, 300 + p / 10);
+            assert_eq!(i64::from(at(x, y)), p * 190 - 9000);
+        }
+    }
+    assert_eq!((at(0, 350), at(1, 350)), (77, 0));
+}
+
+/// What drawing costs, for ADR-0055 and ADR-0058.
+#[test]
+#[ignore = "a tool: prints what drawing costs"]
+fn the_cost_of_drawing() {
+    eprintln!("{}", run("cost").1);
+}
+
 /// `paint` (ADR-0055): a click picks blue from the palette, a drag draws a
 /// rectangle with its shadow, the wheel makes the next one less opaque,
 /// and q quits.

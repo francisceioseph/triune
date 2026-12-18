@@ -149,7 +149,7 @@ class Board : TOView {
         return eats;
     }
 
-    func draw(on s: TOScreen) {
+    func draw(on s: TOContext) {
         s.box(row: 0, column: 0, height: inside + 2, width: across + 2, style: 0);
         s.put("*", row: foodRow + 1, column: foodColumn + 1,
               style: styleBold + colors(colorRed, 0));

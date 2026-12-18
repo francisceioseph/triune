@@ -213,7 +213,7 @@ class TextView : TOView {
         }
     }
 
-    func draw(on s: TOScreen) {
+    func draw(on s: TOContext) {
         self.settle();
         tword h = (tword)self.height;
         for (tword i = 0; i < h && top + i < _text.count(); i++) {

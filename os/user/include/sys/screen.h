@@ -13,6 +13,7 @@
 #define SCREEN_COPY 4             /* sx sy w h x y weight */
 #define SCREEN_GLYPH 5            /* w h x y fg bg, then the mask's trytes */
 #define SCREEN_IMAGE 6            /* w h x y weight, then w × h pixels */
+#define SCREEN_CLIP 7             /* x y w h: cuts the commands after it */
 #define SCREEN_OPAQUE 27          /* the weight that replaces a pixel */
 /* A pixel of channels r, g and b, each in −13 … 13. */
 #define SCREEN_PIXEL(r, g, b) ((__tword)(r) * 729 + (__tword)(g) * 27 + (__tword)(b))

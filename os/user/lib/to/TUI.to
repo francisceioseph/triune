@@ -78,21 +78,14 @@ private func onTerminate(_ s: int) {
     _exit(128 + s);
 }
 
-// The screen of the terminal.
-public class TOScreen {
-    public readonly int rows;
-    public readonly int columns;
-    private char *wanted;
-    private int *wantedStyle;
-    private char *shown;
-    private int *shownStyle;
-    private char *out;
-    private tword used;
-    private tword capacity;
-    private int cursorRow;
-    private int cursorColumn;
-    private bool cursorShown;
-    private TOTerminal terminal;
+// Where views draw: the cells of a terminal, or the pixels of a screen
+// (ADR-0058). Rows and columns count in the context's own unit, a cell or
+// a pixel, and lineHeight(), cell(_:) and width(of:) say how large things
+// are in it. It also draws the parts of the controls, so that each context
+// gives them its own look.
+public class TOContext {
+    public int rows;
+    public int columns;
     // Where drawing goes: an origin added to each row and column, and a
     // rectangle outside of which nothing is drawn, from row clipTop and
     // column clipLeft up to, but not including, clipBottom and
@@ -106,63 +99,39 @@ public class TOScreen {
     private int *stack;
     private int depth;
 
-    // Takes the terminal on standard input: raw mode, where Ctrl-C is a
-    // key, the alternate screen, a hidden cursor.
     public init() {
         super.init();
-        terminal = TOTerminal.standardInput();
-        try? terminal.makeRaw(signals: false);
-        wanted = (char *)0;
-        wantedStyle = (int *)0;
-        shown = (char *)0;
-        shownStyle = (int *)0;
-        capacity = 4096;
-        out = (char *)malloc((size_t)capacity);
         stack = (int *)malloc(6 * screenDepth * sizeof(int));
-        used = 0;
-        cursorShown = false;
-        self.emit(c"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
-        self.resize();
+        depth = 0;
     }
 
     func dealloc() {
-        free(wanted);
-        free(wantedStyle);
-        free(shown);
-        free(shownStyle);
-        free(out);
         free(stack);
     }
 
-    // Takes the terminal's size again, and redraws everything at the next
-    // refresh.
-    public func resize() {
-        _rows = terminal.rows();
-        _columns = terminal.columns();
-        tword n = (tword)_rows * (tword)_columns;
-        free(wanted);
-        free(wantedStyle);
-        free(shown);
-        free(shownStyle);
-        wanted = (char *)malloc((size_t)n);
-        wantedStyle = (int *)malloc((size_t)n * sizeof(int));
-        shown = (char *)malloc((size_t)n);
-        shownStyle = (int *)malloc((size_t)n * sizeof(int));
-        for (tword i = 0; i < n; i++) {
-            shown[i] = ' ';
-            shownStyle[i] = 0;
-        }
-        self.clear();
-        cursorRow = 0;
-        cursorColumn = 0;
+    // Draws from the top left corner again, over rows × columns.
+    public func setSize(rows r: int, columns c: int) {
+        _rows = r;
+        _columns = c;
         depth = 0;
         originRow = 0;
         originColumn = 0;
         clipTop = 0;
         clipLeft = 0;
-        clipBottom = _rows;
-        clipRight = _columns;
-        self.emit(c"\x1b[0m\x1b[2J");
+        clipBottom = r;
+        clipRight = c;
+    }
+
+    // The origin and the rectangle, for a context of another module: the
+    // origin's row and column, then the top, left, bottom and right edges.
+    // out holds six.
+    public func region(into out: int *) {
+        out[0] = originRow;
+        out[1] = originColumn;
+        out[2] = clipTop;
+        out[3] = clipLeft;
+        out[4] = clipBottom;
+        out[5] = clipRight;
     }
 
     // Draws, until pop(), inside the rectangle of height and width at row
@@ -212,6 +181,230 @@ public class TOScreen {
         clipLeft = saved[3];
         clipBottom = saved[4];
         clipRight = saved[5];
+    }
+
+    // The height of a line of text.
+    public func lineHeight() -> int {
+        return 1;
+    }
+
+    // The width of n cells of a terminal, or of what stands for them: n
+    // digits. Programs place their views with it and with line(_:).
+    public func cell(_ n: int) -> int {
+        return n;
+    }
+
+    // The height of n lines.
+    public func line(_ n: int) -> int {
+        return n * self.lineHeight();
+    }
+
+    // The width of octets from … to − 1 of text.
+    public func width(of text: TOString, from a: int, to b: int, style: int) -> int {
+        return b - a;
+    }
+
+    // The octet of text, from octet a on, that is at column c of it, or its
+    // length.
+    public func index(in text: TOString, from a: int, at c: int, style: int) -> int {
+        int n = text.length();
+        return a + c < n ? a + c : n;
+    }
+
+    // What the frame of a window or of a box takes on each side: the top,
+    // and the others.
+    public func frameTop() -> int {
+        return 1;
+    }
+
+    public func frameSide() -> int {
+        return 1;
+    }
+
+    // The size of a button, and of a box to check, with its title.
+    public func buttonHeight() -> int {
+        return 1;
+    }
+
+    public func buttonWidth(_ title: TOString) -> int {
+        return title.length() + 4;
+    }
+
+    public func checkboxWidth(_ title: TOString) -> int {
+        return title.length() + 4;
+    }
+
+    public func fieldHeight() -> int {
+        return 1;
+    }
+
+    // The space between the edges of a field and its text.
+    public func fieldPadding() -> int {
+        return 0;
+    }
+
+    // The space under the buttons of an alert.
+    public func buttonMargin() -> int {
+        return 0;
+    }
+
+    // The width of the bar of a view that scrolls.
+    public func barWidth() -> int {
+        return 1;
+    }
+
+    // Blanks everything.
+    public func clear() {
+    }
+
+    // Writes text at row and column, with style, cut at the right edge.
+    public func put(_ text: TOString, row: int, column: int, style: int) {
+    }
+
+    // Writes the n octets at s at row and column, with style, cut at the
+    // right edge. A control octet, such as a tab, shows as a blank.
+    public func put(octets s: const char *, count n: tword, row: int, column: int, style: int) {
+    }
+
+    // Fills a rectangle with the octet ch, with style.
+    public func fill(row: int, column: int, height: int, width: int, octet ch: int, style: int) {
+    }
+
+    // Draws a box with lines.
+    public func box(row: int, column: int, height: int, width: int, style: int) {
+    }
+
+    // Shows the cursor at row and column, from the present origin, after
+    // the next refresh.
+    public func showCursor(row: int, column: int) {
+    }
+
+    public func hideCursor() {
+    }
+
+    // The parts of the controls, each from the present origin.
+
+    // A window's background and, if it is bordered, its frame and title.
+    // key says whether it is the window that gets the keys.
+    public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
+                           key: bool) {
+    }
+
+    // The frame of a box, with its title.
+    public func drawBox(title: TOString, height: int, width: int, style: int) {
+    }
+
+    public func drawButton(title: TOString, height: int, width: int, focused: bool,
+                           enabled: bool) {
+    }
+
+    public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
+                             focused: bool) {
+    }
+
+    // A field that shows text from octet first on.
+    public func drawField(text: TOString, from first: int, height: int, width: int,
+                          focused: bool) {
+    }
+
+    // A line of a list at row.
+    public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
+    }
+
+    // The bar of a view that shows height of total, from top on, when last
+    // is the largest top.
+    public func drawBar(column: int, height: int, total: int, top: int, last: int) {
+    }
+
+    // Sends what changed since the last refresh.
+    public func refresh() {
+    }
+
+    // Takes the size again, and redraws everything at the next refresh.
+    public func resize() {
+    }
+
+    // Gives the terminal to another program, and takes it again.
+    public func end() {
+    }
+
+    public func resume() {
+    }
+}
+
+// The context of the running application, which says how large controls are
+// while a program makes them.
+private TOContext? current = nil;
+
+public func drawingContext() -> TOContext {
+    guard let c = current else {
+        fprintf(stderr, c"a view was made before the application\n");
+        abort();
+    }
+    return c;
+}
+
+// The screen of the terminal: a context whose unit is a cell.
+public class TOScreen : TOContext {
+    private char *wanted;
+    private int *wantedStyle;
+    private char *shown;
+    private int *shownStyle;
+    private char *out;
+    private tword used;
+    private tword capacity;
+    private int cursorRow;
+    private int cursorColumn;
+    private bool cursorShown;
+    private TOTerminal terminal;
+
+    // Takes the terminal on standard input: raw mode, where Ctrl-C is a
+    // key, the alternate screen, a hidden cursor.
+    public init() {
+        super.init();
+        terminal = TOTerminal.standardInput();
+        try? terminal.makeRaw(signals: false);
+        wanted = (char *)0;
+        wantedStyle = (int *)0;
+        shown = (char *)0;
+        shownStyle = (int *)0;
+        capacity = 4096;
+        out = (char *)malloc((size_t)capacity);
+        used = 0;
+        cursorShown = false;
+        self.emit(c"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        self.resize();
+    }
+
+    func dealloc() {
+        free(wanted);
+        free(wantedStyle);
+        free(shown);
+        free(shownStyle);
+        free(out);
+    }
+
+    // Takes the terminal's size again, and redraws everything at the next
+    // refresh.
+    public func resize() {
+        self.setSize(rows: terminal.rows(), columns: terminal.columns());
+        tword n = (tword)_rows * (tword)_columns;
+        free(wanted);
+        free(wantedStyle);
+        free(shown);
+        free(shownStyle);
+        wanted = (char *)malloc((size_t)n);
+        wantedStyle = (int *)malloc((size_t)n * sizeof(int));
+        shown = (char *)malloc((size_t)n);
+        shownStyle = (int *)malloc((size_t)n * sizeof(int));
+        for (tword i = 0; i < n; i++) {
+            shown[i] = ' ';
+            shownStyle[i] = 0;
+        }
+        self.clear();
+        cursorRow = 0;
+        cursorColumn = 0;
+        self.emit(c"\x1b[0m\x1b[2J");
     }
 
     // Blanks every cell.
@@ -317,6 +510,68 @@ public class TOScreen {
 
     public func hideCursor() {
         cursorShown = false;
+    }
+
+    public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
+                           key: bool) {
+        self.fill(row: 0, column: 0, height: height, width: width, octet: ' ', style: style);
+        if (!bordered) {
+            return;
+        }
+        self.box(row: 0, column: 0, height: height, width: width, style: style);
+        int n = title.length();
+        if (n > 0) {
+            self.put(" \(title) ", row: 0, column: (width - n - 2) / 2, style: style + styleBold);
+        }
+    }
+
+    public func drawBox(title: TOString, height: int, width: int, style: int) {
+        self.box(row: 0, column: 0, height: height, width: width, style: style);
+        if (title.length() > 0) {
+            self.put(" \(title) ", row: 0, column: 2, style: style + styleBold);
+        }
+    }
+
+    public func drawButton(title: TOString, height: int, width: int, focused: bool,
+                           enabled: bool) {
+        self.put("[ \(title) ]", row: 0, column: 0,
+                 style: focused && enabled ? styleReverse : 0);
+    }
+
+    public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
+                             focused: bool) {
+        self.put(checked ? "[x]" : "[ ]", row: 0, column: 0, style: focused ? styleReverse : 0);
+        self.put(title, row: 0, column: 4, style: 0);
+    }
+
+    public func drawField(text: TOString, from first: int, height: int, width: int,
+                          focused: bool) {
+        self.fill(row: 0, column: 0, height: 1, width: width, octet: ' ', style: styleUnderline);
+        int end = text.length();
+        if (end > first + width) {
+            end = first + width;
+        }
+        self.put(text.substring(from: first, to: end), row: 0, column: 0, style: styleUnderline);
+    }
+
+    public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
+        int style = selected ? (focused ? styleReverse : styleBold) : 0;
+        self.fill(row: row, column: 0, height: 1, width: width, octet: ' ', style: style);
+        self.put(text, row: row, column: 0, style: style);
+    }
+
+    // A column of '|' with a block of '#' where the rows shown are.
+    public func drawBar(column: int, height: int, total: int, top: int, last: int) {
+        self.fill(row: 0, column: column, height: height, width: 1, octet: '|', style: 0);
+        if (total <= height || height == 0) {
+            return;
+        }
+        int size = height * height / total;
+        if (size < 1) {
+            size = 1;
+        }
+        self.fill(row: (height - size) * top / last, column: column, height: size, width: 1,
+                  octet: '#', style: 0);
     }
 
     private func emit(_ s: const char *) {
@@ -812,11 +1067,11 @@ public class TOView : TOResponder {
 
     // Draws the view itself, from its own top left corner; a subclass
     // overrides it.
-    public func draw(on screen: TOScreen) {
+    public func draw(on screen: TOContext) {
     }
 
     // Draws the view, then its subviews over it, each in its rectangle.
-    public func display(on screen: TOScreen) {
+    public func display(on screen: TOContext) {
         if (_hidden) {
             return;
         }
@@ -835,15 +1090,24 @@ public class TOLabel : TOView {
     public int style;
 
     public init(text t: TOString, row r: int, column c: int, width w: int) {
-        super.init(row: r, column: c, height: 1, width: w);
+        super.init(row: r, column: c, height: drawingContext().lineHeight(), width: w);
         _text = t;
         _style = 0;
     }
 
-    public func draw(on screen: TOScreen) {
-        screen.fill(row: 0, column: 0, height: 1, width: self.width, octet: ' ', style: _style);
+    public func draw(on screen: TOContext) {
+        screen.fill(row: 0, column: 0, height: self.height, width: self.width, octet: ' ',
+                    style: _style);
         screen.put(_text, row: 0, column: 0, style: _style);
     }
+}
+
+// The contentView of a frame of height h and width w.
+private func framed(_ h: int, _ w: int) -> TOView {
+    TOContext c = drawingContext();
+    int top = c.frameTop();
+    int side = c.frameSide();
+    return TOView(row: top, column: side, height: h - top - side, width: w - 2 * side);
 }
 
 // A frame with a title around a contentView, inside a window.
@@ -856,16 +1120,13 @@ public class TOBox : TOView {
         super.init(row: r, column: c, height: h, width: w);
         _title = t;
         _style = 0;
-        _contentView = TOView(row: 1, column: 1, height: h - 2, width: w - 2);
+        _contentView = framed(h, w);
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }
 
-    public func draw(on screen: TOScreen) {
-        screen.box(row: 0, column: 0, height: self.height, width: self.width, style: _style);
-        if (_title.length() > 0) {
-            screen.put(" \(_title) ", row: 0, column: 2, style: _style + styleBold);
-        }
+    public func draw(on screen: TOContext) {
+        screen.drawBox(title: _title, height: self.height, width: self.width, style: _style);
     }
 }
 
@@ -900,6 +1161,8 @@ public class TOWindow : TOView {
     // while it runs, is set (see TOApplication's runModal(_:)).
     public bool modal;
     public int result;
+    // Whether it is the window that gets the keys; the application says.
+    public bool key;
 
     // A window without a frame.
     public init(row r: int, column c: int, height h: int, width w: int) {
@@ -922,7 +1185,7 @@ public class TOWindow : TOView {
         _bordered = true;
         _modal = false;
         _result = -1;
-        _contentView = TOView(row: 1, column: 1, height: h - 2, width: w - 2);
+        _contentView = framed(h, w);
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }
@@ -995,18 +1258,9 @@ public class TOWindow : TOView {
         return false;
     }
 
-    public func draw(on screen: TOScreen) {
-        screen.fill(row: 0, column: 0, height: self.height, width: self.width, octet: ' ',
-                    style: _style);
-        if (!_bordered) {
-            return;
-        }
-        screen.box(row: 0, column: 0, height: self.height, width: self.width, style: _style);
-        int n = _title.length();
-        if (n > 0) {
-            screen.put(" \(_title) ", row: 0, column: (self.width - n - 2) / 2,
-                       style: _style + styleBold);
-        }
+    public func draw(on screen: TOContext) {
+        screen.drawWindow(title: _title, height: self.height, width: self.width, style: _style,
+                          bordered: _bordered, key: _key);
     }
 }
 
@@ -1041,19 +1295,14 @@ public class TOButton : TOControl {
 
     // A button as wide as its title.
     public init(title t: TOString, row r: int, column c: int) {
-        super.init(row: r, column: c, height: 1, width: t.length() + 4);
+        TOContext x = drawingContext();
+        super.init(row: r, column: c, height: x.buttonHeight(), width: x.buttonWidth(t));
         _title = t;
     }
 
-    public func draw(on screen: TOScreen) {
-        int style = 0;
-        if (self.isFocused()) {
-            style = styleReverse;
-        }
-        if (!self.enabled) {
-            style = 0;
-        }
-        screen.put("[ \(_title) ]", row: 0, column: 0, style: style);
+    public func draw(on screen: TOContext) {
+        screen.drawButton(title: _title, height: self.height, width: self.width,
+                          focused: self.isFocused(), enabled: self.enabled);
     }
 
     public func handle(key k: int) -> bool {
@@ -1079,15 +1328,15 @@ public class TOCheckbox : TOControl {
     public bool checked;
 
     public init(title t: TOString, row r: int, column c: int) {
-        super.init(row: r, column: c, height: 1, width: t.length() + 4);
+        TOContext x = drawingContext();
+        super.init(row: r, column: c, height: x.buttonHeight(), width: x.checkboxWidth(t));
         _title = t;
         _checked = false;
     }
 
-    public func draw(on screen: TOScreen) {
-        int style = self.isFocused() ? styleReverse : 0;
-        screen.put(_checked ? "[x]" : "[ ]", row: 0, column: 0, style: style);
-        screen.put(_title, row: 0, column: 4, style: 0);
+    public func draw(on screen: TOContext) {
+        screen.drawCheckbox(title: _title, checked: _checked, height: self.height,
+                            width: self.width, focused: self.isFocused());
     }
 
     private func toggle() {
@@ -1121,7 +1370,7 @@ public class TOTextField : TOControl {
     private int first;
 
     public init(text t: TOString, row r: int, column c: int, width w: int) {
-        super.init(row: r, column: c, height: 1, width: w);
+        super.init(row: r, column: c, height: drawingContext().fieldHeight(), width: w);
         _text = t;
         _cursor = t.length();
         first = 0;
@@ -1134,23 +1383,22 @@ public class TOTextField : TOControl {
         first = 0;
     }
 
-    public func draw(on screen: TOScreen) {
-        int w = self.width;
+    public func draw(on screen: TOContext) {
+        bool focused = self.isFocused();
+        int pad = screen.fieldPadding();
+        int w = self.width - 2 * pad - screen.cell(1);
         if (_cursor < first) {
             first = _cursor;
         }
-        if (_cursor > first + w - 1) {
-            first = _cursor - w + 1;
+        int at = screen.width(of: _text, from: first, to: _cursor, style: 0);
+        while (at > w && first < _cursor) {
+            first++;
+            at = screen.width(of: _text, from: first, to: _cursor, style: 0);
         }
-        screen.fill(row: 0, column: 0, height: 1, width: w, octet: ' ', style: styleUnderline);
-        int end = _text.length();
-        if (end > first + w) {
-            end = first + w;
-        }
-        screen.put(_text.substring(from: first, to: end), row: 0, column: 0,
-                   style: styleUnderline);
-        if (self.isFocused()) {
-            screen.showCursor(row: 0, column: _cursor - first);
+        screen.drawField(text: _text, from: first, height: self.height, width: self.width,
+                         focused: focused);
+        if (focused) {
+            screen.showCursor(row: pad, column: pad + at);
         }
     }
 
@@ -1198,10 +1446,8 @@ public class TOTextField : TOControl {
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        _cursor = first + c;
-        if (_cursor > _text.length()) {
-            _cursor = _text.length();
-        }
+        TOContext x = drawingContext();
+        _cursor = x.index(in: _text, from: first, at: c - x.fieldPadding(), style: 0);
         return true;
     }
 }
@@ -1238,6 +1484,11 @@ public class TOList : TOControl {
         return _items.at(_selected);
     }
 
+    // How many lines show.
+    public func lines() -> int {
+        return self.height / drawingContext().lineHeight();
+    }
+
     // Selects line i, kept inside the list, and shows it.
     public func select(_ i: int) {
         int n = _items.count();
@@ -1255,8 +1506,9 @@ public class TOList : TOControl {
         if (_selected < _top) {
             _top = _selected;
         }
-        if (_selected >= _top + self.height) {
-            _top = _selected - self.height + 1;
+        int shown = self.lines();
+        if (_selected >= _top + shown) {
+            _top = _selected - shown + 1;
         }
         if (moved) {
             guard let changed = _selectionChanged else {
@@ -1266,25 +1518,23 @@ public class TOList : TOControl {
         }
     }
 
-    public func draw(on screen: TOScreen) {
-        int w = self.width;
+    public func draw(on screen: TOContext) {
         bool focused = self.isFocused();
-        for (int r = 0; r < self.height; r++) {
+        int shown = self.lines();
+        int step = screen.lineHeight();
+        for (int r = 0; r < shown; r++) {
             int i = _top + r;
             if (i >= _items.count()) {
                 break;
             }
-            int style = 0;
-            if (i == _selected) {
-                style = focused ? styleReverse : styleBold;
-            }
-            screen.fill(row: r, column: 0, height: 1, width: w, octet: ' ', style: style);
-            screen.put(_items.at(i), row: r, column: 0, style: style);
+            screen.drawItem(_items.at(i), row: r * step, width: self.width,
+                            selected: i == _selected, focused: focused);
         }
     }
 
     public func handle(key k: int) -> bool {
-        int page = self.height > 1 ? self.height - 1 : 1;
+        int shown = self.lines();
+        int page = shown > 1 ? shown - 1 : 1;
         if (k == keyUp) {
             self.select(_selected - 1);
         } else if (k == keyDown) {
@@ -1308,7 +1558,7 @@ public class TOList : TOControl {
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        int i = _top + r;
+        int i = _top + r / drawingContext().lineHeight();
         if (i < _items.count()) {
             self.select(i);
             if (n >= 2) {
@@ -1320,8 +1570,9 @@ public class TOList : TOControl {
 
     public func scrollWheel(_ lines: int) -> bool {
         _top = _top + lines;
-        if (_top > _items.count() - self.height) {
-            _top = _items.count() - self.height;
+        int last = _items.count() - self.lines();
+        if (_top > last) {
+            _top = last;
         }
         if (_top < 0) {
             _top = 0;
@@ -1342,7 +1593,7 @@ public class TOScrollView : TOView {
         super.init(row: r, column: c, height: h, width: w);
         _documentView = d;
         _top = 0;
-        d.setFrame(row: 0, column: 0, height: d.height, width: w - 1);
+        d.setFrame(row: 0, column: 0, height: d.height, width: w - drawingContext().barWidth());
         self.addSubview(d);
     }
 
@@ -1370,34 +1621,28 @@ public class TOScrollView : TOView {
 
     public func layout() {
         _documentView.setFrame(row: -_top, column: 0, height: _documentView.height,
-                               width: self.width - 1);
+                               width: self.width - drawingContext().barWidth());
         self.scroll(to: _top);
     }
 
-    // The bar: a column of '|' with a block of '#' where the rows shown
-    // are.
-    public func draw(on screen: TOScreen) {
-        int h = self.height;
-        int c = self.width - 1;
-        screen.fill(row: 0, column: c, height: h, width: 1, octet: '|', style: 0);
-        int total = _documentView.height;
-        if (total <= h || h == 0) {
-            return;
-        }
-        int size = h * h / total;
-        if (size < 1) {
-            size = 1;
-        }
-        int at = (h - size) * _top / self.lastTop();
-        screen.fill(row: at, column: c, height: size, width: 1, octet: '#', style: 0);
+    public func draw(on screen: TOContext) {
+        screen.drawBar(column: self.width - screen.barWidth(), height: self.height,
+                       total: _documentView.height, top: _top, last: self.lastTop());
+    }
+
+    // What Page Up and Down scroll by: all but a line of what shows.
+    private func page() -> int {
+        int line = drawingContext().lineHeight();
+        return self.height > line ? self.height - line : line;
     }
 
     public func handle(key k: int) -> bool {
-        int page = self.height > 1 ? self.height - 1 : 1;
+        int page = self.page();
+        int line = drawingContext().lineHeight();
         if (k == keyUp) {
-            self.scroll(to: _top - 1);
+            self.scroll(to: _top - line);
         } else if (k == keyDown) {
-            self.scroll(to: _top + 1);
+            self.scroll(to: _top + line);
         } else if (k == keyPageUp) {
             self.scroll(to: _top - page);
         } else if (k == keyPageDown) {
@@ -1414,16 +1659,16 @@ public class TOScrollView : TOView {
 
     // A click on the bar pages up above the middle, and down below it.
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
-        if (c != self.width - 1) {
+        if (c < self.width - drawingContext().barWidth()) {
             return false;
         }
-        int page = self.height > 1 ? self.height - 1 : 1;
+        int page = self.page();
         self.scroll(to: r < self.height / 2 ? _top - page : _top + page);
         return true;
     }
 
     public func scrollWheel(_ lines: int) -> bool {
-        self.scroll(to: _top + lines);
+        self.scroll(to: _top + drawingContext().line(lines));
         return true;
     }
 }
@@ -1440,20 +1685,23 @@ public class TOAlert : TOWindow {
     // An alert with a message, whose lines are split at '\n', and buttons
     // from left to right.
     public init(title t: TOString, message m: TOString, buttons names: TOArray<TOString>) {
-        super.init(title: t, row: 0, column: 0, height: 3, width: 3);
+        TOContext x = drawingContext();
+        super.init(title: t, row: 0, column: 0, height: x.frameTop() + x.frameSide(),
+                   width: 2 * x.frameSide());
         buttons = TOArray();
         lines = TOArray();
         self.modal = true;
-        int widest = t.length() + 4;
+        int widest = x.width(of: t, from: 0, to: t.length(), style: styleBold) + x.cell(4);
         int at = 0;
         int n = m.length();
         for (int i = 0; i <= n; i++) {
             if (i == n || m.octet(at: i) == '\n') {
                 TOString line = m.substring(from: at, to: i);
-                lines.add(TOLabel(text: line, row: lines.count(), column: 1,
-                                  width: line.length()));
-                if (line.length() + 2 > widest) {
-                    widest = line.length() + 2;
+                int w = x.width(of: line, from: 0, to: line.length(), style: 0);
+                lines.add(TOLabel(text: line, row: x.line(lines.count()), column: x.cell(1),
+                                  width: w));
+                if (w + x.cell(2) > widest) {
+                    widest = w + x.cell(2);
                 }
                 at = i + 1;
             }
@@ -1466,7 +1714,7 @@ public class TOAlert : TOWindow {
                 self?.choose(index);
             };
             buttons.add(b);
-            across = across + b.width + 2;
+            across = across + b.width + x.cell(2);
         }
         if (across > widest) {
             widest = across;
@@ -1486,14 +1734,16 @@ public class TOAlert : TOWindow {
     // Adds a field for a line of text under the message, holding text;
     // Enter in it chooses the first button.
     public func addField(_ text: TOString) -> TOTextField {
-        TOTextField f = TOTextField(text: text, row: lines.count() + 1, column: 1,
-                                    width: self.width - 4);
+        TOContext x = drawingContext();
+        int inner = self.width - 2 * x.frameSide();
+        TOTextField f = TOTextField(text: text, row: x.line(lines.count() + 1), column: x.cell(1),
+                                    width: inner - x.cell(2));
         f.action = { [weak self] (sender: TOControl) in
             self?.choose(0);
         };
         _field = f;
         self.contentView.addSubview(f);
-        self.fit(self.width - 2);
+        self.fit(inner);
         self.makeFirstResponder(f);
         return f;
     }
@@ -1502,26 +1752,31 @@ public class TOAlert : TOWindow {
     // puts the lines of the message in the middle, and the buttons in a
     // row at the bottom, in the middle.
     private func fit(_ inner: int) {
-        int rows = lines.count() + 2;
+        TOContext x = drawingContext();
+        int gap = x.cell(2);
+        // A blank line, then the buttons.
+        int at = x.line(lines.count() + 1);
         if (_field != nil) {
-            rows = rows + 2;
+            at = at + x.fieldHeight() + x.lineHeight();
         }
         int across = 0;
         for (int i = 0; i < buttons.count(); i++) {
-            across = across + buttons.at(i).width + 2;
+            across = across + buttons.at(i).width + gap;
         }
         for (int i = 0; i < lines.count(); i++) {
             TOLabel l = lines.at(i);
             l.column = (inner - l.width) / 2;
         }
-        int c = (inner + 2 - across) / 2;
+        int c = (inner + gap - across) / 2;
         for (int i = 0; i < buttons.count(); i++) {
             TOButton b = buttons.at(i);
-            b.row = rows - 1;
+            b.row = at;
             b.column = c;
-            c = c + b.width + 2;
+            c = c + b.width + gap;
         }
-        self.setFrame(row: self.row, column: self.column, height: rows + 2, width: inner + 2);
+        self.setFrame(row: self.row, column: self.column,
+                      height: x.frameTop() + at + x.buttonHeight() + x.buttonMargin() + x.frameSide(),
+                      width: inner + 2 * x.frameSide());
     }
 
     private func choose(_ i: int) {
@@ -1557,7 +1812,7 @@ public class TOAlert : TOWindow {
 // window, whose first responder gets each key first. A subclass overrides
 // layout(), handle(key:) and tick() as it needs.
 public class TOApplication : TOResponder {
-    public readonly TOScreen screen;
+    public readonly TOContext screen;
     public readonly TOKeyboard keyboard;
     // A window without a frame that covers the screen, shown first.
     public readonly TOWindow mainWindow;
@@ -1567,10 +1822,29 @@ public class TOApplication : TOResponder {
     private bool running;
     private bool stale;
 
+    // A program in the terminal.
     public init() {
         super.init();
-        _screen = TOScreen();
-        _keyboard = TOKeyboard();
+        self.start(on: TOScreen(), keyboard: TOKeyboard());
+    }
+
+    // A program that draws on context, with keys and clicks from keys.
+    public init(context c: TOContext, keyboard keys: TOKeyboard) {
+        super.init();
+        self.start(on: c, keyboard: keys);
+    }
+
+    // The context goes with the last application that draws on it.
+    func dealloc() {
+        if (current == _screen) {
+            current = nil;
+        }
+    }
+
+    private func start(on c: TOContext, keyboard keys: TOKeyboard) {
+        current = c;
+        _screen = c;
+        _keyboard = keys;
         _windows = TOArray();
         _mainWindow = TOWindow(row: 0, column: 0, height: _screen.rows, width: _screen.columns);
         _mainWindow.autoresizingMask = resizeWidth + resizeHeight;
@@ -1722,7 +1996,9 @@ public class TOApplication : TOResponder {
         _screen.clear();
         _screen.hideCursor();
         for (int i = 0; i < _windows.count(); i++) {
-            _windows.at(i).display(on: _screen);
+            TOWindow w = _windows.at(i);
+            w.key = i == _windows.count() - 1;
+            w.display(on: _screen);
         }
         _screen.refresh();
     }

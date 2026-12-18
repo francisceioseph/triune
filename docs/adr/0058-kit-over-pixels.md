@@ -1,0 +1,56 @@
+# ADR-0058: Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed
+
+- **Status:** Proposed
+- **Date:** 2026-12-18
+- **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library module `TUI`, `edit`, `more`, `snake` (does not affect the specification)
+
+## Context
+
+The kit of [ADR-0054](0054-tui-kit.md) has views, windows, a chain of responders and controls, and draws them in the cells of a terminal. [ADR-0055](0055-screen-pointer-blitter.md) gave the platform a screen of pixels, a pointer and a blitter. The roadmap's next step, M15, is the same kit over pixels.
+
+Two things stood in the way:
+
+- Every view measures in cells. A button is 1 high and as wide as its title and 4 more, and `draw(on:)` takes the terminal's `TOScreen`.
+- `/dev/screen` could not cut a drawing at an edge other than the screen's. To repaint part of a window, a glyph on the edge of that part must be cut. Each command also cost the kernel about 1 000 instructions, and a window with text has hundreds of glyphs.
+
+## Decision
+
+### 1. A drawing context
+
+- `TOContext` is what views draw on. It keeps the origin and the rectangle of clipping, with `push` and `pop`, and draws with `put`, `fill` and `box`, as `TOScreen` did.
+- Rows and columns count in **the context's own unit**: a cell in a terminal, a pixel on a screen. `lineHeight()`, `line(_:)`, `cell(_:)` and `width(of:from:to:style:)` say how large text is in it.
+- The context draws the **parts of the controls**: `drawWindow`, `drawBox`, `drawButton`, `drawCheckbox`, `drawField`, `drawItem` and `drawBar`. It also gives their sizes. So the look of the kit is in one place for each context, and the controls only know what they hold and what they do.
+- `TOScreen` is the context of the terminal. `drawingContext()` gives the context of the running application, which a control asks for its size when it is made.
+
+### 2. `SCREEN_CLIP`, and lists in batches
+
+- `/dev/screen` gains the command `SCREEN_CLIP x y w h`, which cuts the commands after it in the list. The kernel gives the device the rectangle as its target surface, which the blitter already cuts at ([spec §9.8](../../spec/09-platform.md#screen)), so the specification does not change.
+- The kernel gathers many commands into one list of the device's, and reads the program's list in place, a page at a time. The device reads a glyph's mask from the program's own page, unless the mask crosses into another.
+- The kernel checks every color and weight itself, so the device never refuses a list. A command that is cut short by the end of the list is now `EINVAL`, and so is a list that does not start at a multiple of 3.
+
+## Alternatives considered
+
+### Cells on the screen too
+
+Each cell would be 8 × 16 pixels. Programs would not change, but windows would jump from cell to cell, text could not be proportional, and the look of M16 would have nowhere to go.
+
+### A second kit for pixels
+
+The kit of the terminal would be safe from any change. But the responders, the windows, the springs and struts and the controls would exist twice.
+
+### A buffer for each window
+
+The kernel could keep each window's picture outside the screen, and moving a window would copy it. It needs memory the kernel does not manage today, a way for programs to name surfaces, and 307 200 trytes for a window as large as the screen. Cutting what is drawn needs one command.
+
+## Consequences
+
+- A program that draws by hand takes a `TOContext` where it took a `TOScreen`.
+
+Measured on TVM, in instructions, with the clock counting instructions:
+
+| What | Before | After |
+|------|-------:|------:|
+| Each fill of 10 × 10, in a list of 100 | 1 010 | 172 |
+| Each glyph of 7 × 16, in a list of 100 | 1 453 | 341 |
+| A `write` of one fill | 1 614 | 1 236 |
+| A key in `edit`, in the terminal | 279 560 | 279 806 |

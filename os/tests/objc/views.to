@@ -38,7 +38,7 @@ class Field : TOView {
         return true;
     }
 
-    func draw(on screen: TOScreen) {
+    func draw(on screen: TOContext) {
         screen.fill(row: 0, column: 0, height: 1, width: self.width, octet: '.', style: 0);
         screen.put(_name, row: 0, column: 0, style: 0);
     }
