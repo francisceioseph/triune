@@ -19,3 +19,7 @@ tdisplay = { path = "../tdisplay" }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "speed"
+harness = false

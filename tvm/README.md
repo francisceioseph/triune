@@ -72,6 +72,34 @@ Principles the code follows:
 - **No dependencies.** The crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
 - **Caches that never change behavior.** The hart caches decoded instruction words, and keeps a TLB of 512 leaf entries keyed by root table and virtual page, which `SFENCE.VMA` empties (§8.10). Permissions are checked on every access from the cached entry.
 
+## Speed
+
+`cargo bench -p tos --bench speed` runs four workloads that repeat exactly and prints their speed in instructions a second. It also prints a hash of the final state (registers, counters, `TIME`, console output and RAM): an optimization must change neither the hash nor the number of instructions. The sources are in [os/benches/](../os/benches/speed.rs).
+
+The baseline, before any work on speed, was measured on 2026-12-18 on a Ryzen 7 5825U, as the median of 5 runs:
+
+| Workload | Instructions | Time (s) | Million instructions/s | State |
+|----------|-------------:|---------:|-----------------------:|-------|
+| `boot`: boot Triune OS and exit | 2 393 346 | 0.318 | 7.53 | `da8019226db4617a` |
+| `ls`: boot, `ls -l /bin`, exit | 5 990 079 | 0.789 | 7.59 | `36f4b2f132b42b72` |
+| `arithmetic`: a loop with no memory access | 22 000 016 | 2.676 | 8.22 | `72fffea4f54c5a91` |
+| `memory`: a loop of loads and stores | 20 076 613 | 2.801 | 7.17 | `8f7ff3038d4acec0` |
+
+The state and count of `boot` and `ls` also change when Triune OS itself changes. Where the time of `ls` goes, from `perf`:
+
+| Phase | Share |
+|-------|------:|
+| fetch: translate `pc` | 24.9% |
+| loads and stores | 16.9% |
+| platform: timer, interrupt and error checks | 13.5% |
+| the rest of `Hart::step` | 13.1% |
+| execute, other than the values | 10.5% |
+| fetch: read the word | 6.7% |
+| building the translation context | 5.3% |
+| the cache of decoded words | 3.5% |
+| counters | 3.2% |
+| the values of `tisa::semantics` | 2.4% |
+
 ## Not yet implemented
 
 - A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
