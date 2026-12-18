@@ -1,7 +1,7 @@
 // files: browses folders in the terminal, and shows files with more or
 // edits them with edit (ADR-0054).
 //   files [DIR]
-// Its window is the library's TOBrowser, which says what its keys do. q or
+// Its window is the library's TOBrowser, which says what its keys do. Alt Q or
 // Ctrl-C quits.
 module Files;
 

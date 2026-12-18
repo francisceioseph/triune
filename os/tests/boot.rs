@@ -1303,7 +1303,7 @@ fn calc_shows_ternary() {
     ]);
     let parts: [(&str, &[u8]); 3] = [
         ("$ ", b"calc\n"),
-        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\r\t\x1b[A\r*2\rq"),
+        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\r\t\x1b[A\r*2\r\x1bq"),
         ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
@@ -1345,16 +1345,19 @@ fn gallery_shows_every_control() {
         |row: usize, column: usize| format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
     // Fields: a name; a choice, where q does nothing; and another, which a
     // click outside, on the tab of the table, only takes away.
-    let fields = format!("\x1b[C\tAda\t\r\x1b[Bq\r\r{}\x1b[Z\x1b[Zq", click(6, 41));
+    let fields = format!(
+        "\x1b[C\tAda\t\r\x1b[Bq\r\r{}\x1b[Z\x1b[Z\x1bq",
+        click(6, 41)
+    );
     // The table: a click on a title turns the lines around. Then a button.
-    let table = format!("\x1b[C\x1b[C\t{}\x1b[B\x1b[Bq", click(8, 17));
+    let table = format!("\x1b[C\x1b[C\t{}\x1b[B\x1b[B\x1bq", click(8, 17));
     let parts: [(&str, &[u8]); 6] = [
         ("$ ", b"gallery\n"),
         ("Disabled", fields.as_bytes()),
         ("$ ", b"gallery\n"),
         ("Disabled", table.as_bytes()),
         ("$ ", b"gallery\n"),
-        ("Disabled", b"\t\t\rq"),
+        ("Disabled", b"\t\t\r\x1bq"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
     let mut screen = screen::Screen::new(24, 80);
@@ -1470,21 +1473,21 @@ fn files_browses_opens_renames_and_deletes() {
     // the cells that change, so each marker is text drawn in one piece.
     let parts: [(&str, &[u8]); 17] = [
         ("$ ", b"files /\n"),
-        (" files: /", b"/"),
+        (" files: /", b"\x1bf"),
         ("Filter", b"f\r"),
         ("\"f\")", b"\r"),
         ("(END)", b"q"),
-        (" files: /", b"r"),
+        (" files: /", b"\x1br"),
         ("Rename", b"\x15h\r"),
-        ("Renamed", b"/"),
+        ("Renamed", b"\x1bf"),
         ("Filter", b"\x15\r"),
-        ("bin/", b"/"),
+        ("bin/", b"\x1bf"),
         ("Filter", b"h\r"),
-        ("\"h\")", b"d"),
+        ("\"h\")", b"\x1bd"),
         ("Delete", b"d"),
-        ("Deleted", b"q"),
+        ("Deleted", b"\x1bq"),
         ("$ ", b"ls /\nfiles /bin\n"),
-        (" files: /bin", b"sq"),
+        (" files: /bin", b"\x1b4\x1bq"),
         ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
@@ -1518,7 +1521,7 @@ fn files_browses_opens_renames_and_deletes() {
          / $ files /bin\n\
          / $ exit"
     );
-    // s sorts by size: .. is still on top, and the sizes go up.
+    // Alt 4 sorts by size: .. is still on top, and the sizes go up.
     let lines: Vec<&str> = screen.left[3].lines().collect();
     assert!(
         lines[1].starts_with("Name                      Size ^"),
@@ -1532,7 +1535,7 @@ fn files_browses_opens_renames_and_deletes() {
     assert!(sizes.is_sorted() && sizes[0] > 0, "{sizes:?}");
 }
 
-/// `files` in columns (ADR-0062): `v` shows them, Left and Right go between
+/// `files` in columns (ADR-0062): Alt 1 shows them, Left and Right go between
 /// them, those that do not fit leave at the left, and Enter opens a file.
 #[test]
 fn files_shows_folders_in_columns() {
@@ -1558,14 +1561,14 @@ fn files_shows_folders_in_columns() {
     };
     // Two columns fit: /a/b, and /a/b/c with its file selected.
     assert_eq!(
-        last(b"vq")[..2],
+        last(b"\x1b1\x1bq")[..2],
         [
             " files: /a/b/c",
             "c/                   |zed                  |"
         ]
     );
     // Left twice: /a, where b is selected, and what is in b.
-    let two = last(b"v\x1b[D\x1b[Dq");
+    let two = last(b"\x1b1\x1b[D\x1b[D\x1bq");
     assert_eq!(
         two[..2],
         [" files: /a", "b/                   |c/                   |"]
@@ -1591,15 +1594,17 @@ fn files_moves_and_copies() {
         &[("/z", &big)],
     );
     let (up, down, home, end) = ("\x1b[A", "\x1b[B", "\x1b[H", "\x1b[F");
+    let (x, c, v, q) = ("\x1bx", "\x1bc", "\x1bv", "\x1bq");
     let make = "mkdir /a\nmkdir /b\nmkdir /a/sub\necho hello > /a/f\necho deep > /a/sub/g\n";
-    // Move /a/f to /b: the root shows a, b, bin, dev, tmp and z.
-    let first = format!("{end}x{home}\r{down}\rpq");
+    // Move /a/f to /b: the root shows a, b, bin, dev, tmp and z. A letter finds
+    // the first name that starts with it, b, and not bin.
+    let first = format!("{end}{x}{home}\rb\r{v}{q}");
     // Copy a into b, then a into itself, which is refused; and make a folder.
-    let second = format!("{home}c{down}\rp{home}\r{up}c\rpnnew\rq");
+    let second = format!("{home}{c}{down}\r{v}{home}\r{up}{c}\r{v}\x1bnnew\r{q}");
     // Move another f over the one in b: first not, then yes.
-    let third = format!("{end}x{home}\r{down}\rpcprq");
+    let third = format!("{end}{x}{home}\r{down}\r{v}c{v}r{q}");
     // There is no room for another z, in b, after b/a.
-    let fourth = format!("{end}c{home}{down}\rpq");
+    let fourth = format!("{end}{c}{home}BI{home}B\r{v}{q}");
     let parts = [
         ("$ ", format!("{make}files /a\n").into_bytes()),
         ("files: /a", first.into_bytes()),

@@ -1,5 +1,5 @@
 // Viewer: a window that shows a file of text, to read (ADR-0058). The
-// arrows, Page Up and Down, Home, End and the wheel scroll it; q closes it.
+// arrows, Page Up and Down, Home, End and the wheel scroll it.
 module Viewer;
 
 import System;
@@ -88,13 +88,5 @@ public class TOViewer : TOWindow {
                                                            : line);
         }
         text.add("The file goes on.");
-    }
-
-    public func handle(key k: int) -> bool {
-        if (k == 'q') {
-            self.close();
-            return true;
-        }
-        return super.handle(key: k);
     }
 }

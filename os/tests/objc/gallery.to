@@ -56,7 +56,7 @@ class Show : TOApplication {
     }
 
     private func opens(_ title: TOString) -> TOMenuItem {
-        return TOMenuItem(title: title, key: "k", action: { [weak self] (sender: TOMenuItem) in
+        return TOMenuItem(title: title, key: 0, action: { [weak self] (sender: TOMenuItem) in
             self?.add();
         });
     }

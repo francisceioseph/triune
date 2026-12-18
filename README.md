@@ -65,7 +65,7 @@ Sat Dec 12 20:04:32 UTC 2026
 | `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
 | `gallery` | every control of the kit the full-screen programs are made of |
 | `snake` | a game: the cursor keys turn the snake |
-| `files` | browses folders: Enter opens, `e` edits, `r` renames, `d` deletes, `x`, `c` and `p` move and copy, `n` makes a folder, `s` sorts, `v` shows columns, `/` filters; the mouse clicks too |
+| `files` | browses folders: Enter opens, letters find a name, and Alt gives commands: Alt-E edits, Alt-R renames, Delete deletes, Alt-X, Alt-C and Alt-V move and copy, Alt-N makes a folder, Alt-1 and Alt-2 show columns or a table, Alt-F filters, Alt-Q quits; the mouse clicks too |
 
 `tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `workspace`, where the session starts, is a desktop: a Dock opens the calculator, the browser of folders, the gallery of controls and `paint`, and a menu shows what the window in front can do. Log Out goes back to the shell; `--shell` starts there. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
 

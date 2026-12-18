@@ -41,6 +41,9 @@ public int keyWheelDown = 1015;
 // The mouse moved with a button held, where the context reports it: the
 // terminal does not.
 public int keyMouseDragged = 1016;
+// Alt and another key: keyAlt plus that key, as keyAlt + 'c'. Alt is the key of
+// commands; letters alone are typed, or look for a name in a list.
+public int keyAlt = 2000;
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -945,6 +948,7 @@ public class TOScreen : TOContext {
 public class TOKeyboard {
     private TOTerminal terminal;
     private int waiting;      // the tenths the terminal waits now, or −1
+    private int held;         // an octet read too soon, or −1
     // Where the last click was, from the screen's top left corner; its
     // button, 0 to 2; whether it pressed or released the button; and 1
     // for a click, 2 for a second one soon after at the same place.
@@ -961,6 +965,7 @@ public class TOKeyboard {
         super.init();
         terminal = TOTerminal.standardInput();
         waiting = -2;
+        held = -1;
         _slop = 0;
     }
 
@@ -1061,23 +1066,34 @@ public class TOKeyboard {
     // ever if tenths is 0; keyNone if none came, keyEndOfInput at the end
     // of input.
     public func next(timeout tenths: int) -> int {
-        self.wait(tenths);
-        int c = self.octet();
+        int c = held;
+        held = -1;
+        if (c < 0) {
+            self.wait(tenths);
+            c = self.octet();
+        }
         if (c == -2) {
             return keyEndOfInput;
         }
         if (c != 27) {
             return c;
         }
-        // An escape alone, or the start of a sequence: what follows comes
-        // at once, so a tenth of a second tells them apart.
+        // An escape alone, the start of a sequence, or Alt with a key: what
+        // follows comes at once, so a tenth of a second tells them apart.
         self.wait(1);
         int k = self.octet();
         if (k != '[' && k != 'O') {
+            if (k > 32 && k < 127) {
+                return keyAlt + k;
+            }
+            held = k >= 0 ? k : -1;
             return 27;
         }
         int number = 0;
         int f = self.octet();
+        if (f < 0) {
+            return keyAlt + k;
+        }
         if (k == '[' && f == '<') {
             return self.mouse();
         }
@@ -1468,10 +1484,38 @@ private func gather(_ view: TOView, _ into: TOArray<TOView>) {
     }
 }
 
+// Now, in tenths of a second from some moment.
+private func tenthsNow() -> int {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
+}
+
+private func small(_ c: int) -> int {
+    return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+}
+
+// What a menu calls a key: "Alt C", "Return", or nothing for 0.
+private func nameOf(_ k: int) -> TOString {
+    if (k > keyAlt) {
+        int c = k - keyAlt;
+        if (c >= 'a' && c <= 'z') {
+            c = c - 'a' + 'A';
+        }
+        char name[2];
+        name[0] = (char)c;
+        name[1] = 0;
+        return TOString(cString: c"Alt ").appending(TOString(cString: name));
+    }
+    return k == 13 ? "Return" : k == keyDelete ? "Delete" : "";
+}
+
 // A line of a menu: its action, or a menu of its own with more items.
 public class TOMenuItem {
     public readonly TOString title;
-    // The key that does the same in the window, to show beside the title.
+    // The key that does the same in the window, or 0, and its name, to show
+    // beside the title.
+    public readonly int shortcut;
     public readonly TOString key;
     public readonly ((TOMenuItem) -> void)? action;
     public readonly TOArray<TOMenuItem>? items;
@@ -1480,10 +1524,11 @@ public class TOMenuItem {
     // Whether a line parts it from the item before.
     public bool startsGroup;
 
-    public init(title t: TOString, key k: TOString, action act: (TOMenuItem) -> void) {
+    public init(title t: TOString, key k: int, action act: (TOMenuItem) -> void) {
         super.init();
         _title = t;
-        _key = k;
+        _shortcut = k;
+        _key = nameOf(k);
         _action = act;
         _enabled = true;
         _checked = false;
@@ -1497,6 +1542,32 @@ public class TOMenuItem {
         _enabled = list.count() > 0;
         _checked = false;
     }
+}
+
+// Does what the item of list whose shortcut is k does, if there is one that can
+// be chosen; returns whether there is.
+private func use(_ list: TOArray<TOMenuItem>, _ k: int) -> bool {
+    for (int i = 0; i < list.count(); i++) {
+        TOMenuItem item = list.at(i);
+        TOArray<TOMenuItem>? more = item.items;
+        if (more != nil) {
+            guard let items = more else {
+                continue;
+            }
+            if (use(items, k)) {
+                return true;
+            }
+        } else if (item.shortcut == k) {
+            guard let act = item.action else {
+                return true;
+            }
+            if (item.enabled) {
+                act(item);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // A view on the screen that holds others in its contentView, with or
@@ -1687,6 +1758,13 @@ public class TOWindow : TOView {
         }
         if ((k == 13 || k == 10) && _defaultView != nil) {
             return _defaultView?.handle(key: k);
+        }
+        if (k == keyAlt + 'w' && _closable) {
+            self.close();
+            return true;
+        }
+        if (k >= keyAlt || k == keyDelete) {
+            return use(self.menuItems(), k);
         }
         if (k == keyBackTab) {
             self.selectNext(-1);
@@ -1964,10 +2042,15 @@ public class TOList : TOControl {
     // Whether it draws the well it is in, as it does unless another view has.
     public bool framed;
     private int target;
+    // What was typed to find a line, and when, in tenths of a second.
+    private TOString typed;
+    private int typedAt;
 
     public init(row r: int, column c: int, height h: int, width w: int) {
         super.init(row: r, column: c, height: h, width: w);
         target = -2;
+        typed = "";
+        typedAt = 0;
         _framed = true;
         _items = TOArray();
         _selected = -1;
@@ -2121,10 +2204,48 @@ public class TOList : TOControl {
             if (_selected >= 0) {
                 self.sendAction();
             }
+        } else if (k > 32 && k < 127 || k == ' ' && self.isTyping()) {
+            self.find(k);
         } else {
             return false;
         }
         return true;
+    }
+
+    // Whether what was typed is less than a second old.
+    private func isTyping() -> bool {
+        return typed.length() > 0 && tenthsNow() - typedAt <= 10;
+    }
+
+    // Selects the first line that starts with what is being typed, with k, or,
+    // if there is none, with k alone. Capitals count as small letters.
+    private func find(_ k: int) {
+        char last[2];
+        last[0] = (char)k;
+        last[1] = 0;
+        TOString one = TOString(cString: last);
+        typed = self.isTyping() ? typed.appending(one) : one;
+        typedAt = tenthsNow();
+        if (!self.selectStart(typed) && typed.length() > 1 && self.selectStart(one)) {
+            typed = one;
+        }
+    }
+
+    private func selectStart(_ start: TOString) -> bool {
+        int n = start.length();
+        for (int i = 0; i < _items.count(); i++) {
+            TOString item = _items.at(i);
+            int same = 0;
+            while (same < n && same < item.length()
+                   && small(item.octet(at: same)) == small(start.octet(at: same))) {
+                same++;
+            }
+            if (same == n) {
+                self.select(i);
+                return true;
+            }
+        }
+        return false;
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
@@ -2530,10 +2651,10 @@ public class TOApplication : TOResponder {
     public func tick() {
     }
 
-    // A key that no view of the key window handled. q and Ctrl-C quit by
+    // A key that no view of the key window handled. Alt Q and Ctrl-C quit by
     // default.
     public func handle(key k: int) -> bool {
-        if (k == 'q' || k == 3) {
+        if (k == keyAlt + 'q' || k == 3) {
             self.stop();
             return true;
         }

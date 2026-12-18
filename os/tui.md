@@ -48,6 +48,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 - An octet is its own key: `'a'`, 13 for Enter, 127 for Backspace, 3 for Ctrl-C.
 - The cursor keys and the keys of the editing pad come as escape sequences, and give `keyUp`, `keyDown`, `keyLeft`, `keyRight`, `keyHome`, `keyEnd`, `keyPageUp`, `keyPageDown`, `keyInsert`, `keyDelete` and `keyBackTab` (Shift-Tab). A sequence the library does not know gives `keyUnknown`.
 - Escape alone is 27. The library tells it from the start of a sequence by waiting a tenth of a second for what follows, through `VTIME`.
+- Alt with a key is `keyAlt` plus the key, such as `keyAlt + 'c'` ([ADR-0065](../docs/adr/0065-alt-commands.md)). It is for commands: letters alone are typed, or find a line of a list.
 
 ### Views, windows and responders
 
@@ -76,7 +77,7 @@ These follow NeXTSTEP's Application Kit ([ADR-0054](../docs/adr/0054-tui-kit.md)
 - **`TOApplication`** owns the screen, the keyboard and a stack of windows:
   - `mainWindow` has no frame and covers the screen, and `add(_:)` puts a view in it;
   - `show(_:)` puts a window on top, as the `keyWindow()`, and `close(_:)` takes it away;
-  - `send(key:)` gives a key to the key window's first responder, or to the window if it has none. The key goes up the chain until a responder uses it, and the application's own `handle(key:)` comes last: there `q` and Ctrl-C quit by default.
+  - `send(key:)` gives a key to the key window's first responder, or to the window if it has none. The key goes up the chain until a responder uses it, and the application's own `handle(key:)` comes last: there Alt Q and Ctrl-C quit by default.
 
 ### Controls
 
@@ -95,7 +96,7 @@ save.action = { [weak self] (sender: TOControl) in
 | `TOButton` | `[ title ]`, in reverse when focused. Its `kind` is `buttonDefault`, `buttonPrimary` or `buttonDanger`; the last two are bold. `sizeToFit()` after a change of kind or title | Enter, a blank or a click call the action; a click does when the mouse lets go, and moving away before gives it up |
 | `TOCheckbox` | `[x] title`, with `checked` | Enter, a blank or a click change it, then call the action |
 | `TOTextField` | a line of `text` to edit, which scrolls when it is wider than the field | the arrows, Home and End (or Ctrl-A and Ctrl-E), Backspace, Delete and Ctrl-U edit; Enter calls the action; a click places the cursor |
-| `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection and call `selectionChanged`; Enter or a double click call the action; the wheel scrolls |
+| `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection, and letters go to the first line that starts with them; each calls `selectionChanged`. Enter or a double click call the action; the wheel scrolls |
 | `TOScrollView` | shows part of a taller `documentView`, with a bar on the right | the arrows, Page Up and Down, Home, End and the wheel scroll; a click on the bar pages |
 | `TOAlert` | a window with a title, a message whose lines are centered, buttons, and `addField(_:)` for a line of text | Tab or the arrows move between the buttons; the first letter of a button, in lower case, chooses it; Escape chooses the last |
 | `TOBox` | not a control: a frame with a title around a `contentView` | |
@@ -237,8 +238,8 @@ A terminal reports no moves, so nothing is dragged there.
 
 The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows that **float**: they stay over the others, and never get the keys.
 
-- **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, the key that does the same, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
-- A window overrides `menuItems()` to say what the menu shows while it is in front.
+- **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, its `shortcut`, which is the key that does the same, or 0, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
+- A window overrides `menuItems()` to say what the menu shows while it is in front. It looks there too for a key with Alt that no view used, and does what that item does.
 - **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what starts the program. A dot says that it runs. The program adds each window it opens to the item's `windows`.
 - **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
 
@@ -250,7 +251,7 @@ A method of a subclass replaces one of the same name in the kit, even a `private
 
 ## An example
 
-A window with a field and a button; the button greets the name typed, and `q` quits:
+A window with a field and a button; the button greets the name typed, and Alt Q quits:
 
 ```
 module Greeting;
@@ -289,7 +290,7 @@ func main() -> int {
 }
 ```
 
-Tab goes from the field to the button, Enter or a click on it greets, and the field takes letters, `q` among them: `q` quits only when the button has the keys.
+Tab goes from the field to the button, Enter or a click on it greets, and the field takes letters. Alt Q quits from either.
 
 ## Testing
 

@@ -1,6 +1,6 @@
 // Gallery: a window with every control of the kit (milestone M16, ADR-0059).
 // gallery shows it in a terminal, and workspace on a screen of pixels, to see the
-// two side by side. q closes it, if it can be closed.
+// two side by side.
 module Gallery;
 
 import Controls;
@@ -130,13 +130,5 @@ public class TOGallery : TOWindow {
             value = value * 3;
         }
         table.setRows(rows);
-    }
-
-    public func handle(key k: int) -> bool {
-        if (k == 'q' && self.closable) {
-            self.close();
-            return true;
-        }
-        return super.handle(key: k);
     }
 }

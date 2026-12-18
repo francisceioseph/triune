@@ -5,8 +5,7 @@
 // numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z).
 // Values are words of 27 trits. Backspace erases; Escape empties the
 // line; Up brings back the last expression; Tab goes to the history,
-// where Enter takes a line's expression again; q closes the window, if it
-// can be closed.
+// where Enter takes a line's expression again.
 module Calculator;
 
 import System;
@@ -243,11 +242,10 @@ func balanced(_ v: tword, _ base: tword) -> TOString {
     return TOString(cString: text);
 }
 
-// The line of the expression: letters but q are typed, and q goes on to
-// the window, or to the application, which quits.
+// The line of the expression. Up goes on to the window.
 class ExpressionField : TOTextField {
     func handle(key k: int) -> bool {
-        if (k == 'q' || k == keyUp) {
+        if (k == keyUp) {
             return false;
         }
         return super.handle(key: k);
@@ -331,7 +329,7 @@ public class TOCalculator : TOWindow {
         first = Result(name: "decimal", in: inside, row: x.line(5), width: w);
         second = Result(name: "ternary", in: inside, row: x.line(6), width: w);
         third = Result(name: "heptavintimal", in: inside, row: x.line(7), width: w);
-        all.addSubview(TOLabel(text: "+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Tab  Esc  q",
+        all.addSubview(TOLabel(text: "+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Tab  Esc  Alt Q",
                                row: under, column: x.cell(1), width: w - x.cell(1)));
         // The history: Enter on a line takes its expression again.
         history = TOList(row: under + x.line(2), column: x.cell(1),
@@ -394,8 +392,6 @@ public class TOCalculator : TOWindow {
             self.makeFirstResponder(field);
         } else if (k == keyUp && field.isFocused()) {
             field.setText(last);
-        } else if (k == 'q' && self.closable) {
-            self.close();
         } else {
             return super.handle(key: k);
         }

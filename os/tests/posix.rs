@@ -733,7 +733,7 @@ fn the_canvas_paints_only_what_changed() {
             assert!(system.picture() == alone, "after {key:?}");
             eprintln!("{key:?}: {took} instructions, all: {all}");
         }
-        input.type_in(b"q");
+        input.type_in(b"\x1bq");
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
@@ -900,7 +900,7 @@ fn the_gallery_paints_only_what_changed() {
             ("behind the menu", Click(930, 80), None),
             ("to the front", Click(982, 105), Some((700, 72, key))),
             ("a tile", Click(982, 170), Some((700, 72, key))),
-            ("closed", Key("q"), Some((700, 72, body))),
+            ("closed", Key("\x1bw"), Some((700, 72, body))),
             ("from the Dock", Click(982, 105), Some((700, 72, key))),
             // A drag over a list, and the desktop: the window's contents start
             // at (601, 428), and a line is 22 high from (612, 439).
@@ -971,7 +971,7 @@ fn a_menu_in_the_terminal() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/menu.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     // Row 3, column 6 of the terminal is the first item, and row 4 the next.
-    let keys = b"\x1b[<0;6;3M\x1b[<0;6;3m\x1b[B\r\x1b[<0;6;4M\x1b[<0;6;4mq";
+    let keys = b"\x1b[<0;6;3M\x1b[<0;6;3m\x1b[B\r\x1b[<0;6;4M\x1b[<0;6;4m\x1bq";
     let (stop, output) = run_program(&program, 0, keys, |system, _| system.run(Some(LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
     for text in ["Show", "More", "First", "(Not", "Checked"] {
@@ -1076,11 +1076,11 @@ fn the_workspace_opens_programs_and_windows() {
             look::TITLE_IDLE,
             "the file is over Files"
         );
-        keys(system, b"q")?;
+        keys(system, b"\x1bw")?;
         keys(system, b"\x1b[D")?;
         keys(system, b"\x1b[H")?;
         // As a table, whose first line is selected. Enter opens bin.
-        keys(system, b"v")?;
+        keys(system, b"\x1b2")?;
         keep("columns-3", &system.picture());
         assert_eq!(
             [at(system, 300, 50), at(system, 368, 136)],
@@ -1137,7 +1137,7 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         click(system, 982, 170)?;
         assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
-        keys(system, b"q")?;
+        keys(system, b"\x1bw")?;
         assert_eq!(at(system, 958, 195), look::RAISED);
         // Up to the root, where bin is selected, to etc, the second by its
         // size, and the file there.
@@ -1151,7 +1151,7 @@ fn the_workspace_opens_programs_and_windows() {
             look::TITLE_IDLE,
             "the file is over Files"
         );
-        keys(system, b"q")?;
+        keys(system, b"\x1bw")?;
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         // Paint takes the whole screen, and gives it back.
         before = system.picture();
@@ -1167,8 +1167,8 @@ fn the_workspace_opens_programs_and_windows() {
         // The gallery of controls.
         click(system, 982, 235)?;
         keep("work-8", &system.picture());
-        keys(system, b"q")?;
-        keys(system, b"q")?;
+        keys(system, b"\x1bw")?;
+        keys(system, b"\x1bw")?;
         // No window is left: the menu is the Workspace's own.
         keep("work-9", &system.picture());
         assert_eq!(at(system, 300, 200), look::DESKTOP);
@@ -1248,7 +1248,7 @@ fn the_mouse_moves_files_between_folders() {
         send(system, press(60, 120))?;
         send(system, press(200, 120))?;
         let before = system.picture();
-        input.type_in(b"nw\r");
+        input.type_in(b"\x1bnw\r");
         settle_changed(system, &before)?;
         send(system, press(168, 50))?;
         system.push_pointer(release(168, 50));

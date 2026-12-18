@@ -2,7 +2,7 @@
 //   workspace
 // The Dock at the right starts programs, as windows here or, for paint, on the
 // whole screen. The menu at the left shows what the window that gets the keys
-// can do. A window's title drags it, and the box in its corner, or q, closes
+// can do. A window's title drags it, and the box in its corner, or Alt W, closes
 // it. Log Out goes back to the shell. tos run --display starts it.
 module Main;
 
@@ -109,14 +109,14 @@ class Workspace : TOApplication {
 
     // Day, Night and Log Out.
     func systemMenu() -> TOArray<TOMenuItem> {
-        TOMenuItem day = TOMenuItem(title: "Day", key: "", action: { [weak self] (item: TOMenuItem) in
+        TOMenuItem day = TOMenuItem(title: "Day", key: 0, action: { [weak self] (item: TOMenuItem) in
             self?.setNight(false);
         });
-        TOMenuItem night = TOMenuItem(title: "Night", key: "",
+        TOMenuItem night = TOMenuItem(title: "Night", key: 0,
                                       action: { [weak self] (item: TOMenuItem) in
             self?.setNight(true);
         });
-        TOMenuItem leave = TOMenuItem(title: "Log Out", key: "",
+        TOMenuItem leave = TOMenuItem(title: "Log Out", key: 0,
                                       action: { [weak self] (item: TOMenuItem) in
             self?.stop();
         });
@@ -197,7 +197,7 @@ class Workspace : TOApplication {
         bool none = active == self.mainWindow;
         TOArray<TOMenuItem> list = TOArray();
         TOArray<TOMenuItem> others = TOArray();
-        others.add(TOMenuItem(title: "Close", key: "q", action: { [weak self] (item: TOMenuItem) in
+        others.add(TOMenuItem(title: "Close", key: keyAlt + 'w', action: { [weak self] (item: TOMenuItem) in
             self?.activeWindow()?.close();
         }));
         others.at(0).enabled = !none;
@@ -206,7 +206,7 @@ class Workspace : TOApplication {
             if (w == self.mainWindow || w.floating || w.popup) {
                 continue;
             }
-            TOMenuItem item = TOMenuItem(title: w.title, key: "",
+            TOMenuItem item = TOMenuItem(title: w.title, key: 0,
                                          action: { [weak self, weak w] (item: TOMenuItem) in
                 guard let window = w else {
                     return;
@@ -231,13 +231,13 @@ class Workspace : TOApplication {
         TOArray<TOMenuItem> starts = TOArray();
         for (int i = 0; i < programs.count(); i++) {
             TODockItem program = programs.at(i);
-            starts.add(TOMenuItem(title: program.title, key: "", action: { (item: TOMenuItem) in
+            starts.add(TOMenuItem(title: program.title, key: 0, action: { (item: TOMenuItem) in
                 program.launch();
             }));
         }
         list.add(TOMenuItem(title: "Open", items: starts));
         list.add(TOMenuItem(title: "Windows", items: others));
-        list.add(TOMenuItem(title: "Log Out", key: "", action: { [weak self] (item: TOMenuItem) in
+        list.add(TOMenuItem(title: "Log Out", key: 0, action: { [weak self] (item: TOMenuItem) in
             self?.stop();
         }));
         menu.setItems(list);
@@ -250,9 +250,24 @@ class Workspace : TOApplication {
         super.draw();
     }
 
-    // Only the menu and Ctrl-C leave: q closes windows.
+    // Only the menu and Ctrl-C leave: Alt Q closes the windows of the program in
+    // front.
     func handle(key k: int) -> bool {
-        return k == 'q' ? false : super.handle(key: k);
+        if (k != keyAlt + 'q') {
+            return super.handle(key: k);
+        }
+        TOWindow? active = self.activeWindow();
+        for (int i = 0; i < programs.count(); i++) {
+            TOArray<TOWindow> all = programs.at(i).windows;
+            bool mine = false;
+            for (int j = 0; j < all.count(); j++) {
+                mine = mine || all.at(j) == active;
+            }
+            for (int j = all.count() - 1; mine && j >= 0; j--) {
+                all.at(j).close();
+            }
+        }
+        return true;
     }
 }
 

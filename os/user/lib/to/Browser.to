@@ -8,7 +8,7 @@
 // the window says; e opens it to edit; d deletes it, and r renames it, after
 // asking in an alert; / keeps only the names that hold a text, and an empty
 // text shows them all again. Tab goes between the table and the panel's
-// buttons. q closes the window, if it can be closed.
+// buttons. Letters look for a name; commands take Alt, as its menu says.
 module Browser;
 
 import Columns;
@@ -720,10 +720,10 @@ public class TOBrowser : TOWindow {
         self.load(selecting: nil);
     }
 
-    // An item of a menu that does what key k does.
-    private func item(_ title: TOString, _ k: int, _ key: TOString) -> TOMenuItem {
-        return TOMenuItem(title: title, key: key, action: { [weak self] (sender: TOMenuItem) in
-            self?.handle(key: k);
+    // An item of a menu, whose key is k.
+    private func item(_ title: TOString, _ k: int) -> TOMenuItem {
+        return TOMenuItem(title: title, key: k, action: { [weak self] (sender: TOMenuItem) in
+            self?.obey(k);
         });
     }
 
@@ -731,26 +731,26 @@ public class TOBrowser : TOWindow {
         TOString? now = self.selectedName();
         bool some = now != nil;
         bool named = some && !now?.isEqual("..");
-        TOMenuItem open = TOMenuItem(title: "Open", key: "Enter",
+        TOMenuItem open = TOMenuItem(title: "Open", key: 13,
                                      action: { [weak self] (sender: TOMenuItem) in
             self?.openSelected(editing: false);
         });
-        TOMenuItem edit = self.item("Edit", 'e', "e");
-        TOMenuItem rename = self.item("Rename...", 'r', "r");
-        TOMenuItem remove = self.item("Delete...", 'd', "d");
+        TOMenuItem edit = self.item("Edit", keyAlt + 'e');
+        TOMenuItem rename = self.item("Rename...", keyAlt + 'r');
+        TOMenuItem remove = self.item("Delete...", keyDelete);
         open.enabled = some;
         edit.enabled = named && _canEdit;
         rename.enabled = named;
         remove.enabled = named;
-        TOMenuItem columns = self.item("Columns", 'v', _showsColumns ? "" : "v");
-        TOMenuItem rows = self.item("Table", 'v', _showsColumns ? "v" : "");
+        TOMenuItem columns = self.item("Columns", keyAlt + '1');
+        TOMenuItem rows = self.item("Table", keyAlt + '2');
         columns.checked = _showsColumns;
         columns.enabled = !_showsColumns;
         rows.checked = !_showsColumns;
         rows.enabled = _showsColumns;
         TOArray<TOMenuItem> view = [columns, rows];
         for (int i = 0; i < table.columns.count(); i++) {
-            TOMenuItem by = TOMenuItem(title: "By \(table.columns.at(i).title)", key: "",
+            TOMenuItem by = TOMenuItem(title: "By \(table.columns.at(i).title)", key: keyAlt + '3' + i,
                                        action: { [weak self] (sender: TOMenuItem) in
                 self?.sort(by: i);
             });
@@ -758,46 +758,46 @@ public class TOBrowser : TOWindow {
             by.enabled = !_showsColumns;
             view.add(by);
         }
-        TOMenuItem only = self.item("Filter...", '/', "/");
+        TOMenuItem only = self.item("Filter...", keyAlt + 'f');
         only.checked = filter.length() > 0;
         view.add(only);
-        TOMenuItem cut = self.item("Cut", 'x', "x");
-        TOMenuItem copy = self.item("Copy", 'c', "c");
-        TOMenuItem paste = self.item("Paste", 'p', "p");
+        TOMenuItem cut = self.item("Cut", keyAlt + 'x');
+        TOMenuItem copy = self.item("Copy", keyAlt + 'c');
+        TOMenuItem paste = self.item("Paste", keyAlt + 'v');
         cut.enabled = named;
         copy.enabled = named;
         paste.enabled = TOTransfer.heldPath() != nil;
-        TOMenuItem make = self.item("New Folder...", 'n', "n");
+        TOMenuItem make = self.item("New Folder...", keyAlt + 'n');
         return [TOMenuItem(title: "File", items: [open, edit, make, rename, remove]),
                 TOMenuItem(title: "Edit", items: [cut, copy, paste]),
                 TOMenuItem(title: "View", items: view)];
     }
 
+    // Does what the command of key k says.
+    private func obey(_ k: int) {
+        if (k == keyAlt + 'e') {
+            self.openSelected(editing: true);
+        } else if (k == keyDelete) {
+            self.removeSelected();
+        } else if (k == keyAlt + 'r') {
+            self.renameSelected();
+        } else if (k == keyAlt + 'x' || k == keyAlt + 'c') {
+            self.hold(toMove: k == keyAlt + 'x');
+        } else if (k == keyAlt + 'v') {
+            self.paste();
+        } else if (k == keyAlt + 'n') {
+            self.makeFolder();
+        } else if (k == keyAlt + '1' || k == keyAlt + '2') {
+            self.show(inColumns: k == keyAlt + '1');
+        } else if (k == keyAlt + 'f') {
+            self.askFilter();
+        }
+    }
+
+    // The keys of the commands are those of the menu. Alt D does what Delete
+    // does, for keyboards without it.
     public func handle(key k: int) -> bool {
         message.text = "";
-        if (k == 'e' && _canEdit) {
-            self.openSelected(editing: true);
-        } else if (k == 'd') {
-            self.removeSelected();
-        } else if (k == 'r') {
-            self.renameSelected();
-        } else if (k == 'x' || k == 'c') {
-            self.hold(toMove: k == 'x');
-        } else if (k == 'p') {
-            self.paste();
-        } else if (k == 'n') {
-            self.makeFolder();
-        } else if (k == 'v') {
-            self.show(inColumns: !_showsColumns);
-        } else if (k == 's' && !_showsColumns) {
-            self.sort(by: (table.sortedColumn + 1) % table.columns.count());
-        } else if (k == '/') {
-            self.askFilter();
-        } else if (k == 'q' && self.closable) {
-            self.close();
-        } else {
-            return super.handle(key: k);
-        }
-        return true;
+        return super.handle(key: k == keyAlt + 'd' ? keyDelete : k);
     }
 }

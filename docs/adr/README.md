@@ -74,3 +74,4 @@ Rules:
 | [0062](0062-the-workspace.md) | Give Triune OS a Workspace, with a menu, a Dock and windows that float | Accepted |
 | [0063](0063-smooth-letters-and-icons.md) | Draw letters and icons with five levels of edge, and take the letters from Noto Sans | Proposed |
 | [0064](0064-day-night-and-depth.md) | Give the kit in pixels a look of its own: depth as a trit, one accent, day and night | Proposed |
+| [0065](0065-alt-commands.md) | Give commands the key Alt, and letters alone to typing and finding | Proposed |

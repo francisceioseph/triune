@@ -1,7 +1,7 @@
 // gallery: every control of the kit in a window of the terminal (milestone
 // M16, ADR-0059).
 //   gallery
-// The arrows go between the tabs, and Tab through the controls of one. q
+// The arrows go between the tabs, and Tab through the controls of one. Alt Q
 // quits. workspace shows the same window on the screen.
 module Main;
 

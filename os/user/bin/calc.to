@@ -1,6 +1,6 @@
 // calc: a full-screen calculator in the terminal, in decimal, balanced
 // ternary and heptavintimal (ADR-0048). Its window is the library's
-// TOCalculator, which says what its keys do; q or Ctrl-C quits.
+// TOCalculator, which says what its keys do; Alt Q or Ctrl-C quits.
 module Calc;
 
 import Calculator;

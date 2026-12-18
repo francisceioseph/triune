@@ -186,7 +186,7 @@ class Pager : TOApplication {
                 self.search(from: scroller.top + 1);
             }
         } else {
-            return super.handle(key: k);
+            return super.handle(key: k == 'q' ? 3 : k);
         }
         return true;
     }

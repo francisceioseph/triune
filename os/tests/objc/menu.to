@@ -24,7 +24,7 @@ class Show : TOApplication {
     }
 
     private func item(_ title: TOString) -> TOMenuItem {
-        return TOMenuItem(title: title, key: "x", action: { [weak self] (item: TOMenuItem) in
+        return TOMenuItem(title: title, key: keyAlt + 'x', action: { [weak self] (item: TOMenuItem) in
             self?.say("chose \(item.title)");
         });
     }
