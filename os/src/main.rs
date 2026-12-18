@@ -4,16 +4,22 @@
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::{env, fs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
+use tdisplay::{Event, Window};
 use tvm::device::{Disk, HostInput};
 use tvm::image::Image;
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
+use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 
 const USAGE: &str = "\
 Usage: tos [DIR]
-       tos run [--fresh] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
+       tos run [--fresh] [--display] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 (firmware.tim), the kernel (kernel.tim) and the system disk (disk.img).
@@ -28,6 +34,9 @@ the console shows the size of this terminal.
 
 Options of run:
   --fresh            build a new disk.img even if one exists
+  --display          show the machine's screen in a window of the X server
+                     of $DISPLAY; the window's keys reach the console, and
+                     closing it stops the machine
   --epoch <SECONDS>  the clock's time at reset, in seconds since 1970
                      [default: the host's time]
   --no-realtime      let the clock count instructions, as tests do, instead
@@ -50,6 +59,7 @@ struct RunOptions {
     fresh: bool,
     epoch: i64,
     realtime: bool,
+    display: bool,
     config: Config,
 }
 
@@ -59,6 +69,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         fresh: false,
         epoch: now(),
         realtime: true,
+        display: false,
         config: Config::default(),
     };
     let mut dir = None;
@@ -72,6 +83,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         match arg.as_str() {
             "--fresh" => options.fresh = true,
             "--no-realtime" => options.realtime = false,
+            "--display" => options.display = true,
             "--epoch" => options.epoch = value("--epoch")?,
             "--ram" => {
                 let ram = value("--ram")?;
@@ -162,11 +174,21 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
         .open(&path)
         .map_err(|e| vec![format!("{}: {e}", path.display())])?;
     let disk = Disk::new(Box::new(file)).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    let window = if options.display {
+        let size = |v: i64| u16::try_from(v).expect("the screen's size fits");
+        let (window, events) = Window::open("TRIUNE", size(WIDTH_PIXELS), size(HEIGHT_PIXELS))
+            .map_err(|e| vec![format!("--display: {e}")])?;
+        Some((window, events))
+    } else {
+        None
+    };
+    let (keys, input) = HostInput::channel();
+    HostInput::feed(io::stdin(), keys.clone());
     let mut system = System::boot(
         options.config,
         &firmware,
         Some(&kernel),
-        HostInput::spawn(io::stdin()),
+        input,
         io::stdout(),
     )
     .map_err(|e| vec![e.to_string()])?;
@@ -177,12 +199,100 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
     system.set_realtime(options.realtime);
     tvm::device::follow_terminal_size(&system.window_size());
     let saved = raw_terminal();
-    let stop = system.run(None);
+    let stop = if let Some((window, events)) = window {
+        run_with_window(&mut system, window, events, keys)
+    } else {
+        drop(keys);
+        system.run(None)
+    };
     restore_terminal(saved);
     match stop {
         Ok(Stop::Exit(status)) => Ok(status),
+        Ok(Stop::StepLimit) => {
+            eprintln!("tos: the window was closed");
+            Ok(0)
+        }
         Ok(other) => Err(vec![format!("the machine stopped: {other:?}")]),
         Err(e) => Err(vec![format!("I/O error: {e}")]),
+    }
+}
+
+/// How often the machine shows its screen in the window.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// Runs the machine and shows its screen in `window` about 60 times a
+/// second, while a thread sends the window's keys to the console and its
+/// mouse to the pointer (ADR-0055). Closing the window stops the machine,
+/// which shows as [`Stop::StepLimit`].
+fn run_with_window(
+    system: &mut System<HostInput, io::Stdout>,
+    window: Window,
+    events: Receiver<Event>,
+    keys: Sender<io::Result<Vec<u8>>>,
+) -> io::Result<Stop> {
+    let latest = Arc::new(Mutex::new(None));
+    let closed = Arc::new(AtomicBool::new(false));
+    let pointer = system.pointer_sender();
+    {
+        let (latest, closed) = (Arc::clone(&latest), Arc::clone(&closed));
+        thread::spawn(move || show(window, &events, &keys, &pointer, &latest, &closed));
+    }
+    loop {
+        if let Some(stop) = system.run_until(Instant::now() + FRAME)? {
+            return Ok(stop);
+        }
+        *latest.lock().expect("the window's thread does not panic") = Some(system.picture());
+        if closed.load(Ordering::Relaxed) {
+            return Ok(Stop::StepLimit);
+        }
+    }
+}
+
+/// The window's thread: passes its events on, and shows the latest
+/// picture.
+fn show(
+    mut window: Window,
+    events: &Receiver<Event>,
+    keys: &Sender<io::Result<Vec<u8>>>,
+    pointer: &Sender<PointerEvent>,
+    latest: &Mutex<Option<Picture>>,
+    closed: &AtomicBool,
+) {
+    loop {
+        let event = match events.recv_timeout(FRAME) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Event::Close),
+        };
+        let to_pointer = match event {
+            Some(Event::Keys(octets)) => {
+                let _ = keys.send(Ok(octets));
+                None
+            }
+            Some(Event::Move { x, y }) => Some(PointerEvent::Move { x, y }),
+            Some(Event::Press { x, y, button }) => Some(PointerEvent::Press { x, y, button }),
+            Some(Event::Release { x, y, button }) => Some(PointerEvent::Release { x, y, button }),
+            Some(Event::Wheel { x, y, direction }) => Some(PointerEvent::Wheel { x, y, direction }),
+            Some(Event::Expose) => {
+                window.forget();
+                None
+            }
+            Some(Event::Close) => {
+                closed.store(true, Ordering::Relaxed);
+                return;
+            }
+            Some(Event::Error(_)) | None => None,
+        };
+        if let Some(e) = to_pointer {
+            let _ = pointer.send(e);
+        }
+        let picture = latest.lock().map_or(None, |mut p| p.take());
+        if let Some(picture) = picture
+            && window.show(&picture.to_rgb()).is_err()
+        {
+            closed.store(true, Ordering::Relaxed);
+            return;
+        }
     }
 }
 

@@ -204,6 +204,8 @@ pub struct System<R, W> {
     since_sync: u32,
     /// Steps since the pointer last took in its events.
     since_poll: u32,
+    /// Whether the last step waited in a `WFI`.
+    waited: bool,
 }
 
 /// How many steps run between two looks at the host's clock in real-time
@@ -263,6 +265,7 @@ impl<R: Input, W: Write> System<R, W> {
             realtime: None,
             since_sync: 0,
             since_poll: 0,
+            waited: false,
         })
     }
 
@@ -385,6 +388,7 @@ impl<R: Input, W: Write> System<R, W> {
             self.hart.clear_reservation();
         }
         let waited = self.hart.take_wfi();
+        self.waited = waited;
         self.since_poll += 1;
         if self.since_poll >= SYNC_STEPS {
             self.since_poll = 0;
@@ -413,6 +417,28 @@ impl<R: Input, W: Write> System<R, W> {
             self.board.console.flush()?;
         }
         Ok(stop)
+    }
+
+    /// Runs until software writes `EXIT` or a trap cannot be taken, which
+    /// it returns, or until the host's clock passes `deadline`, when it
+    /// returns `None`. It looks at the clock every 1024 instructions and
+    /// after each `WFI`, so that a host can show the screen between calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns a host I/O error from the console.
+    pub fn run_until(&mut self, deadline: Instant) -> io::Result<Option<Stop>> {
+        let mut count: u32 = 0;
+        loop {
+            if let Some(stop) = self.step()? {
+                return Ok(Some(stop));
+            }
+            count = count.wrapping_add(1);
+            if (count % 1024 == 0 || self.waited) && Instant::now() >= deadline {
+                self.board.console.flush()?;
+                return Ok(None);
+            }
+        }
     }
 
     /// Runs until software writes `EXIT`, a trap cannot be taken, or `limit`

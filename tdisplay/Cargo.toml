@@ -1,0 +1,14 @@
+[package]
+name = "tdisplay"
+description = "A window for TVM's screen, drawn by speaking the X11 protocol with only the standard library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

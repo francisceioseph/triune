@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tisa", "tvm", "tas", "tld", "tref", "tricc", "tobjc", "os"]
+members = ["tisa", "tvm", "tas", "tld", "tref", "tricc", "tobjc", "tdisplay", "os"]
 
 [workspace.package]
 version = "0.1.0"

@@ -15,6 +15,7 @@ tld.workspace = true
 tricc = { path = "../tricc" }
 tobjc = { path = "../tobjc" }
 tvm = { path = "../tvm" }
+tdisplay = { path = "../tdisplay" }
 
 [lints]
 workspace = true

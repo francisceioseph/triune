@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use tisa::{Trit, Tryte, Word};
@@ -77,8 +77,29 @@ pub struct HostInput {
 
 impl HostInput {
     /// Starts a thread that reads `reader` until it ends.
-    pub fn spawn(mut reader: impl Read + Send + 'static) -> Self {
+    pub fn spawn(reader: impl Read + Send + 'static) -> Self {
+        let (sender, input) = Self::channel();
+        Self::feed(reader, sender);
+        input
+    }
+
+    /// Input from the chunks of octets that other threads send. An empty
+    /// chunk, or the last sender gone, ends it. A window sends its keys
+    /// here beside a terminal's (ADR-0055).
+    #[must_use]
+    pub fn channel() -> (Sender<io::Result<Vec<u8>>>, Self) {
         let (sender, chunks) = mpsc::channel();
+        let input = Self {
+            chunks,
+            buffer: VecDeque::new(),
+            ended: false,
+        };
+        (sender, input)
+    }
+
+    /// Starts a thread that reads `reader` until it ends, and sends what it
+    /// reads to `sender`.
+    pub fn feed(mut reader: impl Read + Send + 'static, sender: Sender<io::Result<Vec<u8>>>) {
         thread::spawn(move || {
             let mut buf = [0_u8; 4096];
             loop {
@@ -93,11 +114,6 @@ impl HostInput {
                 }
             }
         });
-        Self {
-            chunks,
-            buffer: VecDeque::new(),
-            ended: false,
-        }
     }
 }
 

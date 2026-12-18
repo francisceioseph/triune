@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tdisplay"
+version = "0.1.0"
+
+[[package]]
 name = "tisa"
 version = "0.1.0"
 
@@ -34,6 +38,7 @@ name = "tos"
 version = "0.1.0"
 dependencies = [
  "tas",
+ "tdisplay",
  "tisa",
  "tld",
  "tobjc",
