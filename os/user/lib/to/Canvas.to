@@ -720,6 +720,20 @@ public class TOCanvas : TOContext {
         self.paint(0, column, height, 1, pale);
     }
 
+    public func drawTarget(row: int, height: int, width: int) {
+        self.paint(row, 0, 2, width, blue);
+        self.paint(row + height - 2, 0, 2, width, blue);
+        self.paint(row, 0, height, 2, blue);
+        self.paint(row, width - 2, height, 2, blue);
+    }
+
+    public func drawDrag(_ title: TOString, row: int, column: int) {
+        int w = self.width(of: title, from: 0, to: title.length(), style: 0) + 16;
+        self.framed(row + 12, column + 12, 24, w, controlRadius, blue, chosen);
+        self.write(title, row: row + 16, column: column + 20, color: blue, behind: chosen,
+                   bold: false);
+    }
+
     public func drawMenu(title: TOString, height: int, width: int) {
         self.framed(0, 0, height, width, windowRadius, border, white);
         int top = self.menuTop();

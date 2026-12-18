@@ -380,6 +380,7 @@ public class TOTable : TOList {
             }
             at = at + w;
         }
+        self.showTarget(on: screen, under: top);
         if (all < self.width) {
             screen.drawHeader("", column: all, width: self.width - all, right: false, order: 0);
             screen.push(row: top, column: 0, height: self.height - top, width: self.width);
@@ -387,6 +388,10 @@ public class TOTable : TOList {
                            last: n - shown);
             screen.pop();
         }
+    }
+
+    public func line(at r: int) -> int {
+        return super.line(at: r - drawingContext().headerHeight());
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {

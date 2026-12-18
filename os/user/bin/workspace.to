@@ -29,6 +29,7 @@ class Workspace : TOApplication {
     private TODock dock;
     private TOArray<TODockItem> programs;
     private TODockItem files;
+    private TOArray<TOBrowser> browsers;
     // The window the menu is for.
     private weak TOWindow? shown;
     // How many windows were opened: each a little off the one before.
@@ -37,6 +38,7 @@ class Workspace : TOApplication {
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         opened = 0;
+        browsers = TOArray();
         Backdrop back = Backdrop(row: 0, column: 0, height: c.rows, width: c.columns);
         back.autoresizingMask = resizeWidth + resizeHeight;
         self.add(back);
@@ -85,7 +87,23 @@ class Workspace : TOApplication {
         b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
             self?.read(path, name: name);
         };
+        b.filesChanged = { [weak self, weak b] () in
+            self?.refresh(except: b);
+        };
+        browsers.add(b);
         self.open(b, of: files);
+    }
+
+    // The other windows of folders read them again, after one changed them.
+    private func refresh(except changed: TOBrowser?) {
+        for (int i = browsers.count() - 1; i >= 0; i--) {
+            TOBrowser b = browsers.at(i);
+            if (self.windows.index(of: b) < 0) {
+                browsers.remove(at: i);
+            } else if (b != changed) {
+                b.refresh();
+            }
+        }
     }
 
     func calculate() {

@@ -17,6 +17,21 @@ class Show : TOApplication {
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         canvas = c;
+        // A list that takes what is dragged from it.
+        TOWindow names = TOWindow(title: "Names", row: 400, column: 600, height: 200, width: 200);
+        TOList list = TOList(row: 8, column: 8, height: 144, width: 160);
+        list.setItems(["one", "two", "three", "four"]);
+        list.dragFrom = { (line: int) -> TODrag? in
+            return TODrag(title: "something", text: "");
+        };
+        list.dropAt = { (d: TODrag, line: int) -> int in
+            return line == 0 ? -2 : line;
+        };
+        list.dropped = { [weak list] (d: TODrag, line: int) in
+            list?.select(line);
+        };
+        names.contentView.addSubview(list);
+        self.show(names);
         self.show(TOGallery(row: 20, column: 60));
         TOGallery low = TOGallery(row: 618, column: 100);
         low.closable = true;

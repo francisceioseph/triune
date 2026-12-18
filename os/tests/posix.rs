@@ -698,14 +698,18 @@ fn windows_move_overlap_and_close() {
 /// The table, the tabs and the choice from a list in pixels (ADR-0059). After
 /// each event the picture is the one that painting everything leaves.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one session, step after step")]
 fn the_gallery_paints_only_what_changed() {
     use tvm::screen::{PointerEvent, pixel};
     enum Do {
         Key(&'static str),
         Click(i64, i64),
         Wheel(i64, i64),
+        Press(i64, i64),
+        Move(i64, i64),
+        Release(i64, i64),
     }
-    use Do::{Click, Key, Wheel};
+    use Do::{Click, Key, Move, Press, Release, Wheel};
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/gallery.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (stop, output) = run_program(&program, 0, b"", |system, input| {
@@ -718,6 +722,7 @@ fn the_gallery_paints_only_what_changed() {
         settle(system)?;
         let white = pixel(13, 13, 13);
         let (chosen, pale) = (pixel(10, 12, 13), pixel(12, 12, 12));
+        let blue = pixel(-11, -1, 13);
         // What to do, and a pixel to look at after it, with its color.
         let steps = [
             // The window in front is low: the choice opens over its control.
@@ -753,6 +758,15 @@ fn the_gallery_paints_only_what_changed() {
             ("a tile", Click(976, 126), Some((700, 72, pale))),
             ("closed", Key("q"), Some((700, 72, white))),
             ("from the Dock", Click(976, 50), Some((700, 72, pale))),
+            // A drag over a list, and the desktop: the window's contents start
+            // at (601, 428), and a line is 18 high from (609, 436).
+            ("held", Press(700, 463), Some((700, 463, chosen))),
+            ("dragged", Move(690, 483), Some((610, 483, blue))),
+            ("over the first", Move(690, 445), Some((610, 483, white))),
+            ("under the last", Move(690, 560), Some((610, 483, blue))),
+            ("outside", Move(500, 700), Some((610, 483, white))),
+            ("over a line", Move(640, 500), Some((610, 500, blue))),
+            ("dropped", Release(640, 500), Some((700, 500, chosen))),
         ];
         for (i, (what, step, look)) in steps.into_iter().enumerate() {
             match step {
@@ -761,6 +775,9 @@ fn the_gallery_paints_only_what_changed() {
                     system.push_pointer(PointerEvent::Press { x, y, button: 1 });
                     system.push_pointer(PointerEvent::Release { x, y, button: 1 });
                 }
+                Press(x, y) => system.push_pointer(PointerEvent::Press { x, y, button: 1 }),
+                Move(x, y) => system.push_pointer(PointerEvent::Move { x, y }),
+                Release(x, y) => system.push_pointer(PointerEvent::Release { x, y, button: 1 }),
                 Wheel(x, y) => system.push_pointer(PointerEvent::Wheel {
                     x,
                     y,
@@ -788,6 +805,7 @@ fn the_gallery_paints_only_what_changed() {
             input.type_in(b"\x12");
             let all = settle(system)?;
             assert!(system.picture().pixels == alone.pixels, "after {i}, {what}");
+            assert!(all > 0, "{i}, {what}: everything was painted again");
             eprintln!("{what}: {took} instructions, all: {all}");
         }
         input.type_in(b"\x03");
@@ -906,9 +924,9 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!([at(system, 300, 50), at(system, 368, 118)], [pale, chosen]);
         keys(system, b"\r")?;
         // The menu View opens at the side of the menu, and Size sorts by it.
-        click(system, 60, 72)?;
+        click(system, 60, 96)?; // View
         keep("work-1", &system.picture());
-        click(system, 200, 144)?;
+        click(system, 200, 168)?;
         keep("work-2", &system.picture());
         // A click on the same title closes its menu; one on another, too, and
         // opens that one.
@@ -918,7 +936,7 @@ fn the_workspace_opens_programs_and_windows() {
         click(system, 60, 48)?;
         assert!(before.pixels == system.picture().pixels, "File closed");
         click(system, 60, 48)?;
-        click(system, 60, 96)?;
+        click(system, 60, 120)?;
         keep("work-3", &system.picture());
         // Open, then the second program: the calculator, over Files.
         keys(system, b"\x1b[B")?;
@@ -996,4 +1014,88 @@ fn the_workspace_opens_programs_and_windows() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(left, Some(0), "the screen is left gray");
     assert!(output.ends_with("echo back\nback\n/ $ exit\n"), "{output}");
+}
+
+/// Files move between folders with the mouse (ADR-0062): the folder under it
+/// is outlined, Escape gives the drag up, and the shell finds the file where
+/// it was dropped.
+#[test]
+fn the_mouse_moves_files_between_folders() {
+    use tvm::screen::{PointerEvent, pixel};
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (slate, white, blue) = (pixel(-6, -2, 1), pixel(13, 13, 13), pixel(-11, -1, 13));
+    let pale = pixel(12, 12, 12);
+    let start = b"mkdir /a\nmkdir /b\necho hello > /a/f\nworkspace\n";
+    let (stop, output) = run_on(disk, 0, start, |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != slate {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let send = |system: &mut System<Typed, Vec<u8>>, event| {
+            let before = system.picture();
+            system.push_pointer(event);
+            settle_changed(system, &before)
+        };
+        let press = |x, y| PointerEvent::Press { x, y, button: 1 };
+        let release = |x, y| PointerEvent::Release { x, y, button: 1 };
+        let drag = |x, y| PointerEvent::Move { x, y };
+        // The root, with a selected, and f in the next column. A press selects
+        // f, and a move takes it over b, which is outlined.
+        send(system, press(340, 95))?;
+        send(system, drag(300, 100))?;
+        let took = send(system, drag(200, 113))?;
+        eprintln!("a move of a file: {took} instructions, with the wait after it");
+        keep("drag-0", &system.picture());
+        assert_eq!([at(system, 161, 113), at(system, 161, 131)], [blue, white]);
+        // Over a, where it is, nothing is outlined; and Escape gives it up.
+        send(system, drag(200, 95))?;
+        assert_eq!([at(system, 161, 95), at(system, 161, 113)], [pale, white]);
+        let before = system.picture();
+        input.type_in(b"\x1b");
+        settle_changed(system, &before)?;
+        system.push_pointer(release(200, 113));
+        settle(system)?;
+        keep("drag-1", &system.picture());
+        // Again, and dropped there. The second column is left empty. f is still
+        // selected, so this press changes nothing.
+        system.push_pointer(press(340, 95));
+        settle(system)?;
+        send(system, drag(200, 113))?;
+        send(system, release(200, 113))?;
+        keep("drag-2", &system.picture());
+        assert_eq!(at(system, 161, 113), white);
+        // One more window of folders, over the first, makes a folder in the
+        // root; and the first shows it, as the last line.
+        send(system, press(60, 120))?;
+        send(system, press(200, 120))?;
+        let before = system.picture();
+        input.type_in(b"nw\r");
+        settle_changed(system, &before)?;
+        send(system, press(168, 50))?;
+        system.push_pointer(release(168, 50));
+        settle(system)?;
+        keep("drag-3", &system.picture());
+        let line = |s: &System<Typed, Vec<u8>>, y| (168..190).any(|x| at(s, x, y) != white);
+        assert!(
+            line(system, 203) && !line(system, 221),
+            "w is in the first window"
+        );
+        // Log Out.
+        for event in [press(60, 168), release(60, 168)] {
+            system.push_pointer(event);
+        }
+        input.type_in(b"ls /a\ncat /b/f\nexit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert!(
+        output.ends_with("/ $ ls /a\n/ $ cat /b/f\nhello\n/ $ exit\n"),
+        "{output}"
+    );
 }

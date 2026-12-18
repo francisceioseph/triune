@@ -50,6 +50,10 @@ public class TOColumns : TOView {
     public (() -> void)? selectionChanged;
     // Enter, or a double click, on a line of column level.
     public (() -> void)? action;
+    // As those of a list, with the column before the line.
+    public ((int, int) -> TODrag?)? dragFrom;
+    public ((TODrag, int, int) -> int)? dropAt;
+    public ((TODrag, int, int) -> void)? dropped;
 
     public init(row r: int, column c: int, height h: int, width w: int) {
         super.init(row: r, column: c, height: h, width: w);
@@ -99,6 +103,19 @@ public class TOColumns : TOView {
         c.action = { [weak self] (sender: TOControl) in
             self?.act();
         };
+        int l = c.level;
+        c.dragFrom = { [weak self] (line: int) -> TODrag? in
+            return self?.drag(from: l, line);
+        };
+        c.dropAt = { [weak self] (d: TODrag, line: int) -> int in
+            guard let me = self else {
+                return -2;
+            }
+            return me.target(of: d, l, line);
+        };
+        c.dropped = { [weak self] (d: TODrag, line: int) in
+            self?.put(d, l, line);
+        };
         columns.add(c);
         self.addSubview(c);
         self.layout();
@@ -112,6 +129,35 @@ public class TOColumns : TOView {
         }
         changed();
         self.layout();
+    }
+
+    func drag(from i: int, _ line: int) -> TODrag? {
+        guard let from = _dragFrom else {
+            return nil;
+        }
+        return from(i, line);
+    }
+
+    func target(of d: TODrag, _ i: int, _ line: int) -> int {
+        guard let at = _dropAt else {
+            return -2;
+        }
+        return at(d, i, line);
+    }
+
+    func put(_ d: TODrag, _ i: int, _ line: int) {
+        guard let done = _dropped else {
+            return;
+        }
+        done(d, i, line);
+    }
+
+    // The text of a line of column i, or nil.
+    public func item(in i: int, line: int) -> TOString? {
+        if (i < 0 || i >= columns.count() || line < 0 || line >= columns.at(i).items.count()) {
+            return nil;
+        }
+        return columns.at(i).items.at(line);
     }
 
     private func act() {

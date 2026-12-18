@@ -424,6 +424,14 @@ public class TOContext {
     public func drawEdge(column: int, height: int) {
     }
 
+    // Where what is dragged would go: a line of a list, or all of it.
+    public func drawTarget(row: int, height: int, width: int) {
+    }
+
+    // What is dragged, by the mouse at row and column.
+    public func drawDrag(_ title: TOString, row: int, column: int) {
+    }
+
     // The edge, the background and the title of a menu.
     public func drawMenu(title: TOString, height: int, width: int) {
     }
@@ -1128,10 +1136,43 @@ public class TOResponder {
     }
 }
 
+// What the mouse drags from one view to another: the title that follows it,
+// and a text that says what it is, such as a path.
+public class TODrag {
+    public readonly TOString title;
+    public readonly TOString text;
+
+    public init(title t: TOString, text s: TOString) {
+        super.init();
+        _title = t;
+        _text = s;
+    }
+}
+
 // A rectangle of the screen that draws itself, holds other views, and may
 // handle keys. Its row and column count from its superview's top left
 // corner, and it draws from its own, cut at its edges.
 public class TOView : TOResponder {
+    // What the mouse would drag from row and column, where its button went
+    // down, or nil.
+    public func dragged(fromRow r: int, column c: int) -> TODrag? {
+        return nil;
+    }
+
+    // Whether the view takes drag at row and column; it shows where, until
+    // dropEnded().
+    public func accepts(_ drag: TODrag, row r: int, column c: int) -> bool {
+        return false;
+    }
+
+    // The button went up over a view that accepts drag there.
+    public func drop(_ drag: TODrag, row r: int, column c: int) {
+    }
+
+    // drag left the view, or was dropped or given up.
+    public func dropEnded() {
+    }
+
     public int row;
     public int column;
     public int height;
@@ -1826,9 +1867,17 @@ public class TOList : TOControl {
     public readonly int selected;
     public int top;
     public ((TOControl) -> void)? selectionChanged;
+    // What the mouse drags from a line; where a drag over a line would go: a
+    // line, −1 for the list as a whole, or −2 for nowhere; and what puts it
+    // there. A line of −1 is below the last.
+    public ((int) -> TODrag?)? dragFrom;
+    public ((TODrag, int) -> int)? dropAt;
+    public ((TODrag, int) -> void)? dropped;
+    private int target;
 
     public init(row r: int, column c: int, height h: int, width w: int) {
         super.init(row: r, column: c, height: h, width: w);
+        target = -2;
         _items = TOArray();
         _selected = -1;
         _top = 0;
@@ -1900,6 +1949,51 @@ public class TOList : TOControl {
             screen.drawItem(_items.at(i), row: r * step, width: self.width,
                             selected: i == _selected, focused: focused);
         }
+        self.showTarget(on: screen, under: 0);
+    }
+
+    // The line at row r, or −1.
+    public func line(at r: int) -> int {
+        int i = _top + r / drawingContext().lineHeight();
+        return r >= 0 && i < _items.count() ? i : -1;
+    }
+
+    // Draws where a drag would go, when the lines start at row first.
+    public func showTarget(on screen: TOContext, under first: int) {
+        int step = screen.lineHeight();
+        if (target >= _top && target < _top + self.lines()) {
+            screen.drawTarget(row: first + (target - _top) * step, height: step,
+                              width: self.width);
+        } else if (target == -1) {
+            screen.drawTarget(row: 0, height: self.height, width: self.width);
+        }
+    }
+
+    public func dragged(fromRow r: int, column c: int) -> TODrag? {
+        int i = self.line(at: r);
+        guard let from = _dragFrom else {
+            return nil;
+        }
+        return i < 0 ? nil : from(i);
+    }
+
+    public func accepts(_ drag: TODrag, row r: int, column c: int) -> bool {
+        guard let at = _dropAt else {
+            return false;
+        }
+        target = at(drag, self.line(at: r));
+        return target >= -1;
+    }
+
+    public func drop(_ drag: TODrag, row r: int, column c: int) {
+        guard let put = _dropped else {
+            return;
+        }
+        put(drag, target);
+    }
+
+    public func dropEnded() {
+        target = -2;
     }
 
     public func handle(key k: int) -> bool {
@@ -2200,8 +2294,15 @@ public class TOApplication : TOResponder {
     public int interval;
     private bool running;
     private bool stale;
-    // The view a button went down on, until it goes up.
+    // The view a button went down on, until it goes up, and where that was.
     private TOView? grabbed;
+    private int downRow;
+    private int downColumn;
+    // What the mouse drags, whether the view was asked for it, and the view
+    // that would take it.
+    private TODrag? drag;
+    private bool asked;
+    private TOView? over;
 
     // A program in the terminal.
     public init() {
@@ -2396,6 +2497,9 @@ public class TOApplication : TOResponder {
                 if (x.mouseDown(row: row - x.rowOnScreen(), column: column - x.columnOnScreen(),
                                 clicks: _keyboard.clicks)) {
                     grabbed = x;
+                    downRow = row;
+                    downColumn = column;
+                    asked = false;
                     return;
                 }
             } else if (x.scrollWheel(k == keyWheelUp ? -3 : 3)) {
@@ -2414,11 +2518,67 @@ public class TOApplication : TOResponder {
         }
         int row = _keyboard.mouseRow - v.rowOnScreen();
         int column = _keyboard.mouseColumn - v.columnOnScreen();
+        int far = _keyboard.slop + 1;
+        int down = _keyboard.mouseRow - downRow;
+        int across = _keyboard.mouseColumn - downColumn;
+        if (!up && !asked && (down >= far || down <= -far || across >= far || across <= -far)) {
+            asked = true;
+            drag = v.dragged(fromRow: downRow - v.rowOnScreen(),
+                             column: downColumn - v.columnOnScreen());
+        }
+        if (drag != nil) {
+            return self.carry(up: up);
+        }
         if (up) {
             grabbed = nil;
             return v.mouseUp(row: row, column: column);
         }
         return v.mouseDragged(row: row, column: column);
+    }
+
+    // What is dragged moved, or was let go: the deepest view under the mouse
+    // that accepts it shows where it would go, and then gets it.
+    private func carry(up: bool) -> bool {
+        guard let d = drag else {
+            return false;
+        }
+        int row = _keyboard.mouseRow;
+        int column = _keyboard.mouseColumn;
+        TOView? at = nil;
+        for (int i = _windows.count() - 1; i >= 0 && at == nil; i--) {
+            at = _windows.at(i).hitTest(row: row, column: column);
+        }
+        over?.dropEnded();
+        over = nil;
+        while (over == nil) {
+            guard let x = at else {
+                break;
+            }
+            if (x.accepts(d, row: row - x.rowOnScreen(), column: column - x.columnOnScreen())) {
+                over = x;
+            }
+            at = x.superview();
+        }
+        if (up) {
+            TOView? taker = over;
+            over = nil;
+            self.giveUp();
+            guard let t = taker else {
+                return true;
+            }
+            t.drop(d, row: row - t.rowOnScreen(), column: column - t.columnOnScreen());
+            t.dropEnded();
+        }
+        return true;
+    }
+
+    // Drags nothing any more.
+    private func giveUp() {
+        over?.dropEnded();
+        over = nil;
+        drag = nil;
+        grabbed = nil;
+        stale = true;
     }
 
     // Draws every window, the last on top, and refreshes the screen. The
@@ -2434,6 +2594,10 @@ public class TOApplication : TOResponder {
                 _screen.drawShade();
             }
             w.display(on: _screen);
+        }
+        if (drag != nil) {
+            _screen.drawDrag(drag?.title ?? "", row: _keyboard.mouseRow,
+                             column: _keyboard.mouseColumn);
         }
         _screen.refresh();
     }
@@ -2527,6 +2691,16 @@ public class TOApplication : TOResponder {
         }
         if (k == keyMouseDragged || k == keyMouse && !_keyboard.mousePressed) {
             if (self.follow(up: k == keyMouse)) {
+                stale = true;
+            }
+            return;
+        }
+        // While something is dragged, Escape gives it up, and no view gets
+        // keys; control keys go to the application, such as Ctrl-C.
+        if (drag != nil) {
+            if (k == 27) {
+                self.giveUp();
+            } else if (k < 32 && self.handle(key: k)) {
                 stale = true;
             }
             return;

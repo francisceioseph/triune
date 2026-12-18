@@ -1,0 +1,126 @@
+// Transfer: copies files and folders, and holds what was cut or copied until
+// it is pasted (milestone M17, ADR-0062).
+module Transfer;
+
+cimport "errno.h";
+import System;
+
+// The path that Cut or Copy took, for any window of the program.
+private TOString? held = nil;
+private bool heldToMove = false;
+
+public class TOTransfer {
+    // The last element of path, and what comes before it.
+    public class func name(of path: TOString) -> TOString {
+        TOArray<TOString> parts = path.components(separatedBy: "/");
+        return parts.at(parts.count() - 1);
+    }
+
+    public class func folder(of path: TOString) -> TOString {
+        int n = path.length() - TOTransfer.name(of: path).length() - 1;
+        return n < 1 ? "/" : path.substring(from: 0, to: n);
+    }
+
+    public class func joining(_ folder: TOString, _ name: TOString) -> TOString {
+        return folder.isEqual("/") ? folder.appending(name) : TOPath.joining(folder, name);
+    }
+
+    // Whether path is source or in it. Both start at the root.
+    public class func isInside(_ path: TOString, of source: TOString) -> bool {
+        return path.isEqual(source) || path.hasPrefix(source.appending("/"));
+    }
+
+    // Holds path, to move it, or to copy it, where it is pasted.
+    public class func hold(_ path: TOString, toMove move: bool) {
+        held = path;
+        heldToMove = move;
+    }
+
+    public class func forget() {
+        held = nil;
+    }
+
+    public class func heldPath() -> TOString? {
+        return held;
+    }
+
+    public class func movesHeld() -> bool {
+        return heldToMove;
+    }
+
+    // A name that is free in folder: name, or "name copy" and so on.
+    public class func freeName(_ name: TOString, in folder: TOString) -> TOString {
+        TOString out = name;
+        for (int i = 1; TOFile.exists(TOTransfer.joining(folder, out)); i++) {
+            out = i == 1 ? "\(name) copy" : "\(name) copy \(i)";
+        }
+        return out;
+    }
+
+    // Copies the file or folder source into folder, as name, replacing a file
+    // there. What has been copied takes its name only when it is complete: a
+    // copy that fails, as on a full disk, leaves what was there.
+    public class func copy(_ source: TOString, into folder: TOString, as name: TOString) throws {
+        TOString part = TOTransfer.joining(folder, TOTransfer.freeName(".part", in: folder));
+        do {
+            try TOTransfer.write(source, part);
+            try TOFile.rename(part, to: TOTransfer.joining(folder, name));
+        } catch let e {
+            TOTransfer.erase(part);
+            throw e;
+        }
+    }
+
+    private class func write(_ source: TOString, _ target: TOString) throws {
+        TOFileStatus st = try TOFileStatus.of(source);
+        if (st.isDevice) {
+            throw TOSystemError(code: EINVAL, name: source);
+        }
+        if (st.isDirectory) {
+            try TODirectory.make(target);
+            TOArray<TOString> names = try TODirectory.names(at: source);
+            for (int i = 0; i < names.count(); i++) {
+                TOString name = names.at(i);
+                if (!name.isEqual(".") && !name.isEqual("..")) {
+                    try TOTransfer.write(TOTransfer.joining(source, name),
+                                         TOTransfer.joining(target, name));
+                }
+            }
+            return;
+        }
+        TOFile input = try TOFile.reading(source);
+        TOFile output = try TOFile.writing(target);
+        while (true) {
+            TOData d = try input.read(max: 4096);
+            if (d.count() == 0) {
+                break;
+            }
+            try output.write(data: d);
+        }
+        input.close();
+        output.close();
+    }
+
+    // Takes away what is at path, as far as it can.
+    private class func erase(_ path: TOString) {
+        TOFileStatus? st = try? TOFileStatus.of(path);
+        if (st == nil) {
+            return;
+        }
+        if (!st?.isDirectory) {
+            try? TOFile.remove(path);
+            return;
+        }
+        TOArray<TOString>? list = try? TODirectory.names(at: path);
+        guard let names = list else {
+            return;
+        }
+        for (int i = 0; i < names.count(); i++) {
+            TOString name = names.at(i);
+            if (!name.isEqual(".") && !name.isEqual("..")) {
+                TOTransfer.erase(TOTransfer.joining(path, name));
+            }
+        }
+        try? TODirectory.remove(path);
+    }
+}

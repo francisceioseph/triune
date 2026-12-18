@@ -71,6 +71,10 @@ fn instructions() {
     );
     let sort = |keys: &str| steps(&disk, &format!("files /bin\n{keys}q"));
     eprintln!("sorting /bin in files: {}", sort("s") - sort(""));
+    eprintln!(
+        "copying the largest program: {}",
+        sort("s\x1b[Fcp") - sort("s\x1b[Fc")
+    );
     // A key typed in edit, as the difference between 20 keys and none.
     let edit = |keys: usize| steps(&disk, &format!("edit /tmp/e\n{}\x13\x11", "x".repeat(keys)));
     eprintln!("a key in edit: {}", (edit(20) - edit(0)) / 20);

@@ -186,6 +186,17 @@ class Show : TOApplication {
 
 The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `workspace` shows them all on the screen.
 
+### Dragging
+
+The mouse drags things from one view to another on the screen of pixels ([ADR-0062](../docs/adr/0062-the-workspace.md)):
+
+- After 4 pixels with the button held, the view under the place where it went down is asked `dragged(fromRow:column:)`. A `TODrag` has a title, which follows the mouse, and a text that says what it is.
+- The deepest view under the mouse whose `accepts(_:row:column:)` is true shows where it would go, until `dropEnded()`. It gets `drop(_:row:column:)` when the button goes up.
+- Escape gives up. Other keys wait, but control keys, such as Ctrl-C, go to the application.
+- `TOList`, `TOTable` and `TOColumns` have closures for these: `dragFrom`, `dropAt`, which says the line to outline, −1 for the whole list or −2 for nowhere, and `dropped`.
+
+A terminal reports no moves, so nothing is dragged there.
+
 ### Menus and the Dock
 
 The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows that **float**: they stay over the others, and never get the keys.

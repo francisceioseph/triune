@@ -41,7 +41,16 @@ Everything still runs in one process. A window server with processes of their ow
 - A column reads only the names and which are folders, as `getdents64` gives them. The panel reads the status of the one selected.
 - Letters do not search in a column, since they are the keys of `files`. `/` filters.
 
-### 6. The session
+### 6. Moving and copying files
+
+- The mouse drags a name after 4 pixels, and a label follows it. The folder it would go into is outlined: one in a list, or the one a column shows. Letting go moves the file, also into another window. Escape gives up.
+- In the kit, a view says what can be dragged from it with `dragged(fromRow:column:)`, and what it takes with `accepts(_:row:column:)` and `drop(_:row:column:)`. `TOList` has closures for the three.
+- `x`, `c` and `p` cut, copy and paste, in a terminal too. `n` makes a folder. One name at a time is chosen.
+- A file that would replace another asks first. A folder never replaces anything, and cannot go into itself.
+- A move is a `rename`. A copy is written as `.part` beside its place and renamed when complete, so a full disk leaves nothing half done.
+- After a change, the other windows of folders read theirs again.
+
+### 7. The session
 
 - `tos run --display` types `workspace` before anything else, so the session starts there. Log Out goes back to the shell. With `--shell` it starts in the shell.
 - `init`, the kernel and the disk do not know whether someone looks at the screen: the machine always has one.
@@ -65,5 +74,17 @@ NeXTSTEP's menu is a window like any other, which the kit has. A bar would take 
 
 - Programs say what they can do in one place, `menuItems()`, and keep their keys.
 - The menu and the Dock are in modules of their own: programs in the terminal do not carry them.
-- A frame of a dragged window costs up to 920 000 instructions over a folder of 40 files, since the menu and the Dock are also drawn and compared. The limit set for it is 1 000 000.
+- Everything is measured in instructions, of which TVM runs about 130 million a second:
+
+| | Before | Now |
+|--|-------:|----:|
+| a frame of a dragged window, at most (the limit set was 1 000 000) | 620 000 | 820 000 |
+| a key in `edit`, in the terminal | 280 180 | 280 831 |
+| `files` opens `/bin` as a table | 2 045 108 | 2 044 179 |
+| `files` goes from the table of `/bin` to columns | | 1 001 763 |
+| copying the largest program, 432 000 octets | | 23 554 575 |
+
+- The frame costs more because the menu and the Dock are also drawn and compared, and a window of folders holds more names.
+- A copy holds the Workspace until it ends: about 0.2 s for the largest program.
+- Programs in the terminal grow by some 3 000 trytes of code, for the drags in `TUI`, which they do not use.
 - A program that hangs stops the whole Workspace, until it has processes for its windows.

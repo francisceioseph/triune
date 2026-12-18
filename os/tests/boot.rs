@@ -1572,3 +1572,69 @@ fn files_shows_folders_in_columns() {
     );
     assert_eq!(two[2], "why                  |                     |");
 }
+
+/// Cut, Copy and Paste in `files` (ADR-0062): files and folders, a name that
+/// is taken, a folder into itself, and a disk that fills up.
+#[test]
+fn files_moves_and_copies() {
+    let big = "x".repeat(900_000);
+    let disk = disk_with(
+        &[
+            ("/bin/init", "init"),
+            ("/bin/sh", "sh"),
+            ("/bin/files", "files"),
+            ("/bin/mkdir", "mkdir"),
+            ("/bin/ls", "ls"),
+            ("/bin/cat", "cat"),
+            ("/bin/echo", "echo"),
+        ],
+        &[("/z", &big)],
+    );
+    let (up, down, home, end) = ("\x1b[A", "\x1b[B", "\x1b[H", "\x1b[F");
+    let make = "mkdir /a\nmkdir /b\nmkdir /a/sub\necho hello > /a/f\necho deep > /a/sub/g\n";
+    // Move /a/f to /b: the root shows a, b, bin, dev, tmp and z.
+    let first = format!("{end}x{home}\r{down}\rpq");
+    // Copy a into b, then a into itself, which is refused; and make a folder.
+    let second = format!("{home}c{down}\rp{home}\r{up}c\rpnnew\rq");
+    // Move another f over the one in b: first not, then yes.
+    let third = format!("{end}x{home}\r{down}\rpcprq");
+    // There is no room for another z, in b, after b/a.
+    let fourth = format!("{end}c{home}{down}\rpq");
+    let parts = [
+        ("$ ", format!("{make}files /a\n").into_bytes()),
+        ("files: /a", first.into_bytes()),
+        ("$ ", b"files /\n".to_vec()),
+        ("files: /", second.into_bytes()),
+        ("$ ", b"echo again > /a/f\nfiles /a\n".to_vec()),
+        ("files: /a", third.into_bytes()),
+        ("$ ", b"cat /b/f\nfiles /\n".to_vec()),
+        ("files: /", fourth.into_bytes()),
+        ("$ ", b"ls /a\nls -a /b\ncat /b/a/sub/g\nexit\n".to_vec()),
+    ];
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(m, k)| (*m, k.as_slice())).collect();
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    let said: Vec<&str> = screen
+        .left
+        .iter()
+        .map(|s| s.lines().last().unwrap())
+        .collect();
+    assert_eq!(said[0], "Moved f to /b");
+    assert_eq!(said[1], "Made new");
+    assert_eq!(said[2], "Moved f to /b");
+    assert!(said[3].contains("No space left"), "{said:?}");
+    assert!(
+        output.contains("go into itself"),
+        "a was copied into itself"
+    );
+    let text = screen.text();
+    assert!(text.contains("/ $ cat /b/f\nagain\n"), "{text}");
+    assert!(
+        text.ends_with(
+            "/ $ ls /a\nnew\nsub\n/ $ ls -a /b\n.\n..\na\nf\n/ $ cat /b/a/sub/g\ndeep\n/ $ exit"
+        ),
+        "{text}"
+    );
+}

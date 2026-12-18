@@ -15,6 +15,7 @@ import Columns;
 import Controls;
 import System;
 import TUI;
+import Transfer;
 
 // The columns of the table.
 private int byName = 0;
@@ -125,6 +126,9 @@ public class TOBrowser : TOWindow {
     // Shows the file at a path, whose name in the folder is the second: to
     // edit it, if the third is true.
     public ((TOString, TOString, bool) -> void)? openFile;
+    // Called after files were moved, copied, renamed or deleted, for the
+    // program to have its other windows read their folders again.
+    public (() -> void)? filesChanged;
     // Whether openFile can edit.
     public bool canEdit;
     private TOString folder;
@@ -189,6 +193,30 @@ public class TOBrowser : TOWindow {
         viewer.hidden = true;
         viewer.selectionChanged = { [weak self] () in
             self?.showNext();
+        };
+        viewer.dragFrom = { [weak self] (i: int, line: int) -> TODrag? in
+            return self?.drag(column: i, line);
+        };
+        viewer.dropAt = { [weak self] (d: TODrag, i: int, line: int) -> int in
+            guard let me = self else {
+                return -2;
+            }
+            return me.target(of: d, column: i, line);
+        };
+        viewer.dropped = { [weak self] (d: TODrag, i: int, line: int) in
+            self?.put(d, column: i, line);
+        };
+        table.dragFrom = { [weak self] (line: int) -> TODrag? in
+            return self?.drag(column: -1, line);
+        };
+        table.dropAt = { [weak self] (d: TODrag, line: int) -> int in
+            guard let me = self else {
+                return -2;
+            }
+            return me.target(of: d, column: -1, line);
+        };
+        table.dropped = { [weak self] (d: TODrag, line: int) in
+            self?.put(d, column: -1, line);
         };
         viewer.action = { [weak self] () in
             self?.openSelected(editing: false);
@@ -422,6 +450,167 @@ public class TOBrowser : TOWindow {
         return isFolder(name) ? name.substring(from: 0, to: name.length() - 1) : name;
     }
 
+    // A line of column i, or of the table for −1; or nil. And the folder it is
+    // in.
+    private func name(column i: int, at line: int) -> TOString? {
+        if (i >= 0) {
+            return viewer.item(in: i, line: line);
+        }
+        return line < 0 || line >= table.items.count() ? nil : table.items.at(line);
+    }
+
+    private func folder(column i: int) -> TOString {
+        return i >= 0 ? self.pathOf(i) : folder;
+    }
+
+    // What the mouse drags from a line.
+    func drag(column i: int, _ line: int) -> TODrag? {
+        guard let name = self.name(column: i, at: line) else {
+            return nil;
+        }
+        if (name.isEqual("../")) {
+            return nil;
+        }
+        TOString plain = isFolder(name) ? name.substring(from: 0, to: name.length() - 1) : name;
+        return TODrag(title: plain, text: TOTransfer.joining(self.folder(column: i), plain));
+    }
+
+    // The folder that the line item of the folder at path stands for: the one
+    // it names, or the folder itself.
+    private func path(in path: TOString, _ item: TOString?) -> TOString {
+        guard let name = item else {
+            return path;
+        }
+        if (name.isEqual("../")) {
+            return TOTransfer.folder(of: path);
+        }
+        if (!isFolder(name)) {
+            return path;
+        }
+        return TOTransfer.joining(path, name.substring(from: 0, to: name.length() - 1));
+    }
+
+    // Where d would go when it is over a line: into the folder of that line,
+    // or, with −1, into the one that the list shows. −2 if it is there
+    // already, or would go into itself.
+    func target(of d: TODrag, column i: int, _ line: int) -> int {
+        TOString path = self.folder(column: i);
+        TOString into = self.path(in: path, self.name(column: i, at: line));
+        if (TOTransfer.isInside(into, of: d.text) || into.isEqual(TOTransfer.folder(of: d.text))) {
+            return -2;
+        }
+        return into.isEqual(path) ? -1 : line;
+    }
+
+    func put(_ d: TODrag, column i: int, _ line: int) {
+        self.place(d.text, into: self.path(in: self.folder(column: i),
+                                           self.name(column: i, at: line)), moving: true);
+    }
+
+    // Moves, or copies, the file or folder at source into a folder, after an
+    // alert if a file there would be lost. Returns whether it did.
+    private func place(_ source: TOString, into target: TOString, moving: bool) -> bool {
+        TOString name = TOTransfer.name(of: source);
+        if (TOTransfer.isInside(target, of: source)) {
+            message.text = "\(name) cannot go into itself";
+            return false;
+        }
+        if (target.isEqual(TOTransfer.folder(of: source))) {
+            if (moving) {
+                message.text = "\(name) is there already";
+                return false;
+            }
+            name = TOTransfer.freeName(name, in: target);
+        }
+        TOString to = TOTransfer.joining(target, name);
+        if (TOFile.exists(to)) {
+            TOFileStatus? old = try? TOFileStatus.of(to);
+            TOFileStatus? new = try? TOFileStatus.of(source);
+            if (old?.isDirectory || new?.isDirectory) {
+                message.text = "There is a \(name) there already";
+                return false;
+            }
+            TOAlert alert = TOAlert(title: "Replace", message: "Replace the \(name) that is there?",
+                                    buttons: ["Replace", "Cancel"]);
+            alert.setKind(buttonDanger, of: 0);
+            if (self.ask(alert) != 0) {
+                return false;
+            }
+        }
+        bool done = false;
+        do {
+            if (moving) {
+                try TOFile.rename(source, to: to);
+            } else {
+                try TOTransfer.copy(source, into: target, as: name);
+            }
+            message.text = "\(moving ? "Moved" : "Copied") \(name) to \(target)";
+            done = true;
+        } catch let e {
+            message.text = "\(name) stays where it was: \(e.description())";
+        }
+        self.load(selecting: target.isEqual(folder) ? name : self.selectedName());
+        self.tellOthers();
+        return done;
+    }
+
+    private func tellOthers() {
+        guard let tell = _filesChanged else {
+            return;
+        }
+        tell();
+    }
+
+    // Reads the folder again after something else changed it. If it is gone,
+    // shows the nearest one that is not.
+    public func refresh() {
+        while (!TOFile.exists(folder)) {
+            folder = TOTransfer.folder(of: folder);
+        }
+        self.load(selecting: self.selectedName());
+    }
+
+    // Cut and Copy hold the selected name until Paste.
+    private func hold(toMove move: bool) {
+        guard let name = self.selectedName() else {
+            return;
+        }
+        if (name.isEqual("..")) {
+            return;
+        }
+        TOTransfer.hold(TOTransfer.joining(folder, name), toMove: move);
+        message.text = "p \(move ? "moves" : "copies") \(name) into the folder shown";
+    }
+
+    private func paste() {
+        guard let source = TOTransfer.heldPath() else {
+            message.text = "Nothing was cut or copied";
+            return;
+        }
+        bool move = TOTransfer.movesHeld();
+        if (self.place(source, into: folder, moving: move) && move) {
+            TOTransfer.forget();
+        }
+    }
+
+    private func makeFolder() {
+        TOAlert alert = TOAlert(title: "New folder", message: "The name of the new folder:",
+                                buttons: ["Make", "Cancel"]);
+        TOTextField field = alert.addField("");
+        if (self.ask(alert) != 0 || field.text.length() == 0) {
+            return;
+        }
+        self.enter();
+        do {
+            try TODirectory.make(field.text);
+            message.text = "Made \(field.text)";
+            self.load(selecting: field.text);
+            self.tellOthers();
+        } catch let e {
+            message.text = e.description();
+        }
+    }
+
     func showSelected() {
         TOString shown = filter.length() > 0 ? " (names with \"\(filter)\")" : "";
         place.text = " files: \(folder)\(shown)";
@@ -490,6 +679,7 @@ public class TOBrowser : TOWindow {
             message.text = e.description();
         }
         self.load(selecting: nil);
+        self.tellOthers();
     }
 
     func renameSelected() {
@@ -510,6 +700,7 @@ public class TOBrowser : TOWindow {
             try TOFile.rename(name, to: field.text);
             message.text = "Renamed \(name) to \(field.text)";
             self.load(selecting: field.text);
+            self.tellOthers();
         } catch let e {
             message.text = e.description();
         }
@@ -567,7 +758,15 @@ public class TOBrowser : TOWindow {
         TOMenuItem only = self.item("Filter...", '/', "/");
         only.checked = filter.length() > 0;
         view.add(only);
-        return [TOMenuItem(title: "File", items: [open, edit, rename, remove]),
+        TOMenuItem cut = self.item("Cut", 'x', "x");
+        TOMenuItem copy = self.item("Copy", 'c', "c");
+        TOMenuItem paste = self.item("Paste", 'p', "p");
+        cut.enabled = named;
+        copy.enabled = named;
+        paste.enabled = TOTransfer.heldPath() != nil;
+        TOMenuItem make = self.item("New Folder...", 'n', "n");
+        return [TOMenuItem(title: "File", items: [open, edit, make, rename, remove]),
+                TOMenuItem(title: "Edit", items: [cut, copy, paste]),
                 TOMenuItem(title: "View", items: view)];
     }
 
@@ -579,6 +778,12 @@ public class TOBrowser : TOWindow {
             self.removeSelected();
         } else if (k == 'r') {
             self.renameSelected();
+        } else if (k == 'x' || k == 'c') {
+            self.hold(toMove: k == 'x');
+        } else if (k == 'p') {
+            self.paste();
+        } else if (k == 'n') {
+            self.makeFolder();
         } else if (k == 'v') {
             self.show(inColumns: !_showsColumns);
         } else if (k == 's' && !_showsColumns) {

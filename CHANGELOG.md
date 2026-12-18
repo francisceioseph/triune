@@ -128,6 +128,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0061 (proposed): TVM's screen has 1024 × 768 pixels instead of 640 × 480 (M17a). Spec §9.8 changes in the line that gives the size. `paint` keeps its palette at the bottom of any screen.
 - M17b: `workspace`, a new program, takes the place of `desk` (ADR-0062, proposed). Its Dock starts programs, and its menu shows what the window in front can do. `tos run --display` starts in it, unless `--shell` is given, and Log Out goes back to the shell. The kit gains windows that float, and the library modules `Menu`, `Dock` and `Icons`. `scripts/icons.py` packs the icons, which are ternary masks.
 - M17c: `files` shows folders in columns too, as the file viewer of NeXTSTEP: `v`, or the menu View, goes from the table to them and back, and the Workspace starts with them. `Columns` is a new library module, and `TODirectory` gains `listing(at:)`, which tells folders from files without reading the status of each.
+- M17d: files move between folders with the mouse, and `files` gains `x`, `c` and `p` to cut, copy and paste, and `n` to make a folder. The kit gains drags from one view to another. `Transfer` is a new library module, which copies files and whole folders, and leaves nothing half copied on a full disk. Milestone M17 is done.
 - ADR-0058 accepted as proposed.
 
 ### Changed
