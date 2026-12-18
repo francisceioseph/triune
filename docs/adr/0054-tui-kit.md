@@ -1,6 +1,6 @@
 # ADR-0054: Grow `TUI` into a kit in the style of NeXTSTEP: nested views, windows, a chain of responders, controls with closures, and the mouse
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Affects:** [os/tui.md](../../os/tui.md), the library module `TUI`, the Foundation's `TOArray`, `more`, `edit`, `calc`, `snake`, the new program `files`, the boot tests
 
