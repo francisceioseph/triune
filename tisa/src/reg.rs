@@ -64,12 +64,14 @@ impl Reg {
 
     /// The register's field value, in −13 … +13.
     #[must_use]
+    #[inline]
     pub const fn field(self) -> i8 {
         self.0
     }
 
     /// A dense index in 0 … 26, for register files.
     #[must_use]
+    #[inline]
     pub const fn index(self) -> usize {
         // field + 13 is in 0 … 26.
         (self.0 + 13) as usize

@@ -110,6 +110,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M14d: `Pixels`, a TObjC module, gathers commands for `/dev/screen` into one `write`, packs ternary masks from patterns, and waits for the mouse and for a key at once. `paint`, a new program, draws rectangles with the mouse: a palette of the 27 colors whose channels are a trit each, a shadow blended under each rectangle, and a weight that the wheel changes. Its title is drawn with glyphs whose −1 trits are their shadows. Filling the whole screen takes 1 843 instructions, where a loop over its pixels would take about 3.5 million. Milestone M14 is done.
 - ADR-0055 accepted as proposed.
 - The `speed` benchmark (`cargo bench -p tos --bench speed`): instructions a second of TVM on a boot, a shell session and two loops, with a hash of the final state. [tvm/README.md](tvm/README.md#speed) records the baseline.
+- TVM runs 5 to 7 times faster, with the same results: 64-bit arithmetic for words, TLB entries with the address and permissions ready, loads and stores without allocation, tritwise operations on masks, devices asked for interrupts only when something changed, and LTO in the release profile. [tvm/README.md](tvm/README.md#speed) measures each step.
 
 ### Changed
 

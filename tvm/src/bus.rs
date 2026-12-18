@@ -39,12 +39,24 @@ pub trait Bus {
         (0..3).all(|i| self.is_backed(addr.wrapping_add(i)))
     }
 
-    /// Reads the word at `addr`, a multiple of 3, by its three trytes.
+    /// Reads the word at `addr`, a multiple of 3. By default as
+    /// [`Bus::read_trytes`]; a device gives its register.
     ///
     /// # Errors
     ///
     /// Returns the first address with nothing behind it.
     fn read_word(&self, addr: Word) -> Result<Word, Unbacked> {
+        self.read_trytes(addr)
+    }
+
+    /// Reads the word at `addr`, a multiple of 3, by its three trytes, as a
+    /// fetch or a page-table read does, so that a device register cannot be
+    /// read this way (spec §9.8).
+    ///
+    /// # Errors
+    ///
+    /// Returns the first address with nothing behind it.
+    fn read_trytes(&self, addr: Word) -> Result<Word, Unbacked> {
         let t0 = self.read(addr)?;
         let t1 = self.read(addr.wrapping_add(1))?;
         let t2 = self.read(addr.wrapping_add(2))?;
@@ -69,6 +81,13 @@ pub trait Bus {
         }
         Ok(())
     }
+}
+
+/// The first of the three addresses from `addr` with nothing behind it.
+#[cold]
+fn first_unbacked(bus: &impl Bus, addr: Word) -> Unbacked {
+    let mut addrs = (0..3).map(|i| addr.wrapping_add(i));
+    Unbacked(addrs.find(|&a| !bus.is_backed(a)).unwrap_or(addr))
 }
 
 /// A contiguous block of RAM: `size` trytes starting at `base`, all zero.
@@ -136,6 +155,7 @@ impl Ram {
         self.cells.get_mut(start..start.checked_add(len)?)
     }
 
+    #[inline]
     fn index(&self, addr: Word) -> Option<usize> {
         let offset = addr.value().checked_sub(self.base)?;
         usize::try_from(offset)
@@ -154,20 +174,43 @@ impl core::fmt::Debug for Ram {
 }
 
 impl Bus for Ram {
+    #[inline]
     fn read(&self, addr: Word) -> Result<Tryte, Unbacked> {
         self.index(addr)
             .map(|i| self.cells[i])
             .ok_or(Unbacked(addr))
     }
 
+    #[inline]
     fn write(&mut self, addr: Word, value: Tryte) -> Result<(), Unbacked> {
         let i = self.index(addr).ok_or(Unbacked(addr))?;
         self.cells[i] = value;
         Ok(())
     }
 
+    #[inline]
     fn is_backed(&self, addr: Word) -> bool {
         self.index(addr).is_some()
+    }
+
+    #[inline]
+    fn read_trytes(&self, addr: Word) -> Result<Word, Unbacked> {
+        match self.index(addr).and_then(|i| self.cells.get(i..i + 3)) {
+            Some(&[t0, t1, t2]) => Ok(Word::from_trytes([t0, t1, t2])),
+            _ => Err(first_unbacked(self, addr)),
+        }
+    }
+
+    #[inline]
+    fn write_word(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
+        let i = self.index(addr);
+        match i.and_then(|i| self.cells.get_mut(i..i + 3)) {
+            Some(cells) => {
+                cells.copy_from_slice(&value.to_trytes());
+                Ok(())
+            }
+            None => Err(first_unbacked(self, addr)),
+        }
     }
 }
 

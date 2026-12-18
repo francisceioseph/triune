@@ -4,7 +4,8 @@
 //! module keeps the values and implements the views: `sstatus`, `sie` and
 //! `sip` show part of `mstatus`, `mie` and `mip`.
 
-use tisa::privileged::{self, Csr, Interrupt, status};
+use tisa::paging::Context;
+use tisa::privileged::{self, Csr, Interrupt, Mode, status};
 use tisa::{Trit, Word};
 
 /// The trits of `mip` that software in M may write: the S interrupts (spec §7.6).
@@ -72,6 +73,18 @@ pub struct Csrs {
     /// `mip`, `mie` and `mideleg` as bit masks, kept in step with them: the
     /// hart checks interrupts before every instruction.
     masks: [u8; 3],
+    /// What address translation takes from `satp` and `mstatus`, kept in
+    /// step with them: the hart needs it for every access to memory.
+    translation: Translation,
+}
+
+/// The fields of `satp` and `mstatus` that translation depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Translation {
+    /// The page of the root table, if `satp.MODE` is 1.
+    root: Option<i64>,
+    sum: bool,
+    mxr: bool,
 }
 
 impl Csrs {
@@ -154,6 +167,32 @@ impl Csrs {
             interrupt_bits(self.mie),
             interrupt_bits(self.mideleg),
         ];
+        // S translates if any mode does, so it shows the root.
+        let has = |trit| self.mstatus.trit(trit) == Trit::Pos;
+        let ctx = Context::new(
+            Mode::Supervisor,
+            self.satp,
+            has(status::SUM),
+            has(status::MXR),
+        );
+        self.translation = Translation {
+            root: ctx.root,
+            sum: ctx.sum,
+            mxr: ctx.mxr,
+        };
+    }
+
+    /// What address translation depends on in `mode` (spec §8.1).
+    #[must_use]
+    #[inline]
+    pub fn translation(&self, mode: Mode) -> Context {
+        let Translation { root, sum, mxr } = self.translation;
+        Context {
+            root: if mode == Mode::Machine { None } else { root },
+            mode,
+            sum,
+            mxr,
+        }
     }
 
     fn write_field(&mut self, csr: Csr, value: Word) {
@@ -213,10 +252,10 @@ impl Csrs {
     /// Sets or clears an interrupt's pending trit in `mip`, as the platform
     /// does for the M interrupts (spec §7.6).
     pub fn set_pending(&mut self, interrupt: Interrupt, pending: bool) {
-        let t = if pending { Trit::Pos } else { Trit::Zero };
-        if self.mip.trit(interrupt.number()) == t {
+        if (self.masks[0] >> interrupt.number() & 1 == 1) == pending {
             return;
         }
+        let t = if pending { Trit::Pos } else { Trit::Zero };
         let mut trits = self.mip.to_trits();
         trits[interrupt.number() as usize] = t;
         self.mip = Word::from_trits(&trits);
@@ -239,7 +278,8 @@ impl Csrs {
         self.instret = self.instret.wrapping_add(1);
     }
 
-    /// Changes one trit of `mstatus`, as a trap or an `xRET` does.
+    /// Changes one trit of `mstatus`, as a trap or an `xRET` does: never
+    /// `SUM` or `MXR`, which `translation` copies.
     pub(crate) fn set_status(&mut self, trit: u32, value: Trit) {
         let mut trits = self.mstatus.to_trits();
         trits[trit as usize] = value;

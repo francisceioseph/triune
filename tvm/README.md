@@ -70,7 +70,7 @@ Principles the code follows:
 - **A pure core, an imperative shell.** Semantics are pure functions in `tisa`; the hart only moves values. A trapping instruction is detected before any write, so it has no effect, as §5.10 requires.
 - **Small traits at the seams.** `Bus` lets devices join RAM later; `Environment` lets Triune OS replace the minimal environment; `MinimalEnv` is generic over its streams so tests run programs against in-memory buffers.
 - **No dependencies.** The crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
-- **Caches that never change behavior.** The hart caches decoded instruction words, and keeps a TLB of 512 leaf entries keyed by root table and virtual page, which `SFENCE.VMA` empties (§8.10). Permissions are checked on every access from the cached entry.
+- **Caches that never change behavior.** The hart caches decoded instruction words, and keeps a TLB of 512 leaf entries keyed by root table and virtual page, which `SFENCE.VMA` empties (§8.10). Permissions are checked on every access from the cached entry, which holds them for every mode, `SUM` and `MXR`.
 
 ## Speed
 
@@ -85,7 +85,7 @@ The baseline, before any work on speed, was measured on 2026-12-18 on a Ryzen 7 
 | `arithmetic`: a loop with no memory access | 22 000 016 | 2.676 | 8.22 | `72fffea4f54c5a91` |
 | `memory`: a loop of loads and stores | 20 076 613 | 2.801 | 7.17 | `8f7ff3038d4acec0` |
 
-The state and count of `boot` and `ls` also change when Triune OS itself changes. Where the time of `ls` goes, from `perf`:
+The state and count of `boot` and `ls` also change when Triune OS itself changes. Where the time of `ls` went, from `perf`:
 
 | Phase | Share |
 |-------|------:|
@@ -100,10 +100,33 @@ The state and count of `boot` and `ls` also change when Triune OS itself changes
 | counters | 3.2% |
 | the values of `tisa::semantics` | 2.4% |
 
+Each step of the first round, in million instructions a second. The columns add up from left to right, and come from one series of interleaved runs each, so compare a step with the one before it:
+
+| Workload | Baseline | 64-bit values | TLB and accesses | Devices on change | One unit (LTO) | Trits as masks |
+|----------|---------:|--------------:|-----------------:|------------------:|---------------:|---------------:|
+| `boot` | 7.1 | 8.1 | 21.2 | 24.2 | 39.9 | 39.9 |
+| `ls` | 7.1 | 8.1 | 21.1 | 24.7 | 39.4 | 40.5 |
+| `arithmetic` | 7.8 | 8.6 | 16.2 | 18.1 | 22.3 | 51.9 |
+| `memory` | 6.8 | 7.8 | 24.9 | 28.1 | 50.8 | 50.2 |
+
+After the round, as the median of 7 interleaved runs of each build:
+
+| Workload | Baseline | Now | Times faster |
+|----------|---------:|----:|-------------:|
+| `boot` | 7.14 | 40.57 | 5.7 |
+| `ls` | 7.12 | 40.20 | 5.6 |
+| `arithmetic` | 7.67 | 53.40 | 7.0 |
+| `memory` | 6.84 | 48.38 | 7.1 |
+
+- **64-bit values.** `Word` computes in `i64`. Only `MULH`, `SH` and the binary products still need 128 bits.
+- **TLB and accesses.** A TLB entry holds the physical page and one bit for each access that each context allows, so a hit tests one bit. The CSRs keep `satp.PPN`, `SUM` and `MXR` ready. Loads and stores no longer allocate.
+- **Devices on change.** The platform asks the devices for interrupts, errors and `EXIT` only after software used a register, or when the host may have given input. `HostInput` is asked every 256 instructions; an input that a test scripts is still asked before every instruction, so it arrives at the same one as before.
+- **One unit.** The release profile links with LTO and one code generation unit for each crate, so the functions of `tisa` are inlined into the loop of `tvm`. The table shows fat LTO. The profile uses thin LTO, which is within 3% of it and rebuilds after a change to `tvm` in 10 s instead of 21 s; without LTO it took 3 s.
+- **Trits as masks.** The tritwise operations work on two masks of 27 bits, converted through tables of a tryte ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)).
+
 ## Not yet implemented
 
 - A debugger for `EBREAK` (it stops the machine, as §9.4 allows).
-- Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
 - `WFI` is a no-op, as §7.8 allows: a kernel that waits for input spins on it, and the host thread of `HostInput` delivers input meanwhile.
 - A disk transfer finishes before the next instruction, as §9.8 allows.
 - A list of the blitter finishes before the next instruction, as §9.8 allows. The pointer takes in the host's events every 256 instructions, and while a `WFI` waits.

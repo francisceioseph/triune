@@ -24,12 +24,14 @@ pub const SATP_MODE: u32 = 26;
 
 /// The page number of `addr`: ⌊addr / 3⁷⌋ (spec §8.2).
 #[must_use]
+#[inline]
 pub const fn page(addr: Word) -> i64 {
     addr.value().div_euclid(PAGE_SIZE)
 }
 
 /// The offset of `addr` in its page, 0 … 2 186.
 #[must_use]
+#[inline]
 pub const fn offset(addr: Word) -> i64 {
     addr.value().rem_euclid(PAGE_SIZE)
 }
@@ -104,12 +106,14 @@ impl Pte {
 
     /// The physical page number: trits t9–t26.
     #[must_use]
+    #[inline]
     pub const fn ppn(self) -> i64 {
         split(self.0.value() as i128, flag::TRITS).0 as i64
     }
 
     /// Whether flag trit `f` is 1.
     #[must_use]
+    #[inline]
     pub const fn has(self, f: u32) -> bool {
         matches!(self.0.trit(f), Trit::Pos)
     }
@@ -189,6 +193,26 @@ impl Context {
         }
     }
 
+    /// What permissions depend on, as a number in 0 … 5: U with and without
+    /// `MXR`, then the other modes with each `SUM` and `MXR`. `SUM` does not
+    /// matter in U (spec §8.7).
+    #[inline]
+    const fn class(&self) -> u32 {
+        match self.mode {
+            Mode::User => self.mxr as u32,
+            _ => 2 + self.mxr as u32 + 2 * self.sum as u32,
+        }
+    }
+
+    /// Whether the mode is U, `SUM` and `MXR` of a class.
+    const fn of_class(class: u32) -> (bool, bool, bool) {
+        if class < 2 {
+            (true, false, class == 1)
+        } else {
+            (false, class >= 4, class % 2 == 1)
+        }
+    }
+
     /// Whether the leaf `pte` allows an access of `kind` (spec §8.7).
     fn allows(&self, pte: Pte, kind: AccessKind) -> bool {
         let kind_ok = match kind {
@@ -201,6 +225,75 @@ impl Context {
             _ => !pte.has(flag::U) || (self.sum && kind != AccessKind::Fetch),
         };
         kind_ok && mode_ok
+    }
+}
+
+/// A leaf entry made ready for use: where its page starts, and which
+/// accesses it allows in every context. It answers as [`leaf`] does, with
+/// one test of a bit, so it is what a TLB keeps (spec §8.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    /// The physical address of the page's first tryte.
+    base: i64,
+    /// Bit 3 × class + kind is set if a context of that class allows an
+    /// access of that kind.
+    allowed: u32,
+}
+
+impl Mapping {
+    /// The classes of [`Context::class`].
+    const CLASSES: u32 = 6;
+
+    /// A mapping that allows nothing.
+    pub const NONE: Self = Self {
+        base: 0,
+        allowed: 0,
+    };
+
+    /// The mapping of virtual page `vpn` by the valid leaf `pte`, found at
+    /// `level`.
+    #[must_use]
+    pub fn new(pte: Pte, level: u32, vpn: i64) -> Self {
+        let low_trits = INDEX_TRITS * level;
+        let (_, ppn_low) = split(pte.ppn().into(), low_trits);
+        let (_, vpn_low) = split(vpn.into(), low_trits);
+        let mut allowed = 0;
+        // An entry with `A` = 0 and a misaligned superpage allow nothing.
+        if pte.has(flag::A) && ppn_low == 0 {
+            let (read, execute) = (pte.has(flag::R), pte.has(flag::X));
+            let store = pte.has(flag::W) && pte.has(flag::D);
+            let user_page = pte.has(flag::U);
+            for class in 0..Self::CLASSES {
+                let (user, sum, mxr) = Context::of_class(class);
+                let fetch_ok = user == user_page;
+                let data_ok = fetch_ok || (!user && sum);
+                let load = read || (mxr && execute);
+                let kinds = u32::from(execute && fetch_ok)
+                    | u32::from(load && data_ok) << 1
+                    | u32::from(store && data_ok) << 2;
+                allowed |= kinds << (3 * class);
+            }
+        }
+        Self {
+            base: (pte.ppn() + vpn_low as i64) * PAGE_SIZE,
+            allowed,
+        }
+    }
+
+    /// The physical address of `va`, in the page this mapping was made for,
+    /// or `None` if `ctx` does not allow an access of `kind`.
+    #[must_use]
+    #[inline]
+    pub fn address(self, ctx: &Context, va: Word, kind: AccessKind) -> Option<Word> {
+        let kind = match kind {
+            AccessKind::Fetch => 0,
+            AccessKind::Load => 1,
+            AccessKind::Store => 2,
+        };
+        if self.allowed >> (3 * ctx.class() + kind) & 1 == 0 {
+            return None;
+        }
+        Word::new((self.base + offset(va)).into())
     }
 }
 
@@ -309,6 +402,58 @@ mod tests {
         assert!(!is_valid(w(-423_644_303_629)));
         assert!(is_valid(w(423_644_305_814)));
         assert!(!is_valid(w(423_644_305_815)));
+    }
+
+    /// A [`Mapping`] answers as [`leaf`] does for every valid leaf, level
+    /// and context.
+    #[test]
+    fn mappings_agree_with_leaves() {
+        use flag::{A, D, G, R, U, V, W, X};
+        let kinds = [AccessKind::Fetch, AccessKind::Load, AccessKind::Store];
+        let mut leaves = 0;
+        for bits in 0..128_u32 {
+            let mut flags = vec![V];
+            flags.extend(
+                [R, W, X, U, G, A, D]
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| bits >> i & 1 == 1)
+                    .map(|(_, f)| f),
+            );
+            // Page 3¹² is aligned at every level, 729 at two, 5 at one.
+            for ppn in [-531_441, 729, 5] {
+                let pte = Pte::new(ppn, &flags);
+                if !pte.is_valid() || pte.is_pointer() {
+                    continue;
+                }
+                leaves += 1;
+                for level in 0..LEVELS {
+                    for va in [w(1_000_000), w(-1), w(-123_456_789)] {
+                        let mapping = Mapping::new(pte, level, page(va));
+                        for mode in [Mode::User, Mode::Supervisor] {
+                            for (sum, mxr) in
+                                [(false, false), (false, true), (true, false), (true, true)]
+                            {
+                                let ctx = Context {
+                                    root: Some(0),
+                                    mode,
+                                    sum,
+                                    mxr,
+                                };
+                                for kind in kinds {
+                                    assert_eq!(
+                                        mapping.address(&ctx, va, kind),
+                                        leaf(&ctx, pte, level, va, kind).ok(),
+                                        "{flags:?} {ppn} {level} {va} {ctx:?} {kind:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(leaves > 100);
     }
 
     #[test]

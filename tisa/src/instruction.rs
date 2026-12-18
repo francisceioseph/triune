@@ -40,18 +40,21 @@ impl<const TRITS: u32> Imm<TRITS> {
 
     /// The immediate's value.
     #[must_use]
+    #[inline]
     pub const fn value(self) -> i32 {
         self.0
     }
 }
 
 impl<const TRITS: u32> From<Imm<TRITS>> for i64 {
+    #[inline]
     fn from(imm: Imm<TRITS>) -> Self {
         imm.0.into()
     }
 }
 
 impl<const TRITS: u32> From<Imm<TRITS>> for Word {
+    #[inline]
     fn from(imm: Imm<TRITS>) -> Self {
         // Every immediate is narrower than a word.
         Self::new(imm.0.into()).expect("an immediate fits a word")
@@ -163,12 +166,14 @@ impl Width {
 
     /// The number of bits, 1 … 32.
     #[must_use]
+    #[inline]
     pub const fn bits(self) -> u8 {
         self.bits
     }
 
     /// Whether the width is signed.
     #[must_use]
+    #[inline]
     pub const fn is_signed(self) -> bool {
         self.signed
     }
@@ -243,6 +248,7 @@ op_enum! {
 impl ImmOp {
     /// The register–register operation with the same semantics.
     #[must_use]
+    #[inline]
     pub const fn reg_op(self) -> RegOp {
         match self {
             Self::Addi => RegOp::Add,
@@ -281,6 +287,7 @@ pub enum Access {
 impl LoadOp {
     /// What the load reads.
     #[must_use]
+    #[inline]
     pub const fn access(self) -> Access {
         match self {
             Self::Lt => Access::Tryte,
@@ -316,6 +323,7 @@ impl LoadOp {
 impl StoreOp {
     /// What the store writes.
     #[must_use]
+    #[inline]
     pub const fn access(self) -> Access {
         match self {
             Self::St => Access::Tryte,

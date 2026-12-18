@@ -178,13 +178,7 @@ impl Hart {
     /// What address translation depends on in the current state (spec §8.1).
     #[must_use]
     pub fn translation(&self) -> Context {
-        let mstatus = self.csrs.read(Csr::Mstatus);
-        Context::new(
-            self.mode,
-            self.csrs.read(Csr::Satp),
-            mstatus.trit(status::SUM) == Trit::Pos,
-            mstatus.trit(status::MXR) == Trit::Pos,
-        )
+        self.csrs.translation(self.mode)
     }
 
     /// The translation context with this hart's TLB.
@@ -434,10 +428,11 @@ impl Hart {
 
     /// Ends the reservation if a store wrote a tryte of the reserved word
     /// (spec §8.11).
-    fn stored(&mut self, written: &[Word]) {
+    #[inline]
+    fn stored(&mut self, written: access::Span) {
         if let Some(r) = self.reservation {
-            let hit = |p: &Word| (0..3).any(|i| r.wrapping_add(i) == *p);
-            if written.iter().any(hit) {
+            let hit = |p: Word| (0..3).any(|i| r.wrapping_add(i) == p);
+            if written.addresses().any(hit) {
                 self.reservation = None;
             }
         }
@@ -513,7 +508,7 @@ impl Hart {
             Instruction::Store { op, rs2, rs1, imm } => {
                 let ea = x(rs1).wrapping_add(imm.into());
                 let written = access::store(bus, &self.mmu(), op.access(), ea, x(rs2))?;
-                self.stored(&written);
+                self.stored(written);
                 (Reg::ZERO, Word::ZERO)
             }
             Instruction::LrW { rd, .. } | Instruction::ScW { rd, .. } => {

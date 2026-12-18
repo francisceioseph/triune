@@ -8,6 +8,7 @@
 //! S external in step with the devices, and stops when software writes the
 //! power controller's `EXIT`.
 
+use std::cell::Cell;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -113,6 +114,10 @@ pub struct Board<R, W> {
     pub pointer: Pointer,
     /// Whether the disk wrote RAM since the last instruction.
     dma: bool,
+    /// Whether a device may have changed since the platform last looked:
+    /// software used a register, or the host may have given something.
+    /// Only then can the interrupts, an error or `EXIT` differ.
+    touched: Cell<bool>,
 }
 
 impl<R: Input, W: Write> Board<R, W> {
@@ -159,7 +164,33 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
         register(addr).is_some() || self.ram.is_word_backed(addr)
     }
 
+    #[inline]
+    fn read_trytes(&self, addr: Word) -> Result<Word, Unbacked> {
+        self.ram.read_trytes(addr)
+    }
+
+    #[inline]
     fn read_word(&self, addr: Word) -> Result<Word, Unbacked> {
+        match self.ram.read_word(addr) {
+            Ok(word) => Ok(word),
+            Err(_) => self.read_register(addr),
+        }
+    }
+
+    #[inline]
+    fn write_word(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
+        match self.ram.write_word(addr, value) {
+            Ok(()) => Ok(()),
+            Err(_) => self.write_register(addr, value),
+        }
+    }
+}
+
+impl<R: Input, W: Write> Board<R, W> {
+    /// Reads the device register at `addr`, where there is no RAM.
+    #[cold]
+    fn read_register(&self, addr: Word) -> Result<Word, Unbacked> {
+        self.touched.set(true);
         match register(addr) {
             Some(Register::Console(o)) => Ok(self.console.read(o)),
             Some(Register::Timer(o)) => Ok(self.timer.read(o)),
@@ -170,11 +201,14 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
             Some(Register::Rtc(o)) => Ok(self.rtc.read(o)),
             Some(Register::Screen(o)) => Ok(self.screen.read(o)),
             Some(Register::Pointer(o)) => Ok(self.pointer.read(o)),
-            None => self.ram.read_word(addr),
+            None => Err(Unbacked(addr)),
         }
     }
 
-    fn write_word(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
+    /// Writes the device register at `addr`, where there is no RAM.
+    #[cold]
+    fn write_register(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
+        self.touched.set(true);
         match register(addr) {
             Some(Register::Console(o)) => self.console.write(o, value),
             Some(Register::Timer(o)) => self.timer.write(o, value),
@@ -186,7 +220,7 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
                 self.dma |= self.screen.write(o, value, &mut self.ram);
             }
             Some(Register::Pointer(o)) => self.pointer.write(o, value),
-            None => return self.ram.write_word(addr, value),
+            None => return Err(Unbacked(addr)),
         }
         Ok(())
     }
@@ -260,6 +294,7 @@ impl<R: Input, W: Write> System<R, W> {
                 screen: Screen::default(),
                 pointer: Pointer::default(),
                 dma: false,
+                touched: Cell::new(true),
             },
             steps: 0,
             realtime: None,
@@ -295,6 +330,7 @@ impl<R: Input, W: Write> System<R, W> {
     /// Waits for real after a `WFI`, until the timer or a source is pending,
     /// or for [`LONGEST_WAIT`].
     fn wait(&mut self, start: Instant) {
+        self.board.touched.set(true);
         let limit = Instant::now() + LONGEST_WAIT;
         loop {
             self.board.pointer.poll();
@@ -327,11 +363,13 @@ impl<R: Input, W: Write> System<R, W> {
     /// Queues a pointer event at once.
     pub fn push_pointer(&mut self, event: PointerEvent) {
         self.board.pointer.push(event);
+        self.board.touched.set(true);
     }
 
     /// Attaches `disk` in place of the empty one (spec §9.8).
     pub fn attach_disk(&mut self, disk: Disk) {
         self.board.disk = disk;
+        self.board.touched.set(true);
     }
 
     /// Sets the real-time clock's `EPOCH`, the seconds since 1970 at
@@ -370,8 +408,14 @@ impl<R: Input, W: Write> System<R, W> {
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
         let timer = self.board.timer.pending();
         self.hart.csrs.set_pending(Interrupt::MachineTimer, timer);
-        let external = self.board.external();
-        self.hart.csrs.set_external(external);
+        let looked = self.board.touched.replace(false);
+        if looked {
+            let external = self.board.external();
+            self.hart.csrs.set_external(external);
+            if self.board.interrupts.enabled(Source::Console) && self.board.console.must_poll() {
+                self.board.touched.set(true); // look again at the next step
+            }
+        }
         let stop = if let Some(interrupt) = self.hart.pending_interrupt() {
             let trap = Trap {
                 cause: crate::trap::Cause::Interrupt(interrupt),
@@ -393,6 +437,7 @@ impl<R: Input, W: Write> System<R, W> {
         if self.since_poll >= SYNC_STEPS {
             self.since_poll = 0;
             self.board.pointer.poll();
+            self.board.touched.set(true);
         }
         match self.realtime {
             None => self.board.timer.tick(),
@@ -406,13 +451,24 @@ impl<R: Input, W: Write> System<R, W> {
                 }
             }
         }
+        if !looked && !self.board.touched.get() {
+            // No device changed, so there is no error and no new `EXIT`.
+            if stop.is_some() {
+                self.board.console.flush()?;
+            }
+            return Ok(stop);
+        }
         if let Some(e) = self.board.console.take_error() {
             return Err(e);
         }
         if let Some(e) = self.board.disk.take_error() {
             return Err(e);
         }
-        let stop = self.board.power.exit().map(Stop::Exit).or(stop);
+        let exit = self.board.power.exit();
+        if exit.is_some() {
+            self.board.touched.set(true); // every later step stops too
+        }
+        let stop = exit.map(Stop::Exit).or(stop);
         if stop.is_some() {
             self.board.console.flush()?;
         }

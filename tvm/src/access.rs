@@ -10,8 +10,10 @@
 //! no architectural effect, as spec §5.10 requires. Every address in a fault
 //! is the virtual one.
 
+use core::cell::Cell;
+
 use tisa::instruction::Access;
-use tisa::paging::{self, AccessKind, Context, Fault, Pte};
+use tisa::paging::{self, AccessKind, Context, Fault, Mapping, PAGE_SIZE};
 use tisa::semantics::wrap_binary;
 use tisa::{Tryte, Word};
 
@@ -46,23 +48,37 @@ const fn access_fault(kind: AccessKind, addr: Word) -> Cause {
 /// # Errors
 ///
 /// Returns the page fault or access fault of the access.
+#[inline]
 pub fn translate(bus: &impl Bus, ctx: &Mmu<'_>, va: Word, kind: AccessKind) -> Result<Word, Cause> {
     let Some(root) = ctx.ctx.root else {
         return Ok(va);
     };
-    let fault = |fault| translation_fault(fault, kind, va);
-    let vpn = paging::page(va);
-    let cached = ctx.tlb.and_then(|t| t.lookup(root, vpn));
-    let (pte, level) = if let Some(hit) = cached {
-        hit
-    } else {
-        let found = paging::walk(root, va, |pa| read_trytes(bus, pa).ok()).map_err(fault)?;
-        if let Some(tlb) = ctx.tlb {
-            tlb.insert(root, vpn, found);
-        }
-        found
+    let mapping = match ctx.tlb.and_then(|t| t.lookup(root, paging::page(va))) {
+        Some(mapping) => mapping,
+        None => walk(bus, ctx, root, va, kind)?,
     };
-    paging::leaf(&ctx.ctx, pte, level, va, kind).map_err(fault)
+    mapping
+        .address(&ctx.ctx, va, kind)
+        .ok_or_else(|| translation_fault(Fault::Page, kind, va))
+}
+
+/// Finds the leaf for `va` in the tables, and keeps a copy in the TLB.
+#[cold]
+fn walk(
+    bus: &impl Bus,
+    ctx: &Mmu<'_>,
+    root: i64,
+    va: Word,
+    kind: AccessKind,
+) -> Result<Mapping, Cause> {
+    let (pte, level) = paging::walk(root, va, |pa| bus.read_trytes(pa).ok())
+        .map_err(|fault| translation_fault(fault, kind, va))?;
+    let vpn = paging::page(va);
+    let mapping = Mapping::new(pte, level, vpn);
+    if let Some(tlb) = ctx.tlb {
+        tlb.insert(root, vpn, mapping);
+    }
+    Ok(mapping)
 }
 
 /// What a translation needs: the context of spec §8.6 and, optionally, a
@@ -94,37 +110,57 @@ const TLB_ENTRIES: usize = 512;
 /// only how fast a hart runs, never what it does when software follows
 /// §8.10.
 #[derive(Clone)]
-pub struct Tlb(core::cell::RefCell<Vec<Option<TlbEntry>>>);
+pub struct Tlb(Vec<Cell<TlbEntry>>);
 
 /// A copy in a [`Tlb`]: the root table's page, the virtual page, and the
-/// leaf entry found for it with its level.
-type TlbEntry = (i64, i64, Pte, u32);
+/// leaf found for it.
+#[derive(Clone, Copy)]
+struct TlbEntry {
+    root: i64,
+    vpn: i64,
+    mapping: Mapping,
+}
+
+impl TlbEntry {
+    const EMPTY: Self = Self {
+        root: 0,
+        // No address is in this page.
+        vpn: i64::MIN,
+        mapping: Mapping::NONE,
+    };
+}
 
 impl Tlb {
     /// An empty TLB.
     #[must_use]
     pub fn new() -> Self {
-        Self(core::cell::RefCell::new(vec![None; TLB_ENTRIES]))
+        Self(vec![Cell::new(TlbEntry::EMPTY); TLB_ENTRIES])
     }
 
-    fn slot(vpn: i64) -> usize {
-        vpn.rem_euclid(TLB_ENTRIES as i64) as usize
+    #[inline]
+    fn slot(&self, vpn: i64) -> &Cell<TlbEntry> {
+        &self.0[vpn.rem_euclid(TLB_ENTRIES as i64) as usize]
     }
 
-    fn lookup(&self, root: i64, vpn: i64) -> Option<(Pte, u32)> {
-        match self.0.borrow()[Self::slot(vpn)] {
-            Some((r, v, pte, level)) if r == root && v == vpn => Some((pte, level)),
-            _ => None,
+    #[inline]
+    fn lookup(&self, root: i64, vpn: i64) -> Option<Mapping> {
+        let entry = self.slot(vpn).get();
+        if entry.vpn == vpn && entry.root == root {
+            Some(entry.mapping)
+        } else {
+            None
         }
     }
 
-    fn insert(&self, root: i64, vpn: i64, (pte, level): (Pte, u32)) {
-        self.0.borrow_mut()[Self::slot(vpn)] = Some((root, vpn, pte, level));
+    fn insert(&self, root: i64, vpn: i64, mapping: Mapping) {
+        self.slot(vpn).set(TlbEntry { root, vpn, mapping });
     }
 
     /// Forgets every copy.
     pub fn flush(&self) {
-        self.0.borrow_mut().fill(None);
+        for entry in &self.0 {
+            entry.set(TlbEntry::EMPTY);
+        }
     }
 }
 
@@ -148,46 +184,79 @@ impl core::fmt::Debug for Tlb {
     }
 }
 
-/// The virtual and physical addresses of the `count` trytes from `va`, in
-/// address order. Consecutive trytes of one page are consecutive in memory,
-/// so each page is translated once.
-fn translate_all(
-    bus: &impl Bus,
-    ctx: &Mmu<'_>,
-    va: Word,
-    count: usize,
-    kind: AccessKind,
-) -> Result<Vec<(Word, Word)>, Cause> {
-    let mut out: Vec<(Word, Word)> = Vec::with_capacity(count);
-    for i in 0..count {
-        let v = va.wrapping_add(i as i64);
-        let p = match out.last() {
-            Some(&(prev_v, prev_p))
-                if ctx.ctx.root.is_none() || paging::page(prev_v) == paging::page(v) =>
-            {
-                prev_p.wrapping_add(1)
-            }
-            _ => translate(bus, ctx, v, kind)?,
-        };
-        out.push((v, p));
-    }
-    Ok(out)
+/// Where the trytes of an access are in memory. Consecutive trytes of one
+/// page are consecutive in memory, and an access is at most 4 trytes, so it
+/// is one run, or two if it crosses into another page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// The physical address of the first tryte.
+    first: Word,
+    /// The number of trytes that follow on from `first`.
+    run: u8,
+    /// The physical address of the tryte after those.
+    second: Word,
+    /// The number of trytes.
+    count: u8,
 }
 
-/// Reads the trytes at the physical addresses of `addrs`.
-fn read_all(
+impl Span {
+    /// `count` consecutive trytes from `first`.
+    #[inline]
+    const fn one(first: Word, count: u8) -> Self {
+        Self {
+            first,
+            run: count,
+            second: first,
+            count,
+        }
+    }
+
+    /// The physical address of tryte `i`.
+    #[inline]
+    const fn at(&self, i: u8) -> Word {
+        if i < self.run {
+            self.first.wrapping_add(i as i64)
+        } else {
+            self.second.wrapping_add((i - self.run) as i64)
+        }
+    }
+
+    /// The physical addresses, in the order of the virtual ones.
+    pub fn addresses(self) -> impl Iterator<Item = Word> {
+        (0..self.count).map(move |i| self.at(i))
+    }
+
+    /// The first tryte that `missing` holds for, as a virtual address, if
+    /// the span starts at virtual address `ea`.
+    fn find(&self, ea: Word, missing: impl Fn(Word) -> bool) -> Option<Word> {
+        (0..self.count)
+            .find(|&i| missing(self.at(i)))
+            .map(|i| ea.wrapping_add(i.into()))
+    }
+}
+
+/// Translates the `count` trytes from `ea`, in address order.
+#[inline]
+fn span(
     bus: &impl Bus,
-    addrs: &[(Word, Word)],
+    ctx: &Mmu<'_>,
+    ea: Word,
+    count: u8,
     kind: AccessKind,
-) -> Result<Vec<(Word, Tryte)>, Cause> {
-    addrs
-        .iter()
-        .map(|&(v, p)| {
-            bus.read(p)
-                .map(|t| (v, t))
-                .map_err(|_| access_fault(kind, v))
-        })
-        .collect()
+) -> Result<Span, Cause> {
+    let first = translate(bus, ctx, ea, kind)?;
+    let left = PAGE_SIZE - paging::offset(ea);
+    if ctx.ctx.root.is_none() || i64::from(count) <= left {
+        return Ok(Span::one(first, count));
+    }
+    // Fewer than `count` ≤ 4 trytes are left in the page.
+    let second = translate(bus, ctx, ea.wrapping_add(left), kind)?;
+    Ok(Span {
+        first,
+        run: left as u8,
+        second,
+        count,
+    })
 }
 
 /// Fetches the instruction word at `pc`.
@@ -195,26 +264,35 @@ fn read_all(
 /// # Errors
 ///
 /// Returns the *instruction-page-fault* or *instruction-access-fault*.
+#[inline]
 pub fn fetch(bus: &impl Bus, ctx: &Mmu<'_>, pc: Word) -> Result<Word, Cause> {
     // `pc` is a multiple of 3 and a page holds 2187 trytes, so the word lies
     // in one page: one translation serves its three trytes.
     debug_assert!(pc.is_aligned());
     let p = translate(bus, ctx, pc, AccessKind::Fetch)?;
-    let read = |i: i64| {
-        bus.read(p.wrapping_add(i))
-            .map_err(|_| access_fault(AccessKind::Fetch, pc.wrapping_add(i)))
-    };
-    Ok(Word::from_trytes([read(0)?, read(1)?, read(2)?]))
+    bus.read_trytes(p).map_err(|Unbacked(a)| {
+        access_fault(
+            AccessKind::Fetch,
+            pc.wrapping_add(a.value().wrapping_sub(p.value())),
+        )
+    })
 }
 
-/// Reads the word at physical address `addr` tryte by tryte, as a fetch or
-/// a page-table read does, so that a device register cannot be read this
-/// way (spec §9.8).
-fn read_trytes(bus: &impl Bus, addr: Word) -> Result<Word, Unbacked> {
-    let t0 = bus.read(addr)?;
-    let t1 = bus.read(addr.wrapping_add(1))?;
-    let t2 = bus.read(addr.wrapping_add(2))?;
-    Ok(Word::from_trytes([t0, t1, t2]))
+/// The misalignment exception of a word access of `kind` at `ea`.
+const fn misaligned(kind: AccessKind, ea: Word) -> Cause {
+    match kind {
+        AccessKind::Store => Cause::StoreAddressMisaligned { addr: ea },
+        _ => Cause::LoadAddressMisaligned { addr: ea },
+    }
+}
+
+/// The access fault of the word at `pa`, which is not backed as a word: it
+/// names the first tryte with nothing behind it, or the word itself if each
+/// tryte is backed but not as a word.
+#[cold]
+fn word_fault(bus: &impl Bus, ea: Word, pa: Word, kind: AccessKind) -> Cause {
+    let missing = Span::one(pa, 3).find(ea, |p| !bus.is_backed(p));
+    access_fault(kind, missing.unwrap_or(ea))
 }
 
 /// Checks a word access at virtual address `ea` as `LW` (for a load) or
@@ -231,22 +309,11 @@ pub fn check_word(
     kind: AccessKind,
 ) -> Result<Word, Cause> {
     if !ea.is_aligned() {
-        return Err(if kind == AccessKind::Store {
-            Cause::StoreAddressMisaligned { addr: ea }
-        } else {
-            Cause::LoadAddressMisaligned { addr: ea }
-        });
+        return Err(misaligned(kind, ea));
     }
-    let addrs = translate_all(bus, ctx, ea, 3, kind)?;
-    let (va, pa) = addrs[0];
+    let pa = translate(bus, ctx, ea, kind)?;
     if !bus.is_word_backed(pa) {
-        // The first tryte with nothing behind it, or the word itself if
-        // each tryte is backed but not as a word.
-        let v = addrs
-            .iter()
-            .find(|&&(_, p)| !bus.is_backed(p))
-            .map_or(va, |&(v, _)| v);
-        return Err(access_fault(kind, v));
+        return Err(word_fault(bus, ea, pa, kind));
     }
     Ok(pa)
 }
@@ -275,27 +342,44 @@ pub fn write_checked(bus: &mut impl Bus, pa: Word, value: Word) {
 /// # Errors
 ///
 /// Returns the exception the load raises.
+#[inline]
 pub fn load(bus: &impl Bus, ctx: &Mmu<'_>, access: Access, ea: Word) -> Result<Word, Cause> {
     let kind = AccessKind::Load;
     match access {
         Access::Tryte => {
-            let addrs = translate_all(bus, ctx, ea, 1, kind)?;
-            Ok(read_all(bus, &addrs, kind)?[0].1.into())
+            let pa = translate(bus, ctx, ea, kind)?;
+            match bus.read(pa) {
+                Ok(t) => Ok(t.into()),
+                Err(_) => Err(access_fault(kind, ea)),
+            }
         }
         Access::Word => {
-            let pa = check_word(bus, ctx, ea, kind)?;
-            Ok(read_checked(bus, pa))
+            if !ea.is_aligned() {
+                return Err(misaligned(kind, ea));
+            }
+            let pa = translate(bus, ctx, ea, kind)?;
+            match bus.read_word(pa) {
+                Ok(word) => Ok(word),
+                Err(_) => Err(word_fault(bus, ea, pa, kind)),
+            }
         }
         Access::Octets { count, signed } => {
-            let addrs = translate_all(bus, ctx, ea, count.into(), kind)?;
-            let trytes = read_all(bus, &addrs, kind)?;
-            let mut value: i128 = 0;
-            for &(addr, t) in trytes.iter().rev() {
-                if !(0..=OCTET_MAX).contains(&t.value()) {
-                    return Err(Cause::InvalidOctet { addr, value: t });
-                }
-                value = value * 256 + i128::from(t);
+            let span = span(bus, ctx, ea, count, kind)?;
+            let mut trytes = [Tryte::ZERO; 4];
+            for i in 0..count {
+                trytes[usize::from(i)] = bus
+                    .read(span.at(i))
+                    .map_err(|_| access_fault(kind, ea.wrapping_add(i.into())))?;
             }
+            let mut value = 0;
+            for i in (0..count).rev() {
+                let t = trytes[usize::from(i)];
+                if !(0..=OCTET_MAX).contains(&t.value()) {
+                    return Err(invalid_octet(ea, &trytes[..count.into()]));
+                }
+                value = value * 256 + i64::from(t);
+            }
+            let mut value = i128::from(value);
             if signed {
                 let width = tisa::instruction::Width::signed(8 * count).expect("1, 2 or 4 octets");
                 value = wrap_binary(value, width);
@@ -305,47 +389,69 @@ pub fn load(bus: &impl Bus, ctx: &Mmu<'_>, access: Access, ea: Word) -> Result<W
     }
 }
 
+/// The exception of an octet load at `ea` that read `trytes`.
+#[cold]
+fn invalid_octet(ea: Word, trytes: &[Tryte]) -> Cause {
+    // The most significant of the trytes that are not octets.
+    let i = trytes
+        .iter()
+        .rposition(|t| !(0..=OCTET_MAX).contains(&t.value()))
+        .expect("the caller found one");
+    Cause::InvalidOctet {
+        addr: ea.wrapping_add(i as i64),
+        value: trytes[i],
+    }
+}
+
 /// Performs a store of kind `access` of `value` at effective address `ea`,
-/// and returns the physical addresses it wrote.
+/// and returns where it wrote.
 ///
 /// # Errors
 ///
 /// Returns the exception the store raises; then nothing has been written.
+#[inline]
 pub fn store(
     bus: &mut impl Bus,
     ctx: &Mmu<'_>,
     access: Access,
     ea: Word,
     value: Word,
-) -> Result<Vec<Word>, Cause> {
-    let trytes: Vec<Tryte> = match access {
-        // ST keeps trits t0–t8: wrap₉ of the value.
-        Access::Tryte => vec![Tryte::wrapping(value.into())],
+) -> Result<Span, Cause> {
+    let kind = AccessKind::Store;
+    match access {
+        Access::Tryte => {
+            let pa = translate(bus, ctx, ea, kind)?;
+            // ST keeps trits t0–t8: wrap₉ of the value.
+            match bus.write(pa, Tryte::wrapping(value.into())) {
+                Ok(()) => Ok(Span::one(pa, 1)),
+                Err(_) => Err(access_fault(kind, ea)),
+            }
+        }
         Access::Word => {
-            let pa = check_word(bus, ctx, ea, AccessKind::Store)?;
-            write_checked(bus, pa, value);
-            return Ok(vec![pa, pa.wrapping_add(1), pa.wrapping_add(2)]);
+            if !ea.is_aligned() {
+                return Err(misaligned(kind, ea));
+            }
+            let pa = translate(bus, ctx, ea, kind)?;
+            match bus.write_word(pa, value) {
+                Ok(()) => Ok(Span::one(pa, 3)),
+                Err(_) => Err(word_fault(bus, ea, pa, kind)),
+            }
         }
         Access::Octets { count, .. } => {
-            // The value modulo 256ⁿ, one octet per tryte, least significant first.
-            let mut v = i128::from(value).rem_euclid(1_i128 << (8 * count));
-            (0..count)
-                .map(|_| {
-                    let octet = Tryte::new(v % 256).expect("an octet fits a tryte");
-                    v /= 256;
-                    octet
-                })
-                .collect()
+            let span = span(bus, ctx, ea, count, kind)?;
+            if let Some(v) = span.find(ea, |p| !bus.is_backed(p)) {
+                return Err(Cause::StoreAccessFault { addr: v });
+            }
+            for i in 0..count {
+                // The value modulo 256ⁿ, one octet a tryte, least significant
+                // first: the octets of its two's complement.
+                let octet = value.value() >> (8 * i) & 0xFF;
+                let octet = Tryte::new(octet.into()).expect("an octet fits a tryte");
+                bus.write(span.at(i), octet).expect("checked above");
+            }
+            Ok(span)
         }
-    };
-    let addrs = translate_all(bus, ctx, ea, trytes.len(), AccessKind::Store)?;
-    if let Some(&(v, _)) = addrs.iter().find(|&&(_, p)| !bus.is_backed(p)) {
-        return Err(Cause::StoreAccessFault { addr: v });
     }
-    for (&(_, p), &t) in addrs.iter().zip(&trytes) {
-        bus.write(p, t).expect("checked above");
-    }
-    Ok(addrs.into_iter().map(|(_, p)| p).collect())
 }
 
 /// Writes `trytes` at consecutive physical addresses from `start`, or

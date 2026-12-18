@@ -47,6 +47,13 @@ pub trait Input {
     ///
     /// Returns the host's read error.
     fn next(&mut self, wait: bool) -> io::Result<Arrival>;
+
+    /// Whether input arrives at a moment the host chooses, so that a run
+    /// does not repeat anyway. The platform then looks for new input only
+    /// every few hundred instructions, instead of before each one.
+    fn is_asynchronous(&self) -> bool {
+        false
+    }
 }
 
 /// Any reader is an input whose octets have always arrived: reading it may
@@ -118,6 +125,10 @@ impl HostInput {
 }
 
 impl Input for HostInput {
+    fn is_asynchronous(&self) -> bool {
+        true
+    }
+
     fn next(&mut self, wait: bool) -> io::Result<Arrival> {
         loop {
             if let Some(octet) = self.buffer.pop_front() {
@@ -344,6 +355,13 @@ impl<R: Input, W: Write> Console<R, W> {
             let _ = self.output.borrow_mut().flush();
         }
         arrived
+    }
+
+    /// Whether the next instruction could find input that has not arrived
+    /// now: nothing is there, and arrival may depend on the instructions run.
+    pub fn must_poll(&self) -> bool {
+        let input = self.input.borrow();
+        input.next.is_none() && !input.reader.is_asynchronous()
     }
 
     /// Flushes the output.
