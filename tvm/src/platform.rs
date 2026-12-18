@@ -1,6 +1,7 @@
 //! The full platform (spec §9.6 to §9.9): one hart, RAM, a console, a
-//! timer, a power controller, an interrupt controller and a disk, started
-//! from firmware and an optional kernel.
+//! timer, a power controller, an interrupt controller, a disk, a real-time
+//! clock, a screen and a pointer, started from firmware and an optional
+//! kernel.
 //!
 //! [`Board`] is the bus: it sends each physical address to RAM or to a
 //! device. [`System`] wires the hart to it, keeps the M timer interrupt and
@@ -9,6 +10,7 @@
 
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,7 @@ use crate::device::{
 use crate::hart::Hart;
 use crate::image::{self, Image};
 use crate::machine::{BootError, Config, RAM_BASE, RAM_QUANTUM, Stop, deliver};
+use crate::screen::{Picture, Pointer, PointerEvent, Screen};
 use crate::trap::Trap;
 
 /// The base of the console's page: `0hX00` (= −2187) (spec §9.7).
@@ -37,6 +40,10 @@ pub const INTERRUPT_BASE: Word = Word::new(-8748).expect("a word");
 pub const DISK_BASE: Word = Word::new(-10_935).expect("a word");
 /// The base of the real-time clock's page: `0hZ900` (= −13122).
 pub const RTC_BASE: Word = Word::new(-13_122).expect("a word");
+/// The base of the screen's page: `0hZ600` (= −15309).
+pub const SCREEN_BASE: Word = Word::new(-15_309).expect("a word");
+/// The base of the pointer's page: `0hZ300` (= −17496).
+pub const POINTER_BASE: Word = Word::new(-17_496).expect("a word");
 /// The first address of the kernel region: `0h2000` (= 39366).
 pub const KERNEL_BASE: Word = Word::new(39_366).expect("a word");
 /// The smallest RAM of the full platform: the firmware region and one more
@@ -52,6 +59,8 @@ enum Register {
     Interrupt(Offset),
     Disk(Offset),
     Rtc(Offset),
+    Screen(Offset),
+    Pointer(Offset),
 }
 
 /// The device register at `addr`, if one is there.
@@ -64,6 +73,8 @@ fn register(addr: Word) -> Option<Register> {
         -4 => Register::Interrupt(at(INTERRUPT_BASE)),
         -5 => Register::Disk(at(DISK_BASE)),
         -6 => Register::Rtc(at(RTC_BASE)),
+        -7 => Register::Screen(at(SCREEN_BASE)),
+        -8 => Register::Pointer(at(POINTER_BASE)),
         _ => return None,
     };
     let exists = match reg {
@@ -73,11 +84,13 @@ fn register(addr: Word) -> Option<Register> {
         Register::Interrupt(o) => InterruptController::has(o),
         Register::Disk(o) => Disk::has(o),
         Register::Rtc(o) => Rtc::has(o),
+        Register::Screen(o) => Screen::has(o),
+        Register::Pointer(o) => Pointer::has(o),
     };
     exists.then_some(reg)
 }
 
-/// The bus of the full platform: RAM and the six devices (spec §9.7).
+/// The bus of the full platform: RAM and the eight devices (spec §9.7).
 #[derive(Debug)]
 pub struct Board<R, W> {
     /// The RAM.
@@ -94,6 +107,10 @@ pub struct Board<R, W> {
     pub disk: Disk,
     /// The real-time clock.
     pub rtc: Rtc,
+    /// The screen.
+    pub screen: Screen,
+    /// The pointer.
+    pub pointer: Pointer,
     /// Whether the disk wrote RAM since the last instruction.
     dma: bool,
 }
@@ -104,6 +121,8 @@ impl<R: Input, W: Write> Board<R, W> {
         match source {
             Source::Console => self.console.pending(),
             Source::Disk => self.disk.pending(),
+            Source::Pointer => self.pointer.pending(),
+            Source::Screen => self.screen.pending(),
         }
     }
 
@@ -149,6 +168,8 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
             Some(Register::Interrupt(_)) => Ok(self.interrupts.enable()),
             Some(Register::Disk(o)) => Ok(self.disk.read(o)),
             Some(Register::Rtc(o)) => Ok(self.rtc.read(o)),
+            Some(Register::Screen(o)) => Ok(self.screen.read(o)),
+            Some(Register::Pointer(o)) => Ok(self.pointer.read(o)),
             None => self.ram.read_word(addr),
         }
     }
@@ -161,6 +182,10 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
             Some(Register::Interrupt(o)) => self.interrupts.write(o, value),
             Some(Register::Disk(o)) => self.dma |= self.disk.write(o, value, &mut self.ram),
             Some(Register::Rtc(_)) => {}
+            Some(Register::Screen(o)) => {
+                self.dma |= self.screen.write(o, value, &mut self.ram);
+            }
+            Some(Register::Pointer(o)) => self.pointer.write(o, value),
             None => return self.ram.write_word(addr, value),
         }
         Ok(())
@@ -177,6 +202,8 @@ pub struct System<R, W> {
     realtime: Option<Instant>,
     /// Steps since `TIME` last looked at the host's clock.
     since_sync: u32,
+    /// Steps since the pointer last took in its events.
+    since_poll: u32,
 }
 
 /// How many steps run between two looks at the host's clock in real-time
@@ -228,11 +255,14 @@ impl<R: Input, W: Write> System<R, W> {
                 interrupts: InterruptController::default(),
                 disk: Disk::none(),
                 rtc: Rtc::default(),
+                screen: Screen::default(),
+                pointer: Pointer::default(),
                 dma: false,
             },
             steps: 0,
             realtime: None,
             since_sync: 0,
+            since_poll: 0,
         })
     }
 
@@ -264,6 +294,7 @@ impl<R: Input, W: Write> System<R, W> {
     fn wait(&mut self, start: Instant) {
         let limit = Instant::now() + LONGEST_WAIT;
         loop {
+            self.board.pointer.poll();
             self.board.timer.advance_to(Self::host_ticks(start));
             if self.board.timer.pending() || self.board.external() {
                 return;
@@ -274,6 +305,25 @@ impl<R: Input, W: Write> System<R, W> {
             }
             thread::sleep((limit - now).min(Duration::from_millis(1)));
         }
+    }
+
+    /// What the screen shows now: the framebuffer and the cursor
+    /// (spec §9.8).
+    #[must_use]
+    pub fn picture(&self) -> Picture {
+        self.board.screen.picture(&self.board.ram)
+    }
+
+    /// A sender through which another thread gives the pointer its events.
+    /// The machine takes them in every few hundred instructions, and while
+    /// a `WFI` waits.
+    pub fn pointer_sender(&mut self) -> Sender<PointerEvent> {
+        self.board.pointer.sender()
+    }
+
+    /// Queues a pointer event at once.
+    pub fn push_pointer(&mut self, event: PointerEvent) {
+        self.board.pointer.push(event);
     }
 
     /// Attaches `disk` in place of the empty one (spec §9.8).
@@ -335,6 +385,11 @@ impl<R: Input, W: Write> System<R, W> {
             self.hart.clear_reservation();
         }
         let waited = self.hart.take_wfi();
+        self.since_poll += 1;
+        if self.since_poll >= SYNC_STEPS {
+            self.since_poll = 0;
+            self.board.pointer.poll();
+        }
         match self.realtime {
             None => self.board.timer.tick(),
             Some(start) => {
@@ -404,6 +459,12 @@ mod tests {
         assert_eq!(register(w(-13122)), Some(Register::Rtc(0)));
         assert_eq!(register(w(-13119)), Some(Register::Rtc(3)));
         assert_eq!(register(w(-13116)), None);
+        assert_eq!(register(w(-15309)), Some(Register::Screen(0)));
+        assert_eq!(register(w(-15285)), Some(Register::Screen(24)));
+        assert_eq!(register(w(-15282)), None);
+        assert_eq!(register(w(-17496)), Some(Register::Pointer(0)));
+        assert_eq!(register(w(-17481)), Some(Register::Pointer(15)));
+        assert_eq!(register(w(-17478)), None);
         assert_eq!(register(w(0)), None);
     }
 
@@ -454,6 +515,44 @@ mod tests {
         assert_eq!(regs.get(Reg::A1), w(39369));
         assert_eq!(regs.get(Reg::A2), w(59049));
         assert_eq!(regs.get(Reg::SP), Word::ZERO);
+    }
+
+    #[test]
+    fn the_screen_and_the_pointer_are_on_the_bus() {
+        let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h91\n");
+        let config = Config {
+            ram_size: 20 * RAM_QUANTUM,
+        };
+        let mut system = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+        let reg = |base: Word, offset: i64| w(base.value() + offset);
+        let board = &mut system.board;
+        assert_eq!(board.read_word(SCREEN_BASE), Ok(w(640)));
+        assert_eq!(board.read_word(reg(SCREEN_BASE, 3)), Ok(w(480)));
+        // A list at 0h2000 (= 39366) fills the framebuffer's first pixel,
+        // at 0h3000 (= 59049), with white: 9841.
+        for (i, v) in [3, 0, 0, 1, 1, 9841, 27, 0].into_iter().enumerate() {
+            board.ram.write_word(w(39366 + 3 * i as i64), w(v)).unwrap();
+        }
+        board.write_word(reg(SCREEN_BASE, 6), w(59049)).unwrap();
+        board.write_word(reg(SCREEN_BASE, 9), w(39366)).unwrap();
+        board.write_word(reg(SCREEN_BASE, 12), w(1)).unwrap();
+        assert_eq!(board.read_word(reg(SCREEN_BASE, 15)), Ok(w(1)));
+        assert!(
+            core::mem::take(&mut board.dma),
+            "a list ends the reservation"
+        );
+        // Source 4, and source 1, since the console's input has ended:
+        // 0t10010 (= 84).
+        assert_eq!(board.pending(), w(84));
+        assert_eq!(system.picture().to_rgb()[0], 0x00FF_FFFF);
+        system.push_pointer(PointerEvent::Move { x: 3, y: 4 });
+        let board = &mut system.board;
+        // Sources 1, 3 and 4: 0t11010 (= 111).
+        assert_eq!(board.pending(), w(111));
+        assert_eq!(board.read_word(reg(POINTER_BASE, 3)), Ok(w(3)));
+        board.write_word(reg(POINTER_BASE, 15), Word::ZERO).unwrap();
+        board.write_word(reg(SCREEN_BASE, 15), Word::ZERO).unwrap();
+        assert_eq!(board.pending(), w(3));
     }
 
     #[test]

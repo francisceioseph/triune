@@ -119,7 +119,7 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 The full platform
 
-The **full platform** is a machine with one hart, RAM and six devices: a console, a timer, a power controller, an interrupt controller, a disk and a real-time clock. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
+The **full platform** is a machine with one hart, RAM and eight devices: a console, a timer, a power controller, an interrupt controller, a disk, a real-time clock, a screen and a pointer. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
 
 > **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
 
@@ -127,6 +127,8 @@ The **full platform** is a machine with one hart, RAM and six devices: a console
 
 | Physical addresses | Contents |
 |--------------------|----------|
+| `0hZ300` (= −17496) … −15 310 | pointer (§9.8), page −8 |
+| `0hZ600` (= −15309) … −13 123 | screen (§9.8), page −7 |
 | `0hZ900` (= −13122) … −10 936 | real-time clock (§9.8), page −6 |
 | `0hZC00` (= −10935) … −8 749 | disk (§9.8), page −5 |
 | `0hM00` (= −8748) … −6 562 | interrupt controller (§9.8), page −4 |
@@ -212,6 +214,8 @@ A **source** is a device condition that can interrupt. Source *n*, for *n* = 1 �
 |----:|--------|---------------|
 | 1 | console input | `RX` shows an octet or the end of input |
 | 2 | disk | `STATUS` is not 0 |
+| 3 | pointer | `KIND` is not 0 |
+| 4 | screen | `STATUS` is not 0 |
 
 Sources are **level-triggered**: a source is pending exactly while its condition holds. Software clears it by changing the device, not the controller.
 
@@ -253,6 +257,100 @@ For example, writing 12 = `0t110` to `ENABLE` enables sources 1 and 2.
 TVM keeps the disk in a host file. Each tryte of a block takes 2 octets: a little-endian two's-complement integer in −9841 … 9841. Block *b* starts at octet 4374*b*, and 4374 = `0h600`. The file's length MUST be a multiple of 4374. A block that holds an integer outside the range of a tryte cannot be read: the command fails. A write reaches the file before `STATUS` becomes 1.
 
 > **Note.** A file of zero octets of the right length is a disk whose trytes are all 0. TVM takes the disk with `--disk FILE`.
+
+### Screen
+
+The screen shows a picture kept in RAM, the **framebuffer**. It has a **blitter**, which draws into RAM by commands, and a **cursor**, which it shows over the picture.
+
+A **pixel** is a tryte:
+
+- Trits t6–t8 are red, t3–t5 green and t0–t2 blue. Each channel is a balanced number in −13 … 13: −13 is none of that color, 13 is all of it.
+- A pixel with channels *r*, *g* and *b* is 729*r* + 27*g* + *b*. White is 9841 = `0t111111111`, black is −9841, and 0 is the gray in the middle.
+- A host shows a channel *c* at (*c* + 13) / 26 of its brightest.
+
+> **Note.** Three trits a channel give 27 levels and 19 683 colors, about as many as 14 bits. Inverting a color is negating its tryte.
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `WIDTH` | the pixels in a row | ignored |
+| 3 | `HEIGHT` | the rows | ignored |
+| 6 | `BASE` | the physical address of the framebuffer | sets it |
+| 9 | `LIST` | the physical address of a list of commands | sets it |
+| 12 | `COMMAND` | 0 | 1 runs the list at `LIST`; any other value is ignored |
+| 15 | `STATUS` | 0 idle, 1 done, −1 failed | any value sets it to 0 |
+| 18 | `CURSOR_X` | the column of the cursor's corner | sets it |
+| 21 | `CURSOR_Y` | the row of the cursor's corner | sets it |
+| 24 | `CURSOR` | the physical address of the cursor's mask, or 0 | sets it |
+
+- The framebuffer is the `WIDTH` × `HEIGHT` trytes from `BASE`, row by row: pixel (*x*, *y*) is at `BASE` + *y* × `WIDTH` + *x*. If they are not all RAM, the screen shows black.
+- The screen shows what the framebuffer holds, whether the hart or the blitter wrote it. How soon a change appears is up to the implementation.
+- On TVM `WIDTH` is 640 = `0t10T0T01` and `HEIGHT` is 480 = `0t1T00T10`.
+- At reset `BASE`, `LIST`, `STATUS`, `CURSOR_X`, `CURSOR_Y` and `CURSOR` are 0.
+
+#### Masks
+
+A **mask** of *w* × *h* pixels is *w* × *h* trits from an address *a*, row by row, nine to a tryte: pixel *i* = *y* × *w* + *x* is trit *i* mod 9 of the tryte at *a* + ⌊*i* / 9⌋.
+
+#### The cursor
+
+- The cursor is a mask of 16 × 16 pixels at `CURSOR`: 256 trits in 29 trytes. Its pixel (0, 0) is at column `CURSOR_X` and row `CURSOR_Y` of the screen.
+- A trit 1 shows white, −1 shows black, and 0 shows the picture.
+- The cursor is not written to the framebuffer. Parts of it outside the screen are not shown. If `CURSOR` is 0, or its 29 trytes are not all RAM, no cursor is shown.
+
+> **Note.** A pointer's shape has exactly three kinds of pixel, one trit's worth: white, black and clear. Moving the cursor writes two registers and redraws nothing.
+
+#### The blitter
+
+A **surface** is a rectangle of pixels in RAM, given by an address *a*, a stride *s*, a width *w* and a height *h*: pixel (*x*, *y*) is at *a* + *y* × *s* + *x*. The blitter keeps two: the **target**, which commands draw into, and the **source**, which `COPY` reads. At the start of each list both are the screen: `BASE`, `WIDTH`, `WIDTH`, `HEIGHT`.
+
+A **list** is a sequence of words from `LIST`. Each command is an operation word followed by its arguments, one word each.
+
+| Operation | Command | Arguments | Does |
+|----------:|---------|-----------|------|
+| 0 | `END` | | ends the list |
+| 1 | `TARGET` | *a*, *s*, *w*, *h* | sets the target |
+| 2 | `SOURCE` | *a*, *s*, *w*, *h* | sets the source |
+| 3 | `FILL` | *x*, *y*, *w*, *h*, *color*, *weight* | fills a rectangle of the target with *color* |
+| 4 | `COPY` | *sx*, *sy*, *w*, *h*, *x*, *y*, *weight* | copies the rectangle at (*sx*, *sy*) of the source to (*x*, *y*) of the target |
+| 5 | `GLYPH` | *a*, *w*, *h*, *x*, *y*, *fg*, *bg* | draws the mask at *a* at (*x*, *y*): a trit 1 as *fg*, −1 as *bg*; 0 leaves the target |
+
+- A rectangle at (*x*, *y*) of *w* × *h* covers the columns *x* … *x* + *w* − 1 and the rows *y* … *y* + *h* − 1. Only its pixels inside the target are drawn and, for `COPY`, only those whose source pixel is inside the source. A rectangle with *w* ≤ 0 or *h* ≤ 0 draws nothing.
+- **Weight.** For a *weight* *k* in 0 … 27, each channel of a drawn pixel becomes (*k* × *new* + (27 − *k*) × *old*) / 27, rounded to the nearest integer, where *new* is the channel of the color drawn and *old* that of the target's pixel. A weight of 27 replaces the pixel, and 0 leaves it.
+- `COPY` reads every pixel it copies before it writes one, so the two rectangles may overlap.
+- A command is accepted only while `STATUS` is 0. The list then runs to its `END` and sets `STATUS` to 1.
+- A list **fails**, and sets `STATUS` to −1, at the first of these:
+  - a word of the list that is not RAM, or a `LIST` that is not a multiple of 3;
+  - an operation that is not in the table;
+  - a `TARGET` or `SOURCE` with *w* or *h* negative, or *s* less than *w*;
+  - a *weight* outside 0 … 27;
+  - a command that draws at least one pixel, when its target, its source or its mask is not all RAM. A surface's trytes are those from *a* to *a* + (*h* − 1) × *s* + *w* − 1.
+
+  The commands before the one that fails have drawn.
+- The blitter reads and writes physical memory, with no translation and no permission check. Writing RAM ends the hart's reservation ([§8.11](08-virtual-memory.md#811-atomic-access)).
+- A list MAY finish at any time after the command. Software MUST wait for `STATUS` to change, as for the disk. On TVM it finishes before the next instruction starts.
+
+> **Rationale.** Rounding to the nearest integer never meets a tie, because 27 is odd. In balanced ternary it is what dropping three trits does. The blitter runs as fast as the host, not as fast as the emulated hart: on TVM a loop over the 307 200 pixels of the screen would take a large part of a second. ADR-0055 explains the choices.
+
+### Pointer
+
+The pointer reports a mouse over the screen as a queue of **events**. Its registers show the oldest event.
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `KIND` | 0 no event, 1 move, 2 press, 3 release, 4 wheel | ignored |
+| 3 | `X` | the column of the pointer | ignored |
+| 6 | `Y` | the row of the pointer | ignored |
+| 9 | `BUTTON` | for a press or a release, the button: 1 left, 2 middle, 3 right; for the wheel, 1 away from the user and −1 toward; else 0 | ignored |
+| 12 | `BUTTONS` | trit *n* − 1 is 1 while button *n* is held, after the event | ignored |
+| 15 | `NEXT` | 0 | any value consumes the event |
+
+- `X` is in 0 … `WIDTH` − 1 and `Y` in 0 … `HEIGHT` − 1 of the screen.
+- When the queue is empty, every register reads 0.
+- An implementation MAY drop or merge moves when its queue is full, but MUST keep presses, releases and wheel events, in order. TVM keeps 243 events.
+- The pointer is interrupt source 3: it is pending while `KIND` is not 0.
+- A platform with no mouse attached shows no events.
+
+> **Note.** The platform has no keyboard device of its own. A host that shows the screen in a window sends the keys typed there to the console's input, as a terminal would, so programs read keys as they do now.
 
 ## 9.9 Reset and loading
 

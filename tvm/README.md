@@ -59,6 +59,7 @@ tas    syntax ─ assembler ─ disasm ─ main (CLI) ────────�
 | `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
 | `tvm::image` | loading an image into RAM: entry point, bounds, overlaps | §9.5 |
 | `tvm::device` | the console, timer, power controller, interrupt controller, disk and real-time clock; `HostInput`, which reads standard input on a host thread | §9.8 |
+| `tvm::screen` | the screen, whose blitter runs lists of commands, its cursor, and the pointer's queue of events; `Picture`, what the screen shows, as RGB for a host window | §9.8 |
 | `tvm::platform` | the full platform: RAM and devices on one bus, firmware and kernel loading, the timer interrupt and S external | §9.6–§9.9 |
 | `tvm::machine` | a hart, RAM and an environment, reset from an image; services `ECALL` from M and delivers other traps | §9.2–§9.4 |
 
@@ -77,3 +78,4 @@ Principles the code follows:
 - Lookup tables to speed up tritwise operations; they currently convert through trit arrays.
 - `WFI` is a no-op, as §7.8 allows: a kernel that waits for input spins on it, and the host thread of `HostInput` delivers input meanwhile.
 - A disk transfer finishes before the next instruction, as §9.8 allows.
+- A list of the blitter finishes before the next instruction, as §9.8 allows. The pointer takes in the host's events every 256 instructions, and while a `WFI` waits.

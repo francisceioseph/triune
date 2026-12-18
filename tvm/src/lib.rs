@@ -18,6 +18,7 @@
 //! | [`machine`] | a hart, RAM and an environment, reset from an image |
 //! | [`device`] | the console, timer and power controller of the full platform (spec §9.8) |
 //! | [`platform`] | the full platform: RAM and devices on one bus, started from firmware and a kernel |
+//! | [`screen`] | the screen, its blitter and cursor, and the pointer (spec §9.8) |
 //!
 //! ```
 //! use tvm::env::MinimalEnv;
@@ -42,4 +43,5 @@ pub mod hart;
 pub mod image;
 pub mod machine;
 pub mod platform;
+pub mod screen;
 pub mod trap;

@@ -506,11 +506,15 @@ pub enum Source {
     Console = 1,
     /// The disk.
     Disk = 2,
+    /// The pointer.
+    Pointer = 3,
+    /// The screen, when a list ends.
+    Screen = 4,
 }
 
 impl Source {
     /// Every source.
-    pub const ALL: [Self; 2] = [Self::Console, Self::Disk];
+    pub const ALL: [Self; 4] = [Self::Console, Self::Disk, Self::Pointer, Self::Screen];
 
     /// The source's number, which is its trit in `PENDING` and `ENABLE`.
     #[must_use]
@@ -848,9 +852,10 @@ mod tests {
     #[test]
     fn enable_keeps_only_sources() {
         let mut ic = InterruptController::default();
-        // Every trit 1, 0t1111 (= 40): only sources 1 and 2 stay, 0t110 (= 12).
-        ic.write(ENABLE, w(40));
-        assert_eq!(ic.enable(), w(12));
+        // Trits 0 to 5 all 1, 0t111111 (= 364): only sources 1 to 4 stay,
+        // 0t11110 (= 120).
+        ic.write(ENABLE, w(364));
+        assert_eq!(ic.enable(), w(120));
         assert!(ic.enabled(Source::Disk));
         // −1 in trit 1, 0tT0 (= −3), enables nothing.
         ic.write(ENABLE, w(-3));

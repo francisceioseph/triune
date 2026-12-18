@@ -121,6 +121,13 @@ impl Ram {
         &self.cells
     }
 
+    /// The trytes of RAM, to change, from `base` upward: where the blitter
+    /// draws (spec §9.8).
+    #[must_use]
+    pub fn as_mut_slice(&mut self) -> &mut [Tryte] {
+        &mut self.cells
+    }
+
     /// The `len` trytes from `addr`, if they are all RAM: where a device
     /// moves a block by DMA (spec §9.8).
     #[must_use]
