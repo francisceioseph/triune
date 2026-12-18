@@ -489,6 +489,25 @@ fn binary_values_become_words() {
     assert_eq!(out, format!("{} 1 7 400\n", trits(2_147_483_647)));
 }
 
+#[test]
+fn choices_between_constants_become_ternary() {
+    // ADR-0060: each constant converts to the ternary type of the target.
+    let out = output(
+        r#"
+        static __trit sign(int i) { return i < 0 ? -1 : i > 0 ? 1 : 0; }
+        static int twice(__tryte t) { return (int)t * 2; }
+        int main(void) {
+            __trit t = 0;
+            for (int i = -1; i <= 1; i++) {
+                t = i == 0 ? 1 : -1;
+                print("%d %d %d\n", (int)sign(i), (int)t, twice(i ? 9841 : -9841));
+            }
+            return 0;
+        }"#,
+    );
+    assert_eq!(out, "-1 -1 19682\n0 1 -19682\n1 -1 19682\n");
+}
+
 /// The balanced-ternary digits of `v`, as `%t` prints them.
 fn trits(mut v: i64) -> String {
     let mut digits = Vec::new();

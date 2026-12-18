@@ -147,6 +147,20 @@ impl Parser {
         }
     }
 
+    /// Converts a choice between constants (`is_choice`) to the ternary type
+    /// `ty`, which each of the constants must fit (ADR-0060).
+    fn choice_to_ternary(e: Expr, ty: &Ty) -> Result<Expr> {
+        match e.kind {
+            ExprKind::Cond(c, a, b) => {
+                let a = Self::choice_to_ternary(*a, ty)?;
+                let b = Self::choice_to_ternary(*b, ty)?;
+                let kind = ExprKind::Cond(c, Box::new(a), Box::new(b));
+                Ok(Expr::new(kind, ty.clone(), e.pos))
+            }
+            _ => Self::to_ternary(e, ty),
+        }
+    }
+
     /// Converts `e` as by assignment to an object of type `ty` (C11 §6.5.16.1),
     /// or reports why it cannot be. `what` names the context in errors.
     pub(crate) fn assign_convert(&mut self, e: Expr, ty: &Ty, what: &str) -> Result<Expr> {
@@ -155,7 +169,11 @@ impl Parser {
         if ty.is_integer() && e.ty.is_integer() {
             if ty.is_ternary() != e.ty.is_ternary() {
                 if ty.is_ternary() {
-                    return Self::to_ternary(e, ty);
+                    return if is_choice(&e) {
+                        Self::choice_to_ternary(e, ty)
+                    } else {
+                        Self::to_ternary(e, ty)
+                    };
                 }
                 if e.int().is_none() {
                     return Err(Diagnostic::error(
@@ -629,6 +647,13 @@ fn address(e: &Expr) -> Option<Const> {
 /// the types of at most 32 bits (ADR-0049).
 fn fits_word(t: &Type) -> bool {
     t.is_binary() && !t.is_pair()
+}
+
+/// Whether `e` is a conditional whose branches are integer constants, or
+/// such conditionals themselves (ADR-0060).
+fn is_choice(e: &Expr) -> bool {
+    let constant = |b: &Expr| b.int().is_some() || is_choice(b);
+    matches!(&e.kind, ExprKind::Cond(_, a, b) if constant(a) && constant(b))
 }
 
 #[cfg(test)]

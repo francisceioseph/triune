@@ -2354,6 +2354,15 @@ mod tests {
         assert!(ast("void f(int i, __tword w) { i += w; }").is_err());
         assert!(ast("__tword f(long l) { return l; }").is_err());
         assert!(ast("__tryte f(int i) { __tryte t = i; return t; }").is_err());
+        // A choice between constants that fit needs none (ADR-0060).
+        assert!(ast("__trit f(int c) { return c ? -1 : 1; }").is_ok());
+        assert!(ast("__trit f(int c, int d) { return c ? -1 : d ? 0 : 1; }").is_ok());
+        assert!(ast("void g(__tryte t); void f(int c) { g(c ? 9841 : 0); }").is_ok());
+        assert!(ast("__tword f(int c) { return c ? 1L : 2L; }").is_ok());
+        let e = ast("__trit f(int c) { return c ? 2 : 1; }").unwrap_err();
+        assert!(e.message.contains("constant 2"), "{}", e.message);
+        assert!(ast("__trit f(int c) { return c ? -1 : 1u; }").is_err());
+        assert!(ast("__trit f(int c, int i) { return c ? i : 1; }").is_err());
         let e = ast("__tword f(__tword w, int i) { return w & i; }").unwrap_err();
         assert!(e.message.contains("tritwise"), "{}", e.message);
         assert!(ast("__tword f(__tword w) { return w & 1; }").is_ok());
