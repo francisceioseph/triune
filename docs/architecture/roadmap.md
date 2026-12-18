@@ -166,13 +166,16 @@ The platform has no screen of pixels and no pointer of its own today: the mouse 
 
 ### M14: A screen, a pointer and a blitter
 
-- [ ] A framebuffer device in [spec §9.8](../../spec/09-platform.md#98-devices): resolution, pixel format (for example a tryte per channel, or RGB in one word), place in the memory map
-- [ ] A pointer device: position, buttons and wheel, as events with an interrupt
-- [ ] A blitter: fill a rectangle, copy a rectangle, draw a glyph from a mask. TVM is an interpreter, so a loop over pixels in software would be too slow; the blitter matters most.
-- [ ] A host display: TVM compiled to WebAssembly, drawing into a `<canvas>` in a web page. It needs no new crate, only `std` and a little hand-written JavaScript. A native window would need new dependencies, such as `minifb` or SDL.
-- [ ] A measure of what a full redraw costs, to size the screen and the blitter
+[ADR-0055](../adr/0055-screen-pointer-blitter.md).
 
-**Demo:** a program on Triune OS fills rectangles and follows the pointer in a web page.
+- [x] A screen in [spec §9.8](../../spec/09-platform.md#screen): a framebuffer of 640 × 480 pixels in RAM, a tryte a pixel, three trits a channel
+- [x] A pointer: moves, presses, releases and the wheel, as a queue of events with an interrupt
+- [x] A blitter that runs lists of commands: fill and copy rectangles, blended by a weight, and draw ternary masks, whose −1 trits are a background and whose 0s are clear; and a cursor drawn by the device
+- [x] A host display: `tdisplay`, a window over the X11 protocol written with only `std`, which `tos run --display` opens
+- [x] `/dev/screen`, `/dev/pointer` and `ppoll` in Triune OS, and `Pixels`, a TObjC module over them
+- [x] A measure of what drawing costs: filling the whole screen takes 1 843 instructions, where a loop over its pixels would take about 3.5 million
+
+**Demo:** in `tos run --display`, `paint` draws rectangles with shadows, picks colors from a palette of 27, and blends by a weight that the wheel changes; the cursor follows the mouse. Done.
 
 ### M15: The kit over pixels
 

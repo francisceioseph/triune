@@ -68,12 +68,22 @@ fn run_typing(
     typed: &[u8],
     drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
 ) -> (Stop, String) {
-    let input = Typed(Rc::default());
-    input.type_in(typed);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/posix")
         .join(format!("{name}.c"));
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    run_program(&program, epoch, typed, drive)
+}
+
+/// Runs as `run_typing` does, with `program` as the shell.
+fn run_program(
+    program: &tisa::exec::Executable,
+    epoch: i64,
+    typed: &[u8],
+    drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
+) -> (Stop, String) {
+    let input = Typed(Rc::default());
+    input.type_in(typed);
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -315,6 +325,99 @@ fn the_screen_and_the_pointer() {
     // The kernel moves the cursor's hot spot, (1, 1), to the pointer.
     let cursor = after.and_then(|p| p.cursor).expect("a cursor");
     assert_eq!((cursor.x, cursor.y), (4, 5));
+}
+
+/// `paint` (ADR-0055): a click picks blue from the palette, a drag draws a
+/// rectangle with its shadow, the wheel makes the next one less opaque,
+/// and q quits.
+#[test]
+fn paint_draws_with_the_mouse() {
+    use tvm::screen::{PointerEvent, pixel};
+    let paint = tos::program("paint").unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut seen = None;
+    let mut after = None;
+    let (stop, output) = run_program(&paint, 0, b"", |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+        };
+        // The palette's background shows once paint has drawn.
+        while at(system, 5, 470) != pixel(6, 6, 6) {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        let events = [
+            // Swatch 2, −11 = 0tTT1 in trits: blue.
+            PointerEvent::Press {
+                x: 12 + 2 * 23 + 5,
+                y: 450,
+                button: 1,
+            },
+            PointerEvent::Release {
+                x: 12 + 2 * 23 + 5,
+                y: 450,
+                button: 1,
+            },
+            PointerEvent::Press {
+                x: 100,
+                y: 100,
+                button: 1,
+            },
+            PointerEvent::Move { x: 150, y: 120 },
+            PointerEvent::Release {
+                x: 199,
+                y: 149,
+                button: 1,
+            },
+            PointerEvent::Wheel {
+                x: 300,
+                y: 300,
+                direction: -1,
+            },
+        ];
+        for e in events {
+            system.push_pointer(e);
+            system.run(Some(system.steps() + 2_000_000))?;
+        }
+        seen = Some(system.picture());
+        input.type_in(b"q");
+        let stop = system.run(Some(LIMIT));
+        after = Some(system.picture());
+        stop
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let picture = seen.expect("paint drew");
+    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+    let blue = pixel(-13, -13, 13);
+    // The rectangle, its shadow where the rectangle is not, and the canvas:
+    // black at a weight of 9 over white is (9 × −13 + 18 × 13) / 27 = 4.33…,
+    // so 4.
+    assert_eq!([at(100, 100), at(199, 149)], [blue, blue]);
+    assert_eq!(
+        [at(202, 152), at(104, 152)],
+        [pixel(4, 4, 4), pixel(13, 13, 13)]
+    );
+    // The title's T, in the blue of Ant Design, and its shadow, the
+    // glyph's −1 trits.
+    assert_eq!(
+        [at(13, 9), at(15, 11)],
+        [pixel(-11, -1, 13), pixel(4, 4, 6)]
+    );
+    // The wheel took the weight from 27 to 24: the ninth block is gray.
+    assert_eq!(
+        [at(445, 20), at(605, 20)],
+        [pixel(-11, -1, 13), pixel(8, 8, 8)]
+    );
+    // The cursor's hot spot, its corner, followed the pointer.
+    let cursor = picture.cursor.expect("a cursor");
+    assert_eq!((cursor.x, cursor.y, cursor.mask[0]), (300, 300, -1));
+    // Quitting leaves the screen gray, without a cursor.
+    let after = after.expect("paint quit");
+    assert_eq!(
+        (i64::from(after.pixels[0].value()), after.cursor),
+        (0, None)
+    );
 }
 
 /// The line discipline and `termios` (ADR-0047).

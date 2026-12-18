@@ -1,0 +1,274 @@
+// Pixels: the screen and the pointer from Triune Objective-C (M14,
+// ADR-0055).
+//
+// A TOPixels gathers commands in a list and sends the whole list to
+// /dev/screen at flush(): one system call draws many rectangles. A
+// TOPointer reads the mouse's events, and waits for the mouse and for a
+// key at once. This is the seed of the kit's drawing in pixels (M15).
+module Pixels;
+
+cimport "fcntl.h";
+cimport "poll.h";
+cimport "stdlib.h";
+cimport "unistd.h";
+cimport "sys/ioctl.h";
+cimport "sys/screen.h";
+
+// The weight that replaces a pixel; a lower weight blends the new color
+// with the old.
+public int opaque = 27;
+
+// What TOPointer.wait(milliseconds:) saw.
+public int waitedNothing = 0;
+public int waitedEvent = 1;
+public int waitedKey = 2;
+
+// The kinds of pointer events.
+public int pointerMove = 1;
+public int pointerPress = 2;
+public int pointerRelease = 3;
+public int pointerWheel = 4;
+
+// The pixel of channels r, g and b, each in −13 … 13.
+public func pixel(r: int, g: int, b: int) -> tword {
+    return (tword)r * 729 + (tword)g * 27 + (tword)b;
+}
+
+// Packs count trits into trytes, nine to a tryte, from a pattern: '#' is 1,
+// '.' is −1, and anything else is 0. out holds (count + 8) / 9 trytes.
+public func packMask(pattern: const char *, count: int, out: tryte *) {
+    int trytes = (count + 8) / 9;
+    for (int i = 0; i < trytes; i++) {
+        out[i] = 0;
+    }
+    tword power = 1;
+    for (int i = 0; i < count; i++) {
+        if (i % 9 == 0) {
+            power = 1;
+        }
+        char c = pattern[i];
+        if (c == '#') {
+            out[i / 9] = (tryte)((tword)out[i / 9] + power);
+        } else if (c == '.') {
+            out[i / 9] = (tryte)((tword)out[i / 9] - power);
+        }
+        power = power * 3;
+    }
+}
+
+// The screen: commands gathered in a list, which flush() draws.
+public class TOPixels {
+    private int fd;
+    private tword *list;
+    private int used;
+    private int room;
+    public readonly int width;
+    public readonly int height;
+
+    // The screen of /dev/screen; isOpen() says whether there is one.
+    public init() {
+        super.init();
+        fd = open(c"/dev/screen", O_WRONLY);
+        room = 256;
+        used = 0;
+        list = (tword *)malloc((size_t)room * sizeof(tword));
+        struct screen_size size;
+        size.width = 0;
+        size.height = 0;
+        if (fd >= 0) {
+            ioctl(fd, SCREEN_SIZE, &size);
+        }
+        _width = (int)size.width;
+        _height = (int)size.height;
+    }
+
+    func dealloc() {
+        if (fd >= 0) {
+            close(fd);
+        }
+        free(list);
+    }
+
+    public func isOpen() -> bool {
+        return fd >= 0;
+    }
+
+    // Makes room for n more words.
+    private func reserve(_ n: int) {
+        if (used + n <= room) {
+            return;
+        }
+        while (used + n > room) {
+            room = room * 2;
+        }
+        list = (tword *)realloc(list, (size_t)room * sizeof(tword));
+    }
+
+    private func add(_ v: tword) {
+        self.reserve(1);
+        list[used] = v;
+        used++;
+    }
+
+    // Adds count trytes, padded to a whole word.
+    private func add(trytes t: const tryte *, count: int) {
+        int words = (count + 2) / 3;
+        self.reserve(words);
+        tryte *p = (tryte *)&list[used];
+        for (int i = 0; i < count; i++) {
+            p[i] = t[i];
+        }
+        for (int i = count; i < 3 * words; i++) {
+            p[i] = 0;
+        }
+        used = used + words;
+    }
+
+    // Fills a rectangle with color, blended by weight.
+    public func fill(x: int, y: int, width: int, height: int, color: tword, weight: int) {
+        self.add(SCREEN_FILL);
+        self.add((tword)x);
+        self.add((tword)y);
+        self.add((tword)width);
+        self.add((tword)height);
+        self.add(color);
+        self.add((tword)weight);
+    }
+
+    // Copies a rectangle of the screen to (x, y), blended by weight.
+    public func copy(fromX: int, fromY: int, width: int, height: int, x: int, y: int, weight: int) {
+        self.add(SCREEN_COPY);
+        self.add((tword)fromX);
+        self.add((tword)fromY);
+        self.add((tword)width);
+        self.add((tword)height);
+        self.add((tword)x);
+        self.add((tword)y);
+        self.add((tword)weight);
+    }
+
+    // Draws a mask of width × height trits, packed as packMask packs
+    // them: 1 as foreground, −1 as background, and 0 leaves the pixel.
+    public func glyph(mask: const tryte *, width: int, height: int, x: int, y: int,
+                      foreground: tword, background: tword) {
+        self.add(SCREEN_GLYPH);
+        self.add((tword)width);
+        self.add((tword)height);
+        self.add((tword)x);
+        self.add((tword)y);
+        self.add(foreground);
+        self.add(background);
+        self.add(trytes: mask, count: (width * height + 8) / 9);
+    }
+
+    // Copies width × height pixels, row by row, to (x, y).
+    public func image(pixels: const tryte *, width: int, height: int, x: int, y: int,
+                      weight: int) {
+        self.add(SCREEN_IMAGE);
+        self.add((tword)width);
+        self.add((tword)height);
+        self.add((tword)x);
+        self.add((tword)y);
+        self.add((tword)weight);
+        self.add(trytes: pixels, count: width * height);
+    }
+
+    // Draws what was gathered. Returns whether the screen took it all.
+    public func flush() -> bool {
+        if (used == 0) {
+            return true;
+        }
+        long n = write(fd, list, (size_t)used * 3);
+        bool ok = n == (long)used * 3;
+        used = 0;
+        return ok;
+    }
+
+    // Shows a cursor of 16 × 16 trits, packed as packMask packs them: 1
+    // white, −1 black, 0 clear. (hotX, hotY) follows the pointer.
+    public func setCursor(mask: const tryte *, hotX: int, hotY: int) {
+        struct screen_cursor c;
+        c.hot_x = (tword)hotX;
+        c.hot_y = (tword)hotY;
+        for (int i = 0; i < 29; i++) {
+            c.mask[i] = mask[i];
+        }
+        ioctl(fd, SCREEN_CURSOR, &c);
+    }
+
+    public func hideCursor() {
+        ioctl(fd, SCREEN_CURSOR, (void *)0);
+    }
+}
+
+// The mouse, and a wait for it or for a key.
+public class TOPointer {
+    private int fd;
+    private struct pointer_event *events;
+    private int count;
+    private int next;
+    // The last event: its kind, where it was, its button, and the buttons
+    // held after it (1 for the left, 3 for the middle, 9 for the right).
+    public readonly int kind;
+    public readonly int x;
+    public readonly int y;
+    public readonly int button;
+    public readonly int buttons;
+
+    public init() {
+        super.init();
+        fd = open(c"/dev/pointer", O_RDONLY);
+        events = (struct pointer_event *)malloc(16 * sizeof(struct pointer_event));
+        count = 0;
+        next = 0;
+    }
+
+    func dealloc() {
+        if (fd >= 0) {
+            close(fd);
+        }
+        free(events);
+    }
+
+    // Takes the next event that was read.
+    private func take() -> int {
+        struct pointer_event *e = &events[next];
+        next++;
+        _kind = (int)e->kind;
+        _x = (int)e->x;
+        _y = (int)e->y;
+        _button = (int)e->button;
+        _buttons = (int)e->buttons;
+        return waitedEvent;
+    }
+
+    // Waits up to ms milliseconds, or for ever if ms is negative, for an
+    // event or a key. Returns waitedEvent, with the event in kind, x, y,
+    // button and buttons; waitedKey when a key can be read from standard
+    // input; or waitedNothing.
+    public func wait(milliseconds ms: int) -> int {
+        if (next < count) {
+            return self.take();
+        }
+        struct pollfd fds[2];
+        fds[0].fd = fd;
+        fds[0].events = POLLIN;
+        fds[1].fd = 0;
+        fds[1].events = POLLIN;
+        if (poll(fds, 2, ms) <= 0) {
+            return waitedNothing;
+        }
+        if ((fds[0].revents & POLLIN) != 0) {
+            long n = read(fd, events, 16 * sizeof(struct pointer_event));
+            if (n > 0) {
+                count = (int)(n / (long)sizeof(struct pointer_event));
+                next = 0;
+                return self.take();
+            }
+        }
+        if ((fds[1].revents & POLLIN) != 0) {
+            return waitedKey;
+        }
+        return waitedNothing;
+    }
+}

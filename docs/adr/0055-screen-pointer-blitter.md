@@ -51,6 +51,14 @@ Three facts shape the design:
 - `tos run --display` opens it.
 - `System` gives the host the picture and the cursor as RGB, and takes pointer events from another thread.
 
+### 6. Triune OS
+
+- The kernel keeps the framebuffer in the last pages of RAM, which it does not give out.
+- `/dev/screen` takes lists in words, and its commands draw on the screen only: no command names an address. The kernel copies glyphs and images into a page of its own, and runs one short list of the device's for each command ([os/interface.md](../../os/interface.md#the-screen-and-the-pointer)).
+- `/dev/pointer` gives events of five words. The kernel moves the cursor to the pointer at the pointer's interrupt, so the cursor follows the mouse while programs are busy.
+- `ppoll` waits for several files at once, so a program waits for a key and for the mouse together.
+- `Pixels`, a TObjC module, gathers commands into one `write`. `paint` is the demo.
+
 ## Alternatives considered
 
 ### Pixels in a word
@@ -80,3 +88,16 @@ The user chose a native window with no dependency. The price is that it works on
 - The spec grows by two devices and two interrupt sources. The kernel needs drivers, and a way to wait on more than one file.
 - `tdisplay` works only with an X server whose visual is TrueColor with 24 or 32 bits a pixel.
 - Runs stay repeatable: the screen does not change `TIME`, and tests read the picture through `System` instead of a window.
+
+Measured on TVM, in instructions, with the clock counting instructions:
+
+| What | Instructions |
+|------|-------------:|
+| One `write` that fills the whole screen | 1 843 |
+| A loop that stores each pixel of the screen, in C | about 3 455 520 |
+| Each fill of 10 × 10, in a list of 100 | 1 031 |
+| Each fill of 10 × 10, a `write` each | 1 609 |
+
+- The blitter fills the screen about 1 900 times faster than a loop could. At 8 million instructions a second, the loop would take about 0.4 s.
+- A command costs about 1 000 instructions in the kernel, most of it copying its words one `copyin` at a time. Copying a whole list at once would make lists cheaper; M15, which draws views by many commands, may need it.
+- `paint` is 22 721 trytes of text, less than half of `snake`, which carries the kit of M13.

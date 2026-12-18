@@ -1,0 +1,247 @@
+// paint: draws rectangles on the screen with the mouse (M14, ADR-0055).
+// A click on the palette below picks one of its 27 colors: every color
+// whose channels are −13, 0 or 13, a trit each. Dragging in the canvas
+// draws a rectangle, with a shadow blended under it. The wheel changes how
+// opaque the next rectangle is. c clears the canvas; q quits.
+//   paint
+// It draws on /dev/screen, which tos run --display shows in a window.
+module Paint;
+
+cimport "stdio.h";
+cimport "stdlib.h";
+cimport "unistd.h";
+import System;
+import Pixels;
+
+// The top bar, the canvas and the palette, in rows of the screen.
+private int barHeight = 40;
+private int paletteTop = 430;
+private int swatch = 20;
+private int swatchStep = 23;
+private int swatchTop = 445;
+private int swatchLeft = 12;
+
+// The letters of "TRIUNE", 5 × 7 pixels each, row by row.
+func letter(_ c: char) -> const char * {
+    if (c == 'T') {
+        return c"#####  #    #    #    #    #    #  ";
+    } else if (c == 'R') {
+        return c"#### #   ##   ##### # #  #  # #   #";
+    } else if (c == 'I') {
+        return c"#####  #    #    #    #    #  #####";
+    } else if (c == 'U') {
+        return c"#   ##   ##   ##   ##   ##   # ### ";
+    } else if (c == 'N') {
+        return c"#   ###  ## # ##  ###   ##   ##   #";
+    }
+    return c"######    #    #### #    #    #####";
+}
+
+// The arrow of the cursor: '#' white, '.' black, and the rest clear.
+func arrow() -> const char * {
+    return c".               ..              .#.             .##.            .###.           .####.          .#####.         .######.        .#######.       .########.      .#####.....     .##.##.         .#. .##.        ..  .##.        .    .##.            ...        ";
+}
+
+// Whether pixel (x, y) of letter p is set.
+func inside(_ p: const char *, _ x: int, _ y: int) -> bool {
+    return x >= 0 && x < 5 && y >= 0 && y < 7 && p[y * 5 + x] == '#';
+}
+
+// The 27 colors of the palette: channel i of color n is trit i of n − 13,
+// times 13.
+func paletteColor(_ n: int) -> tword {
+    int v = n - 13;
+    int b = (v + 1) % 3 - 1;
+    if (b < -1) {
+        b = b + 3;
+    }
+    v = (v - b) / 3;
+    int g = (v + 1) % 3 - 1;
+    if (g < -1) {
+        g = g + 3;
+    }
+    int r = (v - g) / 3;
+    return pixel(13 * r, 13 * g, 13 * b);
+}
+
+class Paint {
+    private TOPixels screen;
+    private TOPointer pointer;
+    private int chosen;
+    private int weight;
+    private bool dragging;
+    private int startX;
+    private int startY;
+    private bool done;
+
+    init(screen s: TOPixels, pointer p: TOPointer) {
+        super.init();
+        screen = s;
+        pointer = p;
+        chosen = 22;
+        weight = 27;
+        dragging = false;
+        done = false;
+    }
+
+    // Draws text in letters of scale s, each with a shadow one step down
+    // and right: the glyph's −1 trits.
+    func text(_ t: const char *, x: int, y: int, scale s: int, color: tword, shadow: tword) {
+        int w = 6 * s;
+        int h = 8 * s;
+        char *pattern = (char *)malloc((size_t)(w * h));
+        tryte *mask = (tryte *)malloc((size_t)((w * h + 8) / 9));
+        for (int i = 0; t[i] != 0; i++) {
+            const char *p = letter(t[i]);
+            for (int cy = 0; cy < h; cy++) {
+                for (int cx = 0; cx < w; cx++) {
+                    char c = ' ';
+                    if (inside(p, cx / s, cy / s)) {
+                        c = '#';
+                    } else if (cx >= s && cy >= s && inside(p, (cx - s) / s, (cy - s) / s)) {
+                        c = '.';
+                    }
+                    pattern[cy * w + cx] = c;
+                }
+            }
+            packMask(pattern, w * h, mask);
+            screen.glyph(mask: mask, width: w, height: h, x: x + i * w, y: y, foreground: color,
+                         background: shadow);
+        }
+        free(pattern);
+        free(mask);
+    }
+
+    func drawBar() {
+        screen.fill(x: 0, y: 0, width: screen.width, height: barHeight,
+                    color: pixel(12, 12, 12), weight: opaque);
+        screen.fill(x: 0, y: barHeight - 1, width: screen.width, height: 1,
+                    color: pixel(5, 5, 5), weight: opaque);
+        // The primary blue of Ant Design, #1677ff, in trytes.
+        self.text(c"TRIUNE", x: 12, y: 8, scale: 3, color: pixel(-11, -1, 13),
+                  shadow: pixel(4, 4, 6));
+        // How opaque the next rectangle is: one block for each 3 of 27.
+        for (int i = 0; i < 9; i++) {
+            tword c = i < weight / 3 ? pixel(-11, -1, 13) : pixel(8, 8, 8);
+            screen.fill(x: 440 + i * 20, y: 14, width: 16, height: 12, color: c, weight: opaque);
+        }
+    }
+
+    func drawPalette() {
+        screen.fill(x: 0, y: paletteTop, width: screen.width, height: screen.height - paletteTop,
+                    color: pixel(6, 6, 6), weight: opaque);
+        for (int n = 0; n < 27; n++) {
+            int x = swatchLeft + n * swatchStep;
+            if (n == chosen) {
+                screen.fill(x: x - 2, y: swatchTop - 2, width: swatch + 4, height: swatch + 4,
+                            color: pixel(-13, -13, -13), weight: opaque);
+            }
+            screen.fill(x: x, y: swatchTop, width: swatch, height: swatch,
+                        color: paletteColor(n), weight: opaque);
+        }
+    }
+
+    func clear() {
+        screen.fill(x: 0, y: barHeight, width: screen.width, height: paletteTop - barHeight,
+                    color: pixel(13, 13, 13), weight: opaque);
+    }
+
+    // The rectangle from (x0, y0) to (x1, y1), cut to the canvas, with
+    // its shadow.
+    func rectangle(_ x0: int, _ y0: int, _ x1: int, _ y1: int) {
+        int left = x0 < x1 ? x0 : x1;
+        int right = x0 < x1 ? x1 : x0;
+        int top = y0 < y1 ? y0 : y1;
+        int bottom = y0 < y1 ? y1 : y0;
+        if (top < barHeight) {
+            top = barHeight;
+        }
+        if (bottom >= paletteTop - 6) {
+            bottom = paletteTop - 7;
+        }
+        int w = right - left + 1;
+        int h = bottom - top + 1;
+        if (w < 2 || h < 2) {
+            return;
+        }
+        screen.fill(x: left + 5, y: top + 5, width: w, height: h,
+                    color: pixel(-13, -13, -13), weight: 9);
+        screen.fill(x: left, y: top, width: w, height: h, color: paletteColor(chosen),
+                    weight: weight);
+    }
+
+    func handle(_ p: TOPointer) {
+        if (p.kind == pointerPress && p.button == 1) {
+            if (p.y >= swatchTop && p.y < swatchTop + swatch && p.x >= swatchLeft) {
+                int n = (p.x - swatchLeft) / swatchStep;
+                if (n < 27 && (p.x - swatchLeft) % swatchStep < swatch) {
+                    chosen = n;
+                    self.drawPalette();
+                }
+            } else if (p.y >= barHeight && p.y < paletteTop) {
+                dragging = true;
+                startX = p.x;
+                startY = p.y;
+            }
+        } else if (p.kind == pointerRelease && p.button == 1 && dragging) {
+            dragging = false;
+            self.rectangle(startX, startY, p.x, p.y);
+        } else if (p.kind == pointerWheel) {
+            weight = weight + 3 * p.button;
+            if (weight > 27) {
+                weight = 27;
+            }
+            if (weight < 3) {
+                weight = 3;
+            }
+            self.drawBar();
+        }
+    }
+
+    func key(_ c: int) {
+        if (c == 'q') {
+            done = true;
+        } else if (c == 'c') {
+            self.clear();
+        }
+    }
+
+    func run() {
+        self.drawBar();
+        self.clear();
+        self.drawPalette();
+        tryte cursor[29];
+        packMask(arrow(), 256, cursor);
+        screen.setCursor(mask: cursor, hotX: 0, hotY: 0);
+        screen.flush();
+        while (!done) {
+            int w = pointer.wait(milliseconds: -1);
+            if (w == waitedKey) {
+                char c;
+                if (read(0, &c, 1) == 1) {
+                    self.key((int)(unsigned char)c);
+                }
+            } else if (w == waitedEvent) {
+                self.handle(pointer);
+            }
+            screen.flush();
+        }
+        screen.hideCursor();
+        screen.fill(x: 0, y: 0, width: screen.width, height: screen.height, color: 0,
+                    weight: opaque);
+        screen.flush();
+    }
+}
+
+func main() -> int {
+    TOPixels screen = TOPixels();
+    if (!screen.isOpen()) {
+        try? TOFile.standardError().write("paint: there is no /dev/screen\n");
+        return 1;
+    }
+    TOTerminal terminal = TOTerminal.standardInput();
+    try? terminal.makeRaw(signals: true);
+    Paint(screen: screen, pointer: TOPointer()).run();
+    terminal.restore();
+    return 0;
+}
