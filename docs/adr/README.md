@@ -68,4 +68,4 @@ Rules:
 | [0056](0056-basic-blocks.md) | Run decoded basic blocks in TVM, and keep the single step as the definition | Accepted |
 | [0057](0057-jit-compiler.md) | Put off a compiler of hot blocks to x86-64 machine code in TVM, and keep its design | Accepted |
 | [0058](0058-kit-over-pixels.md) | Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed | Accepted |
-| [0059](0059-look-of-the-kit.md) | Give the kit in pixels the design tokens of Ant Design, and add a table, tabs and a choice from a list | Proposed |
+| [0059](0059-look-of-the-kit.md) | Give the kit in pixels the design tokens of Ant Design, and add a table, tabs and a choice from a list | Accepted |
