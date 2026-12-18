@@ -712,6 +712,14 @@ fn desk_shows_files_and_calc_in_windows() {
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
         };
         keep("desk-0", &system.picture());
+        // A click on what is behind the windows leaves them where they are.
+        let before = system.picture().pixels.clone();
+        click(system, 300, 300);
+        settle(system)?;
+        assert!(
+            before == system.picture().pixels,
+            "a click behind the windows changed the picture"
+        );
         // Files: the list's first line is selected. Enter opens bin.
         click(system, 60, 60);
         settle(system)?;

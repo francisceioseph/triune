@@ -110,7 +110,7 @@ save.action = { [weak self] (sender: TOControl) in
 `TOScreen` asks the terminal to report clicks, in the form of xterm's mode 1006, and `end()` stops them.
 - `TOKeyboard` gives a click as `keyMouse`. It keeps `mouseRow`, `mouseColumn`, `mouseButton`, `mousePressed`, and `clicks`, which is 2 for a second click at the same place within half a second. The wheel gives `keyWheelUp` and `keyWheelDown`.
 - `send(key:)` gives a click to the deepest view under it, found with `hitTest(row:column:)`, in the top window there:
-  - the window comes to the top;
+  - the window comes to the top, except the main window: it covers the screen, so it stays behind the others;
   - the view becomes its first responder, if it accepts that;
   - the view's `mouseDown(row:column:clicks:)` gets the click in its own coordinates. If it returns `false`, the superview gets it.
 - The wheel goes the same way to `scrollWheel(_:)`, with 3 lines up or down.

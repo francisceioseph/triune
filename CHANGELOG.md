@@ -119,6 +119,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M15b: `TOCanvas`, a new library module, is the kit's context of pixels (ADR-0058). It writes down what a program draws, compares it with what the screen shows, and paints only the rectangles that differ. `Font` is a proportional font drawn for TRIUNE, regular and bold, whose −1 trits are halfway to the background. [os/fonts/triune.txt](os/fonts/triune.txt) is its drawing, which `scripts/font.py` packs and `scripts/check.py` checks.
 - M15c: windows move and overlap (ADR-0058). `TOCanvasKeyboard` gives the kit the mouse of `/dev/pointer`, and takes the moves that arrive together as one. `TOView` gains `mouseDragged(row:column:)` and `mouseUp(row:column:)`. On a screen of pixels a window's title drags it, and a box in its corner closes it when it is `closable`. A frame of a window dragged over another takes about 180 000 instructions.
 - M15d: `desk`, a new program, shows the calculator and the browser of folders as windows on the screen, and opens files in a window to read them (ADR-0058). The windows of `calc` and `files` are now the library modules `Calculator` and `Browser`, which the two programs show in the terminal as before, and `Viewer` is a new one. [os/tui.md](os/tui.md#in-pixels) describes the kit in pixels. Milestone M15 is done.
+- Fixed: a click behind the windows of `desk` brought the main window of the kit to the top, where it covered them all. The main window now stays at the back.
 - ADR-0058 accepted as proposed.
 
 ### Changed

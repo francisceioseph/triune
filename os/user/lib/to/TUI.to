@@ -2056,7 +2056,8 @@ public class TOApplication : TOResponder {
 
     // A click, or the wheel, where the keyboard says. The deepest view
     // under it in the top window there gets it, then its superviews; a
-    // click brings that window to the top, and makes the view its first
+    // click brings that window to the top, unless it is the main window,
+    // which would cover the others, and makes the view its first
     // responder if it accepts that. A modal key window gets them all.
     private func click(_ k: int) {
         int row = _keyboard.mouseRow;
@@ -2077,7 +2078,7 @@ public class TOApplication : TOResponder {
         }
         TOWindow w = _windows.at(i);
         if (k == keyMouse) {
-            if (i != _windows.count() - 1) {
+            if (i != _windows.count() - 1 && w != _mainWindow) {
                 self.show(w);
             }
             if (v.acceptsFirstResponder()) {
