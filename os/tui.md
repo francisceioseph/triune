@@ -1,6 +1,6 @@
 # Full-screen programs: the `TUI` library
 
-**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which the full-screen programs are written: `more`, `edit`, `calc` and `snake` of milestone M11, and `files` of M13. Decided in [ADR-0048](../docs/adr/0048-tui-library.md) and, for the kit of views, windows and controls, [ADR-0054](../docs/adr/0054-tui-kit.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
+**Status:** Draft. Informative: the library module `TUI` of Triune Objective-C, over which the full-screen programs are written: `more`, `edit`, `calc` and `snake` of milestone M11, and `files` of M13. Since M15 it also draws on a screen of pixels. Decided in [ADR-0048](../docs/adr/0048-tui-library.md) and, for the kit of views, windows and controls, [ADR-0054](../docs/adr/0054-tui-kit.md). The module is [user/lib/to/TUI.to](user/lib/to/TUI.to).
 
 A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047-termios.md)), draws on the whole window, whose size the console knows ([ADR-0046](../docs/adr/0046-console-size-and-real-time.md)), and reads keys one at a time. `TUI` does these three things, and adds a user-interface kit in the style of NeXTSTEP.
 
@@ -134,6 +134,42 @@ The screen is drawn again only after a key, a click, a tick, a resize, or a wind
 3. The screen takes the terminal again with `resume()`, the windows follow a change of size, and everything is drawn again.
 
 It returns the exit status, 128 plus the signal that ended the program, or 127 if the program could not run.
+
+## In pixels
+
+Since milestone M15 the same kit draws on the screen of the full platform ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)). Views do not know which: they draw on a `TOContext`.
+
+- **The unit** of every row, column, height and width is the context's: a cell on a `TOScreen`, a pixel on a `TOCanvas`. A view that should look right on both asks `drawingContext()` for its measures:
+  - `lineHeight()` and `line(_:)`, the height of one line of text and of many: 1 and 18;
+  - `cell(_:)`, the width of so many digits: 1 and 8 each;
+  - `width(of:from:to:style:)` and `index(in:from:at:style:)`, since the font of the screen is proportional;
+  - `buttonHeight()`, `fieldHeight()`, `frameTop()` and the like.
+- **The controls** tell the context what they hold, with `drawButton`, `drawField` and the others, and it draws them its own way.
+- **`TOCanvas`**, of the module [Canvas](user/lib/to/Canvas.to), is the context of `/dev/screen`:
+  - a program draws all its windows after each event, as on a terminal;
+  - the canvas writes down each rectangle and line of text, and compares them with the last drawing;
+  - it paints only the rectangles where they differ, from the back to the front;
+  - `forget()` makes the next drawing paint everything.
+- **`TOCanvasKeyboard`** gives the keys of the terminal and the mouse of `/dev/pointer`:
+  - the view that used `mouseDown` gets `mouseDragged(row:column:)` while the button is held, and `mouseUp(row:column:)`;
+  - moves that arrive together count as one, the last.
+- **Windows** are dragged by their title. One that is `closable` has a box in its corner that sends it `close()`.
+- **`Font`** is drawn in [fonts/triune.txt](fonts/triune.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
+
+A program on the screen gives both to its application:
+
+```
+class Desk : TOApplication {
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        self.show(TOCalculator(row: 60, column: 130));
+    }
+}
+```
+
+The modules `Calculator`, `Browser` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `desk` shows all three on the screen.
+
+A method of a subclass replaces one of the same name in the kit, even a `private` one, and the compiler does not say so. A `step()` in an application, for example, takes the place of the kit's loop.
 
 ## An example
 

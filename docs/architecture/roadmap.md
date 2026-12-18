@@ -162,7 +162,7 @@ The kit of the roadmap, in the style of NeXTSTEP's Application Kit, over the ter
 
 The goal: a desktop in the spirit of NeXTSTEP, with a modern look in the style of Ant Design. The steps below are ordered by return on effort. Each design choice in them is still open and needs an ADR.
 
-Since M14 the platform has a screen of pixels and a pointer of its own. The kit of M13 still draws in the terminal, and its mouse comes through it.
+Since M14 the platform has a screen of pixels and a pointer of its own, and since M15 the kit of M13 draws there as well as in the terminal.
 
 ### M14: A screen, a pointer and a blitter
 
@@ -179,11 +179,13 @@ Since M14 the platform has a screen of pixels and a pointer of its own. The kit 
 
 ### M15: The kit over pixels
 
-- [ ] A graphics context in the kit, with two back ends: the cells of the terminal and the pixels of the framebuffer. `TOView`, `TOWindow`, the chain of responders, the controls, springs and struts carry over almost whole; this is where M13 pays off.
-- [ ] Text: a proportional bitmap font, with simple kerning. It needs no floating point.
-- [ ] Windows that overlap: dragging, order of stacking, and repainting only the regions that changed, in one process
+[ADR-0058](../adr/0058-kit-over-pixels.md).
 
-**Demo:** `calc` and `files` run in windows that move and overlap.
+- [x] A graphics context in the kit, with two back ends: the cells of the terminal and the pixels of the framebuffer. `TOView`, `TOWindow`, the chain of responders, the controls, springs and struts carry over almost whole; this is where M13 pays off.
+- [x] Text: a proportional bitmap font, with simple kerning. It needs no floating point.
+- [x] Windows that overlap: dragging, order of stacking, and repainting only the regions that changed, in one process
+
+**Demo:** in `tos run --display`, `desk` runs `calc` and `files` in windows that move and overlap. Done.
 
 ### M16: The look
 
@@ -209,7 +211,7 @@ Candidates for M17 and after. `paint` and the terminal versions of `files`, `edi
 | Workspace | Browses files and starts programs, with the Dock | grows from `files` (M17) |
 | Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | **first** |
 | Edit | Edits text | `edit`, to move to pixels |
-| Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, to move to pixels (M15) |
+| Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `desk` (M15) |
 | Preferences | Sets colors, the background and the clock | idea |
 | Monitor | Shows processes and memory | idea |
 | **Ternary** | | |

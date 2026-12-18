@@ -1,0 +1,404 @@
+// Calculator: a window that shows each result in decimal, in balanced
+// ternary and in heptavintimal. calc shows it in a terminal, and desk on a
+// screen of pixels (ADR-0048, ADR-0058).
+// Type an expression and Enter: + - * / %, parentheses, a minus sign, and
+// numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z).
+// Values are words of 27 trits. Backspace erases; Escape empties the
+// line; Up brings back the last expression; Tab goes to the history,
+// where Enter takes a line's expression again; q closes the window, if it
+// can be closed.
+module Calculator;
+
+import System;
+import TUI;
+
+// The largest word: (3^27 − 1) / 2.
+private tword largest = 3812798742493;
+
+// An expression, read as it is evaluated.
+class Reader {
+    private TOString text;
+    private int at;
+    TOString? problem;
+
+    init(_ t: TOString) {
+        super.init();
+        text = t;
+        at = 0;
+        _problem = nil;
+    }
+
+    func fail(_ why: TOString) -> tword {
+        if (_problem == nil) {
+            _problem = why;
+        }
+        return 0;
+    }
+
+    func peek() -> int {
+        while (at < text.length() && text.octet(at: at) == ' ') {
+            at++;
+        }
+        if (at >= text.length()) {
+            return 0;
+        }
+        return text.octet(at: at);
+    }
+
+    // Checks that v fits a word.
+    func fits(_ v: tword) -> tword {
+        if (v > largest || v < -largest) {
+            return self.fail("overflow");
+        }
+        return v;
+    }
+
+    // The value of a balanced-ternary or heptavintimal digit, or 99.
+    func digit(_ c: int, base: tword) -> tword {
+        if (base == 3) {
+            if (c == 'T') {
+                return -1;
+            }
+            if (c == '0' || c == '1') {
+                return (tword)(c - '0');
+            }
+            return 99;
+        }
+        if (c >= '0' && c <= '9') {
+            return (tword)(c - '0');
+        }
+        if (c >= 'A' && c <= 'D') {
+            return (tword)(c - 'A' + 10);
+        }
+        TOString negatives = "ZYXWVUSRQPNML";
+        for (int i = 0; i < negatives.length(); i++) {
+            if (negatives.octet(at: i) == c) {
+                return -1 - (tword)i;
+            }
+        }
+        return 99;
+    }
+
+    func number() -> tword {
+        tword base = 10;
+        if (text.octet(at: at) == '0' && at + 1 < text.length()) {
+            int p = text.octet(at: at + 1);
+            if (p == 't') {
+                base = 3;
+            } else if (p == 'h') {
+                base = 27;
+            }
+        }
+        tword v = 0;
+        bool any = false;
+        if (base != 10) {
+            at = at + 2;
+            while (at < text.length()) {
+                tword d = self.digit(text.octet(at: at), base: base);
+                if (d == 99) {
+                    break;
+                }
+                v = self.fits(v * base + d);
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        } else {
+            while (at < text.length() && text.octet(at: at) >= '0' &&
+                   text.octet(at: at) <= '9') {
+                v = self.fits(v * 10 + (tword)(text.octet(at: at) - '0'));
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        }
+        if (!any) {
+            return self.fail("a number has no digits");
+        }
+        return v;
+    }
+
+    func primary() -> tword {
+        int c = self.peek();
+        if (c == '(') {
+            at++;
+            tword v = self.sum();
+            if (self.peek() != ')') {
+                return self.fail("a ( is not closed");
+            }
+            at++;
+            return v;
+        }
+        if (c == '-') {
+            at++;
+            return -self.primary();
+        }
+        if (c >= '0' && c <= '9') {
+            return self.number();
+        }
+        if (c == 0) {
+            return self.fail("the expression ends too soon");
+        }
+        return self.fail("unexpected character");
+    }
+
+    func product() -> tword {
+        tword v = self.primary();
+        for (;;) {
+            int c = self.peek();
+            if (c != '*' && c != '/' && c != '%') {
+                return v;
+            }
+            at++;
+            tword w = self.primary();
+            if (_problem != nil) {
+                return 0;
+            }
+            if (c == '*') {
+                tword a = v < 0 ? -v : v;
+                tword b = w < 0 ? -w : w;
+                if (b != 0 && a > largest / b) {
+                    return self.fail("overflow");
+                }
+                v = v * w;
+            } else if (w == 0) {
+                return self.fail("division by zero");
+            } else if (c == '/') {
+                v = v / w;
+            } else {
+                v = v % w;
+            }
+        }
+    }
+
+    func sum() -> tword {
+        tword v = self.product();
+        for (;;) {
+            int c = self.peek();
+            if (c != '+' && c != '-') {
+                return v;
+            }
+            at++;
+            tword w = self.product();
+            if (c == '+') {
+                v = self.fits(v + w);
+            } else {
+                v = self.fits(v - w);
+            }
+        }
+    }
+
+    // The value of the whole expression; problem says why if it has none.
+    func value() -> tword {
+        tword v = self.sum();
+        if (_problem == nil && self.peek() != 0) {
+            return self.fail("unexpected character");
+        }
+        return v;
+    }
+}
+
+// v in decimal.
+func decimal(_ v: tword) -> TOString {
+    return "\((long)v)";
+}
+
+// v in base 3 or 27, with balanced digits.
+func balanced(_ v: tword, _ base: tword) -> TOString {
+    if (v == 0) {
+        return "0";
+    }
+    TOString positives = "0123456789ABCD";
+    TOString negatives = "ZYXWVUSRQPNML";
+    char out[40];
+    int n = 0;
+    while (v != 0) {
+        tword r = v % base;
+        v = v / base;
+        if (r > base / 2) {
+            r = r - base;
+            v++;
+        } else if (r < -(base / 2)) {
+            r = r + base;
+            v--;
+        }
+        if (base == 3 && r < 0) {
+            out[n] = 'T';
+        } else if (r >= 0) {
+            out[n] = (char)positives.octet(at: (int)r);
+        } else {
+            out[n] = (char)negatives.octet(at: (int)(-r - 1));
+        }
+        n++;
+    }
+    char text[41];
+    for (int i = 0; i < n; i++) {
+        text[i] = out[n - 1 - i];
+    }
+    text[n] = 0;
+    return TOString(cString: text);
+}
+
+// The line of the expression: letters but q are typed, and q goes on to
+// the window, or to the application, which quits.
+class ExpressionField : TOTextField {
+    func handle(key k: int) -> bool {
+        if (k == 'q' || k == keyUp) {
+            return false;
+        }
+        return super.handle(key: k);
+    }
+}
+
+// A result: what it is, and its value beside it.
+class Result {
+    readonly TOLabel name;
+    readonly TOLabel value;
+
+    init(name n: TOString, in view: TOView, row: int, width w: int) {
+        super.init();
+        TOContext x = drawingContext();
+        _name = TOLabel(text: n, row: row, column: x.cell(3), width: x.cell(15));
+        _value = TOLabel(text: "", row: row, column: x.cell(18), width: w - x.cell(21));
+        view.addSubview(_name);
+        view.addSubview(_value);
+        self.hide(true);
+    }
+
+    func hide(_ yes: bool) {
+        _name.hidden = yes;
+        _value.hidden = yes;
+    }
+
+    func show(_ v: TOString) {
+        _value.text = v;
+        self.hide(false);
+    }
+}
+
+public class TOCalculator : TOWindow {
+    private ExpressionField field;
+    private TOLabel expression;
+    private TOLabel problem;
+    private Result first;
+    private Result second;
+    private Result third;
+    private TOList history;
+    private TOString last;
+
+    // Without a frame, with a box around the results: for a terminal.
+    public init(height h: int, width w: int) {
+        super.init(row: 0, column: 0, height: h, width: w);
+        TOContext x = drawingContext();
+        int across = w > x.cell(60) ? x.cell(60) : w;
+        TOBox box = TOBox(title: "Triune calculator", row: 0, column: 0, height: x.line(11),
+                          width: across);
+        self.contentView.addSubview(box);
+        self.build(in: box.contentView, width: across, under: x.line(11));
+    }
+
+    // With a frame, which holds the title.
+    public init(row r: int, column c: int) {
+        TOContext x = drawingContext();
+        super.init(title: "Calculator", row: r, column: c, height: x.frameTop() + x.line(18),
+                   width: x.cell(50));
+        self.closable = true;
+        self.build(in: self.contentView, width: x.cell(50), under: x.line(9));
+    }
+
+    // Puts the results in inside, w wide with its frame, and the history in
+    // the window from row under on.
+    private func build(in inside: TOView, width w: int, under: int) {
+        TOContext x = drawingContext();
+        TOView all = self.contentView;
+        inside.addSubview(TOLabel(text: ">", row: x.line(1) + x.fieldPadding(), column: x.cell(1),
+                                  width: x.cell(1)));
+        field = ExpressionField(text: "", row: x.line(1), column: x.cell(3),
+                                width: w - x.cell(6));
+        field.action = { [weak self] (sender: TOControl) in
+            self?.evaluate();
+        };
+        inside.addSubview(field);
+        expression = TOLabel(text: "", row: x.line(3), column: x.cell(3), width: w - x.cell(6));
+        inside.addSubview(expression);
+        problem = TOLabel(text: "", row: x.line(5), column: x.cell(3), width: w - x.cell(6));
+        problem.style = styleBold;
+        inside.addSubview(problem);
+        first = Result(name: "decimal", in: inside, row: x.line(5), width: w);
+        second = Result(name: "ternary", in: inside, row: x.line(6), width: w);
+        third = Result(name: "heptavintimal", in: inside, row: x.line(7), width: w);
+        all.addSubview(TOLabel(text: "+ - * / %  ( )  0t1T0  0h1Z  Enter  Up  Tab  Esc  q",
+                               row: under, column: x.cell(1), width: w - x.cell(1)));
+        // The history: Enter on a line takes its expression again.
+        history = TOList(row: under + x.line(2), column: x.cell(1),
+                         height: all.height - under - x.line(2), width: all.width - x.cell(2));
+        history.autoresizingMask = resizeWidth + resizeHeight;
+        history.action = { [weak self] (sender: TOControl) in
+            self?.again();
+        };
+        all.addSubview(history);
+        self.makeFirstResponder(field);
+        last = "";
+    }
+
+    func evaluate() {
+        TOString line = field.text;
+        if (line.length() == 0) {
+            return;
+        }
+        Reader r = Reader(line);
+        tword v = r.value();
+        last = line;
+        expression.text = line;
+        field.setText("");
+        TOString? why = r.problem;
+        problem.text = why ?? "";
+        if (why != nil) {
+            first.hide(true);
+            second.hide(true);
+            third.hide(true);
+            return;
+        }
+        first.show(decimal(v));
+        second.show("0t\(balanced(v, 3))");
+        third.show("0h\(balanced(v, 27))");
+        TOArray<TOString> lines = history.items;
+        lines.add(line.appending(" = ").appending(decimal(v)));
+        history.setItems(lines);
+        history.select(lines.count() - 1);
+    }
+
+    // The expression of the line chosen in the history, in the field.
+    func again() {
+        TOString? chosen = history.selectedItem();
+        guard let line = chosen else {
+            return;
+        }
+        int n = line.length();
+        for (int i = 0; i + 2 < n; i++) {
+            if (line.octet(at: i) == ' ' && line.octet(at: i + 1) == '=') {
+                field.setText(line.substring(from: 0, to: i));
+                break;
+            }
+        }
+        self.makeFirstResponder(field);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 27) {
+            field.setText("");
+            self.makeFirstResponder(field);
+        } else if (k == keyUp && field.isFocused()) {
+            field.setText(last);
+        } else if (k == 'q' && self.closable) {
+            self.close();
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}

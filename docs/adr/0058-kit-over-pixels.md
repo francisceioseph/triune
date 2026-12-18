@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library modules `TUI`, `Pixels`, `Canvas` and `Font`, `scripts/check.py`, `edit`, `more`, `snake` (does not affect the specification)
+- **Affects:** [os/tui.md](../../os/tui.md), [os/interface.md](../../os/interface.md#the-screen-and-the-pointer), the kernel's screen driver, the library modules `TUI`, `Pixels`, `Canvas` and `Font`, `scripts/check.py`, `calc`, `edit`, `files`, `more`, `snake`, the new program `desk` (does not affect the specification)
 
 ## Context
 
@@ -49,6 +49,13 @@ Two things stood in the way:
 - A window's title drags it, and some of the title always stays on the screen. A window that is `closable` has a box in its corner, as in NeXTSTEP, which closes it when the button goes up there.
 - A terminal reports no moves, so its windows stay where they are.
 
+### 6. Programs whose windows go anywhere
+
+- The window of `calc` is the library's `TOCalculator`, and that of `files` is `TOBrowser`. Each can be made without a frame, to fill a terminal, or with one. The two programs are what is left around them.
+- What was a key of the application is now a key of the window. `q` closes a window that can be closed, and ends the program in a terminal.
+- What opening a file does is a closure that the program gives to `TOBrowser`: `files` runs `more` or `edit`.
+- `desk` shows both on the screen, in one process, and opens files in a `TOViewer`, to read. There is no server of windows yet, so a window is always of the program that draws it.
+
 ## Alternatives considered
 
 ### Views that say when they change
@@ -74,6 +81,9 @@ The kernel could keep each window's picture outside the screen, and moving a win
 ## Consequences
 
 - A program that draws by hand takes a `TOContext` where it took a `TOScreen`.
+- Text lines up by columns of views, not by blanks: the font is proportional.
+- There is no buffer behind the screen, so a host may show a frame that is half painted. Each rectangle is painted from the last record that covers it, which keeps that short.
+- The programs of the terminal carry the context and the new events: about 6 000 trytes of text each.
 
 Measured on TVM, in instructions, with the clock counting instructions:
 
@@ -82,4 +92,22 @@ Measured on TVM, in instructions, with the clock counting instructions:
 | Each fill of 10 × 10, in a list of 100 | 1 010 | 172 |
 | Each glyph of 7 × 16, in a list of 100 | 1 453 | 341 |
 | A `write` of one fill | 1 614 | 1 236 |
-| A key in `edit`, in the terminal | 279 560 | 279 806 |
+| A key in `edit`, in the terminal | 279 560 | 279 839 |
+
+On the screen, with a window that holds every control and another over it, to the nearest 20 000:
+
+| What | Instructions |
+|------|-------------:|
+| A key in a field | 140 000 |
+| Painting everything | 240 000 |
+| A frame of a window of 200 × 140 dragged over the other | 180 000 |
+| A frame of the window of 420 × 360 dragged | 420 000 |
+
+| Program | Text before (trytes) | Text after (trytes) |
+|---------|---------------------:|--------------------:|
+| `calc` | 49 973 | 56 983 |
+| `edit` | 62 266 | 68 044 |
+| `files` | 70 411 | 78 289 |
+| `more` | 52 147 | 57 413 |
+| `snake` | 48 933 | 54 623 |
+| `desk` | | 108 870 |

@@ -74,6 +74,7 @@ private tword ink = -7570;          // −10, −10, −10
 private tword gray = 3785;          // 5, 5, 5
 private tword pale = 8327;          // 11, 11, 11
 private tword blue = -8033;         // −11, −1, 13
+private tword slate = -4427;        // −6, −2, 1
 
 private func ansi(_ c: int, _ otherwise: tword) -> tword {
     switch (c) {
@@ -426,6 +427,10 @@ public class TOCanvas : TOContext {
     }
 
     // The parts of the controls.
+
+    public func drawDesk(height: int, width: int) {
+        self.paint(0, 0, height, width, slate);
+    }
 
     public func drawWindow(title: TOString, height: int, width: int, style: int, bordered: bool,
                            key: bool, closable: bool) {

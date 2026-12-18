@@ -296,6 +296,10 @@ public class TOContext {
 
     // The parts of the controls, each from the present origin.
 
+    // What is behind the windows of a desktop.
+    public func drawDesk(height: int, width: int) {
+    }
+
     // A window's background and, if it is bordered, its frame and title,
     // with a box that closes it if it is closable. key says whether it is
     // the window that gets the keys.

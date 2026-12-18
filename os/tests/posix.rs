@@ -82,8 +82,6 @@ fn run_program(
     typed: &[u8],
     drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
 ) -> (Stop, String) {
-    let input = Typed(Rc::default());
-    input.type_in(typed);
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -91,7 +89,19 @@ fn run_program(
     fs.add_device("/dev/pointer", 3).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
-    let disk = Cursor::new(fs.image().unwrap());
+    run_on(fs.image().unwrap(), epoch, typed, drive)
+}
+
+/// Runs as `run_typing` does, with `disk` as the system disk.
+fn run_on(
+    disk: Vec<u8>,
+    epoch: i64,
+    typed: &[u8],
+    drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
+) -> (Stop, String) {
+    let input = Typed(Rc::default());
+    input.type_in(typed);
+    let disk = Cursor::new(disk);
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let config = Config { ram_size: RAM };
@@ -496,6 +506,16 @@ fn settle(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
     Ok(last.1 - start)
 }
 
+/// Types `keys`, and settles.
+fn settle_after(
+    system: &mut System<Typed, Vec<u8>>,
+    input: &Typed,
+    keys: &[u8],
+) -> std::io::Result<u64> {
+    input.type_in(keys);
+    settle(system)
+}
+
 /// Writes a picture as a PPM file to `$TOS_PICTURES/NAME.ppm`, to look at.
 fn keep(name: &str, picture: &tvm::screen::Picture) {
     let Some(dir) = std::env::var_os("TOS_PICTURES") else {
@@ -664,6 +684,88 @@ fn windows_move_overlap_and_close() {
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
+/// `desk` (ADR-0058): the browser and the calculator as windows, which the
+/// mouse opens, drags, uses and closes.
+#[test]
+fn desk_shows_files_and_calc_in_windows() {
+    use tvm::screen::{PointerEvent, pixel};
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (slate, white) = (pixel(-6, -2, 1), pixel(13, 13, 13));
+    let (pale, blue) = (pixel(11, 11, 11), pixel(-11, -1, 13));
+    let mut left = None;
+    let (stop, output) = run_on(disk, 0, b"desk\n", |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * 640 + x) as usize].value())
+        };
+        while at(system, 630, 470) != slate {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                keep("desk-0", &system.picture());
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+        };
+        keep("desk-0", &system.picture());
+        // Files: the list's first line is selected. Enter opens bin.
+        click(system, 60, 60);
+        settle(system)?;
+        assert_eq!([at(system, 120, 30), at(system, 320, 73)], [pale, blue]);
+        input.type_in(b"\r");
+        settle(system)?;
+        keep("desk-1", &system.picture());
+        // The calculator opens over it, and is dragged away.
+        click(system, 60, 98);
+        settle(system)?;
+        let typed = settle_after(system, input, b"12*(3+0t1T)\r")?;
+        eprintln!("an expression: {typed} instructions");
+        keep("desk-2", &system.picture());
+        let title = |x, y| PointerEvent::Move { x, y };
+        system.push_pointer(PointerEvent::Press {
+            x: 400,
+            y: 95,
+            button: 1,
+        });
+        for i in 1..=5 {
+            system.push_pointer(title(400 - 4 * i, 95 + 10 * i));
+            settle(system)?;
+        }
+        system.push_pointer(PointerEvent::Release {
+            x: 380,
+            y: 145,
+            button: 1,
+        });
+        settle(system)?;
+        keep("desk-3", &system.picture());
+        // q closes it, and a click brings Files to the front: up to the
+        // root, to etc, and the file there.
+        settle_after(system, input, b"q")?;
+        click(system, 400, 30);
+        settle(system)?;
+        settle_after(system, input, b"\x1b[H\r")?;
+        settle_after(system, input, b"\x1b[B\x1b[B\r")?;
+        settle_after(system, input, b"\x1b[F\r")?;
+        keep("desk-4", &system.picture());
+        settle_after(system, input, b"q")?;
+        keep("desk-5", &system.picture());
+        settle_after(system, input, b"q")?;
+        assert_eq!([at(system, 300, 200), at(system, 25, 20)], [slate, pale]);
+        assert_eq!(at(system, 100, 150), white);
+        // Quit, and the shell has the terminal again.
+        click(system, 60, 136);
+        settle(system)?;
+        left = Some(at(system, 300, 200));
+        input.type_in(b"echo back\nexit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(left, Some(0), "the screen is left gray");
+    assert!(output.ends_with("echo back\nback\n/ $ exit\n"), "{output}");
 }
 
 /// The line discipline and `termios` (ADR-0047).
