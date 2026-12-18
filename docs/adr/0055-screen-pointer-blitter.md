@@ -1,6 +1,6 @@
 # ADR-0055: Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [spec §9.6–9.8](../../spec/09-platform.md#98-devices), TVM, a new crate `tdisplay`, `tos run`, [os/interface.md](../../os/interface.md)
 

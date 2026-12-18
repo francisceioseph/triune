@@ -64,4 +64,4 @@ Rules:
 | [0052](0052-tobjc-closures.md) | Closures in TObjC, which capture by value | Accepted |
 | [0053](0053-faster-tobjc-runtime.md) | Find methods and count references in a few instructions | Accepted |
 | [0054](0054-tui-kit.md) | Grow `TUI` into a kit in the style of NeXTSTEP: nested views, windows, a chain of responders, controls with closures, and the mouse | Accepted |
-| [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Proposed |
+| [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Accepted |
