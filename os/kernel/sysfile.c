@@ -670,13 +670,18 @@ word sys_lseek(void) {
     return off;
 }
 
-/* ioctl(fd, request, arg): only the console answers, about its
-   foreground group; anything else is ENOTTY. */
+/* ioctl(fd, request, arg): the console answers about its terminal and
+   its foreground group, and the screen about its size and its cursor;
+   anything else is ENOTTY. */
 word sys_ioctl(void) {
     struct file *f = argfd(0, NULL);
     if (f == NULL)
         return -EBADF;
-    if (f->type != FD_DEVICE || f->ip->major != 1)
+    if (f->type != FD_DEVICE)
         return -ENOTTY;
-    return consoleioctl(arg(1), arg(2));
+    if (f->ip->major == 1)
+        return consoleioctl(arg(1), arg(2));
+    if (f->ip->major == 2)
+        return screenioctl(arg(1), arg(2));
+    return -ENOTTY;
 }

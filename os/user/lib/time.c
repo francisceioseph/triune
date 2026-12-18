@@ -1,6 +1,8 @@
 /* time.c: clocks and calendar time (ADR-0044). Triune OS keeps no time
    zones: every calendar time is UTC. */
 #include <errno.h>
+#include <poll.h>
+#include <stddef.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +23,19 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
 
 int nanosleep(const struct timespec *req, struct timespec *rem) {
     return ret(__syscall(101, (word)req, (word)rem, 0, 0, 0));
+}
+
+/* poll(fds, n, timeout): ppoll, with the timeout in milliseconds
+   (ADR-0055). */
+int poll(struct pollfd *fds, nfds_t n, int timeout) {
+    struct timespec ts;
+    struct timespec *t = NULL;
+    if (timeout >= 0) {
+        ts.tv_sec = timeout / 1000;
+        ts.tv_nsec = (long)(timeout % 1000) * 1000000;
+        t = &ts;
+    }
+    return ret(__syscall(73, (word)fds, (word)n, (word)t, 0, 0));
 }
 
 time_t time(time_t *t) {

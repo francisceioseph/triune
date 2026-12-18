@@ -3,7 +3,6 @@
 
 #define PENDING ((volatile word *)(word)-8748)   /* interrupt controller (spec §9.8) */
 #define ENABLE ((volatile word *)(word)-8745)
-#define SOURCE_CONSOLE 3                          /* source 1: 0t10 */
 #define SIE_BITS 270                              /* S external (243) and S timer (27) */
 #define SSTATUS_TO_USER -702                      /* SPP = U (−729), SPIE = 1 (27), SIE = 0 */
 #define CAUSE_ECALL_U 9
@@ -11,9 +10,27 @@
 #define CAUSE_EXTERNAL -5
 #define SIGSEGV 11
 
+static word console_on, pointer_on;
+
+/* Enables source (SOURCE_CONSOLE or SOURCE_POINTER) if on, else disables
+   it, and leaves the other as it is. */
+void source_enable(word source, word on) {
+    if (source == SOURCE_CONSOLE)
+        console_on = on;
+    else if (source == SOURCE_POINTER)
+        pointer_on = on;
+    *ENABLE = console_on * SOURCE_CONSOLE + pointer_on * SOURCE_POINTER;
+}
+
+/* Whether trit n of v is 1. */
+static word trit_set(word v, word n) {
+    return (v >> n) - ((v >> (n + 1)) << 1) == 1;
+}
+
 void trapinit(void) {
     w_stvec((word)kernelvec);
-    *ENABLE = SOURCE_CONSOLE;
+    source_enable(SOURCE_CONSOLE, 1);
+    source_enable(SOURCE_POINTER, 1);
     w_sie(SIE_BITS);
     sbi_set_timer(sbi_time() + QUANTUM);
 }
@@ -25,11 +42,16 @@ static word devintr(word cause) {
         clocktick();
         signal_tick();
         consoletick();
+        pollwake();
         return 2;
     }
     if (cause == CAUSE_EXTERNAL) {
-        if (*PENDING != 0)
+        word pending = *PENDING;
+        if (trit_set(pending, 1))
             consoleintr();
+        if (trit_set(pending, 3))
+            pointerintr();
+        pollwake();
         return 1;
     }
     return 0;

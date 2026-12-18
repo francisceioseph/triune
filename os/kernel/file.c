@@ -3,6 +3,8 @@
 #include "kernel.h"
 
 #define CONSOLE_MAJOR 1
+#define SCREEN_MAJOR 2
+#define POINTER_MAJOR 3
 
 static struct file files[NFILE];
 
@@ -48,7 +50,9 @@ word fileread(struct file *f, word dst, word n) {
     if (f->type == FD_DEVICE) {
         if (f->ip->major == CONSOLE_MAJOR)
             return consoleread(dst, n);
-        return -ENOTTY;
+        if (f->ip->major == POINTER_MAJOR)
+            return pointerread(dst, n);
+        return -EINVAL;
     }
     if (f->type == FD_INODE) {
         if (f->ip->type == T_DIR)
@@ -70,7 +74,9 @@ word filewrite(struct file *f, word src, word n) {
     if (f->type == FD_DEVICE) {
         if (f->ip->major == CONSOLE_MAJOR)
             return consolewrite(src, n);
-        return -ENOTTY;
+        if (f->ip->major == SCREEN_MAJOR)
+            return screenwrite(src, n);
+        return -EINVAL;
     }
     if (f->type == FD_INODE) {
         word r = writei(f->ip, 1, src, f->off, n);

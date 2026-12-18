@@ -77,6 +77,8 @@ fn run_typing(
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
+    fs.add_device("/dev/screen", 2).unwrap();
+    fs.add_device("/dev/pointer", 3).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
     let disk = Cursor::new(fs.image().unwrap());
@@ -250,6 +252,69 @@ fn the_window_size() {
          resized: 0 40x120 0 0, 2 SIGWINCH\n\
          bad request: -1\n"
     );
+}
+
+/// The screen, the pointer and `poll` (ADR-0055): the program draws, then
+/// waits for the mouse, which moves and presses its left button.
+#[test]
+fn the_screen_and_the_pointer() {
+    use tvm::screen::{PointerEvent, pixel};
+    let mut picture = None;
+    let mut after = None;
+    let (stop, output) = run_with("screen", 0, |system| {
+        if let Some(stop) = run_until(system, "ready")? {
+            return Ok(stop);
+        }
+        picture = Some(system.picture());
+        system.push_pointer(PointerEvent::Move { x: 5, y: 6 });
+        system.push_pointer(PointerEvent::Press {
+            x: 5,
+            y: 6,
+            button: 1,
+        });
+        let stop = system.run(Some(LIMIT));
+        after = Some(system.picture());
+        stop
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "size: 0 640x480\n\
+         draw: 138 of 138\n\
+         bad weight: -1 Invalid argument\n\
+         bad command: -1 Invalid argument\n\
+         cursor: 0\n\
+         nothing yet: 0 0 0\n\
+         ready\n\
+         pointer: 1 0 1\n\
+         event 1 at 5,6 button 0 buttons 0\n\
+         event 2 at 5,6 button 1 buttons 1\n"
+    );
+    let picture = picture.expect("the program got ready");
+    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
+    let (black, white) = (pixel(-13, -13, -13), pixel(13, 13, 13));
+    assert_eq!(
+        [at(9, 20), at(10, 20), at(12, 21), at(13, 21)],
+        [black, white, white, black]
+    );
+    // The glyph: red, green, and the black it leaves.
+    assert_eq!(
+        [at(0, 0), at(1, 0), at(2, 0)],
+        [pixel(13, -13, -13), pixel(-13, 13, -13), black]
+    );
+    // The image, and its copy.
+    assert_eq!(
+        [at(100, 100), at(101, 100), at(100, 101), at(101, 101)],
+        [1, 2, 3, 4]
+    );
+    assert_eq!([at(200, 200), at(201, 201)], [1, 4]);
+    // White over black at a weight of 9: (9 × 13 − 18 × 13) / 27 = −4.33…, so −4.
+    assert_eq!(at(300, 300), pixel(-4, -4, -4));
+    let cursor = picture.cursor.expect("a cursor");
+    assert_eq!((cursor.x, cursor.y, cursor.mask[0]), (-1, -1, 1));
+    // The kernel moves the cursor's hot spot, (1, 1), to the pointer.
+    let cursor = after.and_then(|p| p.cursor).expect("a cursor");
+    assert_eq!((cursor.x, cursor.y), (4, 5));
 }
 
 /// The line discipline and `termios` (ADR-0047).

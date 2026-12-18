@@ -7,11 +7,12 @@ void kmain(word hart, word base, word ram_end) {
     kputs("Triune OS for TRIUNE, M4\n");
     if (ram_end > 581131827)
         panic("RAM must end in the kernel half, below 581 131 827");
-    kinit((word)kernel_end, ram_end);
+    kinit((word)kernel_end, screen_reserve(ram_end));
     kvminit();
     procinit();
     trapinit();
     binit();
+    screeninit();
     fsinit();
     clockinit();
     kputs("memory: ");

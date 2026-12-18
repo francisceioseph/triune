@@ -93,6 +93,21 @@ word sys_clock_gettime(void) {
     return 0;
 }
 
+/* The ticks of the timer in the struct timespec at user address addr,
+   rounded up. Returns 0, or −errno. */
+word timespec_ticks(word addr, word *ticks) {
+    word sec, nsec;
+    word r = fetch_timespec(addr, &sec, &nsec);
+    if (r < 0)
+        return r;
+    if (sec < 0 || nsec < 0 || nsec >= BILLION)
+        return -EINVAL;
+    if (sec > 3000000)
+        sec = 3000000;            /* 34 days: the ticks still fit a word */
+    *ticks = sec * frequency + (nsec + per_tick - 1) / per_tick;
+    return 0;
+}
+
 /* nanosleep(req, rem): sleeps for at least req, in steps of the timer's
    interrupts. A signal that acts ends it early with EINTR; rem is not
    written. */

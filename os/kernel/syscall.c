@@ -15,6 +15,7 @@ word sys_pipe2(void);
 word sys_getdents64(void);
 word sys_lseek(void);
 word sys_read(void);
+word sys_ppoll(void);
 word sys_write(void);
 word sys_fstat(void);
 word sys_exit(void);
@@ -86,6 +87,7 @@ void syscall(void) {
     case 61: r = sys_getdents64(); break;
     case 62: r = sys_lseek(); break;
     case 63: r = sys_read(); break;
+    case 73: r = sys_ppoll(); break;
     case 64: r = sys_write(); break;
     case 80: r = sys_fstat(); break;
     case 88: r = sys_utimensat(); break;

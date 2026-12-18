@@ -500,7 +500,7 @@ fn objc_program_inputs(path: &Path) -> Result<Vec<tld::Input>, Vec<String>> {
 }
 
 /// The system disk: every program in `/bin`, `/bin/[` as a second name of
-/// `/bin/test`, `/dev/console`, an empty `/tmp`, and the files of
+/// `/bin/test`, `/dev/console`, `/dev/screen`, `/dev/pointer`, an empty `/tmp`, and the files of
 /// `os/root/` at the same paths; their times are 0, 1970-01-01.
 ///
 /// # Errors
@@ -521,6 +521,8 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.set_time(seconds);
     let err = |e: mkfs::FsError| vec![e.to_string()];
     fs.add_device("/dev/console", 1).map_err(err)?;
+    fs.add_device("/dev/screen", 2).map_err(err)?;
+    fs.add_device("/dev/pointer", 3).map_err(err)?;
     fs.mkdir("/tmp").map_err(err)?;
     for name in program_names()? {
         let exec = program(&name).map_err(|mut e| {

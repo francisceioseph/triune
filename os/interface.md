@@ -52,7 +52,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
-| 29 | `ioctl` | fd, request, arg | on the console only: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
+| 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on the console: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
@@ -65,8 +65,9 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or the console |
-| 63 | `read` | fd, buffer, count | octets read; 0 at the end |
-| 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255 |
+| 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
+| 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
+| 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
@@ -159,6 +160,36 @@ Every read returns early at the end of the host's input, and with `EINTR` for a 
 
 The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
 
+### The screen and the pointer
+
+`/dev/screen`, major number 2, and `/dev/pointer`, major number 3, give programs the screen and the pointer of the full platform ([spec §9.8](../spec/09-platform.md#screen), ADR-0055). Unlike other files, they read and write **trytes**, not octets: a count is in trytes, and the data are words.
+
+The screen shows a framebuffer of `WIDTH` × `HEIGHT` pixels that the kernel keeps in the last pages of RAM. A pixel is a tryte: 729*r* + 27*g* + *b*, each channel in −13 … 13. A `write` to `/dev/screen` is a **list of commands**, each an operation word and its arguments, one word each. It draws on the screen only: no command names an address.
+
+| Operation | Command | Arguments | Does |
+|----------:|---------|-----------|------|
+| 0 | `SCREEN_END` | | ends the list before its end |
+| 3 | `SCREEN_FILL` | *x*, *y*, *w*, *h*, *color*, *weight* | fills a rectangle |
+| 4 | `SCREEN_COPY` | *sx*, *sy*, *w*, *h*, *x*, *y*, *weight* | copies a rectangle of the screen to (*x*, *y*); the two may overlap |
+| 5 | `SCREEN_GLYPH` | *w*, *h*, *x*, *y*, *fg*, *bg*, then the mask | draws a mask of *w* × *h* trits, nine to a tryte, padded to a whole word: 1 as *fg*, −1 as *bg*, 0 leaves the pixel |
+| 6 | `SCREEN_IMAGE` | *w*, *h*, *x*, *y*, *weight*, then the pixels | copies *w* × *h* pixels, row by row, padded to a whole word, to (*x*, *y*) |
+
+- Rectangles are cut at the edges of the screen. A *weight* *k* in 0 … 27 blends: each channel becomes (*k* × *new* + (27 − *k*) × *old*) / 27, rounded to the nearest; 27 replaces the pixel.
+- `write` returns the count, or `EINVAL` at the first command that is not in the table, has a weight outside 0 … 27 or a color outside a tryte, a glyph of more than 19 683 trits, or an image wider than 2187 pixels. The commands before it have drawn. A count that is not a multiple of 3 is `EINVAL`.
+
+`ioctl` on `/dev/screen`:
+
+| Request | Value | arg |
+|---------|------:|-----|
+| `SCREEN_SIZE` | 0x7401 | the kernel writes two words: the width and the height |
+| `SCREEN_CURSOR` | 0x7402 | two words, the hot spot's column and row, then the cursor's mask of 29 trytes: 16 × 16 trits, 1 white, −1 black, 0 clear; a null arg hides the cursor |
+
+The kernel moves the cursor so that its hot spot follows the pointer.
+
+A `read` of `/dev/pointer` waits for an event, then gives as many whole events as fit: each is five words, 15 trytes: the kind (1 move, 2 press, 3 release, 4 wheel), the column, the row, the button (1 left, 2 middle, 3 right; for the wheel, 1 away and −1 toward) and the buttons held (trit *n* − 1 for button *n*). A count under 15 is `EINVAL`. The kernel keeps 64 events; when they are full, a move replaces the last move, and anything else drops the oldest event.
+
+`<sys/screen.h>` names the operations, the requests and the structures, and `<poll.h>` gives `poll`, which waits for the console and the pointer at once.
+
 ### Pipes
 
 A pipe holds 2100 octets. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
@@ -200,6 +231,8 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
 
 `struct timespec`, 16 octets: `tv_sec` (8, `long`) and `tv_nsec` (8, `long`, 0 … 999 999 999).
+
+`struct pollfd`, 8 octets: `fd` (4, `int`), `events` (2, `short`) and `revents` (2, `short`), which `ppoll` writes.
 
 `struct utsname`: six fields of 65 octets, `sysname`, `nodename`, `release`, `version`, `machine` and `domainname`.
 

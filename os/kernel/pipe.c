@@ -48,6 +48,11 @@ void pipeclose(struct pipe *pi, word writable) {
         kfree((word)pi);
 }
 
+/* Whether a read would not wait: something to read, or no writer left. */
+word pipe_readable(struct pipe *pi) {
+    return pi->nread != pi->nwrite || !pi->writeopen;
+}
+
 word pipewrite(struct pipe *pi, word src, word n) {
     struct proc *p = myproc();
     word done = 0;

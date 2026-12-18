@@ -25,7 +25,6 @@
 #define COLUMNS ((volatile word *)(word)-2178)
 #define PENDING ((volatile word *)(word)-8748)
 #define ENABLE ((volatile word *)(word)-8745)
-#define SOURCE_CONSOLE 3
 #define SIZE 512
 #define BACKSPACE 8
 #define TCGETS 21505              /* 0x5401 */
@@ -167,20 +166,26 @@ static word input_pending(void) {
     return 0;
 }
 
+/* Whether a read would not wait: input to read, or its end. In
+   canonical mode, input becomes readable a line at a time. */
+word console_readable(void) {
+    return r != w || ended;
+}
+
 /* Drops the input that has not been read. */
 static void flush_input(void) {
     r = e;
     w = e;
     echoed = e;
     if (!ended)
-        *ENABLE = SOURCE_CONSOLE;
+        source_enable(SOURCE_CONSOLE, 1);
 }
 
 /* Takes the input that has arrived, until the buffer is full. */
 void consoleintr(void) {
     while (input_pending()) {
         if (e - r >= SIZE) {
-            *ENABLE = 0;        /* full: consoleread enables it again */
+            source_enable(SOURCE_CONSOLE, 0);        /* full: consoleread enables it again */
             return;
         }
         word c = *RX;
@@ -188,7 +193,7 @@ void consoleintr(void) {
         if (c == -1) {
             ended = 1;
             w = e;
-            *ENABLE = 0;
+            source_enable(SOURCE_CONSOLE, 0);
             wakeup(&r);
             return;
         }
@@ -264,7 +269,7 @@ static word take(struct proc *p, word dst) {
     tryte t = (tryte)(int)buf[r % SIZE];
     r++;
     if (!ended)
-        *ENABLE = SOURCE_CONSOLE;
+        source_enable(SOURCE_CONSOLE, 1);
     if (copyout(p->root, dst, &t, 1) < 0)
         return -EFAULT;
     return 0;
@@ -349,7 +354,7 @@ word consoleread(word dst, word n) {
             if (n == want)
                 r++;            /* else keep it: the next read returns 0 */
             if (!ended)
-                *ENABLE = SOURCE_CONSOLE;
+                source_enable(SOURCE_CONSOLE, 1);
             break;
         }
         if (take(p, dst) < 0)

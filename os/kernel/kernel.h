@@ -198,7 +198,11 @@ void signal_tick(void);
 void signal_pipe(void);
 void signal_keyboard(word pgid, word quit);
 
-/* trap.c */
+/* trap.c: the sources of the interrupt controller that the kernel
+   enables (spec §9.8): trit n of ENABLE for source n. */
+#define SOURCE_CONSOLE 3          /* source 1: 0t10 */
+#define SOURCE_POINTER 27         /* source 3: 0t1000 */
+void source_enable(word source, word on);
 void trapinit(void);
 _Noreturn void usertrapret(void);
 void usertrap(void);
@@ -212,8 +216,21 @@ word fetchstr(word addr, char *buf, word max);
 /* exec.c */
 word kexec(const char *path, char **argv, word argc, char **envp, word envc);
 
+/* screen.c: the screen and the pointer (ADR-0055). */
+#define SCREEN_SIZE 0x7401        /* ioctl: the width and the height */
+#define SCREEN_CURSOR 0x7402      /* ioctl: the cursor's hot spot and mask */
+word screen_reserve(word ram_end);
+void screeninit(void);
+word screenwrite(word src, word n);
+word screenioctl(word request, word arg);
+void pointerintr(void);
+word pointer_readable(void);
+word pointerread(word dst, word n);
+/* poll.c */
+void pollwake(void);
 /* console.c */
 void consoleinit(void);
+word console_readable(void);
 void consoleintr(void);
 void consoletick(void);
 word consoleread(word dst, word n);
@@ -239,6 +256,7 @@ void clockinit(void);
 word now_seconds(void);
 word clock_frequency(void);
 void clocktick(void);
+word timespec_ticks(word addr, word *ticks);
 
 /* fs.c */
 #define T_DIR 1
@@ -293,5 +311,6 @@ word pipealloc(struct file **f0, struct file **f1);
 void pipeclose(struct pipe *pi, word writable);
 word piperead(struct pipe *pi, word dst, word n);
 word pipewrite(struct pipe *pi, word src, word n);
+word pipe_readable(struct pipe *pi);
 
 #endif
