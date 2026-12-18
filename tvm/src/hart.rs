@@ -7,40 +7,67 @@
 
 use core::fmt;
 
-use tisa::instruction::{CsrOp, DivOp, UpperOp};
-use tisa::paging::{AccessKind, Context};
+use tisa::instruction::{Access, CsrOp, DivOp, RegOp, UpperOp, Width};
+use tisa::paging::{self, AccessKind, Context, PAGE_SIZE};
 use tisa::privileged::{self, Csr, Interrupt, Mode, status};
 use tisa::semantics;
 use tisa::ternary::pow3;
 use tisa::{Instruction, Reg, Trit, Word};
 
 use crate::access;
+use crate::block::{self, Block, Blocks, Kind, Op};
 use crate::bus::Bus;
 use crate::csr::Csrs;
 use crate::trap::{Cause, Forbidden, Trap};
 
 /// The 27 general-purpose registers (spec §2.1). Writes to `r0` are discarded.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Registers([Word; Reg::COUNT]);
+///
+/// The array has 32 entries so that 5 bits index it without a check. After
+/// the 27 registers come entries that are not registers; [`block::DISCARD`]
+/// takes what a block writes to `r0`.
+#[derive(Clone)]
+pub struct Registers([Word; 32]);
+
+impl PartialEq for Registers {
+    fn eq(&self, other: &Self) -> bool {
+        self.0[..Reg::COUNT] == other.0[..Reg::COUNT]
+    }
+}
+
+impl Eq for Registers {}
 
 impl Registers {
     /// All registers zero.
     #[must_use]
     pub const fn new() -> Self {
-        Self([Word::ZERO; Reg::COUNT])
+        Self([Word::ZERO; 32])
     }
 
     /// Reads register `r`.
     #[must_use]
+    #[inline]
     pub const fn get(&self, r: Reg) -> Word {
-        self.0[r.index()]
+        self.0[r.index() & 31]
     }
 
     /// Writes register `r`; a write to `r0` is discarded.
+    #[inline]
     pub const fn set(&mut self, r: Reg, value: Word) {
         if r.field() != 0 {
-            self.0[r.index()] = value;
+            self.0[r.index() & 31] = value;
         }
+    }
+
+    /// Reads entry `i`, as an [`Op`] names it.
+    #[inline]
+    const fn at(&self, i: u8) -> Word {
+        self.0[(i & 31) as usize]
+    }
+
+    /// Writes entry `i`, as an [`Op`] names it: never `r0`.
+    #[inline]
+    const fn put(&mut self, i: u8, value: Word) {
+        self.0[(i & 31) as usize] = value;
     }
 }
 
@@ -119,6 +146,7 @@ pub struct Hart {
     decoded: DecodeCache,
     tlb: access::Tlb,
     waited: bool,
+    blocks: Blocks,
 }
 
 impl Hart {
@@ -139,6 +167,7 @@ impl Hart {
             decoded: DecodeCache::new(),
             tlb: access::Tlb::new(),
             waited: false,
+            blocks: Blocks::default(),
         }
     }
 
@@ -236,6 +265,173 @@ impl Hart {
         })?;
         self.csrs.retire();
         Ok(())
+    }
+
+    /// Executes up to `budget` instructions in blocks (ADR-0056), and
+    /// returns how many it did. It stops early at an instruction that only
+    /// [`Hart::step`] can execute, and before doing anything of it: one that
+    /// is not in blocks, would trap, or would use a device.
+    ///
+    /// It takes no interrupt. The caller makes sure that none would be taken
+    /// before one of the `budget` instructions: none of them can change the
+    /// CSRs or a device.
+    pub fn run_blocks(&mut self, bus: &mut impl Bus, budget: u32) -> u32 {
+        // The table is moved out, so that a block can be borrowed while the
+        // hart changes.
+        let mut blocks = core::mem::take(&mut self.blocks);
+        let mut left = budget;
+        // The page the last block was in, and where it is in memory.
+        let (mut page, mut delta) = (0..0, 0);
+        while left > 0 {
+            let pc = self.pc.value();
+            if !page.contains(&pc) {
+                let Ok(pa) = access::translate(bus, &self.mmu(), self.pc, AccessKind::Fetch) else {
+                    break;
+                };
+                let first = pc - paging::offset(self.pc);
+                page = first..first + PAGE_SIZE;
+                delta = pa.value() - pc;
+            }
+            // In the page, so a physical address that is a word.
+            let Some(block) = blocks.get(bus, self.pc.wrapping_add(delta)) else {
+                break;
+            };
+            let (done, go_on) = self.run_block(bus, block, left);
+            left -= done;
+            if !go_on {
+                break;
+            }
+        }
+        self.blocks = blocks;
+        let done = budget - left;
+        self.csrs.count(done);
+        done
+    }
+
+    /// Executes the first `left` instructions of `block`, which is at `pc`,
+    /// or those before the first that it cannot. Returns how many, and
+    /// whether the instruction at the new `pc` may be in a block.
+    #[allow(clippy::too_many_lines)] // one arm for each kind of instruction
+    #[inline]
+    fn run_block(&mut self, bus: &mut impl Bus, block: &Block, left: u32) -> (u32, bool) {
+        let start = self.pc;
+        let ctx = self.translation();
+        let ram = bus.ram_mut();
+        let count = block.ops.len().min(left as usize);
+        // `pc` of instruction `i`, and after it.
+        let at = |i: usize| start.wrapping_add(3 * i as i64);
+        for (
+            i,
+            &Op {
+                kind,
+                rd,
+                a,
+                b,
+                imm,
+            },
+        ) in block.ops[..count].iter().enumerate()
+        {
+            let x = self.regs.at(a);
+            macro_rules! load {
+                ($function:ident, $access:expr) => {{
+                    let mmu = access::Mmu {
+                        ctx,
+                        tlb: Some(&self.tlb),
+                    };
+                    let ea = x.wrapping_add(imm.into());
+                    match access::$function(ram, &mmu, $access, ea) {
+                        Ok(value) => value,
+                        Err(_) => return self.leave(at(i), i),
+                    }
+                }};
+            }
+            macro_rules! store {
+                ($function:ident, $access:expr) => {{
+                    let mmu = access::Mmu {
+                        ctx,
+                        tlb: Some(&self.tlb),
+                    };
+                    let ea = x.wrapping_add(imm.into());
+                    let value = self.regs.at(b);
+                    let Ok(written) = access::$function(ram, &mmu, $access, ea, value) else {
+                        return self.leave(at(i), i);
+                    };
+                    self.stored(written);
+                    if ram.take_code_written() {
+                        // Perhaps the rest of this block: look it up again.
+                        self.pc = at(i + 1);
+                        return (i as u32 + 1, true);
+                    }
+                    continue;
+                }};
+            }
+            let value = match kind {
+                Kind::Addi => semantics::alu(RegOp::Add, x, imm.into()),
+                Kind::Add => semantics::alu(RegOp::Add, x, self.regs.at(b)),
+                Kind::Sub => semantics::alu(RegOp::Sub, x, self.regs.at(b)),
+                Kind::Mul => semantics::alu(RegOp::Mul, x, self.regs.at(b)),
+                Kind::Cmpi => semantics::alu(RegOp::Cmp, x, imm.into()),
+                Kind::Bshi => semantics::alu(RegOp::Bsh, x, imm.into()),
+                Kind::R(op) => semantics::alu(op, x, self.regs.at(b)),
+                Kind::I(op) => semantics::alu(op, x, imm.into()),
+                Kind::Div(op, mode) => {
+                    let Some((q, r)) = semantics::divide(mode, x, self.regs.at(b)) else {
+                        return self.leave(at(i), i);
+                    };
+                    if op == DivOp::Div { q } else { r }
+                }
+                Kind::Wrap => semantics::wrap_to(x, width(imm)),
+                Kind::Bmul => semantics::binary_mul(x, self.regs.at(b), width(imm)),
+                Kind::Bmulh => semantics::binary_mul_high(x, self.regs.at(b), width(imm)),
+                Kind::Lw => load!(load, Access::Word),
+                Kind::Lt => load!(load, Access::Tryte),
+                Kind::Load(op) => load!(load_any, op.access()),
+                Kind::Sw => store!(store, Access::Word),
+                Kind::St => store!(store, Access::Tryte),
+                Kind::Store(op) => store!(store_any, op.access()),
+                Kind::Upper(op) => {
+                    let offset = i64::from(imm) * 19_683;
+                    let base = match op {
+                        UpperOp::Lui => Word::ZERO,
+                        UpperOp::Auipc => at(i),
+                    };
+                    base.wrapping_add(offset)
+                }
+                Kind::Jal => {
+                    self.regs.put(rd, at(i + 1));
+                    self.pc = at(i).wrapping_add(imm.into());
+                    return (i as u32 + 1, true);
+                }
+                Kind::Jalr => {
+                    let target = x.wrapping_add(imm.into());
+                    if !target.is_aligned() {
+                        return self.leave(at(i), i);
+                    }
+                    self.regs.put(rd, at(i + 1));
+                    self.pc = target;
+                    return (i as u32 + 1, true);
+                }
+                Kind::B3 => {
+                    let [n, z, p] = block::offsets(imm);
+                    let off = match x.cmp(&self.regs.at(b)) {
+                        core::cmp::Ordering::Less => n,
+                        core::cmp::Ordering::Equal => z,
+                        core::cmp::Ordering::Greater => p,
+                    };
+                    self.pc = at(i).wrapping_add(3 * i64::from(off));
+                    return (i as u32 + 1, true);
+                }
+            };
+            self.regs.put(rd, value);
+        }
+        self.pc = at(count);
+        (count as u32, count > 0)
+    }
+
+    /// Ends a block before its instruction `i`, at `pc`.
+    const fn leave(&mut self, pc: Word, i: usize) -> (u32, bool) {
+        self.pc = pc;
+        (i as u32, false)
     }
 
     /// The mode a trap goes to (spec §7.5).
@@ -428,7 +624,8 @@ impl Hart {
 
     /// Ends the reservation if a store wrote a tryte of the reserved word
     /// (spec §8.11).
-    #[inline]
+    #[allow(clippy::inline_always)] // after every store of a block
+    #[inline(always)]
     fn stored(&mut self, written: access::Span) {
         if let Some(r) = self.reservation {
             let hit = |p: Word| (0..3).any(|i| r.wrapping_add(i) == p);
@@ -567,6 +764,12 @@ impl Hart {
         self.pc = next;
         Ok(())
     }
+}
+
+/// The width whose code an [`Op`] holds.
+#[inline]
+fn width(code: i32) -> Width {
+    Width::from_code(code.into()).expect("taken from a width")
 }
 
 #[cfg(test)]

@@ -125,6 +125,11 @@ fn the_disk_moves_blocks() {
     check("disk.s", b"");
 }
 
+#[test]
+fn a_fetch_sees_code_that_changed() {
+    check("code.s", b"");
+}
+
 /// Every program in `conformance/platform` is run by a test above.
 #[test]
 fn every_platform_program_is_run() {
@@ -139,7 +144,10 @@ fn every_platform_program_is_run() {
         .filter(|n| Path::new(n).extension().is_some_and(|x| x == "s"))
         .collect();
     names.sort();
-    assert_eq!(names, ["devices.s", "disk.s", "interrupts.s", "sbi.s"]);
+    assert_eq!(
+        names,
+        ["code.s", "devices.s", "disk.s", "interrupts.s", "sbi.s"]
+    );
 }
 
 /// A failing check stops the machine with its number, so the tests cannot

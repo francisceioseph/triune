@@ -203,6 +203,17 @@ impl<E: Environment> Machine<E> {
             if limit.is_some_and(|limit| self.steps >= limit) {
                 return Ok(Stop::StepLimit);
             }
+            // Only `step` can change what interrupts depend on, so in blocks
+            // none is taken if none is now.
+            if self.hart.pending_interrupt().is_none() {
+                let left = limit.map_or(u64::MAX, |limit| limit - self.steps);
+                let budget = u32::try_from(left).unwrap_or(u32::MAX);
+                let done = self.hart.run_blocks(&mut self.ram, budget);
+                self.steps += u64::from(done);
+                if u64::from(done) == left {
+                    continue;
+                }
+            }
             if let Some(stop) = self.step()? {
                 return Ok(stop);
             }

@@ -15,7 +15,7 @@ use tisa::image::Image;
 use tisa::instruction::DivMode;
 use tisa::{Instruction, Opcode, Reg, Word};
 use tref::machine::{Exception, Machine as Model};
-use tvm::env::MinimalEnv;
+use tvm::env::{Environment, MinimalEnv};
 use tvm::machine::{Config, Machine, RAM_BASE, Stop};
 
 /// The smallest RAM the minimal environment allows: 3⁹ trytes (spec §9.2).
@@ -123,6 +123,7 @@ fn run(source: &str) -> Result<Outcome, String> {
             if !tvm_ram.eq(model.memory()) {
                 return Err("TVM and the model end with different RAM".into());
             }
+            check_run(&image, &tvm)?;
             return Ok(outcome);
         }
         if tvm.hart().pc() != model.pc() {
@@ -133,6 +134,23 @@ fn run(source: &str) -> Result<Outcome, String> {
         }
     }
     Err(format!("no outcome after {LIMIT} instructions"))
+}
+
+/// Checks that `run`, which executes in blocks (ADR-0056), ends as `tvm`
+/// did one instruction at a time.
+fn check_run(image: &Image, tvm: &Machine<impl Environment>) -> Result<(), String> {
+    let env = MinimalEnv::new(&b""[..], Vec::new(), Vec::new());
+    let mut fast =
+        Machine::boot(Config { ram_size: RAM }, image, env).map_err(|e| format!("boot: {e}"))?;
+    fast.run(Some(LIMIT)).map_err(|e| e.to_string())?;
+    let same = fast.steps() == tvm.steps()
+        && fast.hart() == tvm.hart()
+        && fast.ram().as_slice() == tvm.ram().as_slice();
+    if same {
+        Ok(())
+    } else {
+        Err("`run` and `step` end in different states".into())
+    }
 }
 
 /// Runs `source` on TVM alone: for the programs of chapter 7, which the

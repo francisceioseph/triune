@@ -111,6 +111,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0055 accepted as proposed.
 - The `speed` benchmark (`cargo bench -p tos --bench speed`): instructions a second of TVM on a boot, a shell session and two loops, with a hash of the final state. [tvm/README.md](tvm/README.md#speed) records the baseline.
 - TVM runs 5 to 7 times faster, with the same results: 64-bit arithmetic for words, TLB entries with the address and permissions ready, loads and stores without allocation, tritwise operations on masks, devices asked for interrupts only when something changed, and LTO in the release profile. [tvm/README.md](tvm/README.md#speed) measures each step.
+- ADR-0056 (proposed): TVM runs decoded basic blocks, and is 17 to 22 times faster than before any work on speed, with the same results. `step` stays the one full definition of an instruction. Random programs, the conformance suite and a session of Triune OS check that both ways leave the same machine. `conformance/platform/code.s` checks that a fetch sees code that a store, the disk, the blitter or a page table changed.
 
 ### Changed
 

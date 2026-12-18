@@ -252,7 +252,7 @@ impl Csrs {
     /// Sets or clears an interrupt's pending trit in `mip`, as the platform
     /// does for the M interrupts (spec §7.6).
     pub fn set_pending(&mut self, interrupt: Interrupt, pending: bool) {
-        if (self.masks[0] >> interrupt.number() & 1 == 1) == pending {
+        if self.shows_pending(interrupt) == pending {
             return;
         }
         let t = if pending { Trit::Pos } else { Trit::Zero };
@@ -260,6 +260,13 @@ impl Csrs {
         trits[interrupt.number() as usize] = t;
         self.mip = Word::from_trits(&trits);
         self.refresh();
+    }
+
+    /// Whether `mip` shows `interrupt` pending, as [`Csrs::set_pending`]
+    /// left it.
+    #[must_use]
+    pub const fn shows_pending(&self, interrupt: Interrupt) -> bool {
+        self.masks[0] >> interrupt.number() & 1 == 1
     }
 
     /// Holds or releases S external, as the platform's interrupt controller
@@ -271,6 +278,12 @@ impl Csrs {
     /// Counts one cycle (spec §7.9).
     pub fn tick(&mut self) {
         self.cycle = self.cycle.wrapping_add(1);
+    }
+
+    /// Counts `n` cycles in which `n` instructions retired (spec §7.9).
+    pub fn count(&mut self, n: u32) {
+        self.cycle = self.cycle.wrapping_add(n.into());
+        self.instret = self.instret.wrapping_add(n.into());
     }
 
     /// Counts one instruction retired (spec §7.9).

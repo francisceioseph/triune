@@ -148,6 +148,16 @@ impl<R: Input, W: Write> Board<R, W> {
 
 /// Device registers are words, so tryte accesses reach RAM only (spec §9.8).
 impl<R: Input, W: Write> Bus for Board<R, W> {
+    #[inline]
+    fn ram(&self) -> &Ram {
+        &self.ram
+    }
+
+    #[inline]
+    fn ram_mut(&mut self) -> &mut Ram {
+        &mut self.ram
+    }
+
     fn read(&self, addr: Word) -> Result<Tryte, Unbacked> {
         self.ram.read(addr)
     }
@@ -436,8 +446,11 @@ impl<R: Input, W: Write> System<R, W> {
         self.since_poll += 1;
         if self.since_poll >= SYNC_STEPS {
             self.since_poll = 0;
+            let before = self.board.pointer.pending();
             self.board.pointer.poll();
-            self.board.touched.set(true);
+            if self.board.pointer.pending() != before || self.board.console.is_asynchronous() {
+                self.board.touched.set(true);
+            }
         }
         match self.realtime {
             None => self.board.timer.tick(),
@@ -475,6 +488,38 @@ impl<R: Input, W: Write> System<R, W> {
         Ok(stop)
     }
 
+    /// Executes instructions in blocks (ADR-0056), as many as are certain
+    /// to need nothing of [`System::step`]: no interrupt to take, no device
+    /// to look at, no look at the host due. At most `limit`.
+    fn run_blocks(&mut self, limit: u64) {
+        if self.board.touched.get() || self.hart.pending_interrupt().is_some() {
+            return;
+        }
+        // The step after these polls the host.
+        let mut budget = limit.min(u64::from(SYNC_STEPS - 1 - self.since_poll));
+        // Once `mip` shows the timer's interrupt, only a write to `TIMECMP`
+        // changes it. Until then, the step after these looks at the timer.
+        let seen = self.hart.csrs.shows_pending(Interrupt::MachineTimer);
+        if !seen && self.board.timer.pending() {
+            return;
+        }
+        if self.realtime.is_some() {
+            budget = budget.min(u64::from(SYNC_STEPS - 1 - self.since_sync));
+        } else if !seen {
+            budget = budget.min(self.board.timer.ticks_left());
+        }
+        if budget == 0 {
+            return;
+        }
+        let done = self.hart.run_blocks(&mut self.board, budget as u32);
+        self.steps += u64::from(done);
+        self.since_poll += done;
+        match self.realtime {
+            None => self.board.timer.advance(done),
+            Some(_) => self.since_sync += done,
+        }
+    }
+
     /// Runs until software writes `EXIT` or a trap cannot be taken, which
     /// it returns, or until the host's clock passes `deadline`, when it
     /// returns `None`. It looks at the clock every 1024 instructions and
@@ -484,13 +529,17 @@ impl<R: Input, W: Write> System<R, W> {
     ///
     /// Returns a host I/O error from the console.
     pub fn run_until(&mut self, deadline: Instant) -> io::Result<Option<Stop>> {
-        let mut count: u32 = 0;
+        let mut look = self.steps + 1024;
         loop {
+            self.run_blocks(u64::MAX);
             if let Some(stop) = self.step()? {
                 return Ok(Some(stop));
             }
-            count = count.wrapping_add(1);
-            if (count % 1024 == 0 || self.waited) && Instant::now() >= deadline {
+            if self.steps < look && !self.waited {
+                continue;
+            }
+            look = self.steps + 1024;
+            if Instant::now() >= deadline {
                 self.board.console.flush()?;
                 return Ok(None);
             }
@@ -509,6 +558,8 @@ impl<R: Input, W: Write> System<R, W> {
                 self.board.console.flush()?;
                 return Ok(Stop::StepLimit);
             }
+            // One instruction of the limit is left for `step`.
+            self.run_blocks(limit.map_or(u64::MAX, |limit| limit - self.steps - 1));
             if let Some(stop) = self.step()? {
                 return Ok(stop);
             }

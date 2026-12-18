@@ -157,7 +157,15 @@ pub fn wrap_binary(v: i128, width: Width) -> i128 {
 #[must_use]
 #[inline]
 pub fn wrap_to(v: Word, width: Width) -> Word {
-    Word::new(wrap_binary(v.into(), width)).expect("a 32-bit value fits a word")
+    // `wrap_binary` in 64 bits: move the low bits to the top and back.
+    let up = 64 - u32::from(width.bits());
+    let top = v.value() << up;
+    let value = if width.is_signed() {
+        top >> up
+    } else {
+        (top as u64 >> up) as i64
+    };
+    Word::new(value.into()).expect("a 32-bit value fits a word")
 }
 
 /// `BMULU` / `BMULS` (spec §6.8): the exact product, wrapped to a binary width.
@@ -242,6 +250,25 @@ mod tests {
             check(a, b);
             a = a.wrapping_add(1_234_567_891);
             b = b.wrapping_add(-98_765_432_101);
+        }
+    }
+
+    #[test]
+    fn wrapping_a_word_agrees_with_the_definition() {
+        for code in (-32..=32).filter(|&c| c != 0) {
+            let width = Width::from_code(code).unwrap();
+            let mut v = Word::MIN;
+            for _ in 0..500 {
+                let expected = wrap_binary(v.into(), width);
+                assert_eq!(i128::from(wrap_to(v, width)), expected, "{v} {width:?}");
+                v = v.wrapping_add(15_251_194_969);
+            }
+            for v in [-1, 0, 1, (1 << 31) - 1, 1 << 31, 1 << 32, -(1 << 31)] {
+                assert_eq!(
+                    i128::from(wrap_to(w(v), width)),
+                    wrap_binary(v.into(), width)
+                );
+            }
         }
     }
 

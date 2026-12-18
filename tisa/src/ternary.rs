@@ -292,7 +292,7 @@ impl Word {
     pub const fn wrapping_add(self, rhs: i64) -> Self {
         // Most sums stay in range, and need no reduction.
         if let Some(v) = self.0.checked_add(rhs) {
-            if v >= Self::MIN.0 && v <= Self::MAX.0 {
+            if v.unsigned_abs() <= Self::MAX.0 as u64 {
                 return Self(v);
             }
         }
@@ -378,9 +378,16 @@ impl Word {
     #[must_use]
     #[inline]
     pub const fn to_trytes(self) -> [Tryte; 3] {
-        let (rest, t0) = split_64(self.0, Tryte::TRITS);
-        let (t2, t1) = split_64(rest, Tryte::TRITS);
-        [Tryte(t0 as i16), Tryte(t1 as i16), Tryte(t2 as i16)]
+        // Adding the largest word adds 1 to every trit, and so the largest
+        // tryte to every tryte. The digits are then plain unsigned ones.
+        const BASE: u64 = POW3_64[Tryte::TRITS as usize] as u64;
+        let v = (self.0 + Self::MAX.0) as u64;
+        let rest = v / BASE;
+        [
+            Tryte((v % BASE) as i16 - Tryte::MAX.0),
+            Tryte((rest % BASE) as i16 - Tryte::MAX.0),
+            Tryte((rest / BASE) as i16 - Tryte::MAX.0),
+        ]
     }
 
     /// The word stored in three trytes, least significant first (spec §3.2).
@@ -478,6 +485,14 @@ impl From<Tryte> for Word {
     #[inline]
     fn from(t: Tryte) -> Self {
         Self(t.0.into())
+    }
+}
+
+impl From<i32> for Word {
+    #[inline]
+    fn from(v: i32) -> Self {
+        // |v| ≤ 2³¹, far below the largest word.
+        Self(v.into())
     }
 }
 

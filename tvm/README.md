@@ -56,6 +56,7 @@ tas    syntax ─ assembler ─ disasm ─ main (CLI) ────────�
 | `tvm::access` | fetches, word and octet accesses through translation, with alignment and fault order | §3.3, §5.7, §6.9, §8.9 |
 | `tvm::csr` | the CSRs of a hart, with the `sstatus`, `sie` and `sip` views | §7.2–§7.6 |
 | `tvm::hart` | registers, `pc`, mode, the reservation of `LR.W`, fetch–decode–execute, taking traps and interrupts | ch. 2, 5, 7, 8 |
+| `tvm::block` | basic blocks: decoded instructions ready to run, kept by physical address, and what makes one stale ([ADR-0056](../docs/adr/0056-basic-blocks.md)) | §3.4 |
 | `tvm::env` | the `Environment` trait and the minimal environment's `ECALL` services | §9.4 |
 | `tvm::image` | loading an image into RAM: entry point, bounds, overlaps | §9.5 |
 | `tvm::device` | the console, timer, power controller, interrupt controller, disk and real-time clock; `HostInput`, which reads standard input on a host thread | §9.8 |
@@ -70,6 +71,7 @@ Principles the code follows:
 - **A pure core, an imperative shell.** Semantics are pure functions in `tisa`; the hart only moves values. A trapping instruction is detected before any write, so it has no effect, as §5.10 requires.
 - **Small traits at the seams.** `Bus` lets devices join RAM later; `Environment` lets Triune OS replace the minimal environment; `MinimalEnv` is generic over its streams so tests run programs against in-memory buffers.
 - **No dependencies.** The crates use only the standard library, which keeps the code readable as teaching material and the build reproducible.
+- **One definition of an instruction.** `Hart::step` defines each instruction in full. Blocks of decoded instructions run only what registers and RAM decide, and leave the rest to `step` ([ADR-0056](../docs/adr/0056-basic-blocks.md)).
 - **Caches that never change behavior.** The hart caches decoded instruction words, and keeps a TLB of 512 leaf entries keyed by root table and virtual page, which `SFENCE.VMA` empties (§8.10). Permissions are checked on every access from the cached entry, which holds them for every mode, `SUM` and `MXR`.
 
 ## Speed
@@ -123,6 +125,19 @@ After the round, as the median of 7 interleaved runs of each build:
 - **Devices on change.** The platform asks the devices for interrupts, errors and `EXIT` only after software used a register, or when the host may have given input. `HostInput` is asked every 256 instructions; an input that a test scripts is still asked before every instruction, so it arrives at the same one as before.
 - **One unit.** The release profile links with LTO and one code generation unit for each crate, so the functions of `tisa` are inlined into the loop of `tvm`. The table shows fat LTO. The profile uses thin LTO, which is within 3% of it and rebuilds after a change to `tvm` in 10 s instead of 21 s; without LTO it took 3 s.
 - **Trits as masks.** The tritwise operations work on two masks of 27 bits, converted through tables of a tryte ([ADR-0004](../docs/adr/0004-emulator-value-representation.md)).
+
+The second round runs basic blocks ([ADR-0056](../docs/adr/0056-basic-blocks.md)). These are the medians of 7 interleaved runs of three builds of TVM, all with the Triune OS of milestone M14, so `boot` and `ls` have other counts than above:
+
+| Workload | Baseline | First round | Blocks | Times faster than the baseline |
+|----------|---------:|------------:|-------:|-------------------------------:|
+| `boot` | 7.06 | 41.29 | 119.75 | 17.0 |
+| `ls` | 7.13 | 41.13 | 130.40 | 18.3 |
+| `arithmetic` | 8.05 | 54.19 | 178.86 | 22.2 |
+| `memory` | 6.98 | 49.33 | 145.48 | 20.8 |
+
+What made blocks faster, in million instructions a second on `ls`: a first version, 96; the most frequent instructions with a jump of their own and their memory accesses inlined, 109; no division to find a block or to translate an address in the same page, 128; fewer looks at the host, 130. Giving instructions a jump of their own *without* inlining their accesses was slower, 96.
+
+With a window open (`tos run --display`) and the machine busy, TVM ran as fast as without one: 125 and 124 million instructions a second. Publishing a picture takes the machine's thread 0.02 ms, 60 times a second.
 
 ## Not yet implemented
 

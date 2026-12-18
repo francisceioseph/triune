@@ -17,7 +17,7 @@ use tisa::paging::{self, AccessKind, Context, Fault, Mapping, PAGE_SIZE};
 use tisa::semantics::wrap_binary;
 use tisa::{Tryte, Word};
 
-use crate::bus::{Bus, Unbacked};
+use crate::bus::{Bus, Ram, Unbacked};
 use crate::trap::Cause;
 
 /// The largest value an octet may hold.
@@ -48,7 +48,8 @@ const fn access_fault(kind: AccessKind, addr: Word) -> Cause {
 /// # Errors
 ///
 /// Returns the page fault or access fault of the access.
-#[inline]
+#[allow(clippy::inline_always)] // the hot path of every block: measured
+#[inline(always)]
 pub fn translate(bus: &impl Bus, ctx: &Mmu<'_>, va: Word, kind: AccessKind) -> Result<Word, Cause> {
     let Some(root) = ctx.ctx.root else {
         return Ok(va);
@@ -142,7 +143,8 @@ impl Tlb {
         &self.0[vpn.rem_euclid(TLB_ENTRIES as i64) as usize]
     }
 
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn lookup(&self, root: i64, vpn: i64) -> Option<Mapping> {
         let entry = self.slot(vpn).get();
         if entry.vpn == vpn && entry.root == root {
@@ -342,7 +344,8 @@ pub fn write_checked(bus: &mut impl Bus, pa: Word, value: Word) {
 /// # Errors
 ///
 /// Returns the exception the load raises.
-#[inline]
+#[allow(clippy::inline_always)] // the hot path of every block: measured
+#[inline(always)]
 pub fn load(bus: &impl Bus, ctx: &Mmu<'_>, access: Access, ea: Word) -> Result<Word, Cause> {
     let kind = AccessKind::Load;
     match access {
@@ -409,7 +412,8 @@ fn invalid_octet(ea: Word, trytes: &[Tryte]) -> Cause {
 /// # Errors
 ///
 /// Returns the exception the store raises; then nothing has been written.
-#[inline]
+#[allow(clippy::inline_always)] // the hot path of every block: measured
+#[inline(always)]
 pub fn store(
     bus: &mut impl Bus,
     ctx: &Mmu<'_>,
@@ -454,6 +458,32 @@ pub fn store(
     }
 }
 
+/// [`load`], not inlined: for the loads a block does not specialize.
+///
+/// # Errors
+///
+/// As [`load`].
+#[inline(never)]
+pub fn load_any(ram: &Ram, ctx: &Mmu<'_>, access: Access, ea: Word) -> Result<Word, Cause> {
+    load(ram, ctx, access, ea)
+}
+
+/// [`store`], not inlined: for the stores a block does not specialize.
+///
+/// # Errors
+///
+/// As [`store`].
+#[inline(never)]
+pub fn store_any(
+    ram: &mut Ram,
+    ctx: &Mmu<'_>,
+    access: Access,
+    ea: Word,
+    value: Word,
+) -> Result<Span, Cause> {
+    store(ram, ctx, access, ea, value)
+}
+
 /// Writes `trytes` at consecutive physical addresses from `start`, or
 /// nothing if any address is unbacked.
 ///
@@ -474,7 +504,6 @@ pub fn write_all(bus: &mut impl Bus, start: Word, trytes: &[Tryte]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::Ram;
 
     const BASE: i64 = 19683;
 

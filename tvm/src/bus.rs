@@ -28,6 +28,12 @@ pub trait Bus {
     /// Returns [`Unbacked`] if nothing is mapped at `addr`; then nothing is written.
     fn write(&mut self, addr: Word, value: Tryte) -> Result<(), Unbacked>;
 
+    /// The RAM behind the bus: the only memory that can hold code.
+    fn ram(&self) -> &Ram;
+
+    /// The RAM behind the bus, to change.
+    fn ram_mut(&mut self) -> &mut Ram;
+
     /// Whether `addr` is backed by memory or a device.
     fn is_backed(&self, addr: Word) -> bool {
         self.read(addr).is_ok()
@@ -90,11 +96,39 @@ fn first_unbacked(bus: &impl Bus, addr: Word) -> Unbacked {
     Unbacked(addrs.find(|&a| !bus.is_backed(a)).unwrap_or(addr))
 }
 
+/// The unit in which [`Ram`] notices that code changed, in trytes: 3⁵, a
+/// ninth of a page, so 81 instructions.
+pub const GRANULE: i64 = 243;
+
+/// What a granule of RAM held when code in it was decoded: while the
+/// version is the same, so is the code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeVersion {
+    granule: u64,
+    epoch: u64,
+}
+
+impl CodeVersion {
+    /// A version that no granule has.
+    pub const NONE: Self = Self {
+        granule: u64::MAX,
+        epoch: u64::MAX,
+    };
+}
+
 /// A contiguous block of RAM: `size` trytes starting at `base`, all zero.
 #[derive(Clone)]
 pub struct Ram {
     base: i64,
     cells: Vec<Tryte>,
+    /// For each [`GRANULE`], a count that is odd while decoded code of it
+    /// is kept. A write to an odd one makes it even, and watching it again
+    /// makes it odd: so it never has the same odd value for two contents.
+    versions: Vec<u64>,
+    /// Goes up when anything may have been written ([`Ram::as_mut_slice`]).
+    epoch: u64,
+    /// Whether a write changed a granule whose code is kept.
+    code_written: bool,
 }
 
 impl Ram {
@@ -102,7 +136,8 @@ impl Ram {
     ///
     /// # Panics
     ///
-    /// Panics if the block does not fit the address space.
+    /// Panics if the block does not fit the address space, or `base` is
+    /// not a multiple of 3.
     #[must_use]
     pub fn new(base: Word, size: usize) -> Self {
         let end = i128::from(base) + size as i128;
@@ -110,9 +145,62 @@ impl Ram {
             end - 1 <= i128::from(Word::MAX),
             "RAM must fit the address space"
         );
+        assert!(base.is_aligned(), "RAM must start at a word");
         Self {
             base: base.value(),
             cells: vec![Tryte::ZERO; size],
+            versions: vec![0; size.div_ceil(GRANULE as usize)],
+            epoch: 0,
+            code_written: false,
+        }
+    }
+
+    /// The version of the code in a granule, or `None` if there is none of
+    /// that number.
+    #[must_use]
+    #[inline]
+    pub fn code_version(&self, granule: usize) -> Option<CodeVersion> {
+        Some(CodeVersion {
+            granule: *self.versions.get(granule)?,
+            epoch: self.epoch,
+        })
+    }
+
+    /// The number of the granule of `addr`, or `None` if it is not RAM.
+    #[must_use]
+    #[inline]
+    pub fn granule(&self, addr: Word) -> Option<usize> {
+        Some(self.index(addr)? / GRANULE as usize)
+    }
+
+    /// Starts to watch a granule, and returns its version: any later write
+    /// to the granule changes it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no granule of that number.
+    pub fn watch_code(&mut self, granule: usize) -> CodeVersion {
+        self.versions[granule] |= 1;
+        CodeVersion {
+            granule: self.versions[granule],
+            epoch: self.epoch,
+        }
+    }
+
+    /// Whether a write changed code that was being watched, since the last
+    /// call.
+    #[inline]
+    pub const fn take_code_written(&mut self) -> bool {
+        core::mem::replace(&mut self.code_written, false)
+    }
+
+    /// Notes a write to `granule`.
+    #[inline]
+    fn wrote(&mut self, granule: usize) {
+        let version = &mut self.versions[granule];
+        if *version & 1 == 1 {
+            *version += 1;
+            self.code_written = true;
         }
     }
 
@@ -144,6 +232,8 @@ impl Ram {
     /// draws (spec §9.8).
     #[must_use]
     pub fn as_mut_slice(&mut self) -> &mut [Tryte] {
+        self.epoch += 1;
+        self.code_written = true;
         &mut self.cells
     }
 
@@ -152,7 +242,13 @@ impl Ram {
     #[must_use]
     pub fn range_mut(&mut self, addr: Word, len: usize) -> Option<&mut [Tryte]> {
         let start = self.index(addr)?;
-        self.cells.get_mut(start..start.checked_add(len)?)
+        let end = start.checked_add(len)?;
+        if len > 0 && end <= self.cells.len() {
+            for granule in start / GRANULE as usize..=(end - 1) / GRANULE as usize {
+                self.wrote(granule);
+            }
+        }
+        self.cells.get_mut(start..end)
     }
 
     #[inline]
@@ -175,6 +271,16 @@ impl core::fmt::Debug for Ram {
 
 impl Bus for Ram {
     #[inline]
+    fn ram(&self) -> &Ram {
+        self
+    }
+
+    #[inline]
+    fn ram_mut(&mut self) -> &mut Ram {
+        self
+    }
+
+    #[inline]
     fn read(&self, addr: Word) -> Result<Tryte, Unbacked> {
         self.index(addr)
             .map(|i| self.cells[i])
@@ -185,6 +291,7 @@ impl Bus for Ram {
     fn write(&mut self, addr: Word, value: Tryte) -> Result<(), Unbacked> {
         let i = self.index(addr).ok_or(Unbacked(addr))?;
         self.cells[i] = value;
+        self.wrote(i / GRANULE as usize);
         Ok(())
     }
 
@@ -193,7 +300,8 @@ impl Bus for Ram {
         self.index(addr).is_some()
     }
 
-    #[inline]
+    #[allow(clippy::inline_always)] // the hot path of every block
+    #[inline(always)]
     fn read_trytes(&self, addr: Word) -> Result<Word, Unbacked> {
         match self.index(addr).and_then(|i| self.cells.get(i..i + 3)) {
             Some(&[t0, t1, t2]) => Ok(Word::from_trytes([t0, t1, t2])),
@@ -201,15 +309,20 @@ impl Bus for Ram {
         }
     }
 
-    #[inline]
+    #[allow(clippy::inline_always)] // the hot path of every block
+    #[inline(always)]
     fn write_word(&mut self, addr: Word, value: Word) -> Result<(), Unbacked> {
-        let i = self.index(addr);
-        match i.and_then(|i| self.cells.get_mut(i..i + 3)) {
-            Some(cells) => {
-                cells.copy_from_slice(&value.to_trytes());
-                Ok(())
-            }
-            None => Err(first_unbacked(self, addr)),
+        if let Some(i) = self.index(addr)
+            && let Some(cells) = self.cells.get_mut(i..i + 3)
+        {
+            cells.copy_from_slice(&value.to_trytes());
+            // `addr` and the base of RAM are multiples of 3, so the word
+            // lies in one granule.
+            debug_assert_eq!(i % 3, 0);
+            self.wrote(i / GRANULE as usize);
+            Ok(())
+        } else {
+            Err(first_unbacked(self, addr))
         }
     }
 }
@@ -217,6 +330,45 @@ impl Bus for Ram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every way to write RAM changes the version of watched code, and
+    /// nothing else does.
+    #[test]
+    fn writes_change_the_version_of_code() {
+        let at = |i: i64| Word::new((19683 + i).into()).unwrap();
+        let mut ram = Ram::new(at(0), 3 * 243);
+        let one = Tryte::new(1).unwrap();
+        let word = Word::new(1).unwrap();
+        ram.write(at(300), one).unwrap();
+        assert!(!ram.take_code_written(), "nothing was watched");
+        assert_eq!(ram.granule(at(-1)), None);
+        assert_eq!(ram.granule(at(729)), None);
+        assert_eq!(
+            (ram.granule(at(243)), ram.granule(at(485))),
+            (Some(1), Some(1))
+        );
+        assert_eq!(ram.code_version(3), None);
+        let mut check = |write: &dyn Fn(&mut Ram), changes: bool| {
+            let before = ram.watch_code(1);
+            assert_eq!(ram.code_version(1), Some(before));
+            write(&mut ram);
+            assert_eq!(ram.code_version(1) != Some(before), changes);
+            assert_eq!(ram.take_code_written(), changes);
+        };
+        check(&|r| r.write(at(243), one).unwrap(), true);
+        check(&|r| r.write(at(485), one).unwrap(), true);
+        check(&|r| r.write(at(242), one).unwrap(), false);
+        check(&|r| r.write(at(486), one).unwrap(), false);
+        check(&|r| r.write_word(at(483), word).unwrap(), true);
+        check(&|r| r.write_word(at(240), word).unwrap(), false);
+        check(&|r| r.write_word(at(486), word).unwrap(), false);
+        check(&|r| _ = r.range_mut(at(0), 729), true);
+        check(&|r| _ = r.range_mut(at(0), 243), false);
+        check(&|r| _ = r.range_mut(at(0), 244), true);
+        check(&|r| _ = r.range_mut(at(0), 0), false);
+        check(&|r| _ = r.as_mut_slice(), true);
+        check(&|r| _ = r.as_slice(), false);
+    }
 
     #[test]
     fn only_the_block_is_backed() {

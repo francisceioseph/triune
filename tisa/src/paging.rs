@@ -26,7 +26,10 @@ pub const SATP_MODE: u32 = 26;
 #[must_use]
 #[inline]
 pub const fn page(addr: Word) -> i64 {
-    addr.value().div_euclid(PAGE_SIZE)
+    // Moving every address up by a whole number of pages leaves one
+    // unsigned division, which needs no correction for negative ones.
+    const UP: i64 = Word::MAX.value() / PAGE_SIZE + 1;
+    ((addr.value() + UP * PAGE_SIZE) as u64 / PAGE_SIZE as u64) as i64 - UP
 }
 
 /// The offset of `addr` in its page, 0 … 2 186.
@@ -233,8 +236,8 @@ impl Context {
 /// one test of a bit, so it is what a TLB keeps (spec §8.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mapping {
-    /// The physical address of the page's first tryte.
-    base: i64,
+    /// What to add to a virtual address in the page to get the physical one.
+    delta: i64,
     /// Bit 3 × class + kind is set if a context of that class allows an
     /// access of that kind.
     allowed: u32,
@@ -246,7 +249,7 @@ impl Mapping {
 
     /// A mapping that allows nothing.
     pub const NONE: Self = Self {
-        base: 0,
+        delta: 0,
         allowed: 0,
     };
 
@@ -275,7 +278,7 @@ impl Mapping {
             }
         }
         Self {
-            base: (pte.ppn() + vpn_low as i64) * PAGE_SIZE,
+            delta: (pte.ppn() + vpn_low as i64 - vpn) * PAGE_SIZE,
             allowed,
         }
     }
@@ -293,7 +296,7 @@ impl Mapping {
         if self.allowed >> (3 * ctx.class() + kind) & 1 == 0 {
             return None;
         }
-        Word::new((self.base + offset(va)).into())
+        Word::new((va.value() + self.delta).into())
     }
 }
 
@@ -384,6 +387,24 @@ mod tests {
 
     fn w(v: i128) -> Word {
         Word::new(v).unwrap()
+    }
+
+    #[test]
+    fn page_is_the_floor_for_every_word() {
+        for v in [0_i128, 1, 2186, 2187, -1, -2187, -2188]
+            .into_iter()
+            .flat_map(|v| {
+                [
+                    v,
+                    i128::from(Word::MAX) - v.abs(),
+                    v.abs() - i128::from(Word::MAX),
+                ]
+            })
+        {
+            let a = w(v);
+            assert_eq!(page(a), a.value().div_euclid(PAGE_SIZE), "{v}");
+            assert_eq!(page(a) * PAGE_SIZE + offset(a), a.value());
+        }
     }
 
     #[test]

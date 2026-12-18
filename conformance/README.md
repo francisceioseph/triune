@@ -36,6 +36,7 @@ The expected values come from the specification: its tables and examples where i
 | [platform/devices.s](platform/devices.s) | the console, the timer and its interrupt, the power controller, word-only device access; run as firmware |
 | [platform/interrupts.s](platform/interrupts.s) | the interrupt controller, the console's interrupt, S external in `sip`, level-triggered sources; run as a kernel |
 | [platform/disk.s](platform/disk.s) | the disk: transfers both ways, failed and ignored commands, its interrupt, the end of a reservation; run as a kernel with a disk of three blocks |
+| [platform/code.s](platform/code.s) | code that changes: by a store to the next instruction or to a running loop, by the disk, by the blitter and through a page table; run as a kernel with a disk of three blocks |
 | [platform/sbi.s](platform/sbi.s) | the kernel's entry state, every firmware service, delegation, the S timer through `set_timer`; run as a kernel on [the firmware](../firmware/README.md) |
 | [privileged/paging.s](privileged/paging.s) | `satp`, three-level translation, aliases, negative pages, superpages, every page fault, `A`, `D`, `SUM`, `MXR`, U and S permissions, `LR.W`/`SC.W` through translation, `SFENCE.VMA` |
 

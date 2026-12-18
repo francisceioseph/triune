@@ -357,6 +357,11 @@ impl<R: Input, W: Write> Console<R, W> {
         arrived
     }
 
+    /// Whether input may arrive at any time from the host.
+    pub fn is_asynchronous(&self) -> bool {
+        self.input.borrow().reader.is_asynchronous()
+    }
+
     /// Whether the next instruction could find input that has not arrived
     /// now: nothing is there, and arrival may depend on the instructions run.
     pub fn must_poll(&self) -> bool {
@@ -439,6 +444,18 @@ impl Timer {
     /// Advances `TIME` by one tick.
     pub const fn tick(&mut self) {
         self.time = self.time.wrapping_add(1);
+    }
+
+    /// Advances `TIME` by `n` ticks.
+    pub const fn advance(&mut self, n: u32) {
+        self.time = self.time.wrapping_add(n as i64);
+    }
+
+    /// The ticks until `TIME` reaches `TIMECMP`, or 0 if it has.
+    #[must_use]
+    pub const fn ticks_left(&self) -> u64 {
+        let left = self.timecmp.value() - self.time.value();
+        if left > 0 { left as u64 } else { 0 }
     }
 
     /// Advances `TIME` to `time`, if it is later: how a timer that follows

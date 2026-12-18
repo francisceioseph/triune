@@ -13,6 +13,7 @@
 //! | [`trap`] | exceptions and what TVM reports about them |
 //! | [`csr`] | control and status registers and their views (spec chapter 7) |
 //! | [`hart`] | registers, `pc`, mode, the fetch–decode–execute step, traps and interrupts |
+//! | [`block`] | basic blocks: decoded instructions that run without going back to `step` |
 //! | [`env`](mod@env) | `ECALL` services: the [`Environment`](env::Environment) trait |
 //! | [`image`] | the `TRIUNE-IMAGE 1` program format |
 //! | [`machine`] | a hart, RAM and an environment, reset from an image |
@@ -35,6 +36,7 @@
 //! ```
 
 pub mod access;
+pub mod block;
 pub mod bus;
 pub mod csr;
 pub mod device;

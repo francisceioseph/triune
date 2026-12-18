@@ -775,6 +775,44 @@ fn the_clock_dates_files() {
     );
 }
 
+/// Blocks change only the speed (ADR-0056): a session that starts programs,
+/// pipes and writes files leaves the same machine whether it runs in blocks
+/// or one instruction at a time.
+#[test]
+fn a_session_in_blocks_is_the_same_session() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let boot = || {
+        let input = b"ls /bin | sort > /tmp/l\nwc /tmp/l\ncat /tmp/l\nexit\n";
+        let mut system = System::boot(
+            Config { ram_size: RAM },
+            &tos::firmware().expect("the firmware"),
+            Some(&tos::kernel().expect("the kernel")),
+            io::Cursor::new(input.to_vec()),
+            Vec::new(),
+        )
+        .expect("boots");
+        let disk = Disk::new(Box::new(io::Cursor::new(disk.clone()))).expect("a disk");
+        system.attach_disk(disk);
+        system
+    };
+    let (mut fast, mut slow) = (boot(), boot());
+    let a = fast.run(Some(LIMIT)).expect("no host I/O error");
+    let b = loop {
+        if let Some(stop) = slow.step().expect("no host I/O error") {
+            break stop;
+        }
+        assert!(slow.steps() < LIMIT, "the session did not end");
+    };
+    assert_eq!((a, fast.steps()), (b, slow.steps()));
+    assert_eq!(a, Stop::Exit(0));
+    assert!(fast.hart() == slow.hart(), "the state of the hart");
+    assert!(
+        fast.board().ram.as_slice() == slow.board().ram.as_slice(),
+        "RAM"
+    );
+    assert_eq!(fast.into_output(), slow.into_output());
+}
+
 /// Console input typed in parts: each part arrives once the machine has
 /// run its number of instructions, as a person types while programs run.
 struct Typed {
