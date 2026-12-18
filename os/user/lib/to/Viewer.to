@@ -51,7 +51,7 @@ class Text : TOView {
 public class TOViewer : TOWindow {
     public init(path p: TOString, name n: TOString, row r: int, column c: int) {
         TOContext x = drawingContext();
-        super.init(title: n, row: r, column: c, height: x.frameTop() + x.line(16) + x.frameSide(),
+        super.init(title: n, row: r, column: c, height: x.frameTop() + x.line(16) + x.frameBottom(),
                    width: x.cell(56));
         self.closable = true;
         TOView inside = self.contentView;

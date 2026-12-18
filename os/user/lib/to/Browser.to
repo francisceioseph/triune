@@ -94,7 +94,7 @@ public class TOBrowser : TOWindow {
     // With a frame.
     public init(folder f: TOString, row r: int, column c: int) {
         TOContext x = drawingContext();
-        super.init(title: "Files", row: r, column: c, height: x.frameTop() + x.line(17),
+        super.init(title: "Files", row: r, column: c, height: x.frameTop() + x.line(17) + x.frameBottom(),
                    width: x.cell(66));
         self.closable = true;
         self.build(folder: f);
@@ -270,6 +270,7 @@ public class TOBrowser : TOWindow {
         }
         TOAlert alert = TOAlert(title: "Delete", message: "Delete \(name)?",
                                 buttons: ["Delete", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
         if (self.ask(alert) != 0) {
             return;
         }

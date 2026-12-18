@@ -304,7 +304,7 @@ public class TOCalculator : TOWindow {
     // With a frame, which holds the title.
     public init(row r: int, column c: int) {
         TOContext x = drawingContext();
-        super.init(title: "Calculator", row: r, column: c, height: x.frameTop() + x.line(18),
+        super.init(title: "Calculator", row: r, column: c, height: x.frameTop() + x.line(18) + x.frameBottom(),
                    width: x.cell(50));
         self.closable = true;
         self.build(in: self.contentView, width: x.cell(50), under: x.line(9));

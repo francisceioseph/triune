@@ -28,16 +28,16 @@ class Desk : TOApplication {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         opened = 0;
         self.add(Backdrop(row: 0, column: 0, height: c.rows, width: c.columns));
-        TOWindow menu = TOWindow(title: "Desk", row: 8, column: 8, height: 160, width: 124);
+        TOWindow menu = TOWindow(title: "Desk", row: 8, column: 8, height: 148, width: 124);
         TOButton files = TOButton(title: "Files", row: 12, column: 12);
         files.action = { [weak self] (sender: TOControl) in
             self?.browse();
         };
-        TOButton calculator = TOButton(title: "Calculator", row: 50, column: 12);
+        TOButton calculator = TOButton(title: "Calculator", row: 44, column: 12);
         calculator.action = { [weak self] (sender: TOControl) in
             self?.calculate();
         };
-        TOButton quit = TOButton(title: "Quit", row: 88, column: 12);
+        TOButton quit = TOButton(title: "Quit", row: 76, column: 12);
         quit.action = { [weak self] (sender: TOControl) in
             self?.stop();
         };

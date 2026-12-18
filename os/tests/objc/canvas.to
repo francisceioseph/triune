@@ -7,6 +7,27 @@ import Canvas;
 import System;
 import TUI;
 
+// An alert keeps the keys from the application, so it takes Ctrl-R itself.
+class Question : TOAlert {
+    private TOCanvas canvas;
+
+    init(on c: TOCanvas) {
+        super.init(title: "Sure?", message: "Really?\nIt is a long question.",
+                   buttons: ["Yes", "No"]);
+        canvas = c;
+        self.setKind(buttonDanger, of: 1);
+        self.addField("text");
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
 class Gallery : TOApplication {
     private TOCanvas canvas;
     private TOTextField name;
@@ -51,6 +72,12 @@ class Gallery : TOApplication {
         TOButton off = TOButton(title: "Off", row: 200, column: 290);
         off.enabled = false;
         in.addSubview(off);
+        TOButton add = TOButton(title: "Add one more", row: 240, column: 220);
+        add.kind = buttonDashed;
+        in.addSubview(add);
+        TOButton primary = TOButton(title: "Save", row: 280, column: 220);
+        primary.kind = buttonPrimary;
+        in.addSubview(primary);
         w.makeFirstResponder(name);
         self.show(w);
         TOWindow under = TOWindow(title: "Under", row: 300, column: 400, height: 140, width: 200);
@@ -62,10 +89,7 @@ class Gallery : TOApplication {
     }
 
     func ask() {
-        TOAlert alert = TOAlert(title: "Sure?", message: "Really?\nIt is a long question.",
-                                buttons: ["Yes", "No"]);
-        alert.addField("text");
-        int chosen = self.runModal(alert);
+        int chosen = self.runModal(Question(on: canvas));
         said.text = "chose \(chosen)";
     }
 

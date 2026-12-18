@@ -92,7 +92,7 @@ save.action = { [weak self] (sender: TOControl) in
 | Control | What it is | Keys and clicks |
 |---------|------------|-----------------|
 | `TOControl` | the base: `enabled`, `action`, `sendAction()` | accepts the first responder when enabled |
-| `TOButton` | `[ title ]`, in reverse when focused | Enter, a blank or a click call the action |
+| `TOButton` | `[ title ]`, in reverse when focused. Its `kind` is `buttonDefault`, `buttonPrimary`, `buttonDashed` or `buttonDanger`; the second and the last are bold | Enter, a blank or a click call the action |
 | `TOCheckbox` | `[x] title`, with `checked` | Enter, a blank or a click change it, then call the action |
 | `TOTextField` | a line of `text` to edit, which scrolls when it is wider than the field | the arrows, Home and End (or Ctrl-A and Ctrl-E), Backspace, Delete and Ctrl-U edit; Enter calls the action; a click places the cursor |
 | `TOList` | lines to choose from: `setItems(_:)`, `selected`, `selectedItem()`, `top` | the arrows, Page Up and Down, Home and End move the selection and call `selectionChanged`; Enter or a double click call the action; the wheel scrolls |
@@ -150,10 +150,13 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
   - the canvas writes down each rectangle and line of text, and compares them with the last drawing;
   - it paints only the rectangles where they differ, from the back to the front;
   - `forget()` makes the next drawing paint everything.
+- **The look** is that of the design tokens of Ant Design, in one table of `Canvas`: the primary blue `#1677ff`, corners of 6 pixels on windows and 4 on controls, and buttons and fields 24 pixels high.
+  - Each color is the nearest of the screen's 27 levels a channel.
+  - A context draws what is around a view in `drawShadow`, `drawFocus` and `drawShade`; a view asks for it in `drawBehind(on:)`, in its superview's coordinates. A terminal has none of them.
 - **`TOCanvasKeyboard`** gives the keys of the terminal and the mouse of `/dev/pointer`:
   - the view that used `mouseDown` gets `mouseDragged(row:column:)` while the button is held, and `mouseUp(row:column:)`;
   - moves that arrive together count as one, the last.
-- **Windows** are dragged by their title. One that is `closable` has a box in its corner that sends it `close()`.
+- **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
 - **`Font`** is drawn in [fonts/triune.txt](fonts/triune.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
 
 A program on the screen gives both to its application:

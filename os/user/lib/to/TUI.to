@@ -224,6 +224,10 @@ public class TOContext {
         return 1;
     }
 
+    public func frameBottom() -> int {
+        return 1;
+    }
+
     // And the frame of a box.
     public func boxTop() -> int {
         return 1;
@@ -255,7 +259,7 @@ public class TOContext {
         return 0;
     }
 
-    // The space under the buttons of an alert.
+    // The space over the message of an alert, and under its buttons.
     public func buttonMargin() -> int {
         return 0;
     }
@@ -300,6 +304,18 @@ public class TOContext {
     public func drawDesk(height: int, width: int) {
     }
 
+    // What a window casts around it, what is over the windows behind a modal
+    // one, and what is around a control that gets the keys. A terminal has
+    // none of them.
+    public func drawShadow(row: int, column: int, height: int, width: int) {
+    }
+
+    public func drawShade() {
+    }
+
+    public func drawFocus(row: int, column: int, height: int, width: int) {
+    }
+
     // A window's background and, if it is bordered, its frame and title,
     // with a box that closes it if it is closable. key says whether it is
     // the window that gets the keys.
@@ -307,9 +323,9 @@ public class TOContext {
                            key: bool, closable: bool) {
     }
 
-    // Whether row and column of a window are on the box that closes it. A
+    // Whether row and column of a window of this width are on the box that closes it. A
     // terminal has none.
-    public func isCloseBox(row: int, column: int) -> bool {
+    public func isCloseBox(row: int, column: int, width: int) -> bool {
         return false;
     }
 
@@ -317,7 +333,8 @@ public class TOContext {
     public func drawBox(title: TOString, height: int, width: int, style: int) {
     }
 
-    public func drawButton(title: TOString, height: int, width: int, focused: bool,
+    // kind is one of buttonDefault and the others.
+    public func drawButton(title: TOString, kind: int, height: int, width: int, focused: bool,
                            enabled: bool) {
     }
 
@@ -555,10 +572,11 @@ public class TOScreen : TOContext {
         }
     }
 
-    public func drawButton(title: TOString, height: int, width: int, focused: bool,
+    public func drawButton(title: TOString, kind: int, height: int, width: int, focused: bool,
                            enabled: bool) {
+        int style = kind == buttonPrimary || kind == buttonDanger ? styleBold : 0;
         self.put("[ \(title) ]", row: 0, column: 0,
-                 style: focused && enabled ? styleReverse : 0);
+                 style: focused && enabled ? style + styleReverse : style);
     }
 
     public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
@@ -1129,11 +1147,17 @@ public class TOView : TOResponder {
     public func draw(on screen: TOContext) {
     }
 
+    // Draws what is around the view, such as a shadow, from its superview's
+    // corner; a subclass overrides it.
+    public func drawBehind(on screen: TOContext) {
+    }
+
     // Draws the view, then its subviews over it, each in its rectangle.
     public func display(on screen: TOContext) {
         if (_hidden) {
             return;
         }
+        self.drawBehind(on: screen);
         screen.push(row: _row, column: _column, height: _height, width: _width);
         self.draw(on: screen);
         for (int i = 0; i < _subviews.count(); i++) {
@@ -1161,10 +1185,10 @@ public class TOLabel : TOView {
     }
 }
 
-// The contentView of a frame of height h and width w, which takes top and
-// side on its sides.
-private func framed(_ h: int, _ w: int, _ top: int, _ side: int) -> TOView {
-    return TOView(row: top, column: side, height: h - top - side, width: w - 2 * side);
+// The contentView of a frame of height h and width w, which takes top,
+// bottom and side on its sides.
+private func framed(_ h: int, _ w: int, _ top: int, _ bottom: int, _ side: int) -> TOView {
+    return TOView(row: top, column: side, height: h - top - bottom, width: w - 2 * side);
 }
 
 // A frame with a title around a contentView, inside a window.
@@ -1177,7 +1201,8 @@ public class TOBox : TOView {
         super.init(row: r, column: c, height: h, width: w);
         _title = t;
         _style = 0;
-        _contentView = framed(h, w, drawingContext().boxTop(), drawingContext().boxSide());
+        _contentView = framed(h, w, drawingContext().boxTop(), drawingContext().boxSide(),
+                              drawingContext().boxSide());
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }
@@ -1250,7 +1275,8 @@ public class TOWindow : TOView {
         _bordered = true;
         _modal = false;
         _result = -1;
-        _contentView = framed(h, w, drawingContext().frameTop(), drawingContext().frameSide());
+        _contentView = framed(h, w, drawingContext().frameTop(), drawingContext().frameBottom(),
+                              drawingContext().frameSide());
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
     }
@@ -1270,7 +1296,7 @@ public class TOWindow : TOView {
     // box closes it when it goes up there.
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         TOContext x = drawingContext();
-        closing = _bordered && _closable && x.isCloseBox(row: r, column: c);
+        closing = _bordered && _closable && x.isCloseBox(row: r, column: c, width: self.width);
         dragRow = _bordered && !closing && r < x.frameTop() ? r : -1;
         dragColumn = c;
         return _bordered;
@@ -1294,7 +1320,7 @@ public class TOWindow : TOView {
 
     public func mouseUp(row r: int, column c: int) -> bool {
         dragRow = -1;
-        if (closing && drawingContext().isCloseBox(row: r, column: c)) {
+        if (closing && drawingContext().isCloseBox(row: r, column: c, width: self.width)) {
             closing = false;
             self.close();
             return true;
@@ -1367,6 +1393,13 @@ public class TOWindow : TOView {
         return false;
     }
 
+    public func drawBehind(on screen: TOContext) {
+        if (_bordered) {
+            screen.drawShadow(row: self.row, column: self.column, height: self.height,
+                              width: self.width);
+        }
+    }
+
     public func draw(on screen: TOContext) {
         screen.drawWindow(title: _title, height: self.height, width: self.width, style: _style,
                           bordered: _bordered, key: _key, closable: _closable);
@@ -1398,19 +1431,35 @@ public class TOControl : TOView {
     }
 }
 
+// The kinds of buttons: the one a window is for is primary, one that adds
+// something may be dashed, and one whose action cannot be undone is danger.
+public int buttonDefault = 0;
+public int buttonPrimary = 1;
+public int buttonDashed = 2;
+public int buttonDanger = 3;
+
 // A button: [ OK ]. Enter, a blank or a click press it.
 public class TOButton : TOControl {
     public TOString title;
+    public int kind;
 
     // A button as wide as its title.
     public init(title t: TOString, row r: int, column c: int) {
         TOContext x = drawingContext();
         super.init(row: r, column: c, height: x.buttonHeight(), width: x.buttonWidth(t));
         _title = t;
+        _kind = buttonDefault;
+    }
+
+    public func drawBehind(on screen: TOContext) {
+        if (self.isFocused()) {
+            screen.drawFocus(row: self.row, column: self.column, height: self.height,
+                             width: self.width);
+        }
     }
 
     public func draw(on screen: TOContext) {
-        screen.drawButton(title: _title, height: self.height, width: self.width,
+        screen.drawButton(title: _title, kind: _kind, height: self.height, width: self.width,
                           focused: self.isFocused(), enabled: self.enabled);
     }
 
@@ -1492,6 +1541,13 @@ public class TOTextField : TOControl {
         first = 0;
     }
 
+    public func drawBehind(on screen: TOContext) {
+        if (self.isFocused()) {
+            screen.drawFocus(row: self.row, column: self.column, height: self.height,
+                             width: self.width);
+        }
+    }
+
     public func draw(on screen: TOContext) {
         bool focused = self.isFocused();
         int pad = screen.fieldPadding();
@@ -1507,7 +1563,7 @@ public class TOTextField : TOControl {
         screen.drawField(text: _text, from: first, height: self.height, width: self.width,
                          focused: focused);
         if (focused) {
-            screen.showCursor(row: pad, column: pad + at);
+            screen.showCursor(row: (self.height - screen.lineHeight()) / 2, column: pad + at);
         }
     }
 
@@ -1795,7 +1851,7 @@ public class TOAlert : TOWindow {
     // from left to right.
     public init(title t: TOString, message m: TOString, buttons names: TOArray<TOString>) {
         TOContext x = drawingContext();
-        super.init(title: t, row: 0, column: 0, height: x.frameTop() + x.frameSide(),
+        super.init(title: t, row: 0, column: 0, height: x.frameTop() + x.frameBottom(),
                    width: 2 * x.frameSide());
         buttons = TOArray();
         lines = TOArray();
@@ -1807,7 +1863,8 @@ public class TOAlert : TOWindow {
             if (i == n || m.octet(at: i) == '\n') {
                 TOString line = m.substring(from: at, to: i);
                 int w = x.width(of: line, from: 0, to: line.length(), style: 0);
-                lines.add(TOLabel(text: line, row: x.line(lines.count()), column: x.cell(1),
+                lines.add(TOLabel(text: line, row: x.buttonMargin() + x.line(lines.count()),
+                                  column: x.cell(1),
                                   width: w));
                 if (w + x.cell(2) > widest) {
                     widest = w + x.cell(2);
@@ -1836,8 +1893,14 @@ public class TOAlert : TOWindow {
         }
         self.fit(widest);
         if (buttons.count() > 0) {
+            buttons.at(0).kind = buttonPrimary;
             self.makeFirstResponder(buttons.at(0));
         }
+    }
+
+    // Makes button i of a kind; the first is primary unless this says.
+    public func setKind(_ kind: int, of i: int) {
+        buttons.at(i).kind = kind;
     }
 
     // Adds a field for a line of text under the message, holding text;
@@ -1845,7 +1908,8 @@ public class TOAlert : TOWindow {
     public func addField(_ text: TOString) -> TOTextField {
         TOContext x = drawingContext();
         int inner = self.width - 2 * x.frameSide();
-        TOTextField f = TOTextField(text: text, row: x.line(lines.count() + 1), column: x.cell(1),
+        TOTextField f = TOTextField(text: text, row: x.buttonMargin() + x.line(lines.count() + 1),
+                                    column: x.cell(1),
                                     width: inner - x.cell(2));
         f.action = { [weak self] (sender: TOControl) in
             self?.choose(0);
@@ -1864,7 +1928,7 @@ public class TOAlert : TOWindow {
         TOContext x = drawingContext();
         int gap = x.cell(2);
         // A blank line, then the buttons.
-        int at = x.line(lines.count() + 1);
+        int at = x.buttonMargin() + x.line(lines.count() + 1);
         if (_field != nil) {
             at = at + x.fieldHeight() + x.lineHeight();
         }
@@ -1884,7 +1948,8 @@ public class TOAlert : TOWindow {
             c = c + b.width + gap;
         }
         self.setFrame(row: self.row, column: self.column,
-                      height: x.frameTop() + at + x.buttonHeight() + x.buttonMargin() + x.frameSide(),
+                      height: x.frameTop() + at + x.buttonHeight() + x.buttonMargin()
+                              + x.frameBottom(),
                       width: inner + 2 * x.frameSide());
     }
 
@@ -2127,6 +2192,9 @@ public class TOApplication : TOResponder {
         for (int i = 0; i < _windows.count(); i++) {
             TOWindow w = _windows.at(i);
             w.key = i == _windows.count() - 1;
+            if (w.modal) {
+                _screen.drawShade();
+            }
             w.display(on: _screen);
         }
         _screen.refresh();

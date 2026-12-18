@@ -546,7 +546,7 @@ fn the_canvas_paints_only_what_changed() {
         let picture = system.picture();
         keep("gallery", &picture);
         let at = |x: i64, y: i64| i64::from(picture.pixels[(y * 640 + x) as usize].value());
-        let (pale, blue) = (pixel(11, 11, 11), pixel(-11, -1, 13));
+        let (pale, blue) = (pixel(12, 12, 12), pixel(-11, -1, 13));
         // The bar of the key window's title, the outline of the field that
         // gets the keys, and the list's selected line.
         assert_eq!([at(70, 50), at(140, 80), at(200, 160)], [pale, blue, pale]);
@@ -580,13 +580,10 @@ fn the_canvas_paints_only_what_changed() {
             let took = settle(system)?;
             let alone = system.picture();
             keep(&format!("gallery-{i}"), &alone);
-            // An alert keeps Ctrl-R from the application.
-            if !(18..=21).contains(&i) {
-                input.type_in(b"\x12");
-                let all = settle(system)?;
-                assert!(system.picture() == alone, "after {key:?}");
-                eprintln!("{key:?}: {took} instructions, all: {all}");
-            }
+            input.type_in(b"\x12");
+            let all = settle(system)?;
+            assert!(system.picture() == alone, "after {key:?}");
+            eprintln!("{key:?}: {took} instructions, all: {all}");
         }
         input.type_in(b"q");
         system.run(Some(system.steps() + LIMIT))
@@ -616,7 +613,7 @@ fn windows_move_overlap_and_close() {
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
         let drag = |x, y| PointerEvent::Move { x, y };
-        let (pale, white) = (pixel(11, 11, 11), pixel(13, 13, 13));
+        let (pale, white) = (pixel(12, 12, 12), pixel(13, 13, 13));
         // A pixel of the title bar of the window "Under", at (400, 300), and
         // of the gallery's, at (60, 40).
         assert_eq!([at(system, 590, 305), at(system, 70, 45)], [white, pale]);
@@ -635,8 +632,8 @@ fn windows_move_overlap_and_close() {
             ("gallery", press(70, 45)),
             ("gallery", drag(90, 65)),
             ("gallery", release(90, 65)),
-            ("under", press(590, 425)),
-            ("under", release(590, 425)),
+            ("under", press(560, 425)),
+            ("under", release(560, 425)),
         ];
         for (i, (what, event)) in events.into_iter().enumerate() {
             system.push_pointer(event);
@@ -661,18 +658,18 @@ fn windows_move_overlap_and_close() {
         eprintln!("40 moves: {took} instructions");
         assert!(took < 3_000_000, "{took}");
         assert_eq!([at(system, 125, 84), at(system, 82, 62)], [pale, white]);
-        // The box in the corner of "Under", at (410, 410), closes it when the
+        // The box in the corner of "Under", at (586, 416), closes it when the
         // button goes up on it. A click on the title brings it to the front.
-        for event in [press(590, 430), release(590, 430)] {
+        for event in [press(560, 430), release(560, 430)] {
             system.push_pointer(event);
         }
-        for event in [press(424, 424), drag(300, 300), release(300, 300)] {
+        for event in [press(594, 424), drag(300, 300), release(300, 300)] {
             system.push_pointer(event);
         }
         settle(system)?;
         keep("windows-open", &system.picture());
         let before = system.picture();
-        for event in [press(424, 424), release(424, 424)] {
+        for event in [press(594, 424), release(594, 424)] {
             system.push_pointer(event);
         }
         settle(system)?;
@@ -693,7 +690,7 @@ fn desk_shows_files_and_calc_in_windows() {
     use tvm::screen::{PointerEvent, pixel};
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let (slate, white) = (pixel(-6, -2, 1), pixel(13, 13, 13));
-    let (pale, blue) = (pixel(11, 11, 11), pixel(-11, -1, 13));
+    let (pale, chosen) = (pixel(12, 12, 12), pixel(10, 12, 13));
     let mut left = None;
     let (stop, output) = run_on(disk, 0, b"desk\n", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
@@ -723,7 +720,7 @@ fn desk_shows_files_and_calc_in_windows() {
         // Files: the list's first line is selected. Enter opens bin.
         click(system, 60, 60);
         settle(system)?;
-        assert_eq!([at(system, 120, 30), at(system, 320, 73)], [pale, blue]);
+        assert_eq!([at(system, 120, 30), at(system, 320, 74)], [pale, chosen]);
         input.type_in(b"\r");
         settle(system)?;
         keep("desk-1", &system.picture());
@@ -765,7 +762,7 @@ fn desk_shows_files_and_calc_in_windows() {
         assert_eq!([at(system, 300, 200), at(system, 25, 20)], [slate, pale]);
         assert_eq!(at(system, 100, 150), white);
         // Quit, and the shell has the terminal again.
-        click(system, 60, 136);
+        click(system, 60, 124);
         settle(system)?;
         left = Some(at(system, 300, 200));
         input.type_in(b"echo back\nexit\n");
