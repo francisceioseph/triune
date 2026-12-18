@@ -67,4 +67,4 @@ Rules:
 | [0055](0055-screen-pointer-blitter.md) | Add a screen with a blitter and a pointer to the full platform, and show them in a window drawn over X11 | Accepted |
 | [0056](0056-basic-blocks.md) | Run decoded basic blocks in TVM, and keep the single step as the definition | Accepted |
 | [0057](0057-jit-compiler.md) | Put off a compiler of hot blocks to x86-64 machine code in TVM, and keep its design | Accepted |
-| [0058](0058-kit-over-pixels.md) | Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed | Proposed |
+| [0058](0058-kit-over-pixels.md) | Draw the kit of `TUI` in pixels too, through a drawing context, and repaint only what changed | Accepted |
