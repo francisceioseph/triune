@@ -1542,13 +1542,14 @@ private func small(_ c: int) -> int {
 private func nameOf(_ k: int) -> TOString {
     if (k > keyAlt) {
         int c = k - keyAlt;
+        bool shift = c >= 'A' && c <= 'Z';
         if (c >= 'a' && c <= 'z') {
             c = c - 'a' + 'A';
         }
         char name[2];
         name[0] = (char)c;
         name[1] = 0;
-        return TOString(cString: c"Alt ").appending(TOString(cString: name));
+        return TOString(cString: shift ? c"Alt Shift " : c"Alt ").appending(TOString(cString: name));
     }
     return k == 13 ? "Return" : k == keyDelete ? "Delete" : "";
 }

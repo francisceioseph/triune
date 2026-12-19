@@ -275,6 +275,20 @@ class Counter : TOScene {
 
 Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()` and `fillAcross()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
 
+## Undo and the Bin
+
+A change that can be undone ([ADR-0068](../docs/adr/0068-undo-and-the-bin.md)) is an object of a subclass of `TOChange`, of the module [Undo](user/lib/to/Undo.to):
+
+| Part | Is |
+|------|----|
+| `title` | what happened, in the past: `Moved motd to /etc` |
+| `again()` | does it, the first time too |
+| `back()` | takes it back |
+
+`perform(_:)` of a `TOUndo` does a change and keeps it; `undo()` and `redo()` return the one they were about, or nil. All throw if it cannot be done, and then nothing changed.
+
+The module [Bin](user/lib/to/Bin.to) has the changes of files, `TOMove`, `TOCopy`, `TOMakeFolder`, `TOToss` and `TOPutBack`, and their one history, `filesUndo()`. `TOBin` is the Bin: `folder()`, `names()`, `origin(of:)`, `size()`, and `erase(_:)` and `empty()`, which cannot be undone.
+
 ### Dragging
 
 The mouse drags things from one view to another on the screen of pixels ([ADR-0062](../docs/adr/0062-the-workspace.md)):

@@ -1,0 +1,219 @@
+// What changes files and folders, done, undone and done again (ADR-0068): after
+// each, the tree must be what it was then, names and contents. Then what is
+// refused, and the Bin. It prints what is not as it should be, and a count.
+module Main;
+
+cimport "stdio.h";
+import Bin;
+import System;
+import Transfer;
+import Undo;
+
+// Everything under path, a line for each, with what files hold.
+func tree(_ path: TOString, _ into: TOArray<TOString>) {
+    TOArray<TOString>? list = try? TODirectory.listing(at: path);
+    guard let names = list else {
+        into.add("\(path) cannot be read");
+        return;
+    }
+    for (int i = 0; i < names.count(); i++) {
+        TOString name = names.at(i);
+        TOString full = TOTransfer.joining(path, name);
+        if (name.hasPrefix(".bin")) {
+            continue;
+        }
+        if (name.octet(at: name.length() - 1) == '/') {
+            into.add(full);
+            tree(full.substring(from: 0, to: full.length() - 1), into);
+            continue;
+        }
+        TOString held = "?";
+        do {
+            TOFile f = try TOFile.reading(full);
+            TOString? line = try f.readLine();
+            held = line ?? "";
+            f.close();
+        } catch let e {
+            held = e.description();
+        }
+        into.add("\(full)=\(held)");
+    }
+}
+
+func now() -> TOString {
+    TOArray<TOString> lines = TOArray();
+    tree("/t", lines);
+    return lines.joined(separator: " ");
+}
+
+private int seed = 12345;
+
+func random(_ n: int) -> int {
+    seed = (seed * 1103 + 12345) % 65536;
+    return seed / 16 % n;
+}
+
+func write(_ path: TOString, _ text: TOString) {
+    do {
+        TOFile f = try TOFile.writing(path);
+        try f.write(text);
+        f.close();
+    } catch let e {
+        printf(c"%s\n", e.description().cString());
+    }
+}
+
+func expect(_ what: TOString, _ found: TOString, _ wanted: TOString) {
+    if (!found.isEqual(wanted)) {
+        printf(c"%s:\n  %s\n  not %s\n", what.cString(), found.cString(), wanted.cString());
+    }
+}
+
+// Performs c, and says why if it cannot.
+func say(_ u: TOUndo, _ c: TOChange) {
+    TOString before = now();
+    do {
+        try u.perform(c);
+        printf(c"%s\n", c.title.cString());
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+        expect("refused", now(), before);
+    }
+}
+
+func main() -> int {
+    try? TODirectory.make("/t");
+    TOArray<TOString> folders = ["/t", "/t/a", "/t/b", "/t/a/sub"];
+    for (int i = 1; i < folders.count(); i++) {
+        try? TODirectory.make(folders.at(i));
+    }
+    TOArray<TOString> files = ["x", "y", "a"];
+    write("/t/x", "one");
+    write("/t/y", "two");
+    write("/t/b/x", "three");
+    write("/t/a/sub/y", "four");
+
+    // Changes at random, most of which can be done.
+    TOUndo u = TOUndo();
+    TOArray<TOString> states = [now()];
+    int refused = 0;
+    for (int i = 0; i < 60; i++) {
+        TOString name = files.at(random(files.count()));
+        TOString from = TOPath.joining(folders.at(random(folders.count())), name);
+        TOString to = TOPath.joining(folders.at(random(folders.count())), files.at(random(files.count())));
+        TOArray<TOString> tossed = TOBin.names();
+        int kind = random(6);
+        TOString before = now();
+        TOChange c = TOMove(title: "move", from, to: to);
+        if (kind == 1) {
+            c = TOCopy(title: "copy", from, to: to);
+        } else if (kind == 2) {
+            c = TOToss(title: "toss", from);
+        } else if (kind == 3) {
+            c = TOMakeFolder(title: "make", to);
+        } else if (kind >= 4 && tossed.count() > 0) {
+            TOString kept = TOPath.joining(TOBin.folder(), tossed.at(random(tossed.count())));
+            c = kind == 4 ? TOPutBack(title: "put back", kept, to: TOBin.origin(of: kept) ?? "/t/lost")
+                          : TOMove(title: "move out", kept, to: to);
+        }
+        do {
+            try u.perform(c);
+        } catch let e {
+            refused++;
+            expect("refused: \(c.title) \(from) \(to)", now(), before);
+            continue;
+        }
+        TOString after = now();
+        do {
+            try u.undo();
+            expect("undone: \(c.title) \(from) \(to)", now(), before);
+            try u.redo();
+            expect("done again: \(c.title) \(from) \(to)", now(), after);
+        } catch let e {
+            printf(c"%s: %s\n", c.title.cString(), e.description().cString());
+        }
+        states.add(after);
+    }
+    // All of them, back to the first, and again to the last.
+    int n = states.count() - 1;
+    do {
+        for (int i = n - 1; i >= 0; i--) {
+            try u.undo();
+            expect("state \(i)", now(), states.at(i));
+        }
+        for (int i = 1; i <= n; i++) {
+            try u.redo();
+            expect("state \(i) again", now(), states.at(i));
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            try u.undo();
+        }
+    } catch let e {
+        printf(c"%s\n", e.description().cString());
+    }
+    printf(c"%d changes, %d refused\n", n, refused);
+
+    // What is refused, and why.
+    u.forget();
+    say(u, TOToss(title: "gone", "/t/none"));
+    say(u, TOToss(title: "home", "/home"));
+    say(u, TOToss(title: "bin", "/home/.bin"));
+    say(u, TOMove(title: "itself", "/t/a", to: "/t/a/sub/a"));
+    say(u, TOMove(title: "nowhere", "/t/x", to: "/t/none/x"));
+    // A full folder goes to the Bin and back; and two of one name are there.
+    say(u, TOToss(title: "a is in the Bin", "/t/a"));
+    say(u, TOToss(title: "x is in the Bin", "/t/x"));
+    say(u, TOToss(title: "the other x is too", "/t/b/x"));
+    expect("the tree", now(), "/t/b/ /t/y=two");
+    // Its place was taken since.
+    write("/t/x", "new");
+    do {
+        try u.undo();
+        try u.undo();
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+    }
+    expect("the new x", now(), "/t/b/ /t/b/x=three /t/x=new /t/y=two");
+    do {
+        try u.undo();
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+    }
+    expect("a is back", now(), "/t/a/ /t/a/sub/ /t/a/sub/y=four /t/b/ /t/b/x=three /t/x=new /t/y=two");
+    // Names as long as they can be, three times the same.
+    TOString full = "/t/a-name-of-24-octets-long";
+    for (int i = 0; i < 3; i++) {
+        write(full, "\(i)");
+        say(u, TOToss(title: "long \(i)", full));
+    }
+    write(full, "3");
+    say(u, TOCopy(title: "a long copy", full, to: "/t/b/a-name-of-24-octets-long"));
+    TOString before = now();
+    do {
+        try u.undo();
+        try u.redo();
+        expect("the long copy", now(), before);
+        try u.undo();
+        try TOFile.remove(full);
+        try u.undo();
+        try TOFile.remove(full);
+        try u.undo();
+        try TOFile.remove(full);
+        try u.undo();
+        try TOFile.remove(full);
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+    }
+    // Emptied, nothing comes back; what was done stays.
+    say(u, TOMove(title: "y over x", "/t/y", to: "/t/x"));
+    printf(c"%ld octets\n", TOBin.size() > 0 ? 1L : 0L);
+    do {
+        try TOBin.empty();
+        try u.undo();
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+    }
+    expect("y stays", now(), "/t/a/ /t/a/sub/ /t/a/sub/y=four /t/b/ /t/b/x=three /t/x=two");
+    printf(c"%d in the Bin\n", TOBin.names().count());
+    return 0;
+}

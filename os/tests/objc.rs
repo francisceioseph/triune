@@ -51,6 +51,11 @@ fn boot(program: &tisa::exec::Executable) -> (Stop, String) {
 
 /// Boots as `boot` does, with `input` typed at the console.
 fn boot_with(program: &tisa::exec::Executable, input: &[u8]) -> (Stop, String) {
+    boot_until(program, input, LIMIT)
+}
+
+/// Boots as `boot_with` does, for at most `limit` instructions.
+fn boot_until(program: &tisa::exec::Executable, input: &[u8], limit: u64) -> (Stop, String) {
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -64,7 +69,7 @@ fn boot_with(program: &tisa::exec::Executable, input: &[u8]) -> (Stop, String) {
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
-    let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+    let stop = system.run(Some(limit)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
     // the build.
@@ -397,6 +402,37 @@ fn numbers_agree_with_the_reference_model() {
     }
     assert_eq!(seen.len(), 69);
     assert!(seen.contains(&largest) && seen.contains(&-largest));
+}
+
+/// What changes files, undone and done again (ADR-0068): the program compares
+/// the tree of files after each, and prints what differs.
+#[test]
+fn changes_of_files_come_undone() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/bin.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "20 changes, 40 refused\n\
+         no: none is not there any more\n\
+         no: home holds what is yours, and stays where it is\n\
+         no: .bin is the Bin, and stays where it is\n\
+         no: a cannot go into itself\n\
+         no: /t/none is not there any more\n\
+         a is in the Bin\n\
+         x is in the Bin\n\
+         the other x is too\n\
+         no: There is a x there already\n\
+         long 0\n\
+         long 1\n\
+         long 2\n\
+         a long copy\n\
+         y over x\n\
+         1 octets\n\
+         no: x copy is not in the Bin any more\n\
+         0 in the Bin\n"
+    );
 }
 
 /// A window described by what it shows (ADR-0066), without a frame, in a

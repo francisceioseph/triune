@@ -1,0 +1,82 @@
+// Undo: what was done, and how to take it back and do it again (milestone M19,
+// ADR-0068). A program has a TOChange for each thing it lets undo, and gives it
+// to a TOUndo to do.
+module Undo;
+
+// Something that was done. A subclass says how to do it, and how to take it
+// back. What cannot be done now throws, and leaves things as they are.
+public class TOChange {
+    // What happened, in the past, as a window says it: "Moved motd to /etc".
+    public readonly TOString title;
+
+    public init(title t: TOString) {
+        super.init();
+        _title = t;
+    }
+
+    // Does it, for the first time too.
+    public func again() throws {
+    }
+
+    public func back() throws {
+    }
+}
+
+// The changes done, the last on top, and those undone, until something else is
+// done.
+public class TOUndo {
+    private TOArray<TOChange> done;
+    private TOArray<TOChange> undone;
+
+    public init() {
+        super.init();
+        done = TOArray();
+        undone = TOArray();
+    }
+
+    public func canUndo() -> bool {
+        return done.count() > 0;
+    }
+
+    public func canRedo() -> bool {
+        return undone.count() > 0;
+    }
+
+    // Does c, and keeps it to undo.
+    public func perform(_ c: TOChange) throws {
+        try c.again();
+        done.add(c);
+        undone = TOArray();
+    }
+
+    // Undoes the last change and returns it, or nil if there is none. One that
+    // cannot be undone any more throws, and is forgotten: the one before it is
+    // next.
+    public func undo() throws -> TOChange? {
+        if (done.count() == 0) {
+            return nil;
+        }
+        TOChange c = done.at(done.count() - 1);
+        done.removeLast();
+        try c.back();
+        undone.add(c);
+        return c;
+    }
+
+    // Does again the last change that was undone, in the same way.
+    public func redo() throws -> TOChange? {
+        if (undone.count() == 0) {
+            return nil;
+        }
+        TOChange c = undone.at(undone.count() - 1);
+        undone.removeLast();
+        try c.again();
+        done.add(c);
+        return c;
+    }
+
+    public func forget() {
+        done = TOArray();
+        undone = TOArray();
+    }
+}

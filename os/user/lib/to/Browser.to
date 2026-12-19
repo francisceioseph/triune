@@ -5,17 +5,20 @@
 // column, and the same title again turns it around. The panel beside it shows
 // the rest of what the file system says of the selected name. Enter or a
 // double click enters a folder, or opens a file, as the program that shows
-// the window says; e opens it to edit; d deletes it, and r renames it, after
-// asking in an alert; / keeps only the names that hold a text, and an empty
-// text shows them all again. Tab goes between the table and the panel's
-// buttons. Letters look for a name; commands take Alt, as its menu says.
+// the window says. Delete moves it to the Bin, and Alt Z undoes that, as any
+// other change (ADR-0068). In the Bin, Alt P puts a name back where it was, and
+// Delete asks before it deletes it for good. Tab goes between the table and the
+// panel's buttons. Letters look for a name; commands take Alt, as its menu says.
 module Browser;
 
+cimport "errno.h";
+import Bin;
 import Columns;
 import Controls;
 import System;
 import TUI;
 import Transfer;
+import Undo;
 
 // The columns of the table.
 private int byName = 0;
@@ -510,13 +513,67 @@ public class TOBrowser : TOWindow {
                                            self.name(column: i, at: line)), moving: true);
     }
 
-    // Moves, or copies, the file or folder at source into a folder, after an
-    // alert if a file there would be lost. Returns whether it did.
+    // Does a change that can be undone, says so, and selects a name. Returns
+    // whether it could.
+    private func perform(_ c: TOChange, selecting chosen: TOString?) -> bool {
+        bool done = false;
+        do {
+            try filesUndo().perform(c);
+            message.text = c.title;
+            done = true;
+        } catch let e {
+            message.text = self.reason(e);
+        }
+        self.refresh(selecting: chosen);
+        self.tellOthers();
+        return done;
+    }
+
+    // Whether e says that the disk is full.
+    private func isFull(_ e: TOError) -> bool {
+        do {
+            throw e;
+        } catch let s as TOSystemError {
+            return s.code == ENOSPC;
+        } catch {
+            return false;
+        }
+    }
+
+    // What to say of an error. On a full disk, also what the Bin takes.
+    private func reason(_ e: TOError) -> TOString {
+        TOString text = e.description();
+        long held = self.isFull(e) ? TOBin.size() : 0;
+        return held > 0 ? "\(text). The Bin takes \(held) octets" : text;
+    }
+
+    // Undoes the last change of files in any window, or does it again.
+    private func undo(again: bool) {
+        do {
+            TOChange? c = again ? try filesUndo().redo() : try filesUndo().undo();
+            guard let change = c else {
+                message.text = again ? "Nothing to do again" : "Nothing to undo";
+                return;
+            }
+            message.text = "\(again ? "Done again" : "Undone"): \(change.title)";
+        } catch let e {
+            message.text = "Not \(again ? "done again" : "undone"): \(self.reason(e))";
+        }
+        self.refresh();
+        self.tellOthers();
+    }
+
+    // Moves, or copies, the file or folder at source into a folder. A file that
+    // is there goes to the Bin. Returns whether it did.
     private func place(_ source: TOString, into target: TOString, moving: bool) -> bool {
         TOString name = TOTransfer.name(of: source);
         if (TOTransfer.isInside(target, of: source)) {
             message.text = "\(name) cannot go into itself";
             return false;
+        }
+        if (moving && target.isEqual(TOBin.folder())) {
+            return self.perform(TOToss(title: "Moved \(name) to the Bin", source),
+                                selecting: self.selectedName());
         }
         if (target.isEqual(TOTransfer.folder(of: source))) {
             if (moving) {
@@ -526,6 +583,7 @@ public class TOBrowser : TOWindow {
             name = TOTransfer.freeName(name, in: target);
         }
         TOString to = TOTransfer.joining(target, name);
+        TOString title = "\(moving ? "Moved" : "Copied") \(name) to \(target)";
         if (TOFile.exists(to)) {
             TOFileStatus? old = try? TOFileStatus.of(to);
             TOFileStatus? new = try? TOFileStatus.of(source);
@@ -533,28 +591,11 @@ public class TOBrowser : TOWindow {
                 message.text = "There is a \(name) there already";
                 return false;
             }
-            TOAlert alert = TOAlert(title: "Replace", message: "Replace the \(name) that is there?",
-                                    buttons: ["Replace", "Cancel"]);
-            alert.setKind(buttonDanger, of: 0);
-            if (self.ask(alert) != 0) {
-                return false;
-            }
+            title = title.appending("; the one there is in the Bin");
         }
-        bool done = false;
-        do {
-            if (moving) {
-                try TOFile.rename(source, to: to);
-            } else {
-                try TOTransfer.copy(source, into: target, as: name);
-            }
-            message.text = "\(moving ? "Moved" : "Copied") \(name) to \(target)";
-            done = true;
-        } catch let e {
-            message.text = "\(name) stays where it was: \(e.description())";
-        }
-        self.load(selecting: target.isEqual(folder) ? name : self.selectedName());
-        self.tellOthers();
-        return done;
+        TOChange c = moving ? (TOChange)TOMove(title: title, source, to: to)
+                            : (TOChange)TOCopy(title: title, source, to: to);
+        return self.perform(c, selecting: target.isEqual(folder) ? name : self.selectedName());
     }
 
     private func tellOthers() {
@@ -567,10 +608,14 @@ public class TOBrowser : TOWindow {
     // Reads the folder again after something else changed it. If it is gone,
     // shows the nearest one that is not.
     public func refresh() {
+        self.refresh(selecting: self.selectedName());
+    }
+
+    private func refresh(selecting chosen: TOString?) {
         while (!TOFile.exists(folder)) {
             folder = TOTransfer.folder(of: folder);
         }
-        self.load(selecting: self.selectedName());
+        self.load(selecting: chosen);
     }
 
     // Cut and Copy hold the selected name until Paste.
@@ -603,15 +648,8 @@ public class TOBrowser : TOWindow {
         if (self.ask(alert) != 0 || field.text.length() == 0) {
             return;
         }
-        self.enter();
-        do {
-            try TODirectory.make(field.text);
-            message.text = "Made \(field.text)";
-            self.load(selecting: field.text);
-            self.tellOthers();
-        } catch let e {
-            message.text = e.description();
-        }
+        self.perform(TOMakeFolder(title: "Made \(field.text)",
+                                  TOTransfer.joining(folder, field.text)), selecting: field.text);
     }
 
     func showSelected() {
@@ -656,33 +694,113 @@ public class TOBrowser : TOWindow {
              editing);
     }
 
+    // The path of the selected name, or nil for none and for "..".
+    private func selectedPath() -> TOString? {
+        TOString? item = self.selectedName();
+        guard let name = item else {
+            return nil;
+        }
+        return name.isEqual("..") ? nil : TOTransfer.joining(folder, name);
+    }
+
+    // To the Bin; or, from there, for good.
     func removeSelected() {
-        guard let name = self.selectedName() else {
+        TOString? item = self.selectedPath();
+        guard let path = item else {
             return;
         }
-        if (name.isEqual("..")) {
+        TOString name = TOTransfer.name(of: path);
+        if (TOBin.holds(path)) {
+            self.erase(path, "Delete \(name) for good? This cannot be undone.");
             return;
         }
-        TOAlert alert = TOAlert(title: "Delete", message: "Delete \(name)?",
-                                buttons: ["Delete", "Cancel"]);
+        bool full = false;
+        do {
+            TOToss c = TOToss(title: "Moved \(name) to the Bin", path);
+            try filesUndo().perform(c);
+            message.text = c.title;
+        } catch let e {
+            full = self.isFull(e);
+            message.text = self.reason(e);
+        }
+        if (full) {
+            self.erase(path, "The disk is full, with no room to keep \(name) in the Bin.\nDelete it for good?");
+            return;
+        }
+        self.refresh(selecting: nil);
+        self.tellOthers();
+    }
+
+    // Deletes what is at path for good, after an alert with a question.
+    private func erase(_ path: TOString, _ question: TOString) {
+        TOAlert alert = TOAlert(title: "Delete", message: question, buttons: ["Delete", "Cancel"]);
         alert.setKind(buttonDanger, of: 0);
         if (self.ask(alert) != 0) {
             return;
         }
-        self.enter();
-        TOFileStatus? st = try? TOFileStatus.of(name);
         do {
-            if (st?.isDirectory) {
-                try TODirectory.remove(name);
-            } else {
-                try TOFile.remove(name);
-            }
-            message.text = "Deleted \(name)";
+            try TOBin.erase(path);
+            message.text = "Deleted \(TOTransfer.name(of: path))";
         } catch let e {
             message.text = e.description();
         }
-        self.load(selecting: nil);
+        self.refresh(selecting: nil);
         self.tellOthers();
+    }
+
+    private func emptyBin() {
+        int n = TOBin.names().count();
+        if (n == 0) {
+            message.text = "The Bin is empty";
+            return;
+        }
+        TOString what = n == 1 ? "the one thing" : "the \(n) things";
+        TOAlert alert = TOAlert(title: "Empty Bin",
+                                message: "Delete \(what) in the Bin for good? This cannot be undone.",
+                                buttons: ["Empty", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        if (self.ask(alert) != 0) {
+            return;
+        }
+        do {
+            try TOBin.empty();
+            message.text = "The Bin is empty";
+        } catch let e {
+            message.text = e.description();
+        }
+        self.refresh(selecting: nil);
+        self.tellOthers();
+    }
+
+    // Back from the Bin to where it was.
+    private func putBack() {
+        TOString? item = self.selectedPath();
+        guard let path = item else {
+            return;
+        }
+        TOString? from = TOBin.origin(of: path);
+        guard let place = from else {
+            message.text = "Nothing says where it was: move it out of the Bin";
+            return;
+        }
+        self.perform(TOPutBack(title: "Put \(TOTransfer.name(of: place)) back in \(TOTransfer.folder(of: place))",
+                               path, to: place), selecting: nil);
+    }
+
+    // Shows a folder.
+    public func go(to path: TOString) {
+        folder = path;
+        filter = "";
+        self.load(selecting: nil);
+    }
+
+    private func openBin() {
+        do {
+            try TOBin.prepare();
+            self.go(to: TOBin.folder());
+        } catch let e {
+            message.text = e.description();
+        }
     }
 
     func renameSelected() {
@@ -698,15 +816,13 @@ public class TOBrowser : TOWindow {
         if (self.ask(alert) != 0 || field.text.length() == 0) {
             return;
         }
-        self.enter();
-        do {
-            try TOFile.rename(name, to: field.text);
-            message.text = "Renamed \(name) to \(field.text)";
-            self.load(selecting: field.text);
-            self.tellOthers();
-        } catch let e {
-            message.text = e.description();
+        TOString to = TOTransfer.joining(folder, field.text);
+        if (TOFile.exists(to)) {
+            message.text = "There is a \(field.text) there already";
+            return;
         }
+        self.perform(TOMove(title: "Renamed \(name) to \(field.text)",
+                            TOTransfer.joining(folder, name), to: to), selecting: field.text);
     }
 
     func askFilter() {
@@ -737,7 +853,17 @@ public class TOBrowser : TOWindow {
         });
         TOMenuItem edit = self.item("Edit", keyAlt + 'e');
         TOMenuItem rename = self.item("Rename...", keyAlt + 'r');
-        TOMenuItem remove = self.item("Delete...", keyDelete);
+        bool binned = TOBin.holds(TOTransfer.joining(folder, "x"));
+        TOMenuItem remove = self.item(binned ? "Delete..." : "Move to Bin", keyDelete);
+        TOMenuItem back = self.item("Put Back", keyAlt + 'p');
+        back.enabled = named && folder.isEqual(TOBin.folder());
+        TOMenuItem bin = self.item("Open Bin", keyAlt + 'b');
+        TOMenuItem empty = self.item("Empty Bin...", keyAlt + 'B');
+        bin.startsGroup = true;
+        TOMenuItem undo = self.item("Undo", keyAlt + 'z');
+        TOMenuItem redo = self.item("Redo", keyAlt + 'Z');
+        undo.enabled = filesUndo().canUndo();
+        redo.enabled = filesUndo().canRedo();
         open.enabled = some;
         edit.enabled = named && _canEdit;
         rename.enabled = named;
@@ -765,11 +891,12 @@ public class TOBrowser : TOWindow {
         TOMenuItem copy = self.item("Copy", keyAlt + 'c');
         TOMenuItem paste = self.item("Paste", keyAlt + 'v');
         cut.enabled = named;
+        cut.startsGroup = true;
         copy.enabled = named;
         paste.enabled = TOTransfer.heldPath() != nil;
         TOMenuItem make = self.item("New Folder...", keyAlt + 'n');
-        return [TOMenuItem(title: "File", items: [open, edit, make, rename, remove]),
-                TOMenuItem(title: "Edit", items: [cut, copy, paste]),
+        return [TOMenuItem(title: "File", items: [open, edit, make, rename, remove, back, bin, empty]),
+                TOMenuItem(title: "Edit", items: [undo, redo, cut, copy, paste]),
                 TOMenuItem(title: "View", items: view)];
     }
 
@@ -791,6 +918,14 @@ public class TOBrowser : TOWindow {
             self.show(inColumns: k == keyAlt + '1');
         } else if (k == keyAlt + 'f') {
             self.askFilter();
+        } else if (k == keyAlt + 'z' || k == keyAlt + 'Z') {
+            self.undo(again: k == keyAlt + 'Z');
+        } else if (k == keyAlt + 'p') {
+            self.putBack();
+        } else if (k == keyAlt + 'b') {
+            self.openBin();
+        } else if (k == keyAlt + 'B') {
+            self.emptyBin();
         }
     }
 

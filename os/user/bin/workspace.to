@@ -7,6 +7,7 @@
 // stops (ADR-0067).
 module Main;
 
+import Bin;
 import Browser;
 import Calculator;
 import Canvas;
@@ -17,17 +18,12 @@ import Menu;
 import System;
 import TUI;
 import Trits;
+import Undo;
 import Viewer;
-
-// The folder of the user: HOME, or /home if that is the root, as init sets it.
-private func home() -> TOString {
-    TOString folder = TOProcess.variable(named: "HOME") ?? "/";
-    return folder.isEqual("/") ? "/home" : folder;
-}
 
 // Where what the user prefers is kept, in lines of a name and a value.
 private func preferences() -> TOString {
-    return TOPath.joining(home(), ".workspace");
+    return TOPath.joining(homeFolder(), ".workspace");
 }
 
 // Whether the user chose the colors of the night. Without a file that says so,
@@ -45,8 +41,8 @@ private func wantsNight() -> bool {
 
 // Keeps the choice. Throws if it cannot be written.
 private func keepNight(_ yes: bool) throws {
-    if (!TOFile.exists(home())) {
-        try TODirectory.make(home());
+    if (!TOFile.exists(homeFolder())) {
+        try TODirectory.make(homeFolder());
     }
     TOFile f = try TOFile.writing(preferences());
     try f.write(yes ? "look night\n" : "look day\n");

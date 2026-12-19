@@ -66,7 +66,7 @@ Sat Dec 12 20:04:32 UTC 2026
 | `trits` | a word as its 27 trits: `-`, `0` and `+` change one, and a number can be typed in decimal or base 27 |
 | `gallery` | every control of the kit the full-screen programs are made of |
 | `snake` | a game: the cursor keys turn the snake |
-| `files` | browses folders: Enter opens, letters find a name, and Alt gives commands: Alt-E edits, Alt-R renames, Delete deletes, Alt-X, Alt-C and Alt-V move and copy, Alt-N makes a folder, Alt-1 and Alt-2 show columns or a table, Alt-F filters, Alt-Q quits; the mouse clicks too |
+| `files` | browses folders: Enter opens, letters find a name, and Alt gives commands: Alt-E edits, Alt-R renames, Delete moves to the Bin, Alt-B opens it, Alt-Z undoes, Alt-X, Alt-C and Alt-V move and copy, Alt-N makes a folder, Alt-1 and Alt-2 show columns or a table, Alt-F filters, Alt-Q quits; the mouse clicks too |
 
 `tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `workspace`, where the session starts, is a desktop: a Dock opens the browser of folders, the calculator, the Trit Inspector, the gallery of controls and `paint`, its first tile goes between day and night, and a menu shows what the window in front can do. Log Out stops the machine and closes the window; `--shell` starts in the shell instead, and Log Out then goes back to it. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
 

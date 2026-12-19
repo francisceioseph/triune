@@ -9,6 +9,9 @@ import System;
 private TOString? held = nil;
 private bool heldToMove = false;
 
+// The octets of a name that the file system keeps (os/interface.md).
+private int longestName = 24;
+
 public class TOTransfer {
     // The last element of path, and what comes before it.
     public class func name(of path: TOString) -> TOString {
@@ -52,9 +55,15 @@ public class TOTransfer {
     public class func freeName(_ name: TOString, in folder: TOString) -> TOString {
         TOString out = name;
         for (int i = 1; TOFile.exists(TOTransfer.joining(folder, out)); i++) {
-            out = i == 1 ? "\(name) copy" : "\(name) copy \(i)";
+            out = TOTransfer.name(name, i == 1 ? " copy" : " copy \(i)");
         }
         return out;
+    }
+
+    // name with end after it, cut to what the file system keeps of a name.
+    public class func name(_ name: TOString, _ end: TOString) -> TOString {
+        int room = longestName - end.length();
+        return (name.length() > room ? name.substring(from: 0, to: room) : name).appending(end);
     }
 
     // Copies the file or folder source into folder, as name, replacing a file
@@ -101,8 +110,31 @@ public class TOTransfer {
         output.close();
     }
 
+    // The octets in the file at path, or in all the files of the folder there.
+    public class func size(of path: TOString) -> long {
+        TOFileStatus? found = try? TOFileStatus.of(path);
+        guard let st = found else {
+            return 0;
+        }
+        if (!st.isDirectory) {
+            return st.size;
+        }
+        long sum = 0;
+        TOArray<TOString>? list = try? TODirectory.names(at: path);
+        guard let names = list else {
+            return 0;
+        }
+        for (int i = 0; i < names.count(); i++) {
+            TOString name = names.at(i);
+            if (!name.isEqual(".") && !name.isEqual("..")) {
+                sum = sum + TOTransfer.size(of: TOTransfer.joining(path, name));
+            }
+        }
+        return sum;
+    }
+
     // Takes away what is at path, as far as it can.
-    private class func erase(_ path: TOString) {
+    public class func erase(_ path: TOString) {
         TOFileStatus? st = try? TOFileStatus.of(path);
         if (st == nil) {
             return;

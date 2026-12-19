@@ -77,3 +77,4 @@ Rules:
 | [0065](0065-alt-commands.md) | Give commands the key Alt, and letters alone to typing and finding | Accepted |
 | [0066](0066-views-from-descriptions.md) | Describe a window by what it shows, and let the library change the views | Accepted |
 | [0067](0067-log-out-ends-the-session.md) | Let Log Out end the session that `tos run --display` starts | Proposed |
+| [0068](0068-undo-and-the-bin.md) | Let changes of files be undone, and keep what is deleted in a Bin | Proposed |

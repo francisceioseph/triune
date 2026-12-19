@@ -1500,24 +1500,23 @@ fn files_browses_opens_renames_and_deletes() {
         ],
         &[("/f", "hello\n"), ("/g", "world\n")],
     );
-    // Keep the names with f, and show f with more. Rename it h, show all
-    // the names, keep those with h, and delete h. The screen sends only
+    // Keep the names with f, and show f with more. Rename it k, show all
+    // the names, keep those with k, and delete k. The screen sends only
     // the cells that change, so each marker is text drawn in one piece.
-    let parts: [(&str, &[u8]); 17] = [
+    let parts: [(&str, &[u8]); 16] = [
         ("$ ", b"files /\n"),
         (" files: /", b"\x1bf"),
         ("Filter", b"f\r"),
         ("\"f\")", b"\r"),
         ("(END)", b"q"),
         (" files: /", b"\x1br"),
-        ("Rename", b"\x15h\r"),
+        ("Rename", b"\x15k\r"),
         ("Renamed", b"\x1bf"),
         ("Filter", b"\x15\r"),
         ("bin/", b"\x1bf"),
-        ("Filter", b"h\r"),
-        ("\"h\")", b"\x1bd"),
-        ("Delete", b"d"),
-        ("Deleted", b"\x1bq"),
+        ("Filter", b"k\r"),
+        ("\"k\")", b"\x1bd"),
+        ("Moved", b"\x1bq"),
         ("$ ", b"ls /\nfiles /bin\n"),
         (" files: /bin", b"\x1b4\x1bq"),
         ("$ ", b"exit\n"),
@@ -1527,13 +1526,13 @@ fn files_browses_opens_renames_and_deletes() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     // files leaves the screen to more, and at the end. more showed f; files
-    // showed the names with h, none after h was deleted.
+    // showed the names with k, none after k was deleted.
     assert_eq!(screen.left.len(), 4, "{:?}", screen.left);
     let more: Vec<&str> = screen.left[1].lines().collect();
     assert!(more[0].starts_with("hello "), "{more:?}");
     assert_eq!(more[23], " f (END)");
     let last: Vec<&str> = screen.left[2].lines().collect();
-    assert_eq!(last[0], " files: / (names with \"h\")");
+    assert_eq!(last[0], " files: / (names with \"k\")");
     // The table has no lines left under its titles, and the panel is empty.
     let titles = format!("{:24}{:>8} Changed", "Name ^", "Size");
     assert_eq!(
@@ -1541,7 +1540,7 @@ fn files_browses_opens_renames_and_deletes() {
         format!("{titles:44}+{}+", "-".repeat(34))
     );
     assert_eq!(last[3].trim_end(), format!("{:44}|{:34}|", "", ""));
-    assert_eq!(last[23], "Deleted h");
+    assert_eq!(last[23], "Moved k to the Bin");
     assert_eq!(
         screen.text(),
         "/ $ files /\n\
@@ -1549,6 +1548,7 @@ fn files_browses_opens_renames_and_deletes() {
          bin\n\
          dev\n\
          g\n\
+         home\n\
          tmp\n\
          / $ files /bin\n\
          / $ exit"
@@ -1608,6 +1608,88 @@ fn files_shows_folders_in_columns() {
     assert_eq!(two[2], "why                  |                     |");
 }
 
+/// The Bin and Undo in `files` (ADR-0068): a full folder goes there and comes
+/// back, by Undo and by Put Back; and only emptying the Bin asks.
+#[test]
+fn files_undoes_and_empties_the_bin() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/files", "files"),
+        ("/bin/mkdir", "mkdir"),
+        ("/bin/ls", "ls"),
+        ("/bin/cat", "cat"),
+        ("/bin/echo", "echo"),
+    ]);
+    let make = "mkdir /a\nmkdir /a/sub\necho deep > /a/sub/g\necho top > /a/z\n";
+    let keys = [
+        // sub and z go to the Bin; z comes back, then goes again.
+        "\x1b[B\x1b[3~\x1b[F\x1b[3~\x1bz\x1bZ",
+        // In the Bin, sub is put back.
+        "\x1bb\x1b[B\x1bp",
+        // z is all that is left; not emptied, and then emptied.
+        "\x1bBc\x1bBe\x1bq",
+    ];
+    let start = format!("{make}files /a\n");
+    let typed = keys.concat();
+    let parts: [(&str, &[u8]); 3] = [
+        ("$ ", start.as_bytes()),
+        (" files: /a", typed.as_bytes()),
+        (
+            "$ ",
+            b"ls /a\ncat /a/sub/g\nls /home/.bin/files\nls /home/.bin/from\nexit\n",
+        ),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    assert_eq!(screen.left[0].lines().last(), Some("The Bin is empty"));
+    for word in ["Undone:", "again:", "back"] {
+        assert!(output.contains(word), "{word}: {output}");
+    }
+    let text = screen.text();
+    assert!(
+        text.ends_with(
+            "/ $ ls /a\nsub\n/ $ cat /a/sub/g\ndeep\n\
+             / $ ls /home/.bin/files\n/ $ ls /home/.bin/from\n/ $ exit"
+        ),
+        "{text}"
+    );
+}
+
+/// On a full disk there is no room to keep where a file was, so `files` asks
+/// whether to delete it for good (ADR-0068).
+#[test]
+fn files_deletes_on_a_full_disk() {
+    let big = "x".repeat(900_000);
+    let disk = disk_with(
+        &[
+            ("/bin/init", "init"),
+            ("/bin/sh", "sh"),
+            ("/bin/files", "files"),
+            ("/bin/cat", "cat"),
+            ("/bin/ls", "ls"),
+        ],
+        &[("/a", &big)],
+    );
+    let parts: [(&str, &[u8]); 5] = [
+        ("$ ", b"cat /a > /more\n"),
+        ("$ ", b"files /\n"),
+        (" files: /", b"mo\x1b[3~"),
+        ("full", b"d\x1bq"),
+        ("$ ", b"ls /\nexit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    assert_eq!(screen.left[0].lines().last(), Some("Deleted more"));
+    let text = screen.text();
+    let ls = text.find("/ $ ls /\n").expect("ls ran");
+    assert!(!text[ls..].contains("more"), "{text}");
+}
+
 /// Cut, Copy and Paste in `files` (ADR-0062): files and folders, a name that
 /// is taken, a folder into itself, and a disk that fills up.
 #[test]
@@ -1633,8 +1715,8 @@ fn files_moves_and_copies() {
     let first = format!("{end}{x}{home}\rb\r{v}{q}");
     // Copy a into b, then a into itself, which is refused; and make a folder.
     let second = format!("{home}{c}{down}\r{v}{home}\r{up}{c}\r{v}\x1bnnew\r{q}");
-    // Move another f over the one in b: first not, then yes.
-    let third = format!("{end}{x}{home}\r{down}\r{v}c{v}r{q}");
+    // Move another f over the one in b, which goes to the Bin.
+    let third = format!("{end}{x}{home}\r{down}\r{v}{q}");
     // There is no room for another z, in b, after b/a.
     let fourth = format!("{end}{c}{home}BI{home}B\r{v}{q}");
     let parts = [
@@ -1660,7 +1742,7 @@ fn files_moves_and_copies() {
         .collect();
     assert_eq!(said[0], "Moved f to /b");
     assert_eq!(said[1], "Made new");
-    assert_eq!(said[2], "Moved f to /b");
+    assert_eq!(said[2], "Moved f to /b; the one there is in the Bin");
     assert!(said[3].contains("No space left"), "{said:?}");
     assert!(
         output.contains("go into itself"),

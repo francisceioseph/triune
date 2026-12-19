@@ -1,0 +1,378 @@
+// Bin: what was deleted, until the Bin is emptied, and the changes of files that
+// can be undone (milestone M19, ADR-0068).
+//
+// The Bin is the folder .bin of the user's. In it, files has what was deleted,
+// and from has a file of the same name for each, with the path it came from.
+// Every change moves things by their names, so that undoing one never copies.
+module Bin;
+
+import System;
+import Transfer;
+import Undo;
+
+// The folder of the user: HOME, or /home if that is the root, as init sets it.
+public func homeFolder() -> TOString {
+    TOString folder = TOProcess.variable(named: "HOME") ?? "/";
+    return folder.isEqual("/") ? "/home" : folder;
+}
+
+private func root() -> TOString {
+    return TOPath.joining(homeFolder(), ".bin");
+}
+
+private func origins() -> TOString {
+    return TOPath.joining(root(), "from");
+}
+
+// Throws if the disk has no room for a new folder in folder: a block for it, one
+// for its line there, and one to point to that. The kernel stops the machine when
+// it runs out of blocks while it makes one, so this writes as much in a file.
+private func needRoom(_ folder: TOString) throws {
+    TOString probe = TOTransfer.joining(folder, TOTransfer.freeName(".room", in: folder));
+    TOString text = "                                                                ";
+    do {
+        TOFile f = try TOFile.writing(probe);
+        defer { f.close(); }
+        for (int i = 0; i < roomNeeded / 64; i++) {
+            try f.write(text);
+        }
+    } catch let e {
+        try? TOFile.remove(probe);
+        throw e;
+    }
+    try TOFile.remove(probe);
+}
+
+// Three blocks of the disk, in octets.
+private int roomNeeded = 6656;
+
+private func makeFolder(_ path: TOString) throws {
+    if (!TOFile.exists(path)) {
+        try needRoom(TOTransfer.folder(of: path));
+        try TODirectory.make(path);
+    }
+}
+
+// Gives what is at from the path to, where nothing may be.
+private func carry(_ from: TOString, _ to: TOString) throws {
+    TOString name = TOTransfer.name(of: from);
+    if (!TOFile.exists(from)) {
+        throw TOError(message: "\(name) is not there any more");
+    }
+    if (TOFile.exists(to)) {
+        throw TOError(message: "There is a \(TOTransfer.name(of: to)) there already");
+    }
+    TOString folder = TOTransfer.folder(of: to);
+    if (!TOFile.exists(folder)) {
+        throw TOError(message: "\(folder) is not there any more");
+    }
+    if (TOTransfer.isInside(to, of: from)) {
+        throw TOError(message: "\(name) cannot go into itself");
+    }
+    try TOFile.rename(from, to: to);
+    if (TOTransfer.folder(of: from).isEqual(TOBin.folder())) {
+        try? TOFile.remove(TOPath.joining(origins(), name));
+    }
+}
+
+public class TOBin {
+    // Where what was deleted is.
+    public class func folder() -> TOString {
+        return TOPath.joining(root(), "files");
+    }
+
+    // Makes the Bin, if there is none.
+    public class func prepare() throws {
+        try makeFolder(homeFolder());
+        try makeFolder(root());
+        try makeFolder(TOBin.folder());
+        try makeFolder(origins());
+    }
+
+    // Whether path is something in the Bin, and not the Bin itself.
+    public class func holds(_ path: TOString) -> bool {
+        return TOTransfer.isInside(path, of: TOBin.folder()) && !path.isEqual(TOBin.folder());
+    }
+
+    // The names in it.
+    public class func names() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        TOArray<TOString>? list = try? TODirectory.names(at: TOBin.folder());
+        guard let all = list else {
+            return out;
+        }
+        for (int i = 0; i < all.count(); i++) {
+            if (!all.at(i).isEqual(".") && !all.at(i).isEqual("..")) {
+                out.add(all.at(i));
+            }
+        }
+        return out;
+    }
+
+    // Where the thing at path, right in the Bin, came from, or nil.
+    public class func origin(of path: TOString) -> TOString? {
+        if (!TOTransfer.folder(of: path).isEqual(TOBin.folder())) {
+            return nil;
+        }
+        do {
+            TOFile f = try TOFile.reading(TOPath.joining(origins(), TOTransfer.name(of: path)));
+            TOString? line = try f.readLine();
+            f.close();
+            return line;
+        } catch let e {
+            return nil;
+        }
+    }
+
+    private class func setOrigin(of path: TOString, _ from: TOString) throws {
+        TOFile f = try TOFile.writing(TOPath.joining(origins(), TOTransfer.name(of: path)));
+        defer { f.close(); }
+        try f.write(from);
+    }
+
+    // Throws if the thing at path must stay where it is: the Bin, the folder of
+    // the user, and what holds them.
+    public class func check(_ path: TOString) throws {
+        TOString name = TOTransfer.name(of: path);
+        if (path.isEqual(root()) || path.isEqual(TOBin.folder()) || path.isEqual(origins())) {
+            throw TOError(message: "\(name) is the Bin, and stays where it is");
+        }
+        if (TOTransfer.isInside(homeFolder(), of: path)) {
+            throw TOError(message: "\(name) holds what is yours, and stays where it is");
+        }
+    }
+
+    // Moves what is at path to the Bin, and returns where it is there.
+    public class func toss(_ path: TOString) throws -> TOString {
+        try TOBin.check(path);
+        try TOBin.prepare();
+        TOString to = TOBin.free(TOTransfer.name(of: path));
+        try TOBin.toss(path, at: to);
+        return to;
+    }
+
+    // Where in the Bin a thing called name can go.
+    class func free(_ name: TOString) -> TOString {
+        return TOPath.joining(TOBin.folder(), TOTransfer.freeName(name, in: TOBin.folder()));
+    }
+
+    // The same to a path in the Bin. What is undone goes back to the very place
+    // it had there, where the changes before it look for it.
+    class func toss(_ path: TOString, at to: TOString) throws {
+        TOString name = TOTransfer.name(of: to);
+        // Where it was comes first: there may be no room to write it.
+        do {
+            try TOBin.setOrigin(of: to, path);
+            try carry(path, to);
+        } catch let e {
+            try? TOFile.remove(TOPath.joining(origins(), name));
+            throw e;
+        }
+    }
+
+    // The octets of everything in it.
+    public class func size() -> long {
+        return TOTransfer.size(of: TOBin.folder());
+    }
+
+    // Deletes for good what is at path.
+    public class func erase(_ path: TOString) throws {
+        try TOBin.check(path);
+        TOTransfer.erase(path);
+        if (TOFile.exists(path)) {
+            throw TOError(message: "\(TOTransfer.name(of: path)) could not be deleted");
+        }
+        if (TOTransfer.folder(of: path).isEqual(TOBin.folder())) {
+            try? TOFile.remove(TOPath.joining(origins(), TOTransfer.name(of: path)));
+        }
+    }
+
+    // Deletes for good all that is in it.
+    public class func empty() throws {
+        TOArray<TOString> all = TOBin.names();
+        for (int i = 0; i < all.count(); i++) {
+            try TOBin.erase(TOPath.joining(TOBin.folder(), all.at(i)));
+        }
+    }
+}
+
+// Throws if what a change put in the Bin, path, is not there to come back.
+private func need(_ path: TOString?) throws {
+    guard let p = path else {
+        return;
+    }
+    if (!TOFile.exists(p)) {
+        throw TOError(message: "\(TOTransfer.name(of: p)) is not in the Bin any more");
+    }
+}
+
+// What was at target comes back from the Bin, if something was.
+private func restore(_ kept: TOString?, _ target: TOString) throws {
+    guard let k = kept else {
+        return;
+    }
+    try carry(k, target);
+}
+
+// A file or folder that gets another path: moved, or renamed. A file that is
+// there goes to the Bin.
+public class TOMove : TOChange {
+    private TOString source;
+    private TOString target;
+    private TOString? replaced;
+    // Where it came from, if it was in the Bin.
+    private TOString? origin;
+
+    public init(title t: TOString, _ from: TOString, to: TOString) {
+        super.init(title: t);
+        source = from;
+        target = to;
+    }
+
+    public func again() throws {
+        try TOBin.check(source);
+        if (!TOFile.exists(source)) {
+            throw TOError(message: "\(TOTransfer.name(of: source)) is not there any more");
+        }
+        replaced = nil;
+        if (TOFile.exists(target)) {
+            replaced = try TOBin.toss(target);
+        }
+        origin = TOBin.origin(of: source);
+        do {
+            try carry(source, target);
+        } catch let e {
+            try? restore(replaced, target);
+            throw e;
+        }
+    }
+
+    public func back() throws {
+        try need(replaced);
+        try carry(target, source);
+        TOString? from = origin;
+        if (from != nil) {
+            try? TOBin.setOrigin(of: source, from ?? "");
+        }
+        try restore(replaced, target);
+    }
+}
+
+// A copy of a file or folder, at target. Undone, it is in the Bin.
+public class TOCopy : TOChange {
+    private TOString source;
+    private TOString target;
+    private TOString? replaced;
+    private TOString? kept;
+
+    public init(title t: TOString, _ from: TOString, to: TOString) {
+        super.init(title: t);
+        source = from;
+        target = to;
+    }
+
+    public func again() throws {
+        try need(kept);
+        replaced = nil;
+        if (TOFile.exists(target)) {
+            replaced = try TOBin.toss(target);
+        }
+        do {
+            TOString? made = kept;
+            if (made != nil) {
+                try restore(made, target);
+            } else {
+                try TOTransfer.copy(source, into: TOTransfer.folder(of: target),
+                                    as: TOTransfer.name(of: target));
+            }
+        } catch let e {
+            try? restore(replaced, target);
+            throw e;
+        }
+        kept = nil;
+    }
+
+    public func back() throws {
+        try need(replaced);
+        // A name of its own, so that it takes none that another change needs.
+        TOString to = TOBin.free(TOTransfer.name(TOTransfer.name(of: target), " (undone)"));
+        try TOBin.check(target);
+        try TOBin.prepare();
+        try TOBin.toss(target, at: to);
+        kept = to;
+        try restore(replaced, target);
+    }
+}
+
+// A new folder. It can go away only while it is empty.
+public class TOMakeFolder : TOChange {
+    private TOString path;
+
+    public init(title t: TOString, _ p: TOString) {
+        super.init(title: t);
+        path = p;
+    }
+
+    public func again() throws {
+        try needRoom(TOTransfer.folder(of: path));
+        try TODirectory.make(path);
+    }
+
+    public func back() throws {
+        try TODirectory.remove(path);
+    }
+}
+
+// A file or folder that goes to the Bin.
+public class TOToss : TOChange {
+    private TOString path;
+    private TOString? kept;
+
+    public init(title t: TOString, _ p: TOString) {
+        super.init(title: t);
+        path = p;
+    }
+
+    public func again() throws {
+        kept = try TOBin.toss(path);
+    }
+
+    public func back() throws {
+        try need(kept);
+        try restore(kept, path);
+    }
+}
+
+// One that comes back from the Bin, at kept, to where it was.
+public class TOPutBack : TOChange {
+    private TOString kept;
+    private TOString path;
+
+    public init(title t: TOString, _ k: TOString, to p: TOString) {
+        super.init(title: t);
+        kept = k;
+        path = p;
+    }
+
+    public func again() throws {
+        try carry(kept, path);
+    }
+
+    public func back() throws {
+        try TOBin.prepare();
+        try TOBin.toss(path, at: kept);
+    }
+}
+
+// The changes of files, for all the windows of the program.
+private TOUndo? history = nil;
+
+public func filesUndo() -> TOUndo {
+    TOUndo? now = history;
+    guard let h = now else {
+        TOUndo made = TOUndo();
+        history = made;
+        return made;
+    }
+    return h;
+}
