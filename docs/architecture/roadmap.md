@@ -206,9 +206,19 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 **Demo:** a session that starts in the Workspace, opens programs from the Dock, and moves files between folders. Done.
 
+### M18: A design of its own
+
+- [x] Letters and icons with smooth edges, from Noto Sans ([ADR-0063](../adr/0063-smooth-letters-and-icons.md))
+- [x] A look by day and by night, kept between sessions ([ADR-0064](../adr/0064-day-night-and-depth.md))
+- [x] Commands with Alt, and letters that find names ([ADR-0065](../adr/0065-alt-commands.md))
+- [x] Windows described by what they show, in TObjC as it is ([ADR-0066](../adr/0066-views-from-descriptions.md))
+- [x] The Calculator written again that way, and the Trit Inspector, `trits`
+
+**Demo:** a session in the Workspace goes to the night, opens the Calculator and the Trit Inspector, and changes a number by clicking on its trits. After Log Out, the next session starts by night. Done.
+
 ### Programs for the desktop
 
-Candidates for M17 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first three to write after the Workspace are marked.
+Candidates for M18 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
 
 | Program | Does | Status |
 |---------|------|--------|
@@ -216,11 +226,11 @@ Candidates for M17 and after. `paint` and the terminal versions of `files`, `edi
 | Workspace | Browses files and starts programs, with the Dock | `workspace` (M17) |
 | Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | **first** |
 | Edit | Edits text | `edit`, to move to pixels |
-| Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M17) |
+| Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
 | Preferences | Sets colors, the background and the clock | idea |
 | Monitor | Shows processes and memory | idea |
 | **Ternary** | | |
-| Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | **first** |
+| Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
 | Librarian | Searches and reads the specification and the teaching material inside Triune OS | **first** |
 | Logic Lab | Connects ternary gates and shows their truth tables | idea |
 | TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
@@ -235,7 +245,7 @@ Mail and a web browser need a network, which the platform does not have. An inte
 ### Later
 
 - A window server in its own process, with IPC between it and the programs
-- Antialiased text and vector fonts, which want floating point or careful fixed point
+- Vector fonts, which want floating point or careful fixed point
 
 ## Beyond
 

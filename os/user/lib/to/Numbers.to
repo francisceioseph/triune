@@ -1,0 +1,306 @@
+// Numbers: expressions and numbers in decimal, balanced ternary and
+// heptavintimal, for the programs that show them (ADR-0048, ADR-0066). Values
+// are words of 27 trits.
+module Numbers;
+
+import System;
+
+// The largest word: (3^27 − 1) / 2.
+public tword largestWord = 3812798742493;
+
+// An expression, read as it is evaluated: + - * / %, parentheses, a minus sign,
+// and numbers in decimal, balanced ternary (0t1T0) or heptavintimal (0h1Z). A
+// number without 0t or 0h is in base.
+public class TOExpression {
+    private TOString text;
+    private int at;
+    private tword plain;
+    // Why it has no value, or nil.
+    public TOString? problem;
+
+    public init(_ t: TOString, base: tword) {
+        super.init();
+        text = t;
+        plain = base;
+        at = 0;
+        _problem = nil;
+    }
+
+    func fail(_ why: TOString) -> tword {
+        if (_problem == nil) {
+            _problem = why;
+        }
+        return 0;
+    }
+
+    func peek() -> int {
+        while (at < text.length() && text.octet(at: at) == ' ') {
+            at++;
+        }
+        if (at >= text.length()) {
+            return 0;
+        }
+        return text.octet(at: at);
+    }
+
+    // v + w, if it fits a word. Words wrap around, so that the sum itself cannot
+    // tell.
+    func sum(of v: tword, _ w: tword) -> tword {
+        if (w > 0 ? v > largestWord - w : v < -largestWord - w) {
+            return self.fail("overflow");
+        }
+        return v + w;
+    }
+
+    // v with one more digit, d, at its right, if it fits a word. The largest word
+    // in base 3 or 27 is of the largest digit only, so there d matters only in
+    // base 10.
+    func number(_ v: tword, then d: tword, base: tword) -> tword {
+        tword most = largestWord / base;
+        if (v > most || v < -most || v == most && d > largestWord % base) {
+            return self.fail("overflow");
+        }
+        return v * base + d;
+    }
+
+    // The value of a balanced-ternary or heptavintimal digit, or 99.
+    func digit(_ c: int, base: tword) -> tword {
+        if (base == 3) {
+            if (c == 'T') {
+                return -1;
+            }
+            if (c == '0' || c == '1') {
+                return (tword)(c - '0');
+            }
+            return 99;
+        }
+        if (c >= '0' && c <= '9') {
+            return (tword)(c - '0');
+        }
+        if (c >= 'A' && c <= 'D') {
+            return (tword)(c - 'A' + 10);
+        }
+        TOString negatives = "ZYXWVUSRQPNML";
+        for (int i = 0; i < negatives.length(); i++) {
+            if (negatives.octet(at: i) == c) {
+                return -1 - (tword)i;
+            }
+        }
+        return 99;
+    }
+
+    func number() -> tword {
+        tword base = plain;
+        bool prefix = false;
+        if (text.octet(at: at) == '0' && at + 1 < text.length()) {
+            int p = text.octet(at: at + 1);
+            if (p == 't') {
+                base = 3;
+                prefix = true;
+            } else if (p == 'h') {
+                base = 27;
+                prefix = true;
+            }
+        }
+        tword v = 0;
+        bool any = false;
+        if (base != 10) {
+            at = at + (prefix ? 2 : 0);
+            while (at < text.length()) {
+                tword d = self.digit(text.octet(at: at), base: base);
+                if (d == 99) {
+                    break;
+                }
+                v = self.number(v, then: d, base: base);
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        } else {
+            while (at < text.length() && text.octet(at: at) >= '0' &&
+                   text.octet(at: at) <= '9') {
+                v = self.number(v, then: (tword)(text.octet(at: at) - '0'), base: 10);
+                if (_problem != nil) {
+                    return 0;
+                }
+                any = true;
+                at++;
+            }
+        }
+        if (!any) {
+            return self.fail("a number has no digits");
+        }
+        return v;
+    }
+
+    func primary() -> tword {
+        int c = self.peek();
+        if (c == '(') {
+            at++;
+            tword v = self.sum();
+            if (self.peek() != ')') {
+                return self.fail("a ( is not closed");
+            }
+            at++;
+            return v;
+        }
+        if (c == '-') {
+            at++;
+            return -self.primary();
+        }
+        if (c >= '0' && c <= '9' || plain != 10 && self.digit(c, base: plain) != 99) {
+            return self.number();
+        }
+        if (c == 0) {
+            return self.fail("the expression ends too soon");
+        }
+        return self.fail("unexpected character");
+    }
+
+    func product() -> tword {
+        tword v = self.primary();
+        for (;;) {
+            int c = self.peek();
+            if (c != '*' && c != '/' && c != '%') {
+                return v;
+            }
+            at++;
+            tword w = self.primary();
+            if (_problem != nil) {
+                return 0;
+            }
+            if (c == '*') {
+                tword a = v < 0 ? -v : v;
+                tword b = w < 0 ? -w : w;
+                if (b != 0 && a > largestWord / b) {
+                    return self.fail("overflow");
+                }
+                v = v * w;
+            } else if (w == 0) {
+                return self.fail("division by zero");
+            } else if (c == '/') {
+                v = v / w;
+            } else {
+                v = v % w;
+            }
+        }
+    }
+
+    func sum() -> tword {
+        tword v = self.product();
+        for (;;) {
+            int c = self.peek();
+            if (c != '+' && c != '-') {
+                return v;
+            }
+            at++;
+            tword w = self.product();
+            if (c == '+') {
+                v = self.sum(of: v, w);
+            } else {
+                v = self.sum(of: v, -w);
+            }
+        }
+    }
+
+    // The value of the whole expression; problem says why if it has none.
+    public func value() -> tword {
+        tword v = self.sum();
+        if (_problem == nil && self.peek() != 0) {
+            return self.fail("unexpected character");
+        }
+        return v;
+    }
+}
+
+// v in decimal.
+public func decimal(_ v: tword) -> TOString {
+    // Digit by digit: a long is divided by a loop, and a tword by the processor.
+    char text[16];
+    int at = 15;
+    tword left = v < 0 ? -v : v;
+    text[at] = 0;
+    do {
+        at--;
+        text[at] = (char)('0' + (int)(left % 10));
+        left = left / 10;
+    } while (left != 0);
+    if (v < 0) {
+        at--;
+        text[at] = '-';
+    }
+    return TOString(cString: &text[at]);
+}
+
+// v in base 3 or 27, with balanced digits.
+public func balanced(_ v: tword, _ base: tword) -> TOString {
+    if (v == 0) {
+        return "0";
+    }
+    TOString positives = "0123456789ABCD";
+    TOString negatives = "ZYXWVUSRQPNML";
+    char out[40];
+    int n = 0;
+    while (v != 0) {
+        tword r = v % base;
+        v = v / base;
+        if (r > base / 2) {
+            r = r - base;
+            v++;
+        } else if (r < -(base / 2)) {
+            r = r + base;
+            v--;
+        }
+        if (base == 3 && r < 0) {
+            out[n] = 'T';
+        } else if (r >= 0) {
+            out[n] = (char)positives.octet(at: (int)r);
+        } else {
+            out[n] = (char)negatives.octet(at: (int)(-r - 1));
+        }
+        n++;
+    }
+    char text[41];
+    for (int i = 0; i < n; i++) {
+        text[i] = out[n - 1 - i];
+    }
+    text[n] = 0;
+    return TOString(cString: text);
+}
+
+// 3 to the power n.
+public func powerOfThree(_ n: int) -> tword {
+    tword p = 1;
+    for (int i = 0; i < n; i++) {
+        p = p * 3;
+    }
+    return p;
+}
+
+// The n lowest trits of v, as a number.
+public func lowTrits(_ v: tword, _ n: int) -> tword {
+    if (n >= 27) {
+        return v;
+    }
+    tword size = powerOfThree(n);
+    tword half = size / 2;
+    tword low = v % size;
+    return low > half ? low - size : low < -half ? low + size : low;
+}
+
+// v in n trits moved one to the left: the highest is lost, and 0 comes in.
+public func shiftedLeft(_ v: tword, _ n: int) -> tword {
+    return 3 * lowTrits(v, n - 1);
+}
+
+// And one to the right: the lowest is lost.
+public func shiftedRight(_ v: tword) -> tword {
+    return highTrits(v, 1);
+}
+
+// v without its n lowest trits: n places to the right.
+public func highTrits(_ v: tword, _ n: int) -> tword {
+    return (v - lowTrits(v, n)) / powerOfThree(n);
+}

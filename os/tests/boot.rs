@@ -142,7 +142,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npaint\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzoo\n\
+         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nln\nls\nmkdir\nmore\nmv\npaint\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -1303,7 +1303,7 @@ fn calc_shows_ternary() {
     ]);
     let parts: [(&str, &[u8]); 3] = [
         ("$ ", b"calc\n"),
-        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\r\t\x1b[A\r*2\r\x1bq"),
+        ("?25h", b"7/0\r0t1T0+0h1Z\r12*3\r\t\t\t\x1b[A\r*2\r\x1bq"),
         ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
@@ -1311,25 +1311,57 @@ fn calc_shows_ternary() {
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
     // 36 = `0t1100` = `0h19`; `0t1T0` + `0h1Z` = 6 + 26 = 32. A division
-    // by zero is reported and left out of the history. Tab goes to the
-    // history, Up selects the line before the last, and Enter puts its
-    // expression back in the field: 0t1T0+0h1Z*2 = 6 + 26 × 2 = 58.
+    // by zero is reported and left out of the history. Three tabs go past the
+    // trits and the bases to the history, Up selects the line before the last,
+    // and Enter puts its expression back in the field:
+    // 0t1T0+0h1Z*2 = 6 + 26 × 2 = 58 = `0t1T011` = `0h24`.
     assert_eq!(screen.left.len(), 1);
-    let lines: Vec<&str> = screen.left[0].lines().collect();
-    assert!(lines[4].starts_with("|   0t1T0+0h1Z*2  "), "{lines:?}");
-    assert!(lines[6].starts_with("|   decimal        58  "), "{lines:?}");
-    assert!(
-        lines[7].starts_with("|   ternary        0t1T011  "),
-        "{lines:?}"
-    );
-    assert!(
-        lines[8].starts_with("|   heptavintimal  0h24  "),
-        "{lines:?}"
-    );
+    let lines: Vec<&str> = screen.left[0].lines().map(str::trim).collect();
+    let trits = lines[5].split_once("  ").expect("the trits and the digits");
+    assert_eq!(lines[3..5], ["0t1T0+0h1Z*2", "58"]);
+    assert_eq!((trits.0, trits.1.trim()), ("000 0+- 0++", "0h24"));
     assert_eq!(
-        lines[13..],
-        [" 0t1T0+0h1Z = 32", " 12*3 = 36", " 0t1T0+0h1Z*2 = 58"]
+        lines[9..],
+        ["0t1T0+0h1Z = 32", "12*3 = 36", "0t1T0+0h1Z*2 = 58"]
     );
+}
+
+/// The Trit Inspector in a terminal (ADR-0066): a number typed in base 27, one
+/// that does not fit, and the trits by their keys.
+#[test]
+fn trits_shows_a_word() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/trits", "trits"),
+    ]);
+    // Escape does not empty a field here: what is in it is deleted.
+    let parts: [(&str, &[u8]); 5] = [
+        ("$ ", b"trits\n"),
+        ("?25h", b"\x7f\x7f3812798742493\x7f4\x1bq"),
+        ("$ ", b"trits\n"),
+        ("?25h", b"\t\x7f\x7f1Z\t\t\t+\x1b[D-\x1bq"),
+        ("$ ", b"exit\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    let lines = |i: usize| -> Vec<&str> { screen.left[i].lines().map(str::trim).collect() };
+    // The largest word, and then one more: the number stays, and says why.
+    let full = lines(0);
+    assert_eq!(full[1], "381279874249");
+    assert_eq!(full[3], "Decimal  3812798742494");
+    assert_eq!(full.last(), Some(&"a word holds 27 trits"));
+    // 26 = `0h1Z` = `0t100T`. Plus at its lowest trit, then minus at the next:
+    // `0t10T1` = 25 = `0h1Y`.
+    let typed = lines(1);
+    assert_eq!(
+        [typed[1], typed[3], typed[4]],
+        ["25", "Decimal  25", "Base 27  1Y"]
+    );
+    assert!(typed[7].ends_with("000 00+ 0-+"), "{typed:?}");
+    assert_eq!(typed.last(), Some(&"t1 is worth 3^1 = 3"));
 }
 
 /// The table, the tabs and the choice from a list in a terminal (ADR-0059).

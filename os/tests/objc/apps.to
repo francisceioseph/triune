@@ -1,0 +1,45 @@
+// The Calculator and the Trit Inspector on the screen (ADR-0066), as the
+// Workspace shows them. Ctrl-R paints everything again, Ctrl-N goes between day
+// and night, and Ctrl-T brings the other window to the front.
+module Main;
+
+import Calculator;
+import Canvas;
+import TUI;
+import Trits;
+
+class Show : TOApplication {
+    private TOCanvas canvas;
+    private TOWindow calculator;
+    private TOWindow inspector;
+    private bool second;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        calculator = TOCalculator(row: 40, column: 40);
+        inspector = TOTritInspector(row: 60, column: 200);
+        self.show(inspector);
+        self.show(calculator);
+        second = false;
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+        } else if (k == 14) {
+            canvas.setNight(!canvas.isNight());
+        } else if (k == 20) {
+            second = !second;
+            self.show(second ? inspector : calculator);
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func main() -> int {
+    Show(canvas: TOCanvas()).run();
+    return 0;
+}

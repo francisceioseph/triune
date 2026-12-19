@@ -15,6 +15,7 @@ import Icons;
 import Menu;
 import System;
 import TUI;
+import Trits;
 import Viewer;
 
 // The folder of the user: HOME, or /home if that is the root, as init sets it.
@@ -86,6 +87,10 @@ class Workspace : TOApplication {
                                            start: { [weak self] () in
             self?.calculate();
         });
+        TODockItem trits = TODockItem(title: "Trit Inspector", icon: iconTrits,
+                                      start: { [weak self] () in
+            self?.inspect();
+        });
         TODockItem gallery = TODockItem(title: "Gallery", icon: iconGallery,
                                         start: { [weak self] () in
             self?.showControls();
@@ -93,7 +98,7 @@ class Workspace : TOApplication {
         TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
             self?.runProgram(["/bin/paint"]);
         });
-        programs = [files, calculator, gallery, paint];
+        programs = [files, calculator, trits, gallery, paint];
         dock = TODock(items: programs);
         dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
             return self?.systemMenu() ?? TOArray();
@@ -141,6 +146,7 @@ class Workspace : TOApplication {
     private func open(_ window: TOWindow, of program: TODockItem) {
         int off = 24 * (opened % 6);
         opened++;
+        window.prepare();
         window.closable = true;
         // The Dock must not hide the box that closes it.
         int right = dock.column - window.width - 8;
@@ -180,8 +186,12 @@ class Workspace : TOApplication {
         self.open(TOCalculator(row: 0, column: 0), of: programs.at(1));
     }
 
+    func inspect() {
+        self.open(TOTritInspector(row: 0, column: 0), of: programs.at(2));
+    }
+
     func showControls() {
-        self.open(TOGallery(row: 0, column: 0), of: programs.at(2));
+        self.open(TOGallery(row: 0, column: 0), of: programs.at(3));
     }
 
     // A file belongs to Files, which opened it.

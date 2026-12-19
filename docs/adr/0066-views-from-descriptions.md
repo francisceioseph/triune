@@ -35,6 +35,7 @@ func body() -> TONode {
 
 - A node is a description, and is thrown away with the next body. Its view stays: the focus, what was typed, the selection and the scrolling are in the view.
 - Each child of a new node takes the view of the **first child that is left** of the old one, of the same class and the same name. So what comes or goes leaves the others alone, if they are of other classes. `key(_:)` names a node, for those that are alike and change places.
+- A scene may return **the same node** as before. What is in it did not change, so it is not looked at, and a scene can keep what is costly to make and never changes.
 - A view whose node is gone leaves the window. If it had the keys, the next one gets them.
 
 ### 3. Layout
@@ -72,6 +73,16 @@ It is simpler. One line that appears at the top then makes every view under it a
 
 **Harder:**
 
-- A change makes all the nodes again. A key in a window with 25 nodes takes 340 000 to 640 000 instructions, with the drawing, where one in a window built by hand takes about 180 000. The limit set for this milestone is 1 000 000.
+- A change makes the nodes again. The measures, in instructions and with the drawing, against a limit of 1 000 000 set for this milestone:
+
+  | What | Instructions |
+  |------|-------------:|
+  | a key in a window built by hand | about 180 000 |
+  | a key in a window of 25 nodes | 340 000 to 640 000 |
+  | a digit in the Calculator, which keeps its keypad | 500 000 to 580 000 |
+  | Return in the Calculator | 700 000 |
+  | a click on a trit in the Trit Inspector | 840 000 to 940 000 |
+
+- Programs are larger, as `Views` goes into each. In trytes of text and data, since milestone M17 and with everything of M18: `calc` went from 69 066 to 108 449, and `workspace` from 216 221 to 286 978. `trits` has 98 686.
 - A list of nodes of one class is not a list of nodes to the compiler, as type arguments are invariant. The stacks take an array without a type argument, so a wrong element shows only when the program runs.
 - A closure of a node must hold the scene weakly, and nothing says so if it does not.

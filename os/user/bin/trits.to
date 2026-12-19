@@ -1,0 +1,23 @@
+// trits: shows a word as its 27 trits in the terminal, and changes them
+// (ADR-0066). Its window is the library's TOTritInspector, which says what its
+// keys do; Alt Q or Ctrl-C quits.
+module Main;
+
+import Trits;
+import TUI;
+
+class Inspector : TOApplication {
+    init() {
+        super.init();
+        TOTritInspector window = TOTritInspector(height: self.screen.rows,
+                                                 width: self.screen.columns);
+        window.autoresizingMask = resizeWidth + resizeHeight;
+        self.show(window);
+        self.close(self.mainWindow);
+    }
+}
+
+func main() -> int {
+    Inspector().run();
+    return 0;
+}

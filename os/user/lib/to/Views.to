@@ -4,7 +4,9 @@
 // tree of nodes, and calls changed() when the state changes. The library then
 // asks for the body again, compares it with the last one, and changes only the
 // views that differ, so that the focus, what was typed and where a list is stay
-// as they were. Nodes are made anew each time; views are kept.
+// as they were. Nodes are made anew each time; views are kept. A part that never
+// changes can be kept by the scene and returned again: the same node, with the
+// same nodes in it, costs almost nothing.
 module Views;
 
 import Controls;
@@ -26,15 +28,28 @@ public class TONode {
     public int wantHeight;
     public int wantWidth;
     private int fixedWidth;
+    private int leastSteps;
     private int across;
     private int down;
+    // Whether it has been in a window, and its size measured.
+    private bool entered;
+    private bool measured;
+    // Where it was placed last, if it was.
+    private int oldRow;
+    private int oldColumn;
+    private int oldHeight;
+    private int oldWidth;
 
     public init(children list: TOArray<TONode>) {
         super.init();
         _children = list;
         fixedWidth = -1;
+        leastSteps = 0;
         across = fitsContent;
         down = fitsContent;
+        entered = false;
+        measured = false;
+        oldHeight = -1;
     }
 
     // For the program: each returns the node, to call the next on it.
@@ -48,6 +63,13 @@ public class TONode {
     // As wide as n digits.
     public func width(_ n: int) -> TONode {
         fixedWidth = drawingContext().cell(n);
+        return self;
+    }
+
+    // At least n steps high: so what shows in turn in one place, of other
+    // heights, does not move what is under it.
+    public func least(_ n: int) -> TONode {
+        leastSteps = n;
         return self;
     }
 
@@ -103,7 +125,23 @@ public class TONode {
 
     // For the library.
 
+    // Places it, unless it is there.
+    func put(row r: int, column c: int, height h: int, width w: int) {
+        if (r == oldRow && c == oldColumn && h == oldHeight && w == oldWidth) {
+            return;
+        }
+        oldRow = r;
+        oldColumn = c;
+        oldHeight = h;
+        oldWidth = w;
+        self.place(row: r, column: c, height: h, width: w);
+    }
+
     func measureAll() {
+        if (measured) {
+            return;
+        }
+        measured = true;
         for (int i = 0; i < _children.count(); i++) {
             _children.at(i).measureAll();
         }
@@ -111,6 +149,8 @@ public class TONode {
         if (fixedWidth >= 0) {
             _wantWidth = fixedWidth;
         }
+        int least = drawingContext().spaceDown(leastSteps);
+        _wantHeight = _wantHeight < least ? least : _wantHeight;
     }
 
     func isLike(_ other: TONode) -> bool {
@@ -123,6 +163,21 @@ public class TONode {
 
     func named() -> TOString? {
         return name;
+    }
+
+    func wasEntered() -> bool {
+        return entered;
+    }
+
+    // It is the same node in the same place: only says which views it has.
+    private func stay(_ order: TOArray<TOView>) {
+        guard let v = _view else {
+            for (int i = 0; i < _children.count(); i++) {
+                _children.at(i).stay(order);
+            }
+            return;
+        }
+        order.add(v);
     }
 
     // Takes its views, and those of its children, off the window.
@@ -145,7 +200,13 @@ public class TONode {
             self.enter(before, in: parent, order);
             return;
         }
+        if (o == self) {
+            self.stay(order);
+            return;
+        }
         same = self.isLike(o);
+        // The view may have been at another place, or in another node, before.
+        oldHeight = -1;
         if (same) {
             _view = o.view;
             before = o.children;
@@ -156,6 +217,7 @@ public class TONode {
     }
 
     private func enter(_ before: TOArray<TONode>, in parent: TOView, _ order: TOArray<TOView>) {
+        entered = true;
         if (_view == nil) {
             _view = self.make();
         }
@@ -177,8 +239,20 @@ public class TONode {
         for (int i = 0; i < n; i++) {
             left.add(before.at(i));
         }
+        // A node that is here again keeps its own views.
         for (int i = 0; i < _children.count(); i++) {
             TONode c = _children.at(i);
+            int j = c.wasEntered() ? left.index(of: c) : -1;
+            if (j >= 0) {
+                left.remove(at: j);
+            }
+        }
+        for (int i = 0; i < _children.count(); i++) {
+            TONode c = _children.at(i);
+            if (c.wasEntered() && before.index(of: c) >= 0) {
+                c.join(c, in: host, list);
+                continue;
+            }
             // The first that is left of its kind and its name: so one that comes or
             // goes leaves the others, if they are of other kinds, as they were.
             TONode? match = nil;
@@ -257,6 +331,14 @@ public class TOScene : TOWindow {
         stale = true;
     }
 
+    // Takes the size of what it holds at the next drawing, also if it is less.
+    public func sizeToFit() {
+        if (fits) {
+            self.setFrame(row: self.row, column: self.column, height: 0, width: 0);
+        }
+        stale = true;
+    }
+
     // Makes the views what body() says, if the state changed.
     public func prepare() {
         if (!stale) {
@@ -289,7 +371,7 @@ public class TOScene : TOWindow {
         TOContext x = drawingContext();
         int top = x.spaceDown(edgeSteps);
         int left = x.spaceAcross(edgeSteps);
-        all.place(row: top, column: left, height: self.contentView.height - 2 * top,
+        all.put(row: top, column: left, height: self.contentView.height - 2 * top,
                   width: self.contentView.width - 2 * left);
     }
 
@@ -389,7 +471,7 @@ public class TOVStack : TONode {
             }
             int wide = n.growsAcross() || n.wantWidth > w ? w : n.wantWidth;
             int left = side < 0 ? 0 : side > 0 ? w - wide : (w - wide) / 2;
-            n.place(row: at, column: c + left, height: high, width: wide);
+            n.put(row: at, column: c + left, height: high, width: wide);
             at = at + high + gap;
         }
     }
@@ -470,7 +552,7 @@ public class TOHStack : TONode {
                 one++;
             }
             int high = n.growsDown() || n.wantHeight > h ? h : n.wantHeight;
-            n.place(row: r + (h - high) / 2, column: at, height: high, width: wide);
+            n.put(row: r + (h - high) / 2, column: at, height: high, width: wide);
             at = at + wide + gap;
         }
     }
@@ -530,7 +612,7 @@ public class TOGrid : TONode {
         int high = n > 0 ? (h - (n - 1) * down) / n : 0;
         int wide = (w - (columns - 1) * across) / columns;
         for (int i = 0; i < self.children.count(); i++) {
-            self.children.at(i).place(row: r + i / columns * (high + down),
+            self.children.at(i).put(row: r + i / columns * (high + down),
                                       column: c + i % columns * (wide + across), height: high,
                                       width: wide);
         }
@@ -577,7 +659,7 @@ public class TOWell : TONode {
         TOContext x = drawingContext();
         int top = x.spaceDown(2);
         int left = x.spaceAcross(3);
-        self.children.at(0).place(row: top, column: left, height: h - 2 * top,
+        self.children.at(0).put(row: top, column: left, height: h - 2 * top,
                                   width: w - 2 * left);
     }
 }
@@ -686,9 +768,9 @@ public class TOLabeled : TONode {
         TONode a = self.children.at(0);
         TONode b = self.children.at(1);
         int left = _labels + drawingContext().spaceAcross(3);
-        a.place(row: r + (h - a.wantHeight) / 2, column: c + _labels - a.wantWidth,
+        a.put(row: r + (h - a.wantHeight) / 2, column: c + _labels - a.wantWidth,
                 height: a.wantHeight, width: a.wantWidth);
-        b.place(row: r + (h - b.wantHeight) / 2, column: c + left, height: b.wantHeight,
+        b.put(row: r + (h - b.wantHeight) / 2, column: c + left, height: b.wantHeight,
                 width: b.growsAcross() ? w - left : b.wantWidth);
     }
 }
@@ -731,6 +813,7 @@ public class TOForm : TONode {
         for (int i = 0; i < self.children.count(); i++) {
             TOLabeled row = (TOLabeled)self.children.at(i);
             row.labels = labels;
+            // Not put(): its labels may have another width in the same place.
             row.place(row: at, column: c, height: row.wantHeight, width: w);
             at = at + row.wantHeight + drawingContext().spaceDown(2);
         }

@@ -62,18 +62,18 @@ fn instructions() {
         eprintln!("{name}: {}", s / n);
     }
     // A folder of programs read and shown by files, beyond an empty one.
-    let files = |folder: &str| steps(&disk, &format!("files {folder}\nq"));
+    let files = |folder: &str| steps(&disk, &format!("files {folder}\n\x1bq"));
     eprintln!("files /bin, beyond /tmp: {}", files("/bin") - files("/tmp"));
-    let deep = |keys: &str| steps(&disk, &format!("files /bin\n{keys}q"));
+    let deep = |keys: &str| steps(&disk, &format!("files /bin\n{keys}\x1bq"));
     eprintln!(
         "/bin in columns, beyond the table: {}",
-        deep("v") - deep("")
+        deep("\x1b1") - deep("")
     );
-    let sort = |keys: &str| steps(&disk, &format!("files /bin\n{keys}q"));
-    eprintln!("sorting /bin in files: {}", sort("s") - sort(""));
+    let sort = |keys: &str| steps(&disk, &format!("files /bin\n{keys}\x1bq"));
+    eprintln!("sorting /bin in files: {}", sort("\x1b4") - sort(""));
     eprintln!(
         "copying the largest program: {}",
-        sort("s\x1b[Fcp") - sort("s\x1b[Fc")
+        sort("\x1b4\x1b[F\x1bc\x1bv") - sort("\x1b4\x1b[F\x1bc")
     );
     // A key typed in edit, as the difference between 20 keys and none.
     let edit = |keys: usize| steps(&disk, &format!("edit /tmp/e\n{}\x13\x11", "x".repeat(keys)));

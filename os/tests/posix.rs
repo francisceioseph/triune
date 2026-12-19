@@ -38,6 +38,9 @@ mod look {
     /// The body of windows, and the desktop, by night.
     pub const NIGHT_SURFACE: i64 = gray(-7);
     pub const NIGHT_DESKTOP: i64 = gray(-11);
+    pub const NIGHT_SUNKEN: i64 = gray(-10);
+    /// (3, 7, 13)
+    pub const NIGHT_ACCENT: i64 = 3 * 729 + 7 * 27 + 13;
 }
 
 /// Boots Triune OS with the C program `os/tests/posix/NAME.c` as the shell
@@ -543,6 +546,15 @@ fn settle_changed(
     }
     settle(system)?;
     Ok(system.steps() - start)
+}
+
+/// Has a test program paint everything again, which Ctrl-R asks for, and waits
+/// for all of it: where the picture is right, nothing on it says when it ends.
+fn repaint(system: &mut System<Typed, Vec<u8>>, input: &Typed) -> std::io::Result<()> {
+    input.type_in(b"\x12");
+    system.run(Some(system.steps() + 4_000_000))?;
+    settle(system)?;
+    Ok(())
 }
 
 /// Writes a picture as a PPM file to `$TOS_PICTURES/NAME.ppm`, to look at.
@@ -1132,7 +1144,7 @@ fn the_workspace_opens_programs_and_windows() {
         settle(system)?;
         keep("work-5", &system.picture());
         // The Dock brings Files to the front, and back goes the calculator,
-        // which q closes.
+        // which Alt W closes.
         click(system, 982, 105)?;
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         click(system, 982, 170)?;
@@ -1155,7 +1167,7 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         // Paint takes the whole screen, and gives it back.
         before = system.picture();
-        click(system, 982, 300)?;
+        click(system, 982, 365)?;
         until(system, 5, 758, pixel(6, 6, 6))?;
         keep("work-7", &system.picture());
         keys(system, b"q")?;
@@ -1165,7 +1177,7 @@ fn the_workspace_opens_programs_and_windows() {
             "the windows are back"
         );
         // The gallery of controls.
-        click(system, 982, 235)?;
+        click(system, 982, 300)?;
         keep("work-8", &system.picture());
         keys(system, b"\x1bw")?;
         keys(system, b"\x1bw")?;
@@ -1302,8 +1314,7 @@ fn a_scene_keeps_its_views() {
             let took = settle(system)?;
             let alone = system.picture();
             keep(&format!("scene-{i:02}"), &alone);
-            input.type_in(b"\x12");
-            settle(system)?;
+            repaint(system, input)?;
             assert!(system.picture() == alone, "after {i}, {key:?}");
             eprintln!("{key:?}: {took} instructions");
             assert!(took < 1_000_000, "{took}");
@@ -1337,6 +1348,64 @@ fn a_scene_keeps_its_views() {
     );
 }
 
+/// The Calculator and the Trit Inspector on the screen (ADR-0066): each key and
+/// click changes what it should, within the limit, and leaves the picture that
+/// painting everything leaves.
+#[test]
+fn the_calculator_and_the_trits() {
+    use tvm::screen::PointerEvent;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/apps.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        keep("apps", &system.picture());
+        let check = |system: &mut System<Typed, Vec<u8>>, name: String, took: u64| {
+            let alone = system.picture();
+            keep(&name, &alone);
+            repaint(system, input)?;
+            keep(&format!("{name}-all"), &system.picture());
+            assert!(system.picture() == alone, "after {name}");
+            eprintln!("{name}: {took} instructions");
+            Ok::<(), std::io::Error>(())
+        };
+        // What it takes, also before it starts to draw.
+        let act = |system: &mut System<Typed, Vec<u8>>, what: &dyn Fn(&mut System<_, _>)| {
+            let before = system.picture();
+            what(system);
+            Ok::<u64, std::io::Error>(settle_changed(system, &before)? - 1_000_000)
+        };
+        let keys = [
+            "1", "2", "*", "4", "\r", "+", "1", "\r", "\x1b2", "\x0e", "\x14", "\x1b[Z", "\x0e",
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            let took = act(system, &|_| input.type_in(key.as_bytes()))?;
+            check(system, format!("apps-{i:02}"), took)?;
+            // Ctrl-N and Ctrl-T are for the whole screen, and paint most of it.
+            assert!(
+                took < 1_000_000 || matches!(key, "\x0e" | "\x14"),
+                "{key:?}: {took}"
+            );
+        }
+        for (i, (x, y)) in [(500, 263), (760, 263)].into_iter().enumerate() {
+            let took = act(system, &|system| {
+                system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            })?;
+            check(system, format!("apps-click-{i}"), took)?;
+            assert!(took < 1_000_000, "a click: {took}");
+        }
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
 /// The colors of the night (ADR-0064), chosen in the menu of the system's tile,
 /// are kept for the next session.
 #[test]
@@ -1366,6 +1435,27 @@ fn the_night_is_kept() {
         click(system, 900, 48)?; // Night
         until(system, look::NIGHT_DESKTOP)?;
         keep("night", &system.picture());
+        // The Calculator and the Trit Inspector, where a click on a trit that is
+        // 0 makes it +1.
+        let open = |system: &mut System<Typed, Vec<u8>>, x, y| {
+            let before = system.picture();
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            settle_changed(system, &before)
+        };
+        open(system, 982, 170)?;
+        open(system, 982, 235)?;
+        let trits = |system: &System<Typed, Vec<u8>>| {
+            // At the left of the sign of two trits, t17 and t16.
+            [453, 477].map(|x| {
+                i64::from(system.picture().pixels[(283 * WIDTH_PIXELS + x) as usize].value())
+            })
+        };
+        keep("night-trits", &system.picture());
+        assert_eq!(trits(system), [look::NIGHT_SUNKEN; 2]);
+        open(system, 484, 291)?;
+        keep("night-changed", &system.picture());
+        assert_eq!(trits(system), [look::NIGHT_SUNKEN, look::NIGHT_ACCENT]);
         // Log Out, in the same menu; and the Workspace again.
         click(system, 982, 40)?;
         click(system, 900, 72)?;

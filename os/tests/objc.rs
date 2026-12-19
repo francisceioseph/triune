@@ -315,6 +315,90 @@ fn views_nest_and_pass_keys_on() {
     );
 }
 
+/// What the Trit Inspector does with a number (ADR-0066), against the
+/// reference model, which works trit by trit.
+#[test]
+fn numbers_agree_with_the_reference_model() {
+    use tisa::Word;
+    use tref::trits::Trits;
+    let (stop, output) = run_to("numbers");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut seen = Vec::new();
+    let (limits, numbers): (Vec<&str>, Vec<&str>) =
+        output.lines().partition(|l| l.starts_with('?'));
+    let largest = (3_i128.pow(27) - 1) / 2;
+    let fits = |text: &str, v: i128| {
+        if v.abs() <= largest {
+            format!("? {text} {v} ")
+        } else {
+            format!("? {text} 0 overflow")
+        }
+    };
+    assert_eq!(
+        limits,
+        [
+            fits("3812798742493", 3_812_798_742_493),
+            fits("3812798742494", 3_812_798_742_494),
+            fits("9999999999999", 9_999_999_999_999),
+            fits("-3812798742493", -3_812_798_742_493),
+            fits("0hDDDDDDDDD", largest),
+            fits(
+                "0h1MMMMMMMMM",
+                27_i128.pow(9) - 12 * (27_i128.pow(9) - 1) / 26
+            ),
+            fits("0hLLLLLLLLL", -largest),
+            fits("0h1000000000", 27_i128.pow(9)),
+            fits("3812798742492+1", largest),
+            fits("3812798742493+1", largest + 1),
+            fits("-3812798742493-1", -largest - 1),
+            fits("0-3812798742493", -largest),
+            fits("1270932914164*3", 1_270_932_914_164 * 3),
+            fits("1270932914165*3", 1_270_932_914_165 * 3),
+        ]
+    );
+    for line in numbers {
+        let field: Vec<&str> = line.split(' ').collect();
+        let v: i128 = field[0].parse().expect("a number");
+        let trits = Trits::from_word(Word::new(v).expect("a word"));
+        let low = trits.low(9);
+        // To the right, each trit takes the place of the one below.
+        let right = |t: &Trits| t.high(1);
+        let want = [
+            trits.neg(),
+            trits.shl(1).low(27),
+            right(&trits),
+            low.clone(),
+            low.shl(1).low(9),
+        ];
+        for (text, want) in field[1..6].iter().zip(&want) {
+            assert_eq!(text.parse::<i128>().unwrap(), want.to_i128(), "{line}");
+        }
+        let written: String = (0..trits.width().max(1))
+            .rev()
+            .map(|i| ['T', '0', '1'][usize::try_from(trits.trit(i) as i8 + 1).unwrap()])
+            .collect();
+        assert_eq!(field[7], written, "{line}");
+        let digits: String = (0..trits.width().max(1).div_ceil(3))
+            .rev()
+            .map(|i| {
+                let d = trits.high(3 * i).low(3).to_i128();
+                let of = |s: &str, d: i128| char::from(s.as_bytes()[usize::try_from(d).unwrap()]);
+                if d < 0 {
+                    of("0ZYXWVUSRQPNML", -d)
+                } else {
+                    of("0123456789ABCD", d)
+                }
+            })
+            .collect();
+        assert_eq!(field[6], digits, "{line}");
+        // Typed again, both give the number.
+        assert_eq!((field[8], field[9]), (field[0], field[0]), "{line}");
+        seen.push(v);
+    }
+    assert_eq!(seen.len(), 69);
+    assert!(seen.contains(&largest) && seen.contains(&-largest));
+}
+
 /// A window described by what it shows (ADR-0066), without a frame, in a
 /// terminal: the same body as on the screen, in cells.
 #[test]

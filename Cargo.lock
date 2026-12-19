@@ -42,6 +42,7 @@ dependencies = [
  "tisa",
  "tld",
  "tobjc",
+ "tref",
  "tricc",
  "tvm",
 ]

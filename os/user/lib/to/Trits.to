@@ -1,0 +1,164 @@
+// Trits: a window that shows a word as its 27 trits (milestone M18, ADR-0066).
+// trits shows it in a terminal, and workspace on a screen of pixels.
+// A click on a trit changes it, or the arrows and -, 0 and +; and a number can be
+// typed, in decimal or in heptavintimal. Each three trits are over their digit of
+// base 27.
+module Trits;
+
+import Numbers;
+import System;
+import TUI;
+import Views;
+
+private tword largestTryte = 9841;
+
+public class TOTritInspector : TOScene {
+    private tword value;
+    // Whether it shows a whole word, or a tryte.
+    private bool word;
+    // The trit that the keys are on.
+    private int at;
+    // What was typed, as it is until it is a number, and why it is not.
+    private TOString decimalText;
+    private TOString digits;
+    private TOString problem;
+    // The trytes as they were shown last, and of which number: one that is the
+    // same is shown again as it is.
+    private TOArray<TONode> columns;
+    private tword columnsOf;
+
+    // Without a frame, to fill a terminal.
+    public init(height h: int, width w: int) {
+        super.init(height: h, width: w);
+        self.begin();
+    }
+
+    public init(row r: int, column c: int) {
+        super.init(title: "Trit Inspector");
+        self.setFrame(row: r, column: c, height: 0, width: 0);
+        self.begin();
+    }
+
+    private func begin() {
+        word = true;
+        at = 0;
+        columns = TOArray();
+        self.show(60);
+        for (int k = 0; k < 3; k++) {
+            columns.add(self.column(k));
+        }
+        columnsOf = value;
+    }
+
+    func show(_ v: tword) {
+        value = v;
+        decimalText = decimal(v);
+        digits = balanced(v, 27);
+        problem = "";
+        self.changed();
+    }
+
+    // Takes what was typed in base, if it is a number that fits; the text stays
+    // as it was typed.
+    func type(_ t: TOString, base: tword) {
+        TOExpression e = TOExpression(t, base: base);
+        tword v = e.value();
+        problem = e.problem ?? "";
+        if (e.problem == nil && !word && (v > largestTryte || v < -largestTryte)) {
+            problem = "a tryte holds -9841 to 9841";
+        } else if (problem.isEqual("overflow")) {
+            problem = "a word holds 27 trits";
+        }
+        if (problem.length() == 0) {
+            self.show(v);
+        }
+        if (base == 10) {
+            decimalText = t;
+        } else {
+            digits = t;
+        }
+        self.changed();
+    }
+
+    // Tryte k of a number, from the lowest.
+    private func tryte(_ k: int, of v: tword) -> tword {
+        return lowTrits(highTrits(v, 9 * k), 9);
+    }
+
+    func setTryte(_ k: int, _ v: tword) {
+        self.show(value + (v - self.tryte(k, of: value)) * powerOfThree(9 * k));
+    }
+
+    func setAt(_ i: int) {
+        at = i;
+        self.changed();
+    }
+
+    func setWord(_ yes: bool) {
+        word = yes;
+        self.show(yes ? value : lowTrits(value, 9));
+    }
+
+    func shift(left: bool) {
+        self.show(left ? shiftedLeft(value, word ? 27 : 9) : shiftedRight(value));
+    }
+
+    func negate() {
+        self.show(-value);
+    }
+
+    // A tryte: which it is, its trits, and a digit under each three.
+    private func column(_ k: int) -> TONode {
+        tword v = self.tryte(k, of: value);
+        int low = 9 * k;
+        int high = low + 8;
+        TOArray<TONode> under = TOArray();
+        for (int i = 2; i >= 0; i--) {
+            tword three = lowTrits(highTrits(v, 3 * i), 3);
+            under.add(TOText(balanced(three, 27)).strong().align(0));
+        }
+        return TOVStack([
+            TOText("tryte \(k), t\(high) to t\(low)").quiet(),
+            TOTrits(v, count: 9, changed: { [weak self] (n: tword) in self?.setTryte(k, n); })
+                .moved({ [weak self] (i: int) in self?.setAt(low + i); }),
+            TOGrid(columns: 3, under).fillAcross()
+        ]).spacing(1).key("tryte \(k)");
+    }
+
+    public func body() -> TONode {
+        for (int k = 0; k < 3; k++) {
+            if (self.tryte(k, of: value) != self.tryte(k, of: columnsOf)) {
+                columns.remove(at: k);
+                columns.insert(self.column(k), at: k);
+            }
+        }
+        columnsOf = value;
+        TOArray<TONode> trytes = TOArray();
+        for (int k = word ? 2 : 0; k >= 0; k--) {
+            trytes.add(columns.at(k));
+        }
+        TOString worth = "t\(at) is worth 3^\(at) = \(decimal(powerOfThree(at)))";
+        return TOVStack([
+            TOText(decimal(value)).display(),
+            TOForm([
+                TOLabeled("Decimal", TOField(decimalText, changed: { [weak self] (t: TOString) in
+                    self?.type(t, base: 10);
+                })),
+                TOLabeled("Base 27", TOField(digits, changed: { [weak self] (t: TOString) in
+                    self?.type(t, base: 27);
+                }))
+            ]),
+            TOHStack(trytes).spacing(4),
+            TOHStack([
+                TOPush("Negate", action: { [weak self] () in self?.negate(); }),
+                TOPush("Shift Left", action: { [weak self] () in self?.shift(left: true); }),
+                TOPush("Shift Right", action: { [weak self] () in self?.shift(left: false); }),
+                TOSpacer(),
+                TOChoice(["Word", "Tryte"], selected: word ? 0 : 1, changed: { [weak self] (i: int) in
+                    self?.setWord(i == 0);
+                })
+            ]),
+            TOText(problem.length() > 0 ? problem : worth).quiet().fillAcross()
+        ]).spacing(4);
+    }
+}

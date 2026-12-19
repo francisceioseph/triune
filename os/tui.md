@@ -221,7 +221,7 @@ class Show : TOApplication {
 }
 ```
 
-The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `workspace` shows them all on the screen.
+The modules `Calculator`, `Trits`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc`, `trits`, `files` and `gallery` fill the terminal with the first four, and `workspace` shows them all on the screen.
 
 ## Windows from descriptions
 
@@ -252,6 +252,8 @@ class Counter : TOScene {
 - `body()` only describes: it changes nothing. The state is in the scene, and `changed()` says that it is another.
 - `TOScene(title:)` makes a window as large as what it holds, and `TOScene(height:width:)` one without a frame, to fill a terminal.
 - The nodes are made anew for each body, and the views are kept: each node takes the view of the first that is left of its class and its name, which `key(_:)` gives.
+- A scene may keep a node, and return the **same one** in the next body. It then costs almost nothing: the Calculator does so with its 20 keys, and the Trit Inspector with the trytes that did not change. Nothing in such a node may change.
+- What changes in a window must not move what is clicked next. Give a text that comes and goes a place of its own, with `width(_:)` and `least(_:)`.
 
 | Node | Shows | Called |
 |------|-------|--------|
@@ -271,7 +273,7 @@ class Counter : TOScene {
 | `TOForm(_:)` | rows of `TOLabeled(_:_:)`, with the labels in one column |
 | `TOWell(_:)` | a node in what holds content |
 
-Any node has `key(_:)`, `width(_:)` in digits, `fill()` and `fillAcross()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
+Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()` and `fillAcross()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
 
 ### Dragging
 

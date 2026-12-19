@@ -17,6 +17,9 @@ tobjc = { path = "../tobjc" }
 tvm = { path = "../tvm" }
 tdisplay = { path = "../tdisplay" }
 
+[dev-dependencies]
+tref = { path = "../tref" }
+
 [lints]
 workspace = true
 

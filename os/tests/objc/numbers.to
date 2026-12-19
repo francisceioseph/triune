@@ -1,0 +1,54 @@
+// What the Trit Inspector does with a number (ADR-0066), for the test to compare
+// with the reference model: a line for each, with the number, its negative, both
+// shifts of a word and of a tryte, and the number in base 27 and in trits, read
+// back.
+module Main;
+
+cimport "stdio.h";
+import Numbers;
+import System;
+
+func show(_ v: tword) {
+    tword low = lowTrits(v, 9);
+    TOString digits = balanced(v, 27);
+    TOString trits = balanced(v, 3);
+    printf(c"%ld %ld %ld %ld %ld %ld %s %s %ld %ld\n", (long)v, (long)-v, (long)shiftedLeft(v, 27),
+           (long)shiftedRight(v), (long)low, (long)shiftedLeft(low, 9), digits.cString(),
+           trits.cString(), (long)TOExpression(digits, base: 27).value(),
+           (long)TOExpression("0t".appending(trits), base: 10).value());
+}
+
+func main() -> int {
+    show(0);
+    show(1);
+    show(-1);
+    show(60);
+    show(9841);
+    show(-9841);
+    show(9842);
+    show(largestWord);
+    show(-largestWord);
+    // Numbers of every size, each from the one before.
+    tword v = 1;
+    for (int i = 0; i < 60; i++) {
+        v = v * 7 + 11;
+        while (v > largestWord / 8) {
+            v = v / 5 - 3;
+        }
+        show(i % 2 == 0 ? v : -v);
+    }
+    // What does not fit a word, beside the last that does.
+    TOArray<TOString> limits = [
+        "3812798742493", "3812798742494", "9999999999999", "-3812798742493",
+        "0hDDDDDDDDD", "0h1MMMMMMMMM", "0hLLLLLLLLL", "0h1000000000",
+        "3812798742492+1", "3812798742493+1", "-3812798742493-1", "0-3812798742493",
+        "1270932914164*3", "1270932914165*3"
+    ];
+    for (int i = 0; i < limits.count(); i++) {
+        TOExpression e = TOExpression(limits.at(i), base: 10);
+        tword n = e.value();
+        TOString why = e.problem ?? "";
+        printf(c"? %s %ld %s\n", limits.at(i).cString(), (long)n, why.cString());
+    }
+    return 0;
+}
