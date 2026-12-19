@@ -1,0 +1,73 @@
+// Preferences: what the user chose in the Workspace, kept in lines of a name and
+// a value in the file .workspace of their folder (ADR-0064, ADR-0069).
+module Preferences;
+
+import Bin;
+import System;
+import Undo;
+
+private func file() -> TOString {
+    return TOPath.joining(homeFolder(), ".workspace");
+}
+
+// The lines of the file, or none if there is no file.
+private func lines() -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    do {
+        TOFile f = try TOFile.reading(file());
+        while (true) {
+            TOString? next = try f.readLine();
+            guard let line = next else {
+                break;
+            }
+            int n = line.length();
+            bool ends = n > 0 && line.octet(at: n - 1) == '\n';
+            out.add(ends ? line.substring(from: 0, to: n - 1) : line);
+        }
+        f.close();
+    } catch {
+    }
+    return out;
+}
+
+public class TOPreferences {
+    // The values of name, in their order: as many as it has lines.
+    public class func values(of name: TOString) -> TOArray<TOString> {
+        TOString start = name.appending(" ");
+        TOArray<TOString> all = lines();
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).hasPrefix(start)) {
+                out.add(all.at(i).substring(from: start.length()));
+            }
+        }
+        return out;
+    }
+
+    // Keeps values as those of name, and all else as it was. What is written
+    // takes the place of the file only when it is complete.
+    public class func keep(_ values: TOArray<TOString>, of name: TOString) throws {
+        TOString start = name.appending(" ");
+        TOArray<TOString> all = lines();
+        if (!TOFile.exists(homeFolder())) {
+            try TODirectory.make(homeFolder());
+        }
+        TOString part = file().appending(".part");
+        do {
+            TOFile f = try TOFile.writing(part);
+            defer { f.close(); }
+            for (int i = 0; i < all.count(); i++) {
+                if (!all.at(i).hasPrefix(start)) {
+                    try f.write(all.at(i).appending("\n"));
+                }
+            }
+            for (int i = 0; i < values.count(); i++) {
+                try f.write(start.appending(values.at(i)).appending("\n"));
+            }
+        } catch let e {
+            try? TOFile.remove(part);
+            throw e;
+        }
+        try TOFile.rename(part, to: file());
+    }
+}

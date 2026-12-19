@@ -43,6 +43,9 @@ class Column : TOList {
 // always with those at both sides of the one that gets the keys.
 public class TOColumns : TOView {
     private TOArray<Column> columns;
+    // What its lists have of these: see TOList.
+    public ((TOString) -> int)? signOf;
+    public TOString? emptyText;
     // The column that gets the keys, and the first that shows.
     public readonly int level;
     private int first;
@@ -67,12 +70,34 @@ public class TOColumns : TOView {
         return columns.count();
     }
 
+    // How many lines column i has.
+    public func items(in i: int) -> int {
+        return i < columns.count() ? columns.at(i).items.count() : 0;
+    }
+
     // The line selected in column i, or nil.
     public func selectedItem(in i: int) -> TOString? {
         if (i < 0 || i >= columns.count()) {
             return nil;
         }
         return columns.at(i).selectedItem();
+    }
+
+    // The column that gets the keys, or nil if there is none.
+    public func current() -> TOView? {
+        return _level < columns.count() ? (TOView?)columns.at(_level) : nil;
+    }
+
+    // Shows other items in column i, which keeps its place and the keys.
+    public func refill(_ i: int, _ items: TOArray<TOString>, selecting chosen: TOString?) {
+        self.cut(from: i + 1);
+        Column c = columns.at(i);
+        c.setItems(items);
+        for (int j = 0; j < items.count() && chosen != nil; j++) {
+            if (items.at(j).isEqual(chosen ?? "")) {
+                c.select(j);
+            }
+        }
     }
 
     // Takes away the columns from i on.
@@ -90,6 +115,9 @@ public class TOColumns : TOView {
     public func add(_ items: TOArray<TOString>, selecting chosen: TOString?) {
         Column c = Column(row: 0, column: 0, height: self.height, width: self.width);
         c.framed = false;
+        c.signOf = _signOf;
+        c.arrows = true;
+        c.emptyText = _emptyText;
         c.setItems(items);
         c.clearSelection();
         TOString want = chosen ?? "";
@@ -174,10 +202,15 @@ public class TOColumns : TOView {
         if (i < 0 || i >= columns.count()) {
             return;
         }
-        Column c = columns.at(i);
-        if (i > _level && c.items.count() == 0) {
+        if (i > _level && columns.at(i).items.count() == 0) {
             return;
         }
+        self.go(to: i);
+    }
+
+    // The same to column i also if it has no lines.
+    public func go(to i: int) {
+        Column c = columns.at(i);
         TOWindow? w = (TOWindow?)self.window();
         w?.makeFirstResponder(c);
         if (c.selected < 0) {
@@ -202,6 +235,10 @@ public class TOColumns : TOView {
         }
         if (first < last - shown + 1) {
             first = last - shown + 1;
+        }
+        // No room is left empty at the right while columns are hidden at the left.
+        if (first + shown > last + 1) {
+            first = last + 1 > shown ? last + 1 - shown : 0;
         }
         for (int i = 0; i < n; i++) {
             Column c = columns.at(i);

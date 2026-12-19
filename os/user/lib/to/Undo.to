@@ -8,6 +8,8 @@ module Undo;
 public class TOChange {
     // What happened, in the past, as a window says it: "Moved motd to /etc".
     public readonly TOString title;
+    // Where what it is about is now, for a window to select: a path, or nil.
+    public TOString? place;
 
     public init(title t: TOString) {
         super.init();

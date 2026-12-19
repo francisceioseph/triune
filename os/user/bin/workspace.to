@@ -7,7 +7,6 @@
 // stops (ADR-0067).
 module Main;
 
-import Bin;
 import Browser;
 import Calculator;
 import Canvas;
@@ -15,38 +14,23 @@ import Dock;
 import Gallery;
 import Icons;
 import Menu;
+import Preferences;
 import System;
 import TUI;
 import Trits;
 import Undo;
 import Viewer;
 
-// Where what the user prefers is kept, in lines of a name and a value.
-private func preferences() -> TOString {
-    return TOPath.joining(homeFolder(), ".workspace");
-}
-
 // Whether the user chose the colors of the night. Without a file that says so,
 // it is day.
 private func wantsNight() -> bool {
-    do {
-        TOFile f = try TOFile.reading(preferences());
-        TOString? line = try f.readLine();
-        f.close();
-        return line?.isEqual("look night\n");
-    } catch let e {
-        return false;
-    }
+    TOArray<TOString> all = TOPreferences.values(of: "look");
+    return all.count() > 0 && all.at(0).isEqual("night");
 }
 
 // Keeps the choice. Throws if it cannot be written.
 private func keepNight(_ yes: bool) throws {
-    if (!TOFile.exists(homeFolder())) {
-        try TODirectory.make(homeFolder());
-    }
-    TOFile f = try TOFile.writing(preferences());
-    try f.write(yes ? "look night\n" : "look day\n");
-    f.close();
+    try TOPreferences.keep([yes ? "night" : "day"], of: "look");
 }
 
 // What is behind the windows.
@@ -196,6 +180,16 @@ class Workspace : TOApplication {
         self.open(TOViewer(path: path, name: name, row: 0, column: 0), of: files);
     }
 
+    // The program that a window belongs to.
+    private func program(of w: TOWindow) -> TODockItem? {
+        for (int i = 0; i < programs.count(); i++) {
+            if (programs.at(i).windows.index(of: w) >= 0) {
+                return programs.at(i);
+            }
+        }
+        return nil;
+    }
+
     // The menu: what the window that gets the keys can do, then what the
     // Workspace can.
     private func fillMenu() {
@@ -227,7 +221,7 @@ class Workspace : TOApplication {
             guard let w = active else {
                 return;
             }
-            menu.title = w.title;
+            menu.title = self.program(of: w)?.title ?? w.title;
             TOArray<TOMenuItem> mine = w.menuItems();
             for (int i = 0; i < mine.count(); i++) {
                 list.add(mine.at(i));

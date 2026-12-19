@@ -1,0 +1,152 @@
+// Shelf: the places that the user keeps at hand, over the folders of Files
+// (milestone M19, ADR-0069). The home folder is first and the Bin last; what is
+// dropped between them stays, for all the windows and the next sessions.
+module Shelf;
+
+import Bin;
+import Icons;
+import Preferences;
+import System;
+import Undo;
+import TUI;
+import Transfer;
+
+private int placeWidth = 76;
+
+// What the user put there: paths, for all the shelves of the program.
+private TOArray<TOString>? kept = nil;
+
+private func keptPaths() -> TOArray<TOString> {
+    TOArray<TOString>? now = kept;
+    guard let k = now else {
+        TOArray<TOString> read = TOPreferences.values(of: "shelf");
+        kept = read;
+        return read;
+    }
+    return k;
+}
+
+private func plain(_ path: TOString) -> int {
+    TOFileStatus? found = try? TOFileStatus.of(path);
+    guard let st = found else {
+        return -1;
+    }
+    return st.isDirectory ? placeFolder : placeFile;
+}
+
+public class TOShelf : TOView {
+    // A click on the place of a path, and something dropped on it, or, with nil,
+    // on the shelf, to be kept there.
+    public ((TOString) -> void)? chosen;
+    public ((TODrag, TOString?) -> void)? dropped;
+    // The path that the window shows.
+    public TOString here;
+    private int target;
+
+    public init() {
+        super.init(row: 0, column: 0, height: 64, width: 0);
+        _here = "";
+        target = -2;
+    }
+
+    public class func holds(_ path: TOString) -> bool {
+        TOArray<TOString> all = keptPaths();
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).isEqual(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Puts path on the shelf, or takes it off it.
+    public class func keep(_ path: TOString, _ yes: bool) throws {
+        TOArray<TOString> all = keptPaths();
+        TOArray<TOString> next = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            if (!all.at(i).isEqual(path)) {
+                next.add(all.at(i));
+            }
+        }
+        if (yes) {
+            next.add(path);
+        }
+        try TOPreferences.keep(next, of: "shelf");
+        kept = next;
+    }
+
+    // The paths that show: one that is gone does not, but may come back.
+    private func paths() -> TOArray<TOString> {
+        TOArray<TOString> out = [homeFolder()];
+        TOArray<TOString> all = keptPaths();
+        for (int i = 0; i < all.count(); i++) {
+            if (TOFile.exists(all.at(i)) && out.count() < self.width / placeWidth - 1) {
+                out.add(all.at(i));
+            }
+        }
+        out.add(TOBin.folder());
+        return out;
+    }
+
+    public func draw(on screen: TOContext) {
+        TOArray<TOString> all = self.paths();
+        int last = all.count() - 1;
+        for (int i = 0; i <= last; i++) {
+            TOString path = all.at(i);
+            TOString title = i == 0 ? "Home" : i == last ? "Bin" : TOTransfer.name(of: path);
+            int place = i == 0 ? placeHome : i == last ? placeBin : plain(path);
+            screen.push(row: 4, column: 8 + i * placeWidth, height: self.height - 8,
+                        width: placeWidth - 4);
+            screen.drawPlace(title, place: place < 0 ? placeFile : place, column: 0,
+                             width: placeWidth - 4, height: self.height - 8,
+                             here: path.isEqual(_here), target: i == target);
+            screen.pop();
+        }
+        if (target == -1) {
+            screen.drawTarget(row: 0, height: self.height, width: self.width);
+        }
+    }
+
+    private func index(at c: int) -> int {
+        int i = (c - 8) / placeWidth;
+        return c >= 8 && i < self.paths().count() ? i : -1;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = self.index(at: c);
+        guard let tell = _chosen else {
+            return true;
+        }
+        if (i >= 0) {
+            tell(self.paths().at(i));
+        }
+        return true;
+    }
+
+    // Over a folder, what is dragged goes into it; elsewhere it stays here.
+    public func accepts(_ drag: TODrag, row r: int, column c: int) -> bool {
+        int i = self.index(at: c);
+        target = -1;
+        if (i >= 0) {
+            TOString path = self.paths().at(i);
+            bool into = i == 0 || path.isEqual(TOBin.folder()) || plain(path) == placeFolder;
+            bool there = TOTransfer.isInside(path, of: drag.text)
+                         || path.isEqual(TOTransfer.folder(of: drag.text));
+            target = into && !there ? i : -2;
+        } else if (TOShelf.holds(drag.text)) {
+            target = -2;
+        }
+        return target >= -1;
+    }
+
+    public func drop(_ drag: TODrag, row r: int, column c: int) {
+        guard let put = _dropped else {
+            return;
+        }
+        put(drag, target < 0 ? nil : (TOString?)self.paths().at(target));
+    }
+
+    public func dropEnded() {
+        target = -2;
+    }
+}

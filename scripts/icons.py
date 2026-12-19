@@ -18,7 +18,7 @@ from font import LEVELS, pack, table
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "os/fonts/icons.txt"
 MODULE = ROOT / "os/user/lib/to/Icons.to"
-SIDES = {"icon": 48, "sign": 16, "mark": 48}
+SIDES = {"icon": 48, "sign": 16, "mark": 48, "place": 32}
 UNIT = 240  # a pixel, which every fraction and sample below divides
 SAMPLES = 8  # a side: 64 a pixel
 STEPS = 8  # the straight pieces of a curve
@@ -131,8 +131,8 @@ def rows_of(grid):
 
 def parse(text):
     """The drawings, as (kind, name, layers): an icon's layers are its inside,
-    its lines over the inside, and its lines over what is behind; a sign's is
-    its lines; and a mark's are its pieces."""
+    its lines over the inside, and its lines over what is behind; a sign's, or a
+    place's, is its lines; and a mark's are its pieces."""
     drawings = []
     for number, line in enumerate(text.splitlines(), 1):
         words = line.split(" ", 1)
@@ -164,7 +164,7 @@ def parse(text):
         ink, body = bytearray(size), bytearray(size)
         stroke(strokes + inside, width, side, ink)
         ink = levels(ink, side)
-        if kind == "sign":
+        if kind in ("sign", "place"):
             out.append((kind, name, [rows_of(ink)]))
             continue
         fill(inside, side, body)
@@ -204,10 +204,15 @@ def module(drawings):
         f"public int signWords = {size['sign']};\n\n"
         + "".join(f"public int sign{n} = {i};\n" for i, n in enumerate(names["sign"]))
         + "\n"
-        + "// The logo has three layers, the pieces for −1, 0 and +1.\n"
+        + "// A place is as a sign, larger: what the shelf of Files shows.\n"
+        f"public int placeSide = {SIDES['place']};\n"
+        f"public int placeWords = {size['place']};\n\n"
+        + "".join(f"public int place{n} = {i};\n" for i, n in enumerate(names["place"]))
+        + "\n// The logo has three layers, the pieces for −1, 0 and +1.\n"
         f"public int markWords = {size['mark']};\n\n"
         + table("iconMasks", words["icon"], "tword")
         + table("signMasks", words["sign"], "tword")
+        + table("placeMasks", words["place"], "tword")
         + table("markMasks", words["mark"], "tword")
     )
 

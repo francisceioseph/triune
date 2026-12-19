@@ -245,11 +245,13 @@ public class TOMove : TOChange {
             try? restore(replaced, target);
             throw e;
         }
+        self.place = target;
     }
 
     public func back() throws {
         try need(replaced);
         try carry(target, source);
+        self.place = source;
         TOString? from = origin;
         if (from != nil) {
             try? TOBin.setOrigin(of: source, from ?? "");
@@ -290,6 +292,7 @@ public class TOCopy : TOChange {
             throw e;
         }
         kept = nil;
+        self.place = target;
     }
 
     public func back() throws {
@@ -300,6 +303,7 @@ public class TOCopy : TOChange {
         try TOBin.prepare();
         try TOBin.toss(target, at: to);
         kept = to;
+        self.place = source;
         try restore(replaced, target);
     }
 }
@@ -316,10 +320,12 @@ public class TOMakeFolder : TOChange {
     public func again() throws {
         try needRoom(TOTransfer.folder(of: path));
         try TODirectory.make(path);
+        self.place = path;
     }
 
     public func back() throws {
         try TODirectory.remove(path);
+        self.place = nil;
     }
 }
 
@@ -335,11 +341,13 @@ public class TOToss : TOChange {
 
     public func again() throws {
         kept = try TOBin.toss(path);
+        self.place = kept;
     }
 
     public func back() throws {
         try need(kept);
         try restore(kept, path);
+        self.place = path;
     }
 }
 
@@ -356,11 +364,13 @@ public class TOPutBack : TOChange {
 
     public func again() throws {
         try carry(kept, path);
+        self.place = path;
     }
 
     public func back() throws {
         try TOBin.prepare();
         try TOBin.toss(path, at: kept);
+        self.place = kept;
     }
 }
 

@@ -393,6 +393,14 @@ public class TOTable : TOList {
                               order: i == _sortedColumn ? _order : 0);
             for (int r = 0; r < shown && self.top + r < n; r++) {
                 int line = self.top + r;
+                if (i == 0 && self.signOf != nil && screen.drawsPixels()) {
+                    TOString item = _cells.at(line).at(0);
+                    screen.push(row: top + r * step, column: at, height: step, width: w);
+                    screen.drawItem(item, sign: self.sign(of: item), arrow: false, row: 0,
+                                    width: w, selected: line == self.selected, focused: focused);
+                    screen.pop();
+                    continue;
+                }
                 screen.drawCell(_cells.at(line).at(i), row: top + r * step, column: at, width: w,
                                 right: c.right, selected: line == self.selected,
                                 focused: focused);
@@ -400,6 +408,7 @@ public class TOTable : TOList {
             at = at + w;
         }
         self.showTarget(on: screen, under: top);
+        self.showEmpty(on: screen, under: top);
         if (all < width) {
             screen.drawHeader("", column: all, width: width - all, right: false, order: 0);
             screen.push(row: top, column: 0, height: height - top, width: width);

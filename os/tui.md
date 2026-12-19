@@ -258,7 +258,7 @@ class Counter : TOScene {
 | Node | Shows | Called |
 |------|-------|--------|
 | `TOText(_:)` | a line of text: `strong()`, `quiet()`, `display()` for the one large value, `align(_:)` with a trit | |
-| `TOPush(_:action:)` | a button: `primary()`, `danger()`, `enabled(_:)` | `action` |
+| `TOPush(_:action:)` | a button: `primary()`, `danger()`, `enabled(_:)`, `sign(_:)` for a sign of `Icons` in place of the title on the screen, `down(_:)` | `action` |
 | `TOField(_:changed:)` | text to type: `hint(_:)` | `changed` after each key, `submit(_:)` by Return |
 | `TOToggle(_:_:changed:)` | a box to check | `changed` |
 | `TOChoice(_:selected:changed:)` | one of a few, all in sight | `changed` |
@@ -272,8 +272,13 @@ class Counter : TOScene {
 | `TOGrid(columns:_:)` | cells of one size |
 | `TOForm(_:)` | rows of `TOLabeled(_:_:)`, with the labels in one column |
 | `TOWell(_:)` | a node in what holds content |
+| `TOInset(_:_:)` | a node with space around it, in steps |
+| `TOStrip(_:line:)` | its nodes side by side in a strip from edge to edge: a toolbar, with a line under it, 1, or the last line of a window, −1. The scene overrides `edge()` to return 0 |
+| `TOEmbed(_:)` | a view that the program keeps, such as `TOColumns`: `room(_:_:)` says how many lines and digits it wants |
 
-Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()` and `fillAcross()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
+Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()`, `fillAcross()` and `fillDown()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
+
+`drawsPixels()` of the context tells the screen from a terminal, for a body that shows less there, as that of [Browser](user/lib/to/Browser.to) does.
 
 ## Undo and the Bin
 

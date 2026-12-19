@@ -1063,21 +1063,21 @@ fn the_workspace_opens_programs_and_windows() {
         // It shows the root in a column, with bin selected, and bin in the
         // next. Right goes there, and Down selects a file.
         assert_eq!(
-            [at(system, 300, 50), at(system, 300, 112)],
+            [at(system, 300, 50), at(system, 300, 206)],
             [look::TITLE_KEY, look::SELECTION]
         );
         keys(system, b"\x1b[C")?;
         assert_eq!(
-            [at(system, 300, 112), at(system, 520, 112)],
+            [at(system, 300, 206), at(system, 480, 206)],
             [look::IDLE, look::SELECTION]
         );
         keys(system, b"\x1b[B")?;
-        assert_eq!(at(system, 520, 134), look::SELECTION);
+        assert_eq!(at(system, 480, 228), look::SELECTION);
         keep("columns-0", &system.picture());
         // A click on a folder in the first column goes back there.
-        click(system, 200, 156)?;
+        click(system, 200, 250)?;
         assert_eq!(
-            [at(system, 300, 156), at(system, 520, 134)],
+            [at(system, 300, 250), at(system, 480, 228)],
             [look::SELECTION, look::SUNKEN]
         );
         keep("columns-1", &system.picture());
@@ -1097,7 +1097,7 @@ fn the_workspace_opens_programs_and_windows() {
         keys(system, b"\x1b2")?;
         keep("columns-3", &system.picture());
         assert_eq!(
-            [at(system, 300, 50), at(system, 368, 136)],
+            [at(system, 300, 50), at(system, 350, 230)],
             [look::TITLE_KEY, look::SELECTION]
         );
         keys(system, b"\r")?;
@@ -1114,7 +1114,7 @@ fn the_workspace_opens_programs_and_windows() {
         click(system, 60, 48)?;
         assert!(before.pixels == system.picture().pixels, "File closed");
         click(system, 60, 48)?;
-        click(system, 60, 120)?;
+        click(system, 60, 144)?;
         keep("work-3", &system.picture());
         // Open, then the second program: the calculator, over Files.
         keys(system, b"\x1b[B")?;
@@ -1230,39 +1230,39 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-start", &system.picture());
         // The root, with a selected, and f in the next column. A press selects
         // f, and a move takes it over b, which is outlined.
-        send(system, press(420, 112))?;
-        send(system, drag(300, 100))?;
-        let took = send(system, drag(200, 134))?;
+        send(system, press(420, 206))?;
+        send(system, drag(300, 194))?;
+        let took = send(system, drag(200, 228))?;
         eprintln!("a move of a file: {took} instructions, with the wait after it");
         keep("drag-0", &system.picture());
         assert_eq!(
-            [at(system, 176, 134), at(system, 176, 156)],
+            [at(system, 177, 228), at(system, 177, 250)],
             [look::ACCENT, look::SUNKEN]
         );
         // Over a, where it is, nothing is outlined; and Escape gives it up.
-        send(system, drag(200, 112))?;
+        send(system, drag(200, 206))?;
         assert_eq!(
-            [at(system, 176, 112), at(system, 176, 134)],
+            [at(system, 177, 206), at(system, 177, 228)],
             [look::IDLE, look::SUNKEN]
         );
         let before = system.picture();
         input.type_in(b"\x1b");
         settle_changed(system, &before)?;
-        system.push_pointer(release(200, 134));
+        system.push_pointer(release(200, 228));
         settle(system)?;
         keep("drag-1", &system.picture());
         // Again, and dropped there. The second column is left empty. f is still
         // selected, so this press changes nothing.
-        system.push_pointer(press(420, 112));
+        system.push_pointer(press(420, 206));
         settle(system)?;
-        send(system, drag(200, 134))?;
-        send(system, release(200, 134))?;
+        send(system, drag(200, 228))?;
+        send(system, release(200, 228))?;
         keep("drag-2", &system.picture());
-        assert_eq!(at(system, 176, 134), look::SUNKEN);
+        assert_eq!(at(system, 177, 228), look::SUNKEN);
         // One more window of folders, over the first, makes a folder in the
         // root; and the first shows it, as the last line.
-        send(system, press(60, 120))?;
-        send(system, press(200, 120))?;
+        send(system, press(60, 144))?;
+        send(system, press(200, 144))?;
         let before = system.picture();
         input.type_in(b"\x1bnw\r");
         settle_changed(system, &before)?;
@@ -1270,13 +1270,13 @@ fn the_mouse_moves_files_between_folders() {
         system.push_pointer(release(168, 50));
         settle(system)?;
         keep("drag-3", &system.picture());
-        let line = |s: &System<Typed, Vec<u8>>, y| (180..200).any(|x| at(s, x, y) != look::SUNKEN);
+        let line = |s: &System<Typed, Vec<u8>>, y| (205..225).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 244) && !line(system, 266),
+            line(system, 338) && !line(system, 360),
             "w is in the first window"
         );
         // Log Out.
-        for event in [press(60, 168), release(60, 168)] {
+        for event in [press(60, 192), release(60, 192)] {
             system.push_pointer(event);
         }
         input.type_in(b"ls /a\ncat /b/f\nexit\n");
@@ -1350,6 +1350,103 @@ fn a_scene_keeps_its_views() {
         output,
         "count 1, bodies 1\ncount 2, bodies 2\nopened three for Ada!\ncount 1, bodies 12\n"
     );
+}
+
+/// Files on the screen (ADR-0069): its toolbar, its shelf, the name in the
+/// Inspector and the line that says what happened. Each key and click leaves the
+/// picture that painting everything leaves.
+#[test]
+fn files_on_the_screen() {
+    use tvm::screen::PointerEvent;
+    enum Do {
+        Key(&'static str),
+        Click(i64, i64),
+        Drag((i64, i64), (i64, i64)),
+    }
+    use Do::{Click, Drag, Key};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/browser.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        keep("files", &system.picture());
+        let steps = [
+            ("motd", Key("mo")),
+            ("a new name", Key("\x1br\x15hello\r")),
+            ("the button Undo", Click(291, 533)),
+            ("search", Key("\x1bft")),
+            ("found", Key("\r")),
+            ("no search", Key("\x1b")),
+            ("the Table", Click(294, 91)),
+            ("by size", Key("\x1b4")),
+            ("columns", Click(224, 91)),
+            ("a new folder", Key("\x1bnnew\r")),
+            ("on the shelf", Key("\x1bk")),
+            ("dropped on the shelf", Drag((330, 294), (500, 140))),
+            ("dropped in the Bin", Drag((330, 272), (370, 140))),
+            ("the Bin", Click(370, 140)),
+            ("back", Click(126, 91)),
+            ("forward", Click(162, 91)),
+            ("put back", Key("\x1bp")),
+            ("without the Inspector", Click(854, 91)),
+            ("by night", Key("\x0e")),
+            ("with it", Key("\x1bi")),
+            ("home", Click(144, 140)),
+        ];
+        for (i, (what, step)) in steps.into_iter().enumerate() {
+            let before = system.picture();
+            match step {
+                Key(keys) => input.type_in(keys.as_bytes()),
+                Click(x, y) => {
+                    system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                    system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+                }
+                Drag((x, y), (to_x, to_y)) => {
+                    system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                    settle(system)?;
+                    system.push_pointer(PointerEvent::Move {
+                        x: x + 20,
+                        y: y - 10,
+                    });
+                    settle(system)?;
+                    system.push_pointer(PointerEvent::Move { x: to_x, y: to_y });
+                    settle(system)?;
+                    keep(&format!("files-{i:02}-drag"), &system.picture());
+                    system.push_pointer(PointerEvent::Release {
+                        x: to_x,
+                        y: to_y,
+                        button: 1,
+                    });
+                }
+            }
+            let took = settle_changed(system, &before)?;
+            // What writes to the disk shows in parts.
+            system.run(Some(system.steps() + 5_000_000))?;
+            let alone = system.picture();
+            keep(&format!("files-{i:02}"), &alone);
+            repaint(system, input)?;
+            let all = system.picture();
+            if all != alone {
+                keep(&format!("files-{i:02}-all"), &all);
+                panic!("after {i}, {what}");
+            }
+            eprintln!("{i}, {what}: {took} instructions, with the wait after it");
+        }
+        // An empty folder has nothing selected: no field with a name.
+        let at = (207 * WIDTH_PIXELS + 800) as usize;
+        assert_ne!(
+            i64::from(system.picture().pixels[at].value()),
+            look::NIGHT_SUNKEN
+        );
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
 /// The Calculator and the Trit Inspector on the screen (ADR-0066): each key and

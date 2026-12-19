@@ -246,17 +246,13 @@ private func low(_ v: tword) -> tword {
 }
 
 // The colors between a color and what is behind it: half, three quarters and
-// one quarter of the color. The last ones are kept, as most text has the same.
+// one quarter of the color. Those of the last pairs are kept, as most text and
+// signs have the same: each with its color and what is behind, newest at mixedAt.
 private tword mixed[3];
-private tword mixedColor = 0;
-private tword mixedBehind = 0;
+private tword mixes[20];
+private int mixedAt = 0;
 
-private func mix(_ color: tword, _ behind: tword) {
-    if (color == mixedColor && behind == mixedBehind) {
-        return;
-    }
-    mixedColor = color;
-    mixedBehind = behind;
+private func mixAnew(_ color: tword, _ behind: tword) {
     mixed[0] = 0;
     mixed[1] = 0;
     mixed[2] = 0;
@@ -271,6 +267,24 @@ private func mix(_ color: tword, _ behind: tword) {
         behind = (behind - y) / 27;
         power = power * 27;
     }
+}
+
+private func mix(_ color: tword, _ behind: tword) {
+    for (int i = 0; i < 20; i = i + 5) {
+        if (mixes[i] == color && mixes[i + 1] == behind) {
+            mixed[0] = mixes[i + 2];
+            mixed[1] = mixes[i + 3];
+            mixed[2] = mixes[i + 4];
+            return;
+        }
+    }
+    mixAnew(color, behind);
+    mixes[mixedAt] = color;
+    mixes[mixedAt + 1] = behind;
+    mixes[mixedAt + 2] = mixed[0];
+    mixes[mixedAt + 3] = mixed[1];
+    mixes[mixedAt + 4] = mixed[2];
+    mixedAt = (mixedAt + 5) % 20;
 }
 
 // Whether the n words at a and b are the same.
@@ -382,6 +396,10 @@ public class TOCanvas : TOContext {
     }
 
     // The sizes.
+
+    public func drawsPixels() -> bool {
+        return true;
+    }
 
     public func lineHeight() -> int {
         return fontHeight + 2 * margin;
@@ -536,7 +554,7 @@ public class TOCanvas : TOContext {
 
     // The color behind what is drawn now.
     private func here() -> tword {
-        return self.surface < 0 ? surfaceSunken : surfaceColor;
+        return self.surface < 0 ? surfaceSunken : self.surface > 0 ? surfaceBar : surfaceColor;
     }
 
     // The color of text of a style, and the color behind it. Text in reverse
@@ -834,6 +852,52 @@ public class TOCanvas : TOContext {
         self.surface = -1;
     }
 
+    public func drawStrip(height: int, width: int, line: trit) {
+        // One at the bottom is as the window, whose corners are round there.
+        if (line < 0) {
+            self.paint(0, 0, 1, width, divider);
+            return;
+        }
+        self.paint(0, 0, height, width, surfaceBar);
+        self.paint(height - 1, 0, 1, width, divider);
+        self.surface = 1;
+    }
+
+    public func drawPlace(_ title: TOString, place: int, column: int, width: int, height: int,
+                          here: bool, target: bool) {
+        tword behind = here ? selection : self.here();
+        if (here) {
+            self.round(0, column, height, width, controlRadius, behind);
+        }
+        if (target) {
+            self.push(row: 0, column: column, height: height, width: width);
+            self.drawTarget(row: 0, height: height, width: width);
+            self.pop();
+        }
+        self.mask(placeMasks + place * placeWords, placeSide, 2, column + (width - placeSide) / 2,
+                  ink, behind);
+        int w = self.width(of: title, from: 0, to: title.length(), style: 0);
+        self.push(row: 0, column: column + 2, height: height, width: width - 4);
+        self.write(title, row: height - fontHeight - 4, column: w < width - 4 ? (width - 4 - w) / 2 : 0,
+                   color: ink, behind: behind, bold: false);
+        self.pop();
+    }
+
+    public func drawButton(sign: int, height: int, width: int, enabled: bool, pressed: bool) {
+        tword behind = surfaceRaised;
+        if (!enabled) {
+            behind = self.here();
+            self.framed(0, 0, height, width, controlRadius, divider, behind);
+        } else if (pressed) {
+            behind = surfaceSunken;
+            self.sunken(0, 0, height, width, controlRadius);
+        } else {
+            self.raised(0, 0, height, width, controlRadius);
+        }
+        self.sign(sign, (height - signSide) / 2, (width - signSide) / 2, enabled ? ink : inkDisabled,
+                  behind);
+    }
+
     // What cannot be used is not raised.
     public func drawButton(title: TOString, kind: int, height: int, width: int, focused: bool,
                            enabled: bool, pressed: bool) {
@@ -934,6 +998,26 @@ public class TOCanvas : TOContext {
         }
         self.write(text, row: row + (h - fontHeight) / 2, column: 6, color: ink, behind: behind,
                    bold: false);
+    }
+
+    public func drawItem(_ text: TOString, sign: int, arrow: bool, row: int, width: int,
+                         selected: bool, focused: bool) {
+        tword behind = self.lineColor(selected, focused);
+        int h = self.rowHeight();
+        if (selected) {
+            self.round(row, 0, h, width, markRadius, behind);
+        }
+        int n = text.length();
+        bool folder = n > 1 && text.octet(at: n - 1) == '/';
+        tword second = selected ? ink : inkSecondary;
+        self.sign(sign, row + (h - signSide) / 2, 5, second, behind);
+        bool more = folder && arrow;
+        self.push(row: row, column: 27, height: h, width: width - 27 - (more ? signSide + 2 : 0));
+        self.write(text.cString(), folder ? n - 1 : n, (h - fontHeight) / 2, 0, ink, behind, 0);
+        self.pop();
+        if (more) {
+            self.sign(signRight, row + (h - signSide) / 2, width - signSide - 1, second, behind);
+        }
     }
 
     // A window that pops up gets the keys.

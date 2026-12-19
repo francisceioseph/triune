@@ -1,0 +1,51 @@
+// The window of Files on the screen (ADR-0069), over a few files. Ctrl-R paints
+// everything again, and Ctrl-N goes between day and night.
+module Main;
+
+import Browser;
+import Canvas;
+import System;
+import TUI;
+
+class Show : TOApplication {
+    private TOCanvas canvas;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        self.show(TOBrowser(folder: "/t", row: 40, column: 100));
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+        } else if (k == 14) {
+            canvas.setNight(!canvas.isNight());
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func write(_ path: TOString, _ text: TOString) throws {
+    TOFile f = try TOFile.writing(path);
+    defer { f.close(); }
+    try f.write(text);
+}
+
+func main() -> int {
+    do {
+        try TODirectory.make("/t");
+        try TODirectory.make("/t/empty");
+        try TODirectory.make("/t/notes");
+        try write("/t/motd", "Welcome to Triune OS,\na Unix-like system\non a balanced-ternary machine.\n");
+        try write("/t/list", "one\ntwo\n");
+        try write("/t/notes/first", "1\n");
+    } catch let e {
+        e.report(program: "browser");
+        return 1;
+    }
+    Show(canvas: TOCanvas()).run();
+    return 0;
+}

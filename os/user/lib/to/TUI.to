@@ -111,7 +111,8 @@ public class TOContext {
     private int *stack;
     private int depth;
     // What is drawn on: 0 for the body of a window, −1 for what is sunken in
-    // it and holds content. push() saves it too.
+    // it and holds content, and 1 for a strip along an edge of it, such as a
+    // toolbar. push() saves it too.
     public trit surface;
 
     public init() {
@@ -198,7 +199,12 @@ public class TOContext {
         clipLeft = saved[3];
         clipBottom = saved[4];
         clipRight = saved[5];
-        _surface = saved[6] < 0 ? -1 : 0;
+        _surface = saved[6] <=> 0;
+    }
+
+    // Whether it has pixels, and not the cells of a terminal.
+    public func drawsPixels() -> bool {
+        return false;
     }
 
     // The height of a line of text.
@@ -454,8 +460,25 @@ public class TOContext {
                            enabled: bool, pressed: bool) {
     }
 
+    // A button with a sign of Icons in place of its title; down if what it
+    // turns on is on. A terminal shows titles.
+    public func drawButton(sign: int, height: int, width: int, enabled: bool, pressed: bool) {
+    }
+
     public func drawCheckbox(title: TOString, checked: bool, height: int, width: int,
                              focused: bool) {
+    }
+
+    // A strip along an edge of a window: a toolbar at its top, with a line under
+    // it, 1, which what is drawn after it, until pop(), is on; or what is under a
+    // line at its bottom, −1.
+    public func drawStrip(height: int, width: int, line: trit) {
+    }
+
+    // A place of a shelf, with the sign place of Icons over its title: where one
+    // is now, and where a drag would go.
+    public func drawPlace(_ title: TOString, place: int, column: int, width: int, height: int,
+                          here: bool, target: bool) {
     }
 
     // A field that shows text from octet first on.
@@ -465,6 +488,12 @@ public class TOContext {
 
     // A line of a list at row.
     public func drawItem(_ text: TOString, row: int, width: int, selected: bool, focused: bool) {
+    }
+
+    // One with a sign before it. A slash at its end does not show, but as an
+    // arrow at the right, if arrow is true.
+    public func drawItem(_ text: TOString, sign: int, arrow: bool, row: int, width: int,
+                         selected: bool, focused: bool) {
     }
 
     // The edge and the background of a window that pops up.
@@ -1869,6 +1898,10 @@ public int buttonDanger = 2;
 public class TOButton : TOControl {
     public TOString title;
     public int kind;
+    // The sign that shows in place of the title, or −1; and whether what the
+    // button turns on is on.
+    public int sign;
+    public bool down;
     // Whether the mouse went down on it, and is still over it.
     private bool pressed;
 
@@ -1878,12 +1911,18 @@ public class TOButton : TOControl {
         super.init(row: r, column: c, height: x.buttonHeight(), width: x.buttonWidth(t));
         _title = t;
         _kind = buttonDefault;
+        _sign = -1;
+        _down = false;
         pressed = false;
     }
 
     // Makes the button as wide as its title and its kind need.
     public func sizeToFit() {
         TOContext x = drawingContext();
+        if (_sign >= 0 && x.drawsPixels()) {
+            self.width = x.buttonHeight() + 4;
+            return;
+        }
         self.width = x.buttonWidth(_title) + (_kind == buttonPrimary ? x.signWidth() : 0);
     }
 
@@ -1895,6 +1934,11 @@ public class TOButton : TOControl {
     }
 
     public func draw(on screen: TOContext) {
+        if (_sign >= 0 && screen.drawsPixels()) {
+            screen.drawButton(sign: _sign, height: self.height, width: self.width,
+                              enabled: self.enabled, pressed: pressed || _down);
+            return;
+        }
         screen.drawButton(title: _title, kind: _kind, height: self.height, width: self.width,
                           focused: self.isFocused(), enabled: self.enabled, pressed: pressed);
     }
@@ -2112,6 +2156,13 @@ public class TOList : TOControl {
     public ((TODrag, int) -> void)? dropped;
     // Whether it draws the well it is in, as it does unless another view has.
     public bool framed;
+    // The sign of Icons to show before an item, where there are pixels. An item
+    // that ends in a slash, as a folder does, shows without it, with an arrow
+    // at the right if arrows is true.
+    public ((TOString) -> int)? signOf;
+    public bool arrows;
+    // What to say when there are no items.
+    public TOString? emptyText;
     private int target;
     // What was typed to find a line, and when, in tenths of a second.
     private TOString typed;
@@ -2202,11 +2253,44 @@ public class TOList : TOControl {
             if (i >= _items.count()) {
                 break;
             }
-            screen.drawItem(_items.at(i), row: r * step, width: across,
-                            selected: i == _selected, focused: focused);
+            if (_signOf == nil || !screen.drawsPixels()) {
+                screen.drawItem(_items.at(i), row: r * step, width: across,
+                                selected: i == _selected, focused: focused);
+                continue;
+            }
+            screen.drawItem(_items.at(i), sign: self.sign(of: _items.at(i)), arrow: _arrows,
+                            row: r * step, width: across, selected: i == _selected,
+                            focused: focused);
         }
+        self.showEmpty(on: screen, under: 0);
         self.showTarget(on: screen, under: 0);
         screen.pop();
+    }
+
+    public func sign(of item: TOString) -> int {
+        guard let sign = _signOf else {
+            return -1;
+        }
+        return sign(item);
+    }
+
+    // Says that there are no items, if there are none, under row first.
+    public func showEmpty(on screen: TOContext, under first: int) {
+        if (_items.count() > 0 || _emptyText == nil) {
+            return;
+        }
+        TOString text = _emptyText ?? "";
+        int w = screen.width(of: text, from: 0, to: text.length(), style: styleQuiet);
+        int across = self.width - 2 * self.edge();
+        screen.put(text, row: first + screen.rowHeight(), column: w < across ? (across - w) / 2 : 0,
+                   style: styleQuiet);
+    }
+
+    // The selected line still shows in another height.
+    public func layout() {
+        if (_selected >= 0) {
+            self.select(_selected);
+        }
     }
 
     // The line at row r, or −1.

@@ -1488,6 +1488,12 @@ fn clear_clears_the_screen() {
     assert_eq!(screen.text(), "/ $ echo after\nafter\n/ $ exit");
 }
 
+/// What the last line of a window of `files` says happened.
+fn said(screen: &str) -> &str {
+    let last = screen.lines().last().unwrap_or("").trim();
+    last.split("  ").next().unwrap_or("")
+}
+
 #[test]
 fn files_browses_opens_renames_and_deletes() {
     let disk = disk_with(
@@ -1503,18 +1509,17 @@ fn files_browses_opens_renames_and_deletes() {
     // Keep the names with f, and show f with more. Rename it k, show all
     // the names, keep those with k, and delete k. The screen sends only
     // the cells that change, so each marker is text drawn in one piece.
-    let parts: [(&str, &[u8]); 16] = [
+    let parts: [(&str, &[u8]); 15] = [
         ("$ ", b"files /\n"),
         (" files: /", b"\x1bf"),
-        ("Filter", b"f\r"),
+        ("Search", b"f\r"),
         ("\"f\")", b"\r"),
         ("(END)", b"q"),
-        (" files: /", b"\x1br"),
-        ("Rename", b"\x15k\r"),
+        (" files: /", b"\x1br\x15k\r"),
         ("Renamed", b"\x1bf"),
-        ("Filter", b"\x15\r"),
+        ("Search", b"\x15\r"),
         ("bin/", b"\x1bf"),
-        ("Filter", b"k\r"),
+        ("Search", b"k\r"),
         ("\"k\")", b"\x1bd"),
         ("Moved", b"\x1bq"),
         ("$ ", b"ls /\nfiles /bin\n"),
@@ -1533,14 +1538,12 @@ fn files_browses_opens_renames_and_deletes() {
     assert_eq!(more[23], " f (END)");
     let last: Vec<&str> = screen.left[2].lines().collect();
     assert_eq!(last[0], " files: / (names with \"k\")");
-    // The table has no lines left under its titles, and the panel is empty.
-    let titles = format!("{:24}{:>8} Changed", "Name ^", "Size");
-    assert_eq!(
-        last[1].trim_end(),
-        format!("{titles:44}+{}+", "-".repeat(34))
-    );
-    assert_eq!(last[3].trim_end(), format!("{:44}|{:34}|", "", ""));
-    assert_eq!(last[23], "Moved k to the Bin");
+    // The table has no lines left under its titles, nor the Inspector a name.
+    assert!(last[1].starts_with("Name ^ "), "{last:?}");
+    assert!(last[1].ends_with("Nothing selected"), "{last:?}");
+    assert_eq!(last[3].trim(), "Nothing here");
+    assert!(last[23].ends_with(" 0 items"), "{last:?}");
+    assert_eq!(said(&screen.left[2]), "Moved k to the Bin");
     assert_eq!(
         screen.text(),
         "/ $ files /\n\
@@ -1556,13 +1559,13 @@ fn files_browses_opens_renames_and_deletes() {
     // Alt 4 sorts by size: .. is still on top, and the sizes go up.
     let lines: Vec<&str> = screen.left[3].lines().collect();
     assert!(
-        lines[1].starts_with("Name                      Size ^"),
+        lines[1].starts_with("Name                          Size ^"),
         "{lines:?}"
     );
-    assert!(lines[2].starts_with("../ "), "{lines:?}");
+    assert!(lines[2].starts_with("../"), "{lines:?}");
     let sizes: Vec<u32> = lines[3..8]
         .iter()
-        .map(|l| l[23..32].trim().parse().expect("a size"))
+        .map(|l| l[27..36].trim().parse().expect("a size"))
         .collect();
     assert!(sizes.is_sorted() && sizes[0] > 0, "{sizes:?}");
 }
@@ -1644,7 +1647,7 @@ fn files_undoes_and_empties_the_bin() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
-    assert_eq!(screen.left[0].lines().last(), Some("The Bin is empty"));
+    assert_eq!(said(&screen.left[0]), "The Bin is empty");
     for word in ["Undone:", "again:", "back"] {
         assert!(output.contains(word), "{word}: {output}");
     }
@@ -1684,7 +1687,7 @@ fn files_deletes_on_a_full_disk() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
-    assert_eq!(screen.left[0].lines().last(), Some("Deleted more"));
+    assert_eq!(said(&screen.left[0]), "Deleted more");
     let text = screen.text();
     let ls = text.find("/ $ ls /\n").expect("ls ran");
     assert!(!text[ls..].contains("more"), "{text}");
@@ -1735,13 +1738,9 @@ fn files_moves_and_copies() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
-    let said: Vec<&str> = screen
-        .left
-        .iter()
-        .map(|s| s.lines().last().unwrap())
-        .collect();
+    let said: Vec<&str> = screen.left.iter().map(|s| said(s)).collect();
     assert_eq!(said[0], "Moved f to /b");
-    assert_eq!(said[1], "Made new");
+    assert_eq!(said[1], "Renamed New Folder to new");
     assert_eq!(said[2], "Moved f to /b; the one there is in the Bin");
     assert!(said[3].contains("No space left"), "{said:?}");
     assert!(

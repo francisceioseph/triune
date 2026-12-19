@@ -85,6 +85,11 @@ public class TONode {
         return self;
     }
 
+    public func fillDown() -> TONode {
+        down = takesRoom;
+        return self;
+    }
+
     // For a kind of node to override.
 
     // Makes its view, or nil if it only places others.
@@ -159,6 +164,11 @@ public class TONode {
         }
         TOString mine = name ?? "";
         return mine.isEqual(other.named() ?? "");
+    }
+
+    // Whether width(_:) gave it a width, which it then keeps.
+    public func isFixed() -> bool {
+        return fixedWidth >= 0;
     }
 
     func named() -> TOString? {
@@ -325,6 +335,12 @@ public class TOScene : TOWindow {
         return nil;
     }
 
+    // The space between the edges of the window and what it holds, in steps: 0
+    // if the body has strips, such as a toolbar, which go from edge to edge.
+    public func edge() -> int {
+        return edgeSteps;
+    }
+
     // The state changed. body() is asked for once before the next drawing,
     // however many times this is called.
     public func changed() {
@@ -353,8 +369,8 @@ public class TOScene : TOWindow {
         shown = next;
         next.measureAll();
         TOContext x = drawingContext();
-        int h = next.wantHeight + 2 * x.spaceDown(edgeSteps) + x.frameTop() + x.frameBottom();
-        int w = next.wantWidth + 2 * x.spaceAcross(edgeSteps) + 2 * x.frameSide();
+        int h = next.wantHeight + 2 * x.spaceDown(self.edge()) + x.frameTop() + x.frameBottom();
+        int w = next.wantWidth + 2 * x.spaceAcross(self.edge()) + 2 * x.frameSide();
         if (fits && (h > self.height || w > self.width)) {
             self.setFrame(row: self.row, column: self.column,
                           height: h > self.height ? h : self.height,
@@ -369,8 +385,8 @@ public class TOScene : TOWindow {
             return;
         }
         TOContext x = drawingContext();
-        int top = x.spaceDown(edgeSteps);
-        int left = x.spaceAcross(edgeSteps);
+        int top = x.spaceDown(self.edge());
+        int left = x.spaceAcross(self.edge());
         all.put(row: top, column: left, height: self.contentView.height - 2 * top,
                   width: self.contentView.width - 2 * left);
     }
@@ -619,6 +635,120 @@ public class TOGrid : TONode {
     }
 }
 
+// A node with space around it, in steps.
+public class TOInset : TONode {
+    private int steps;
+
+    public init(_ inside: TONode, _ n: int) {
+        super.init(children: [inside]);
+        steps = n;
+    }
+
+    public func growsAcross() -> bool {
+        return super.growsAcross() || self.children.at(0).growsAcross();
+    }
+
+    public func growsDown() -> bool {
+        return super.growsDown() || self.children.at(0).growsDown();
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = self.children.at(0).wantHeight + 2 * x.spaceDown(steps);
+        self.wantWidth = self.children.at(0).wantWidth + 2 * x.spaceAcross(steps);
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        int down = drawingContext().spaceDown(steps);
+        int across = drawingContext().spaceAcross(steps);
+        self.children.at(0).put(row: r + down, column: c + across, height: h - 2 * down,
+                                width: w - 2 * across);
+    }
+}
+
+// A view that the program made, and keeps: the same one shows each time. Give
+// each a name with key(_:) if another may take its place.
+public class TOEmbed : TONode {
+    private TOView held;
+    private int lines;
+    private int cells;
+
+    public init(_ v: TOView) {
+        super.init(children: []);
+        held = v;
+        lines = 1;
+        cells = 1;
+    }
+
+    // The room it wants: n lines of a list, and m digits across.
+    public func room(_ n: int, _ m: int) -> TOEmbed {
+        lines = n;
+        cells = m;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return held;
+    }
+
+    public func measure() {
+        self.wantHeight = lines > 1 ? drawingContext().listHeight(lines) : held.height;
+        self.wantWidth = drawingContext().cell(cells);
+    }
+}
+
+// A strip along an edge of a window.
+class StripView : TOView {
+    trit line;
+
+    func draw(on screen: TOContext) {
+        screen.drawStrip(height: self.height, width: self.width, line: _line);
+    }
+}
+
+// What a strip holds, side by side: the toolbar of a window, at its top, and the
+// line at its bottom that says what happened.
+public class TOStrip : TONode {
+    private trit line;
+    private int high;
+
+    // With its line at its bottom, 1, or at its top, −1.
+    public init(_ list: TOArray, line l: trit) {
+        TONode inside = TOHStack(list);
+        super.init(children: [inside]);
+        line = l;
+        high = l > 0 ? 2 : 1;
+    }
+
+    public func make() -> TOView? {
+        StripView v = StripView(row: 0, column: 0, height: 0, width: 0);
+        v.line = line;
+        return v;
+    }
+
+    public func holds() -> bool {
+        return true;
+    }
+
+    public func growsAcross() -> bool {
+        return true;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = self.children.at(0).wantHeight + 2 * x.spaceDown(high);
+        self.wantWidth = self.children.at(0).wantWidth + 2 * x.spaceAcross(3);
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        super.place(row: r, column: c, height: h, width: w);
+        int down = drawingContext().spaceDown(high);
+        int across = drawingContext().spaceAcross(3);
+        self.children.at(0).put(row: down, column: across, height: h - 2 * down,
+                                width: w - 2 * across);
+    }
+}
+
 // What holds content, sunken in the window.
 class WellView : TOView {
     func draw(on screen: TOContext) {
@@ -826,9 +956,13 @@ public class TOPush : TONode {
     private () -> void action;
     private int kind;
     private bool enabled;
+    private int sign;
+    private bool down;
 
     public init(_ t: TOString, action a: () -> void) {
         super.init(children: []);
+        sign = -1;
+        down = false;
         title = t;
         action = a;
         kind = buttonDefault;
@@ -846,6 +980,18 @@ public class TOPush : TONode {
         return self;
     }
 
+    // Shows a sign of Icons in place of the title, where there are pixels.
+    public func sign(_ n: int) -> TOPush {
+        sign = n;
+        return self;
+    }
+
+    // Whether what it turns on is on.
+    public func down(_ yes: bool) -> TOPush {
+        down = yes;
+        return self;
+    }
+
     public func enabled(_ yes: bool) -> TOPush {
         enabled = yes;
         return self;
@@ -859,6 +1005,8 @@ public class TOPush : TONode {
         TOButton b = (TOButton)self.view;
         b.title = title;
         b.kind = kind;
+        b.sign = sign;
+        b.down = down;
         b.enabled = enabled;
         () -> void act = action;
         b.action = { (sender: TOControl) in
@@ -934,7 +1082,7 @@ public class TOField : TONode {
     }
 
     public func growsAcross() -> bool {
-        return true;
+        return !self.isFixed();
     }
 
     public func measure() {
