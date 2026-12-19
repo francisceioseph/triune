@@ -1,0 +1,1080 @@
+// Views: a window described by what it shows (milestone M18, ADR-0066).
+//
+// A TOScene says in body() what its window holds for its present state, as a
+// tree of nodes, and calls changed() when the state changes. The library then
+// asks for the body again, compares it with the last one, and changes only the
+// views that differ, so that the focus, what was typed and where a list is stay
+// as they were. Nodes are made anew each time; views are kept.
+module Views;
+
+import Controls;
+import System;
+import TUI;
+
+// How a node takes the room that is left across or down its stack.
+private int fitsContent = 0;
+private int takesRoom = 1;
+
+// What a part of a window shows. It makes a view, or places other nodes.
+public class TONode {
+    public readonly TOArray<TONode> children;
+    // The view that shows it, once it is in a window; a stack has none.
+    public readonly TOView? view;
+    // What tells it from others of its kind when its place changes.
+    private TOString? name;
+    // The size it wants, set by measure().
+    public int wantHeight;
+    public int wantWidth;
+    private int fixedWidth;
+    private int across;
+    private int down;
+
+    public init(children list: TOArray<TONode>) {
+        super.init();
+        _children = list;
+        fixedWidth = -1;
+        across = fitsContent;
+        down = fitsContent;
+    }
+
+    // For the program: each returns the node, to call the next on it.
+
+    // Names the node, so that its view goes with it when it moves.
+    public func key(_ n: TOString) -> TONode {
+        name = n;
+        return self;
+    }
+
+    // As wide as n digits.
+    public func width(_ n: int) -> TONode {
+        fixedWidth = drawingContext().cell(n);
+        return self;
+    }
+
+    // Takes the room that is left, in both directions.
+    public func fill() -> TONode {
+        across = takesRoom;
+        down = takesRoom;
+        return self;
+    }
+
+    public func fillAcross() -> TONode {
+        across = takesRoom;
+        return self;
+    }
+
+    // For a kind of node to override.
+
+    // Makes its view, or nil if it only places others.
+    public func make() -> TOView? {
+        return nil;
+    }
+
+    // Gives the view what the node says now.
+    public func update() {
+    }
+
+    // Whether the views of its children go inside its own.
+    public func holds() -> bool {
+        return false;
+    }
+
+    // Sets wantHeight and wantWidth, from those of its children.
+    public func measure() {
+    }
+
+    // Places what is in it, in the rectangle it got.
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        _view?.setFrame(row: r, column: c, height: h, width: w);
+    }
+
+    public func growsAcross() -> bool {
+        return across == takesRoom;
+    }
+
+    public func growsDown() -> bool {
+        return down == takesRoom;
+    }
+
+    // Whether it is only room, which grows along the stack it is in.
+    public func isSpace() -> bool {
+        return false;
+    }
+
+    // For the library.
+
+    func measureAll() {
+        for (int i = 0; i < _children.count(); i++) {
+            _children.at(i).measureAll();
+        }
+        self.measure();
+        if (fixedWidth >= 0) {
+            _wantWidth = fixedWidth;
+        }
+    }
+
+    func isLike(_ other: TONode) -> bool {
+        if (self.class() != other.class()) {
+            return false;
+        }
+        TOString mine = name ?? "";
+        return mine.isEqual(other.named() ?? "");
+    }
+
+    func named() -> TOString? {
+        return name;
+    }
+
+    // Takes its views, and those of its children, off the window.
+    func leave() {
+        if (_view != nil) {
+            _view?.removeFromSuperview();
+            return;
+        }
+        for (int i = 0; i < _children.count(); i++) {
+            _children.at(i).leave();
+        }
+    }
+
+    // Takes the place of old, with its view if the two are alike, in parent.
+    // order gets the views of parent, as they follow each other.
+    func join(_ old: TONode?, in parent: TOView, _ order: TOArray<TOView>) {
+        TOArray<TONode> before = TOArray();
+        bool same = false;
+        guard let o = old else {
+            self.enter(before, in: parent, order);
+            return;
+        }
+        same = self.isLike(o);
+        if (same) {
+            _view = o.view;
+            before = o.children;
+        } else {
+            o.leave();
+        }
+        self.enter(before, in: parent, order);
+    }
+
+    private func enter(_ before: TOArray<TONode>, in parent: TOView, _ order: TOArray<TOView>) {
+        if (_view == nil) {
+            _view = self.make();
+        }
+        self.update();
+        TOView host = parent;
+        TOArray<TOView> list = order;
+        if (_view != nil) {
+            guard let v = _view else {
+                return;
+            }
+            order.add(v);
+            if (self.holds()) {
+                host = v;
+                list = TOArray();
+            }
+        }
+        int n = before.count();
+        TOArray<TONode> left = TOArray();
+        for (int i = 0; i < n; i++) {
+            left.add(before.at(i));
+        }
+        for (int i = 0; i < _children.count(); i++) {
+            TONode c = _children.at(i);
+            // The first that is left of its kind and its name: so one that comes or
+            // goes leaves the others, if they are of other kinds, as they were.
+            TONode? match = nil;
+            for (int j = 0; j < left.count() && match == nil; j++) {
+                TONode b = left.at(j);
+                if (c.isLike(b)) {
+                    match = b;
+                    left.remove(at: j);
+                }
+            }
+            c.join(match, in: host, list);
+        }
+        for (int j = 0; j < left.count(); j++) {
+            left.at(j).leave();
+        }
+        if (self.holds()) {
+            arrange(host, list);
+        }
+    }
+}
+
+// Makes the subviews of parent those of list, in its order, which is that of Tab.
+private func arrange(_ parent: TOView, _ list: TOArray<TOView>) {
+    for (int i = 0; i < list.count(); i++) {
+        if (list.at(i).superview() != parent) {
+            parent.addSubview(list.at(i));
+        }
+    }
+    TOArray<TOView> now = parent.subviews;
+    for (int i = 0; i < list.count() && i < now.count(); i++) {
+        TOView v = list.at(i);
+        if (now.at(i) != v) {
+            now.remove(at: now.index(of: v));
+            now.insert(v, at: i);
+        }
+    }
+}
+
+// A window that shows what body() says. A subclass has the state, and calls
+// changed() after it changes.
+public class TOScene : TOWindow {
+    private TONode? shown;
+    private bool stale;
+    // Whether it is as large as what it holds.
+    private bool fits;
+
+    // With a frame and a title, as large as what it holds. It grows when that
+    // does, and does not shrink.
+    public init(title t: TOString) {
+        super.init(title: t, row: 0, column: 0, height: 0, width: 0);
+        self.closable = true;
+        stale = true;
+        fits = true;
+    }
+
+    // Without a frame, and of this size, as to fill a terminal.
+    public init(height h: int, width w: int) {
+        super.init(row: 0, column: 0, height: h, width: w);
+        stale = true;
+        fits = false;
+    }
+
+    // What the window shows now. It only says so: it changes nothing.
+    public func body() -> TONode {
+        return TOSpacer();
+    }
+
+    // The view to get the keys at first, or nil for the first that takes them.
+    public func firstView() -> TOView? {
+        return nil;
+    }
+
+    // The state changed. body() is asked for once before the next drawing,
+    // however many times this is called.
+    public func changed() {
+        stale = true;
+    }
+
+    // Makes the views what body() says, if the state changed.
+    public func prepare() {
+        if (!stale) {
+            return;
+        }
+        stale = false;
+        TONode next = self.body();
+        TOArray<TOView> order = TOArray();
+        next.join(shown, in: self.contentView, order);
+        arrange(self.contentView, order);
+        bool first = shown == nil;
+        shown = next;
+        next.measureAll();
+        TOContext x = drawingContext();
+        int h = next.wantHeight + 2 * x.spaceDown(edgeSteps) + x.frameTop() + x.frameBottom();
+        int w = next.wantWidth + 2 * x.spaceAcross(edgeSteps) + 2 * x.frameSide();
+        if (fits && (h > self.height || w > self.width)) {
+            self.setFrame(row: self.row, column: self.column,
+                          height: h > self.height ? h : self.height,
+                          width: w > self.width ? w : self.width);
+        }
+        self.placeAll();
+        self.keepFocus(first);
+    }
+
+    private func placeAll() {
+        guard let all = shown else {
+            return;
+        }
+        TOContext x = drawingContext();
+        int top = x.spaceDown(edgeSteps);
+        int left = x.spaceAcross(edgeSteps);
+        all.place(row: top, column: left, height: self.contentView.height - 2 * top,
+                  width: self.contentView.width - 2 * left);
+    }
+
+    // The view with the keys may have gone with the last body.
+    private func keepFocus(_ first: bool) {
+        TOView? now = self.firstResponder;
+        if (first) {
+            now = self.firstView();
+            self.makeFirstResponder(now);
+        }
+        if (now == nil || now?.window() != self) {
+            self.makeFirstResponder(nil);
+            self.selectNext(1);
+        }
+    }
+
+    public func layout() {
+        self.placeAll();
+    }
+
+    public func display(on screen: TOContext) {
+        self.prepare();
+        super.display(on: screen);
+    }
+}
+
+// The space between the edges of a scene and what it holds, in steps.
+private int edgeSteps = 4;
+
+// The room of n pixels or cells shared among the nodes of list that grow along
+// their stack, one after the other: what node i gets.
+private func shareOf(_ n: int, _ growing: int, _ i: int) -> int {
+    return growing == 0 || n <= 0 ? 0 : n / growing + (i < n % growing ? 1 : 0);
+}
+
+// Nodes one under the other. The list has no type argument, so that one of only
+// texts, say, serves too. Each is as wide as it wants, or as the stack if it
+// grows across; those that grow down share the room that is left.
+public class TOVStack : TONode {
+    private int steps;
+    private trit side;
+
+    public init(_ list: TOArray) {
+        super.init(children: list);
+        steps = 2;
+        side = -1;
+    }
+
+    public func spacing(_ n: int) -> TOVStack {
+        steps = n;
+        return self;
+    }
+
+    // Where the nodes that are less wide go: −1 left, 0 the middle, 1 right.
+    public func align(_ t: trit) -> TOVStack {
+        side = t;
+        return self;
+    }
+
+    public func growsAcross() -> bool {
+        return super.growsAcross() || grows(self.children, false);
+    }
+
+    public func growsDown() -> bool {
+        return super.growsDown() || grows(self.children, true);
+    }
+
+    public func measure() {
+        int gap = drawingContext().spaceDown(steps);
+        int h = 0;
+        int w = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode c = self.children.at(i);
+            h = h + c.wantHeight + (i > 0 ? gap : 0);
+            w = c.wantWidth > w ? c.wantWidth : w;
+        }
+        self.wantHeight = h;
+        self.wantWidth = w;
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        int gap = drawingContext().spaceDown(steps);
+        int growing = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode n = self.children.at(i);
+            growing = growing + (n.growsDown() || n.isSpace() ? 1 : 0);
+        }
+        int rest = h - self.wantHeight;
+        int at = r;
+        int one = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode n = self.children.at(i);
+            int high = n.wantHeight;
+            if (n.growsDown() || n.isSpace()) {
+                high = high + shareOf(rest, growing, one);
+                one++;
+            }
+            int wide = n.growsAcross() || n.wantWidth > w ? w : n.wantWidth;
+            int left = side < 0 ? 0 : side > 0 ? w - wide : (w - wide) / 2;
+            n.place(row: at, column: c + left, height: high, width: wide);
+            at = at + high + gap;
+        }
+    }
+}
+
+// Whether a node of list grows: down, or across. Room alone counts only along
+// the stack, which is asked for by the stack itself.
+private func grows(_ list: TOArray<TONode>, _ down: bool) -> bool {
+    for (int i = 0; i < list.count(); i++) {
+        TONode n = list.at(i);
+        if (down ? n.growsDown() : n.growsAcross()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+private func hasSpace(_ list: TOArray<TONode>) -> bool {
+    for (int i = 0; i < list.count(); i++) {
+        if (list.at(i).isSpace()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Nodes side by side, each in the middle of the height of the stack, or as high
+// if it grows down; those that grow across share the room that is left.
+public class TOHStack : TONode {
+    private int steps;
+
+    public init(_ list: TOArray) {
+        super.init(children: list);
+        steps = 2;
+    }
+
+    public func spacing(_ n: int) -> TOHStack {
+        steps = n;
+        return self;
+    }
+
+    public func growsAcross() -> bool {
+        return super.growsAcross() || grows(self.children, false) || hasSpace(self.children);
+    }
+
+    public func growsDown() -> bool {
+        return super.growsDown() || grows(self.children, true);
+    }
+
+    public func measure() {
+        int gap = drawingContext().spaceAcross(steps);
+        int h = 0;
+        int w = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode c = self.children.at(i);
+            w = w + c.wantWidth + (i > 0 ? gap : 0);
+            h = c.wantHeight > h ? c.wantHeight : h;
+        }
+        self.wantHeight = h;
+        self.wantWidth = w;
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        int gap = drawingContext().spaceAcross(steps);
+        int growing = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode n = self.children.at(i);
+            growing = growing + (n.growsAcross() || n.isSpace() ? 1 : 0);
+        }
+        int rest = w - self.wantWidth;
+        int at = c;
+        int one = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode n = self.children.at(i);
+            int wide = n.wantWidth;
+            if (n.growsAcross() || n.isSpace()) {
+                wide = wide + shareOf(rest, growing, one);
+                one++;
+            }
+            int high = n.growsDown() || n.wantHeight > h ? h : n.wantHeight;
+            n.place(row: r + (h - high) / 2, column: at, height: high, width: wide);
+            at = at + wide + gap;
+        }
+    }
+}
+
+// Room that takes what is left in its stack.
+public class TOSpacer : TONode {
+    public init() {
+        super.init(children: []);
+    }
+
+    public func isSpace() -> bool {
+        return true;
+    }
+}
+
+// Cells of one size, in rows of so many columns, such as the keys of a
+// calculator.
+public class TOGrid : TONode {
+    private int columns;
+    private int steps;
+
+    public init(columns n: int, _ list: TOArray) {
+        super.init(children: list);
+        columns = n;
+        steps = 2;
+    }
+
+    public func spacing(_ n: int) -> TOGrid {
+        steps = n;
+        return self;
+    }
+
+    private func rows() -> int {
+        return (self.children.count() + columns - 1) / columns;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        int h = 0;
+        int w = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TONode c = self.children.at(i);
+            h = c.wantHeight > h ? c.wantHeight : h;
+            w = c.wantWidth > w ? c.wantWidth : w;
+        }
+        int r = self.rows();
+        self.wantHeight = r * h + (r > 0 ? (r - 1) * x.spaceDown(steps) : 0);
+        self.wantWidth = columns * w + (columns - 1) * x.spaceAcross(steps);
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        TOContext x = drawingContext();
+        int down = x.spaceDown(steps);
+        int across = x.spaceAcross(steps);
+        int n = self.rows();
+        int high = n > 0 ? (h - (n - 1) * down) / n : 0;
+        int wide = (w - (columns - 1) * across) / columns;
+        for (int i = 0; i < self.children.count(); i++) {
+            self.children.at(i).place(row: r + i / columns * (high + down),
+                                      column: c + i % columns * (wide + across), height: high,
+                                      width: wide);
+        }
+    }
+}
+
+// What holds content, sunken in the window.
+class WellView : TOView {
+    func draw(on screen: TOContext) {
+        screen.drawWell(height: self.height, width: self.width);
+    }
+}
+
+public class TOWell : TONode {
+    public init(_ inside: TONode) {
+        super.init(children: [inside]);
+    }
+
+    public func make() -> TOView? {
+        return WellView(row: 0, column: 0, height: 0, width: 0);
+    }
+
+    public func holds() -> bool {
+        return true;
+    }
+
+    public func growsAcross() -> bool {
+        return super.growsAcross() || self.children.at(0).growsAcross();
+    }
+
+    public func growsDown() -> bool {
+        return super.growsDown() || self.children.at(0).growsDown();
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        TONode c = self.children.at(0);
+        self.wantHeight = c.wantHeight + 2 * x.spaceDown(2);
+        self.wantWidth = c.wantWidth + 2 * x.spaceAcross(3);
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        super.place(row: r, column: c, height: h, width: w);
+        TOContext x = drawingContext();
+        int top = x.spaceDown(2);
+        int left = x.spaceAcross(3);
+        self.children.at(0).place(row: top, column: left, height: h - 2 * top,
+                                  width: w - 2 * left);
+    }
+}
+
+// A line of text, at the left of its place, in the middle or at the right.
+class TextView : TOView {
+    TOString text;
+    int style;
+    trit side;
+
+    init() {
+        super.init(row: 0, column: 0, height: 0, width: 0);
+        _text = "";
+    }
+
+    func draw(on screen: TOContext) {
+        int w = screen.width(of: _text, from: 0, to: _text.length(), style: _style);
+        int room = self.width - w;
+        screen.put(_text, row: 0, column: room <= 0 || _side < 0 ? 0 : _side > 0 ? room : room / 2,
+                   style: _style);
+    }
+}
+
+public class TOText : TONode {
+    private TOString text;
+    private int style;
+    private trit side;
+
+    public init(_ t: TOString) {
+        super.init(children: []);
+        text = t;
+        style = 0;
+        side = -1;
+    }
+
+    public func strong() -> TOText {
+        style = style + styleBold;
+        return self;
+    }
+
+    // With less weight, as the label of something.
+    public func quiet() -> TOText {
+        style = style + styleQuiet;
+        return self;
+    }
+
+    // Large: the one value that the window is about.
+    public func display() -> TOText {
+        style = style + styleLarge;
+        return self;
+    }
+
+    // Where the text goes in a place that is wider.
+    public func align(_ t: trit) -> TOText {
+        side = t;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return TextView();
+    }
+
+    public func update() {
+        TextView v = (TextView)self.view;
+        v.text = text;
+        v.style = style;
+        v.side = side;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = x.lineHeight(style: style);
+        self.wantWidth = x.width(of: text, from: 0, to: text.length(), style: style);
+    }
+}
+
+// A row of a TOForm.
+public class TOLabeled : TONode {
+    int labels;
+
+    public init(_ text: TOString, _ control: TONode) {
+        super.init(children: [TOText(text).quiet(), control]);
+        _labels = 0;
+    }
+
+    func labelWidth() -> int {
+        return self.children.at(0).wantWidth;
+    }
+
+    func controlWidth() -> int {
+        return self.children.at(1).wantWidth;
+    }
+
+    public func growsAcross() -> bool {
+        return self.children.at(1).growsAcross();
+    }
+
+    public func measure() {
+        TONode a = self.children.at(0);
+        TONode b = self.children.at(1);
+        self.wantHeight = a.wantHeight > b.wantHeight ? a.wantHeight : b.wantHeight;
+        self.wantWidth = a.wantWidth + drawingContext().spaceAcross(3) + b.wantWidth;
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        TONode a = self.children.at(0);
+        TONode b = self.children.at(1);
+        int left = _labels + drawingContext().spaceAcross(3);
+        a.place(row: r + (h - a.wantHeight) / 2, column: c + _labels - a.wantWidth,
+                height: a.wantHeight, width: a.wantWidth);
+        b.place(row: r + (h - b.wantHeight) / 2, column: c + left, height: b.wantHeight,
+                width: b.growsAcross() ? w - left : b.wantWidth);
+    }
+}
+
+// Rows of a label and a control: the labels end in one column, and the controls
+// start in the next.
+public class TOForm : TONode {
+    private int labels;
+
+    public init(_ list: TOArray<TOLabeled>) {
+        TOArray<TONode> all = TOArray();
+        for (int i = 0; i < list.count(); i++) {
+            all.add(list.at(i));
+        }
+        super.init(children: all);
+        labels = 0;
+    }
+
+    public func growsAcross() -> bool {
+        return super.growsAcross() || grows(self.children, false);
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        int h = 0;
+        int rest = 0;
+        labels = 0;
+        for (int i = 0; i < self.children.count(); i++) {
+            TOLabeled c = (TOLabeled)self.children.at(i);
+            h = h + c.wantHeight + (i > 0 ? x.spaceDown(2) : 0);
+            labels = c.labelWidth() > labels ? c.labelWidth() : labels;
+            rest = c.controlWidth() > rest ? c.controlWidth() : rest;
+        }
+        self.wantHeight = h;
+        self.wantWidth = labels + x.spaceAcross(3) + rest;
+    }
+
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        int at = r;
+        for (int i = 0; i < self.children.count(); i++) {
+            TOLabeled row = (TOLabeled)self.children.at(i);
+            row.labels = labels;
+            row.place(row: at, column: c, height: row.wantHeight, width: w);
+            at = at + row.wantHeight + drawingContext().spaceDown(2);
+        }
+    }
+}
+
+// A button, whose action takes nothing.
+public class TOPush : TONode {
+    private TOString title;
+    private () -> void action;
+    private int kind;
+    private bool enabled;
+
+    public init(_ t: TOString, action a: () -> void) {
+        super.init(children: []);
+        title = t;
+        action = a;
+        kind = buttonDefault;
+        enabled = true;
+    }
+
+    // The one a window is for, which Return presses.
+    public func primary() -> TOPush {
+        kind = buttonPrimary;
+        return self;
+    }
+
+    public func danger() -> TOPush {
+        kind = buttonDanger;
+        return self;
+    }
+
+    public func enabled(_ yes: bool) -> TOPush {
+        enabled = yes;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return TOButton(title: title, row: 0, column: 0);
+    }
+
+    public func update() {
+        TOButton b = (TOButton)self.view;
+        b.title = title;
+        b.kind = kind;
+        b.enabled = enabled;
+        () -> void act = action;
+        b.action = { (sender: TOControl) in
+            act();
+        };
+        b.sizeToFit();
+    }
+
+    // Return goes to the primary button of the window, which has it by now.
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        super.place(row: r, column: c, height: h, width: w);
+        if (kind != buttonPrimary) {
+            return;
+        }
+        guard let window = (TOWindow?)self.view?.window() else {
+            return;
+        }
+        window.defaultView = self.view;
+    }
+
+    public func measure() {
+        self.wantHeight = drawingContext().buttonHeight();
+        self.wantWidth = self.view?.width;
+    }
+}
+
+// A line of text to type. changed gets the text after each key, and submit is
+// called by Return.
+public class TOField : TONode {
+    private TOString text;
+    private (TOString) -> void changed;
+    private (() -> void)? submit;
+    private TOString? hint;
+
+    public init(_ t: TOString, changed c: (TOString) -> void) {
+        super.init(children: []);
+        text = t;
+        changed = c;
+    }
+
+    public func hint(_ t: TOString) -> TOField {
+        hint = t;
+        return self;
+    }
+
+    public func submit(_ act: () -> void) -> TOField {
+        submit = act;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return TOTextField(text: text, row: 0, column: 0, width: 0);
+    }
+
+    public func update() {
+        TOTextField f = (TOTextField)self.view;
+        if (!f.text.isEqual(text)) {
+            f.setText(text);
+        }
+        f.hint = hint;
+        (TOString) -> void say = changed;
+        f.textChanged = { (sender: TOControl) in
+            TOTextField g = (TOTextField)sender;
+            say(g.text);
+        };
+        f.action = nil;
+        guard let act = submit else {
+            return;
+        }
+        f.action = { (sender: TOControl) in
+            act();
+        };
+    }
+
+    public func growsAcross() -> bool {
+        return true;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = x.fieldHeight();
+        self.wantWidth = x.cell(20);
+    }
+}
+
+// Something on or off.
+public class TOToggle : TONode {
+    private TOString title;
+    private bool on;
+    private (bool) -> void changed;
+
+    public init(_ t: TOString, _ yes: bool, changed c: (bool) -> void) {
+        super.init(children: []);
+        title = t;
+        on = yes;
+        changed = c;
+    }
+
+    public func make() -> TOView? {
+        return TOCheckbox(title: title, row: 0, column: 0);
+    }
+
+    public func update() {
+        TOCheckbox b = (TOCheckbox)self.view;
+        b.title = title;
+        b.checked = on;
+        (bool) -> void say = changed;
+        b.action = { (sender: TOControl) in
+            TOCheckbox c = (TOCheckbox)sender;
+            say(c.checked);
+        };
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = x.buttonHeight();
+        self.wantWidth = x.checkboxWidth(title);
+    }
+}
+
+// One of a few texts, all in sight.
+public class TOChoice : TONode {
+    private TOArray<TOString> titles;
+    private int selected;
+    private (int) -> void changed;
+
+    public init(_ list: TOArray<TOString>, selected i: int, changed c: (int) -> void) {
+        super.init(children: []);
+        titles = list;
+        selected = i;
+        changed = c;
+    }
+
+    public func make() -> TOView? {
+        return TOSegments(width: 0);
+    }
+
+    public func update() {
+        TOSegments s = (TOSegments)self.view;
+        s.titles = titles;
+        s.selected = selected;
+        int n = titles.count();
+        (int) -> void say = changed;
+        s.picked = { (i: int) in
+            if (i >= 0 && i < n) {
+                say(i);
+            }
+        };
+    }
+
+    public func measure() {
+        TOSegments s = (TOSegments)self.view;
+        self.wantHeight = drawingContext().tabHeight();
+        self.wantWidth = s.across();
+    }
+}
+
+// Lines to choose from. changed gets the line that was selected, and open the
+// one that Return or a double click was on. It takes the room that is left, and
+// wants that of a few lines.
+public class TORows : TONode {
+    private TOArray<TOString> items;
+    private int selected;
+    private ((int) -> void)? changed;
+    private ((int) -> void)? open;
+    private int lines;
+
+    // selected is −1 to leave the selection to the list.
+    public init(_ list: TOArray<TOString>, selected i: int) {
+        super.init(children: []);
+        items = list;
+        selected = i;
+        lines = 5;
+    }
+
+    public func changed(_ c: (int) -> void) -> TORows {
+        changed = c;
+        return self;
+    }
+
+    public func open(_ act: (int) -> void) -> TORows {
+        open = act;
+        return self;
+    }
+
+    public func lines(_ n: int) -> TORows {
+        lines = n;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return TOList(row: 0, column: 0, height: 0, width: 0);
+    }
+
+    // The items are compared, so that a list that did not change stays where it
+    // was scrolled.
+    private func isShown(in l: TOList) -> bool {
+        if (l.items.count() != items.count()) {
+            return false;
+        }
+        for (int i = 0; i < items.count(); i++) {
+            if (!l.items.at(i).isEqual(items.at(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public func update() {
+        TOList l = (TOList)self.view;
+        l.selectionChanged = nil;
+        if (!self.isShown(in: l)) {
+            int was = l.selected;
+            TOArray<TOString> copy = TOArray();
+            for (int i = 0; i < items.count(); i++) {
+                copy.add(items.at(i));
+            }
+            l.setItems(copy);
+            if (was > 0) {
+                l.select(was);
+            }
+        }
+        if (selected >= 0 && selected != l.selected) {
+            l.select(selected);
+        }
+        ((int) -> void)? say = changed;
+        l.selectionChanged = { (sender: TOControl) in
+            guard let tell = say else {
+                return;
+            }
+            TOList m = (TOList)sender;
+            tell(m.selected);
+        };
+        ((int) -> void)? use = open;
+        l.action = { (sender: TOControl) in
+            guard let act = use else {
+                return;
+            }
+            TOList m = (TOList)sender;
+            act(m.selected);
+        };
+    }
+
+    public func growsAcross() -> bool {
+        return true;
+    }
+
+    public func growsDown() -> bool {
+        return true;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = x.listHeight(lines);
+        self.wantWidth = x.cell(20);
+    }
+
+    // The line selected shows, also in a list that was made just now.
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        super.place(row: r, column: c, height: h, width: w);
+        TOList l = (TOList)self.view;
+        l.select(l.selected);
+    }
+}
+
+// A number as trits that can be changed, from the highest of count.
+public class TOTrits : TONode {
+    private tword value;
+    private int count;
+    private (tword) -> void changed;
+    private ((int) -> void)? moved;
+
+    public init(_ v: tword, count n: int, changed c: (tword) -> void) {
+        super.init(children: []);
+        value = v;
+        count = n;
+        changed = c;
+    }
+
+    // Gets the trit that the keys are on, from the lowest, 0.
+    public func moved(_ c: (int) -> void) -> TOTrits {
+        moved = c;
+        return self;
+    }
+
+    public func make() -> TOView? {
+        return TOTritField(count: count);
+    }
+
+    public func update() {
+        TOTritField f = (TOTritField)self.view;
+        f.value = value;
+        f.changed = changed;
+        f.moved = moved;
+    }
+
+    public func measure() {
+        TOTritField f = (TOTritField)self.view;
+        self.wantHeight = drawingContext().tritHeight() + 2 * drawingContext().tritEdge();
+        self.wantWidth = f.across();
+    }
+}

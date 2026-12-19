@@ -54,6 +54,9 @@ public int styleReverse = 4;
 // Large letters, for the one value that a window is about: a terminal makes
 // them bold.
 public int styleLarge = 8;
+// Text of less weight, such as a label before a value. A terminal shows it as
+// any other.
+public int styleQuiet = 4096;
 public int colorBlack = 1;
 public int colorRed = 2;
 public int colorGreen = 3;
@@ -309,6 +312,40 @@ public class TOContext {
         return n * self.rowHeight() + 2 * self.wellEdge();
     }
 
+    // Space in steps, for views that are placed one after the other: 2 parts what
+    // belongs together, 4 the groups of a window. A step is 4 pixels; in a
+    // terminal, half a column, and a line for 4 steps or more.
+    public func spaceDown(_ steps: int) -> int {
+        return steps >= 4 ? 1 : 0;
+    }
+
+    public func spaceAcross(_ steps: int) -> int {
+        return (steps + 1) / 2;
+    }
+
+    // A trit as a control: its size, and how far apart two are, and two groups
+    // of three.
+    public func tritHeight() -> int {
+        return 1;
+    }
+
+    public func tritWidth() -> int {
+        return 1;
+    }
+
+    public func tritStep() -> int {
+        return 1;
+    }
+
+    public func tritGap() -> int {
+        return 1;
+    }
+
+    // What the ring around the one that the keys change takes on each side.
+    public func tritEdge() -> int {
+        return 0;
+    }
+
     // The space between the edges of a window and what is in it.
     public func margin() -> int {
         return 0;
@@ -488,6 +525,12 @@ public class TOContext {
     // What holds content, sunken in a window: what is drawn after it, until
     // pop(), is on it.
     public func drawWell(height: int, width: int) {
+    }
+
+    // A trit, with its sign, and whether it is the one the keys change.
+    public func drawTrit(_ t: trit, row: int, column: int, selected: bool) {
+        self.put(t < 0 ? "-" : t > 0 ? "+" : "0", row: row, column: column,
+                 style: selected ? styleReverse : 0);
     }
 
     // A line between two parts of a list.
@@ -1648,6 +1691,10 @@ public class TOWindow : TOView {
         return TOArray();
     }
 
+    // Called before the window is shown, for one that makes its views then.
+    public func prepare() {
+    }
+
     // Takes the window off the screen; a click on the box that closes it
     // sends this. A subclass may override it, to ask first.
     public func close() {
@@ -1933,6 +1980,10 @@ public class TOTextField : TOControl {
     // Where the cursor is in the text, and the first octet shown.
     public readonly int cursor;
     private int first;
+    // What to show while there is no text.
+    public TOString? hint;
+    // Called when a key changed the text.
+    public ((TOControl) -> void)? textChanged;
 
     public init(text t: TOString, row r: int, column c: int, width w: int) {
         super.init(row: r, column: c, height: drawingContext().fieldHeight(), width: w);
@@ -1969,12 +2020,31 @@ public class TOTextField : TOControl {
         }
         screen.drawField(text: _text, from: first, height: self.height, width: self.width,
                          focused: focused);
+        if (_text.length() == 0 && _hint != nil) {
+            screen.push(row: 0, column: pad, height: self.height, width: self.width - 2 * pad);
+            screen.surface = -1;
+            screen.put(_hint ?? "", row: (self.height - screen.lineHeight()) / 2, column: 0,
+                       style: styleQuiet);
+            screen.pop();
+        }
         if (focused) {
             screen.showCursor(row: (self.height - screen.lineHeight()) / 2, column: pad + at);
         }
     }
 
     public func handle(key k: int) -> bool {
+        TOString was = _text;
+        bool used = self.edit(k);
+        guard let changed = _textChanged else {
+            return used;
+        }
+        if (_text != was) {
+            changed(self);
+        }
+        return used;
+    }
+
+    private func edit(_ k: int) -> bool {
         int n = _text.length();
         if (k == 13 || k == 10) {
             self.sendAction();
@@ -2105,7 +2175,7 @@ public class TOList : TOControl {
             _top = _selected;
         }
         int shown = self.lines();
-        if (_selected >= _top + shown) {
+        if (shown > 0 && _selected >= _top + shown) {
             _top = _selected - shown + 1;
         }
         if (moved) {
@@ -2603,6 +2673,7 @@ public class TOApplication : TOResponder {
 
     // Shows window over the others, as the key window unless it floats.
     public func show(_ window: TOWindow) {
+        window.prepare();
         self.close(window);
         window.application = self;
         int i = _windows.count();

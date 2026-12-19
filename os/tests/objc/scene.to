@@ -1,0 +1,163 @@
+// Windows described by what they show (ADR-0066): every kind of node, in a
+// terminal, or on the screen if there is one. What happens is kept in a log,
+// printed at the end.
+module Main;
+
+cimport "stdio.h";
+import Canvas;
+import System;
+import TUI;
+import Views;
+
+TOArray<TOString>? log = nil;
+
+class Counter : TOScene {
+    private int count;
+    private TOString name;
+    private bool loud;
+    private int base;
+    private bool extra;
+    private tword number;
+    private TOArray<TOString> names;
+    private int bodies;
+
+    init() {
+        super.init(title: "Counter");
+        self.start();
+    }
+
+    // For a terminal.
+    init(rows h: int, columns w: int) {
+        super.init(height: h, width: w);
+        self.start();
+    }
+
+    private func start() {
+        count = 0;
+        name = "";
+        loud = false;
+        base = 0;
+        extra = false;
+        number = 6;
+        names = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+        bodies = 0;
+    }
+
+    func step(_ by: int) {
+        // Two changes, and one body.
+        count = count + by;
+        self.changed();
+        self.changed();
+        log?.add("count \(count), bodies \(bodies)");
+    }
+
+    func setName(_ t: TOString) {
+        name = t;
+        self.changed();
+    }
+
+    func setLoud(_ yes: bool) {
+        loud = yes;
+        self.changed();
+    }
+
+    func setBase(_ i: int) {
+        base = i;
+        self.changed();
+    }
+
+    func setNumber(_ v: tword) {
+        number = v;
+        self.changed();
+    }
+
+    func toggle() {
+        extra = !extra;
+        self.changed();
+    }
+
+    func open(_ i: int) {
+        log?.add("opened \(names.at(i)) for \(name)");
+    }
+
+    func body() -> TONode {
+        bodies++;
+        TOArray<TONode> all = [
+            TOWell(TOText("\(count)").display().align(1).fillAcross()),
+            TOHStack([
+                TOPush("Less", action: { [weak self] () in self?.step(-1); }).enabled(count > 0),
+                TOSpacer(),
+                TOPush("More", action: { [weak self] () in self?.step(1); }).primary()
+            ]).spacing(3),
+            TOForm([
+                TOLabeled("Name", TOField(name, changed: { [weak self] (t: TOString) in
+                    self?.setName(t);
+                }).hint("nobody").submit({ [weak self] () in self?.toggle(); })),
+                TOLabeled("Trits", TOTrits(number, count: 6, changed: { [weak self] (v: tword) in
+                    self?.setNumber(v);
+                }))
+            ])
+        ];
+        // It comes and goes before the others, whose views stay.
+        if (extra) {
+            all.insert(TOText("Hello, \(name)").strong().key("hello"), at: 0);
+        }
+        all.add(TOHStack([
+            TOToggle("Loud", loud, changed: { [weak self] (yes: bool) in self?.setLoud(yes); }),
+            TOChoice(["Ten", "Three", "More"], selected: base, changed: { [weak self] (i: int) in
+                self?.setBase(i);
+            })
+        ]).key("choices"));
+        all.add(TORows(names, selected: -1).lines(4).open({ [weak self] (i: int) in
+            self?.open(i);
+        }).key("names"));
+        all.add(TOGrid(columns: 3, [TOText("\((int)number)"), TOText(loud ? "LOUD" : "quiet"),
+                                    TOText("base \(base)"), TOText("last").quiet()]).key("grid"));
+        return TOVStack(all).spacing(4);
+    }
+}
+
+class Show : TOApplication {
+    private TOCanvas? canvas;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        Counter w = Counter();
+        self.show(w);
+        w.setFrame(row: 40, column: 60, height: w.height, width: w.width);
+    }
+
+    init() {
+        super.init();
+        self.show(Counter(rows: self.screen.rows, columns: self.screen.columns));
+        self.close(self.mainWindow);
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas?.forget();
+            return true;
+        }
+        if (k == 14) {
+            canvas?.setNight(!canvas?.isNight());
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
+func main() -> int {
+    log = TOArray();
+    TOCanvas c = TOCanvas();
+    if (c.isOpen()) {
+        Show(canvas: c).run();
+    } else {
+        c.end();
+        Show().run();
+    }
+    for (int i = 0; i < log?.count(); i++) {
+        printf(c"%s\n", (log?.at(i) ?? "").cString());
+    }
+    return 0;
+}

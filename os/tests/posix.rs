@@ -1273,6 +1273,70 @@ fn the_mouse_moves_files_between_folders() {
     );
 }
 
+/// A window described by what it shows (ADR-0066): keys and clicks change the
+/// state, the views that stay keep the focus and what was typed, and each
+/// picture is the one that painting everything leaves.
+#[test]
+fn a_scene_keeps_its_views() {
+    use tvm::screen::PointerEvent;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/scene.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        keep("scene", &system.picture());
+        // More has the keys, as Less cannot be used yet. Then the name, whose
+        // Return shows one more line over it; the trits; the box; the choice;
+        // and the list, where letters find. Ctrl-N goes to the night.
+        let keys = [
+            "\r", "\r", "\t", "A", "d", "a", "\r", "!", "\t", "+", "\x1b[D", " ", "\t", " ", "\t",
+            "\x1b[C", "\t", "th", "\r", "\x1b[F", "\x0e", "\x1b[Z",
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            input.type_in(key.as_bytes());
+            let took = settle(system)?;
+            let alone = system.picture();
+            keep(&format!("scene-{i:02}"), &alone);
+            input.type_in(b"\x12");
+            settle(system)?;
+            assert!(system.picture() == alone, "after {i}, {key:?}");
+            eprintln!("{key:?}: {took} instructions");
+            assert!(took < 1_000_000, "{took}");
+        }
+        for event in [
+            PointerEvent::Press {
+                x: 90,
+                y: 195,
+                button: 1,
+            },
+            PointerEvent::Release {
+                x: 90,
+                y: 195,
+                button: 1,
+            },
+        ] {
+            system.push_pointer(event);
+            settle(system)?;
+        }
+        keep("scene-last", &system.picture());
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // Two changes at once ask for the body once: there is one at first, and one
+    // for each of the 11 keys that changed the state. The name came from the
+    // field, and a click on Less counted down.
+    assert_eq!(
+        output,
+        "count 1, bodies 1\ncount 2, bodies 2\nopened three for Ada!\ncount 1, bodies 12\n"
+    );
+}
+
 /// The colors of the night (ADR-0064), chosen in the menu of the system's tile,
 /// are kept for the next session.
 #[test]

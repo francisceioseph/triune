@@ -478,6 +478,34 @@ public class TOCanvas : TOContext {
         return 12;
     }
 
+    public func spaceDown(_ steps: int) -> int {
+        return 4 * steps;
+    }
+
+    public func spaceAcross(_ steps: int) -> int {
+        return 4 * steps;
+    }
+
+    public func tritHeight() -> int {
+        return 28;
+    }
+
+    public func tritWidth() -> int {
+        return 22;
+    }
+
+    public func tritStep() -> int {
+        return 24;
+    }
+
+    public func tritGap() -> int {
+        return 8;
+    }
+
+    public func tritEdge() -> int {
+        return 2;
+    }
+
     public func signWidth() -> int {
         return signSide + 6;
     }
@@ -511,7 +539,8 @@ public class TOCanvas : TOContext {
     // The color of text of a style, and the color behind it. Text in reverse
     // without colors is on a bar, as a line that says where one is.
     private func inkOf(_ style: int) -> tword {
-        return style / 4 % 2 == 1 ? ansi(style / 256 % 16, ink) : ansi(style / 16 % 16, ink);
+        tword plain = style >= styleQuiet ? inkSecondary : ink;
+        return style / 4 % 2 == 1 ? ansi(style / 256 % 16, ink) : ansi(style / 16 % 16, plain);
     }
 
     private func paperOf(_ style: int) -> tword {
@@ -860,6 +889,33 @@ public class TOCanvas : TOContext {
         self.write(text.cString() + first, text.length() - first, (height - fontHeight) / 2, 0,
                    ink, surfaceSunken, 0);
         self.pop();
+    }
+
+    // −1 is orange, 1 blue and 0 hollow: two colors that everyone tells apart,
+    // and the sign for who sees neither.
+    public func drawTrit(_ t: trit, row: int, column: int, selected: bool) {
+        int h = self.tritHeight();
+        int w = self.tritWidth();
+        tword behind = t < 0 ? tritMinus : t > 0 ? accent : surfaceSunken;
+        tword color = t < 0 ? onTritMinus : t > 0 ? onAccent : tritZero;
+        if (selected && active) {
+            self.round(row - 2, column - 2, h + 4, w + 4, 5, ink);
+            self.round(row - 1, column - 1, h + 2, w + 2, controlRadius, self.here());
+        }
+        if (t == 0) {
+            self.framed(row, column, h, w, markRadius, tritZero, behind);
+        } else {
+            self.round(row, column, h, w, markRadius, behind);
+        }
+        TOString sign = t == 0 ? "0" : "+";
+        int at = column + (w - self.width(of: sign, from: 0, to: 1, style: styleBold)) / 2;
+        if (t < 0) {
+            self.paint(row + h / 2, column + 8, 1, w - 16, color);
+            self.paint(row + h / 2 - 1, column + 8, 1, w - 16, color);
+        } else {
+            self.write(sign, row: row + (h - fontHeight) / 2, column: at, color: color,
+                       behind: behind, bold: true);
+        }
     }
 
     // The color behind a line of a list.

@@ -315,6 +315,41 @@ fn views_nest_and_pass_keys_on() {
     );
 }
 
+/// A window described by what it shows (ADR-0066), without a frame, in a
+/// terminal: the same body as on the screen, in cells.
+#[test]
+fn a_scene_in_the_terminal() {
+    let input = "\r\r\tAda\r!\t+\x1b[D \t \t\x1b[C\tth\r\x1bq";
+    let (stop, output) = run_to_with("scene", input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let mut screen = screen::Screen::new(24, 80);
+    screen.play(&output);
+    let lines: Vec<&str> = screen.left[0].lines().map(str::trim_end).collect();
+    // The room that is left is the list's, and 0t1TT = 5.
+    let right = |text: &str| format!("{text:>76}");
+    assert_eq!(lines[1], "  Hello, Ada!");
+    assert_eq!(lines[3], right("2"));
+    assert_eq!(lines[5], format!("  [ Less ]{:>68}", "[ More ]"));
+    assert_eq!(
+        lines[7..14],
+        [
+            "   Name  Ada!",
+            "  Trits  000 +0+",
+            "",
+            "  [x] Loud   Ten    Three    More",
+            "",
+            "  one",
+            "  two"
+        ]
+    );
+    assert_eq!(lines[21..], ["  10     LOUD   base 1", "  last"]);
+    assert!(
+        screen.text().contains("opened three for Ada!"),
+        "{}",
+        screen.text()
+    );
+}
+
 /// Controls act through closures, by keys and by clicks, and an alert
 /// keeps the keys and clicks until a button is chosen (ADR-0054).
 #[test]

@@ -223,6 +223,56 @@ class Show : TOApplication {
 
 The modules `Calculator`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc` and `files` fill the terminal with the first two, and `workspace` shows them all on the screen.
 
+## Windows from descriptions
+
+With the module [Views](user/lib/to/Views.to) a program says what a window shows, and the library makes and changes the views ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)):
+
+```
+class Counter : TOScene {
+    private int count;
+
+    func step(_ by: int) {
+        count = count + by;
+        self.changed();
+    }
+
+    func body() -> TONode {
+        return TOVStack([
+            TOText("\(count)").display(),
+            TOHStack([
+                TOPush("Less", action: { [weak self] () in self?.step(-1); }),
+                TOSpacer(),
+                TOPush("More", action: { [weak self] () in self?.step(1); }).primary()
+            ]).spacing(3)
+        ]).spacing(4);
+    }
+}
+```
+
+- `body()` only describes: it changes nothing. The state is in the scene, and `changed()` says that it is another.
+- `TOScene(title:)` makes a window as large as what it holds, and `TOScene(height:width:)` one without a frame, to fill a terminal.
+- The nodes are made anew for each body, and the views are kept: each node takes the view of the first that is left of its class and its name, which `key(_:)` gives.
+
+| Node | Shows | Called |
+|------|-------|--------|
+| `TOText(_:)` | a line of text: `strong()`, `quiet()`, `display()` for the one large value, `align(_:)` with a trit | |
+| `TOPush(_:action:)` | a button: `primary()`, `danger()`, `enabled(_:)` | `action` |
+| `TOField(_:changed:)` | text to type: `hint(_:)` | `changed` after each key, `submit(_:)` by Return |
+| `TOToggle(_:_:changed:)` | a box to check | `changed` |
+| `TOChoice(_:selected:changed:)` | one of a few, all in sight | `changed` |
+| `TORows(_:selected:)` | a list: `lines(_:)` it wants; a selection of −1 leaves it to the list | `changed(_:)`, `open(_:)` |
+| `TOTrits(_:count:changed:)` | a number as trits: the arrows, `-`, `0`, `+` and clicks change it | `changed`, `moved(_:)` |
+
+| Node | Places |
+|------|--------|
+| `TOVStack(_:)`, `TOHStack(_:)` | its nodes one under, or beside, the other, with `spacing(_:)` in steps |
+| `TOSpacer()` | nothing: it takes the room that is left |
+| `TOGrid(columns:_:)` | cells of one size |
+| `TOForm(_:)` | rows of `TOLabeled(_:_:)`, with the labels in one column |
+| `TOWell(_:)` | a node in what holds content |
+
+Any node has `key(_:)`, `width(_:)` in digits, `fill()` and `fillAcross()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
+
 ### Dragging
 
 The mouse drags things from one view to another on the screen of pixels ([ADR-0062](../docs/adr/0062-the-workspace.md)):
