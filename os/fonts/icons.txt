@@ -5,6 +5,14 @@
 # Each is a line with its name and the width of its lines in pixels, then its
 # paths, as SVG writes them, with M, L, H, V, Q and Z. A fill is an outline with
 # the second color inside; a line is only a line. The ends of lines are round.
+#
+# The logo is a mark, 48 pixels a side too: a T in three pieces, one for each
+# trit, from the minus to the plus. A piece is a fill with no line around it.
+
+mark Triune
+piece M6 7h20l-10 10h-10z
+piece M19 17l10-10v34h-10z
+piece M31 7h11v10h-11z
 
 icon Files 2.5
 fill M6 14q0-4 4-4h9l5 5h14q4 0 4 4v17q0 4-4 4h-28q-4 0-4-4z

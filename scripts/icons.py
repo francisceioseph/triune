@@ -18,7 +18,7 @@ from font import LEVELS, pack, table
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "os/fonts/icons.txt"
 MODULE = ROOT / "os/user/lib/to/Icons.to"
-SIDES = {"icon": 48, "sign": 16}
+SIDES = {"icon": 48, "sign": 16, "mark": 48}
 UNIT = 240  # a pixel, which every fraction and sample below divides
 SAMPLES = 8  # a side: 64 a pixel
 STEPS = 8  # the straight pieces of a curve
@@ -132,23 +132,35 @@ def rows_of(grid):
 def parse(text):
     """The drawings, as (kind, name, layers): an icon's layers are its inside,
     its lines over the inside, and its lines over what is behind; a sign's is
-    its lines."""
+    its lines; and a mark's are its pieces."""
     drawings = []
     for number, line in enumerate(text.splitlines(), 1):
         words = line.split(" ", 1)
-        if words[0] in SIDES:
+        if words[0] == "mark":
+            drawings.append((words[0], words[1], 0, [], []))
+        elif words[0] in SIDES:
             name, width = words[1].split(" ")
             drawings.append((words[0], name, units(width), [], []))
         elif words[0] == "line" and drawings:
             drawings[-1][3].extend(lines_of(words[1]))
         elif words[0] == "fill" and drawings:
             drawings[-1][4].extend(lines_of(words[1]))
+        elif words[0] == "piece" and drawings:
+            drawings[-1][4].append(lines_of(words[1]))
         elif line and not line.startswith("# ") and line != "#":
             raise ValueError(f"line {number}: {line!r}")
     out = []
     for kind, name, width, strokes, inside in drawings:
         side = SIDES[kind]
         size = (side * SAMPLES) ** 2
+        if kind == "mark":
+            layers = []
+            for piece in inside:
+                hit = bytearray(size)
+                fill(piece, side, hit)
+                layers.append(rows_of(levels(hit, side)))
+            out.append((kind, name, layers))
+            continue
         ink, body = bytearray(size), bytearray(size)
         stroke(strokes + inside, width, side, ink)
         ink = levels(ink, side)
@@ -192,8 +204,11 @@ def module(drawings):
         f"public int signWords = {size['sign']};\n\n"
         + "".join(f"public int sign{n} = {i};\n" for i, n in enumerate(names["sign"]))
         + "\n"
+        + "// The logo has three layers, the pieces for −1, 0 and +1.\n"
+        f"public int markWords = {size['mark']};\n\n"
         + table("iconMasks", words["icon"], "tword")
         + table("signMasks", words["sign"], "tword")
+        + table("markMasks", words["mark"], "tword")
     )
 
 

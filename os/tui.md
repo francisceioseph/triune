@@ -293,6 +293,7 @@ The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows th
 - **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, its `shortcut`, which is the key that does the same, or 0, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
 - A window overrides `menuItems()` to say what the menu shows while it is in front. It looks there too for a key with Alt that no view used, and does what that item does.
 - **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what starts the program. A dot says that it runs. The program adds each window it opens to the item's `windows`.
+- **The logo** is in the tile of the system: a T in three pieces, one for each trit, whose colors are those of `trit-minus` and `accent` by night, on both tiles, and of `on-title-key` for the zero. It is in the same file as the icons, as a `mark`.
 - **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
 
 `TOMenu` draws in a terminal too; `TODock` needs pixels.

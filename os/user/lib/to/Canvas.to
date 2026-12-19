@@ -176,6 +176,9 @@ private tword tritMinus;
 private tword onTritMinus;
 private tword tritZero;
 private tword danger;
+// Of the logo, by day too: trit-minus and accent of the night.
+private tword logoMinus = 9553;
+private tword logoPlus = 2389;
 private tword black = -9841;        // of shadows
 private int shadowWeight;           // of 27, for each of three edges
 private bool atNight = false;
@@ -998,22 +1001,25 @@ public class TOCanvas : TOContext {
         self.framed(0, 0, height, width, dockRadius, windowEdge, surfaceRaised);
     }
 
-    // The tile of the system, at the top, has its mark: the base of its numbers.
+    // The tile of the system, at the top, has the logo: a T of a minus, a zero and
+    // a plus. Its colors are those of the trits by night, which read on both tiles,
+    // and the zero has that of the text.
     public func drawTile(icon mask: const tword *, row: int, height: int, width: int,
                          running: bool) {
+        int left = (width - iconSide) / 2;
+        int top = row + (height - iconSide) / 2;
         if (mask == NULL) {
             self.round(row, 1, height, width - 2, dockRadius - 1, titleKey);
             self.paint(row + dockRadius, 1, height - dockRadius, width - 2, titleKey);
-            int w = self.width(of: "3", from: 0, to: 1, style: styleLarge);
-            self.write("3".cString(), 1, row + (height - displayHeight) / 2, (width - w) / 2,
-                       onTitleKey, titleKey, 190);
+            int piece = markWords / 3;
+            self.mask(markMasks, iconSide, top, left, logoMinus, titleKey);
+            self.mask(markMasks + piece, iconSide, top, left, onTitleKey, titleKey);
+            self.mask(markMasks + 2 * piece, iconSide, top, left, logoPlus, titleKey);
             return;
         }
         self.paint(row - 1, 1, 1, width - 2, edge);
         self.paint(row, 1, 1, width - 2, edgeLit);
         // What is inside the lines, the lines over it, and those over the tile.
-        int left = (width - iconSide) / 2;
-        int top = row + (height - iconSide) / 2;
         int step = iconWords / 3;
         self.mask(mask, iconSide, top, left, selection, surfaceRaised);
         self.mask(mask + step, iconSide, top, left, ink, selection);

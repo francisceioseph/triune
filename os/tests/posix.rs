@@ -41,6 +41,8 @@ mod look {
     pub const NIGHT_SUNKEN: i64 = gray(-10);
     /// (3, 7, 13)
     pub const NIGHT_ACCENT: i64 = 3 * 729 + 7 * 27 + 13;
+    /// (13, 3, −5)
+    pub const NIGHT_MINUS: i64 = 13 * 729 + 3 * 27 - 5;
 }
 
 /// Boots Triune OS with the C program `os/tests/posix/NAME.c` as the shell
@@ -1430,10 +1432,26 @@ fn the_night_is_kept() {
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             settle(system)
         };
+        // The logo in the tile of the system: its minus, its zero, its plus, and
+        // the tile between them.
+        let logo = |system: &System<Typed, Vec<u8>>| {
+            [(969, 29), (983, 47), (995, 29), (969, 47)].map(|(x, y)| {
+                i64::from(system.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+            })
+        };
         until(system, look::DESKTOP)?;
+        assert_eq!(
+            logo(system),
+            [look::NIGHT_MINUS, 9841, look::NIGHT_ACCENT, look::TITLE_KEY]
+        );
+        keep("day", &system.picture());
         click(system, 982, 40)?;
         click(system, 900, 48)?; // Night
         until(system, look::NIGHT_DESKTOP)?;
+        assert_eq!(
+            logo(system),
+            [look::NIGHT_MINUS, -8327, look::NIGHT_ACCENT, 8327]
+        );
         keep("night", &system.picture());
         // The Calculator and the Trit Inspector, where a click on a trit that is
         // 0 makes it +1.
