@@ -162,6 +162,8 @@ static struct inode *create(const char *pth, word type, word excl, word *err) {
     if (r == 0)
         r = dirlink(dp, name, ip->inum);
     if (r == 0 && type == T_DIR) {
+        ip->nlink = 2;
+        iupdate(ip);
         dp->nlink++;
         iupdate(dp);
     }
@@ -248,6 +250,16 @@ static word isdirempty(struct inode *dp) {
     return 1;
 }
 
+/* Takes away a link of ip. The last of a directory takes its "." with it,
+   which counts too (ADR-0029). */
+static void unlinked(struct inode *ip) {
+    if (ip->type == T_DIR)
+        ip->nlink = 0;
+    else
+        ip->nlink--;
+    iupdate(ip);
+}
+
 word sys_unlinkat(void) {
     word r = argpath(0, 1);
     if (r < 0)
@@ -288,8 +300,7 @@ word sys_unlinkat(void) {
         iupdate(dp);
     }
     iput(dp);
-    ip->nlink--;
-    iupdate(ip);
+    unlinked(ip);
     iput(ip);
     return 0;
 }
@@ -334,8 +345,7 @@ static word replace(struct inode *dp, struct inode *ip, struct inode *target) {
         dp->nlink--;
         iupdate(dp);
     }
-    target->nlink--;
-    iupdate(target);
+    unlinked(target);
     return 0;
 }
 

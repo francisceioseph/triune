@@ -195,7 +195,8 @@ fn files_and_the_environment() {
 }
 
 /// On a full disk `mkdir` gives `ENOSPC`, and no inode, block or link is
-/// lost.
+/// lost; a directory that goes gives back its own, also one of the image. A
+/// directory counts its entry, its `.` and the `..` of each in it (ADR-0029).
 #[test]
 fn a_full_disk_refuses_a_directory() {
     let (stop, output) = run("full");
@@ -209,13 +210,21 @@ fn a_full_disk_refuses_a_directory() {
          links of /: 5\n\
          one block: mkdir in p failed 120 times\n\
          access p/d: -1 No such file or directory\n\
-         links of p: 1\n\
+         links of p: 2\n\
          one block: mkdir: 0 \n\
          access d/..: 0 \n\
          links of /: 6\n\
          mkdir d/e: -1 No space left on device\n\
          rmdir d: 0 \n\
-         links of /: 5\n"
+         links of /: 5\n\
+         the last block: write: 1 \n\
+         rmdir dev: 0 \n\
+         write: 1 \n\
+         links of a: 2\n\
+         no block: write: -1 No space left on device\n\
+         rename a over b: 0 \n\
+         write: 1 \n\
+         links of /: 5, of b: 2\n"
     );
 }
 

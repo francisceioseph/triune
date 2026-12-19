@@ -1,4 +1,5 @@
-/* A full disk: mkdir says so, and leaves nothing behind. Each line names a
+/* A full disk: mkdir says so, and leaves nothing behind; a directory that
+   goes gives its block back. Each line names a
    check and what it gave. */
 #include <errno.h>
 #include <fcntl.h>
@@ -81,5 +82,24 @@ int main(void) {
     show("mkdir d/e", mkdir("/d/e", 0755));
     show("rmdir d", rmdir("/d"));
     printf("links of /: %ld\n", links("/"));
+
+    /* A directory of the image gives its block back. */
+    show("the last block: write", one("/w"));
+    unlink("/dev/console");
+    unlink("/dev/screen");
+    unlink("/dev/pointer");
+    show("rmdir dev", rmdir("/dev"));
+    show("write", one("/v"));
+    unlink("/v");
+
+    /* So does one that a rename replaces. */
+    mkdir("/a", 0755);
+    printf("links of a: %ld\n", links("/a"));
+    unlink("/w");
+    mkdir("/b", 0755);
+    show("no block: write", one("/v"));
+    show("rename a over b", rename("/a", "/b"));
+    show("write", one("/v"));
+    printf("links of /: %ld, of b: %ld\n", links("/"), links("/b"));
     return 0;
 }
