@@ -910,9 +910,9 @@ fn errors_travel_in_a_slot() {
         "        to_throw(to_created(",
         "&TO_cls_M_Missing));\n        return 0;\n",
         // A try keeps the result until the slot is tested; an error leaves
-        // through the defers and releases, and the variable is declared
+        // through the defers and releases, outside the slot, and the variable is declared
         // after the test.
-        "    TO_tmp_0 = TO_fn_M_find(n);\n    if (to_error)\n    {\n        {\n            printf(\"left\\n\");\n        }\n        to_release(a);\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
+        "    TO_tmp_0 = TO_fn_M_find(n);\n    if (to_error)\n    {\n        {\n            id TO_thrown = to_caught();\n            {\n                printf(\"left\\n\");\n            }\n            to_release(a);\n            to_throw(TO_thrown);\n        }\n        return 0;\n    }\n    id s = TO_tmp_0;\n",
         // Scalars wait in values of their own type; a void function returns.
         "    long TO_val_0;\n",
         "    TO_val_1 = TO_fn_M_count(k);\n    if (to_error)\n    {\n        return;\n    }\n    (k = TO_val_1);\n",

@@ -151,13 +151,20 @@ static struct inode *create(const char *pth, word type, word excl, word *err) {
     }
     ip->nlink = 1;
     iupdate(ip);
+    /* The disk may fill up at any of these: dp counts the link of ".." only
+       when all are there. */
+    word r = 0;
     if (type == T_DIR) {
+        r = dirlink(ip, ".", ip->inum);
+        if (r == 0)
+            r = dirlink(ip, "..", dp->inum);
+    }
+    if (r == 0)
+        r = dirlink(dp, name, ip->inum);
+    if (r == 0 && type == T_DIR) {
         dp->nlink++;
         iupdate(dp);
-        if (dirlink(ip, ".", ip->inum) < 0 || dirlink(ip, "..", dp->inum) < 0)
-            panic("create: dots");
     }
-    word r = dirlink(dp, name, ip->inum);
     iput(dp);
     if (r < 0) {
         ip->nlink = 0;

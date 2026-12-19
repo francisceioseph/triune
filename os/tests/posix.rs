@@ -194,6 +194,31 @@ fn files_and_the_environment() {
     );
 }
 
+/// On a full disk `mkdir` gives `ENOSPC`, and no inode, block or link is
+/// lost.
+#[test]
+fn a_full_disk_refuses_a_directory() {
+    let (stop, output) = run("full");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "links of /: 5\n\
+         no block: write: -1 No space left on device\n\
+         no block: mkdir failed 120 times\n\
+         access d: -1 No such file or directory\n\
+         links of /: 5\n\
+         one block: mkdir in p failed 120 times\n\
+         access p/d: -1 No such file or directory\n\
+         links of p: 1\n\
+         one block: mkdir: 0 \n\
+         access d/..: 0 \n\
+         links of /: 6\n\
+         mkdir d/e: -1 No space left on device\n\
+         rmdir d: 0 \n\
+         links of /: 5\n"
+    );
+}
+
 /// The clocks, sleeping and calendar time, and the times of files
 /// (ADR-0044).
 #[test]

@@ -364,7 +364,7 @@ defer { printf(c"done\n"); }
 - The blocks of a scope run last first, interleaved with the releases of its strong locals (§7). A block sees the locals declared before it.
 - The block MUST NOT be left: `return`, and `break` or `continue` that would leave it, MUST NOT be written inside it, nor `goto` or a label. A loop inside it may `break` and `continue`.
 - A `defer` MUST NOT be written directly in the body of a `switch`, and a function with a `defer` MUST NOT use `goto`.
-- An error MUST NOT leave the block: a `try` or `throw` inside it MUST be caught by a `do` inside it. `try?` and `try!` are allowed.
+- An error MUST NOT leave the block: a `try` or `throw` inside it MUST be caught by a `do` inside it. `try?` and `try!` are allowed. Errors caught in the block, or in a `dealloc`, do not change the error that is leaving the scope.
 
 **M7.** Errors are objects of class `TOError` or a subclass (§8), thrown and caught ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)):
 

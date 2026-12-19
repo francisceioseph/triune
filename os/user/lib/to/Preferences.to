@@ -50,7 +50,7 @@ public class TOPreferences {
         TOString start = name.appending(" ");
         TOArray<TOString> all = lines();
         if (!TOFile.exists(homeFolder())) {
-            try makeRoomyFolder(homeFolder());
+            try TODirectory.make(homeFolder());
         }
         TOString part = file().appending(".part");
         do {

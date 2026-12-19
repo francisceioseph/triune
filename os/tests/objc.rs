@@ -210,6 +210,13 @@ fn defer_and_errors_leave_scopes_in_order() {
          free load\n\
          other: empty name\n\
          outer caught it\n\
+         inner got 4\n\
+         defer caught empty name\n\
+         free mine\n\
+         free lost\n\
+         inner got 2\n\
+         inner caught nope: not found\n\
+         busy threw nope: not found\n\
          free arg\n\
          refused\n\
          free none\n\

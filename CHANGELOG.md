@@ -145,6 +145,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 - Spec chapters 3, 5, 7 and 10 for chapter 8: chapter 3 closes the questions of page size and atomics and makes the sign split of addresses a kernel convention; chapter 5 assigns class 8 to atomic accesses; chapter 7 adds `satp`, `SUM`, `MXR`, the page-fault codes and delegable `medeleg` trits 14 to 16.
 - Spec chapter 9: the minimal environment runs its program in mode M, services only `ECALL` from M, and delivers every other trap through `xtvec`, stopping as before while `xtvec` is 0. Chapters 2, 5 and 10 point to chapter 7. Roadmap: the interrupt controller and the block device move to M4.
+- Triune OS: `mkdir` on a full disk gives `ENOSPC`, where the kernel stopped the machine, and leaves no inode, block or link behind. The kit no longer tests for room before it makes a folder.
+- TObjC: an error being thrown waits outside the slot of the runtime while `defer` bodies and `dealloc` run, so that a `try?` or a `do`/`catch` there no longer takes it; and a `do`/`catch` in a `defer` compiles when its scope has more than one exit, as `tobjc/language.md` allows.
 - Triune OS C library: `malloc` aligns the start of the heap to 24, as spec §11.6 requires; a `__tword` stored in allocated memory could fault before.
 - README: the zero register is `r0`, as in chapter 2, not `x0`.
 - `AGENTS.md`: a *Build and test* section replaces *When code arrives*.

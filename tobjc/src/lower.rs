@@ -7,7 +7,7 @@
 //! `to_msgSend` cast to the method's type, found from the receiver's
 //! static type.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -1100,9 +1100,15 @@ enum FrameKind {
 enum Exit {
     /// Release a strong local: the C expression that does it.
     Release(String),
-    /// Run the body of a `defer`: its C statements, lowered at depth 1.
+    /// Run the body of a `defer`: its C statements, lowered at depth 1,
+    /// with [`COPY`] in its labels.
     Defer(String),
 }
+
+/// Ends the number of each label in the body of a `defer`, until the body is
+/// emitted: each copy of it puts a number of its own there, as C wants labels
+/// that differ.
+const COPY: char = '\u{1}';
 
 impl Exit {
     /// The C of this exit, indented by `ind`.
@@ -1120,15 +1126,6 @@ impl Exit {
             }
         }
     }
-}
-
-/// The C of `exits`, last first, indented by `ind`.
-fn emit_exits(exits: &[Exit], ind: &str) -> String {
-    let mut out = String::new();
-    for x in exits.iter().rev() {
-        x.emit(ind, &mut out);
-    }
-    out
 }
 
 /// A scope, with what leaving it must do, in order of declaration: release
@@ -1195,6 +1192,8 @@ struct FnCtx {
     vals: Vec<String>,
     /// How many `do`/`catch` it has.
     dos: usize,
+    /// How many copies of `defer` bodies with labels it has.
+    copies: Cell<usize>,
     /// The `do`/`catch` whose body has a `try` or `throw` that reaches
     /// their clauses.
     caught: HashSet<usize>,
@@ -1236,6 +1235,36 @@ impl FnCtx {
         out
     }
 
+    /// The C of `exits`, last first, indented by `ind`.
+    fn emit_exits(&self, exits: &[Exit], ind: &str) -> String {
+        let mut out = String::new();
+        for x in exits.iter().rev() {
+            x.emit(ind, &mut out);
+        }
+        if !out.contains(COPY) {
+            return out;
+        }
+        let k = self.copies.get();
+        self.copies.set(k + 1);
+        // Inside another `defer`, this copy will be copied too.
+        out.replace(COPY, &format!("_{k}{}", self.label_end()))
+    }
+
+    /// What ends the number of a label here: [`COPY`] in a `defer`.
+    fn label_end(&self) -> String {
+        self.in_defer().map_or(String::new(), |_| COPY.to_string())
+    }
+
+    /// Whether an error thrown here runs a `defer` on its way to the
+    /// innermost `do`, or out of the function.
+    fn throws_past_defer(&self) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .take_while(|f| !matches!(f.kind, FrameKind::Do(_)))
+            .any(|f| f.exits.iter().any(|x| matches!(x, Exit::Defer(_))))
+    }
+
     /// The exits of the frames being left, down to, and not including,
     /// the first one that `stop` accepts; all of them when none does.
     fn leaving(&self, ind: &str, stop: impl Fn(FrameKind) -> bool) -> String {
@@ -1244,7 +1273,7 @@ impl FnCtx {
             if stop(f.kind) {
                 break;
             }
-            out.push_str(&emit_exits(&f.exits, ind));
+            out.push_str(&self.emit_exits(&f.exits, ind));
         }
         out
     }
@@ -1929,7 +1958,7 @@ impl Gen {
             Some(Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Throw(..))
         ) {
             let ind = "    ".repeat(depth);
-            out.push_str(&emit_exits(&frame.exits, &ind));
+            out.push_str(&self.f.emit_exits(&frame.exits, &ind));
         }
         self.f.scopes.pop();
         Ok(out)
@@ -2088,11 +2117,23 @@ impl Gen {
                 _ => {}
             }
         }
-        let leave = self.f.leaving(ind, |k| matches!(k, FrameKind::Do(_)));
+        let is_do = |k| matches!(k, FrameKind::Do(_));
+        // The body of a `defer` may catch errors of its own, so this one is
+        // out of the slot while it runs.
+        let leave = if self.f.throws_past_defer() {
+            let inner = format!("{ind}    ");
+            let exits = self.f.leaving(&inner, is_do);
+            format!(
+                "{ind}{{\n{inner}id TO_thrown = to_caught();\n{exits}{inner}to_throw(TO_thrown);\n{ind}}}\n"
+            )
+        } else {
+            self.f.leaving(ind, is_do)
+        };
         match target {
             Some(n) => {
                 self.f.caught.insert(n);
-                Ok(format!("{leave}{ind}goto TO_catch_{n};\n"))
+                let end = self.f.label_end();
+                Ok(format!("{leave}{ind}goto TO_catch_{n}{end};\n"))
             }
             None if self.f.throws => {
                 let zero = match &self.f.ret {
@@ -2277,8 +2318,9 @@ impl Gen {
                 "nothing in the body of this `do` throws, so its `catch` clauses never run: remove the `do`",
             ));
         }
+        let end = self.f.label_end();
         let mut out = format!(
-            "{ind}{{\n{body_c}{ind}}}\n{ind}goto TO_done_{n};\nTO_catch_{n}:\n{ind}{{\n{inner}id TO_err = to_caught();\n"
+            "{ind}{{\n{body_c}{ind}}}\n{ind}goto TO_done_{n}{end};\nTO_catch_{n}{end}:\n{ind}{{\n{inner}id TO_err = to_caught();\n"
         );
         let mut all = false;
         for (i, c) in clauses.iter().enumerate() {
@@ -2325,7 +2367,7 @@ impl Gen {
                 "{inner}else\n{inner}{{\n{deeper}to_throw(TO_err);\n{jump}{inner}}}\n"
             );
         }
-        let _ = write!(out, "{ind}}}\nTO_done_{n}:\n{ind};\n");
+        let _ = write!(out, "{ind}}}\nTO_done_{n}{end}:\n{ind};\n");
         Ok(out)
     }
 
@@ -2573,7 +2615,7 @@ impl Gen {
         }
         let mut out =
             format!("{ind}{{\n{inner}{init};\n{init_clears}{inner}for (; {cond}; {step})\n{body}");
-        out.push_str(&emit_exits(&exits, &inner));
+        out.push_str(&self.f.emit_exits(&exits, &inner));
         let _ = writeln!(out, "{ind}}}");
         Ok(out)
     }

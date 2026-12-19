@@ -24,37 +24,9 @@ private func origins() -> TOString {
     return TOPath.joining(root(), "from");
 }
 
-// Throws if the disk has no room for a new folder in folder: a block for it, one
-// for its line there, and one to point to that. The kernel stops the machine when
-// it runs out of blocks while it makes one, so this writes as much in a file.
-private func needRoom(_ folder: TOString) throws {
-    TOString probe = TOTransfer.joining(folder, TOTransfer.freeName(".room", in: folder));
-    TOString text = "                                                                ";
-    do {
-        TOFile f = try TOFile.writing(probe);
-        defer { f.close(); }
-        for (int i = 0; i < roomNeeded / 64; i++) {
-            try f.write(text);
-        }
-    } catch let e {
-        try? TOFile.remove(probe);
-        throw e;
-    }
-    try TOFile.remove(probe);
-}
-
-// Three blocks of the disk, in octets.
-private int roomNeeded = 6656;
-
-// Makes a folder, if there is room for it.
-public func makeRoomyFolder(_ path: TOString) throws {
-    try needRoom(TOTransfer.folder(of: path));
-    try TODirectory.make(path);
-}
-
 private func makeFolder(_ path: TOString) throws {
     if (!TOFile.exists(path)) {
-        try makeRoomyFolder(path);
+        try TODirectory.make(path);
     }
 }
 
@@ -323,7 +295,7 @@ public class TOMakeFolder : TOChange {
     }
 
     public func again() throws {
-        try makeRoomyFolder(path);
+        try TODirectory.make(path);
         self.place = path;
     }
 

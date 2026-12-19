@@ -68,6 +68,43 @@ func load(_ name: TOString) throws -> long {
     return k;
 }
 
+// Catches an error of its own, or none, and says which.
+func inner(_ name: TOString) {
+    do {
+        long k = try look(name);
+        printf(c"inner got %ld\n", k);
+    } catch let e {
+        printf(c"inner caught %s\n", e.description().cString());
+    }
+}
+
+// Catches an error while it is freed.
+class Careful {
+    func dealloc() {
+        inner("ok");
+        inner("nope");
+    }
+}
+
+// Throws, while what runs on the way out catches errors of its own.
+func busy(_ name: TOString) throws -> long {
+    Careful c = Careful();
+    defer {
+        try? pass(Note("mine"), false);
+        try? pass(Note("lost"), true);
+    }
+    defer {
+        do {
+            try look("");
+        } catch let e {
+            printf(c"defer caught %s\n", e.description().cString());
+        }
+    }
+    defer { inner("fine"); }
+    long k = try look(name);
+    return k;
+}
+
 // Gives back its note, or throws after taking it.
 func pass(_ n: Note, _ fail: bool) throws -> Note {
     if (fail) {
@@ -120,6 +157,15 @@ func main() -> int {
     attempt("nope");
     attempt("");
     nested();
+    // What runs on the way out does not touch the error being thrown.
+    do {
+        long k = try busy("nope");
+        printf(c"not here %ld\n", k);
+    } catch let e as Missing {
+        printf(c"busy threw %s\n", e.description().cString());
+    } catch let e {
+        printf(c"not this %s\n", e.description().cString());
+    }
     // An argument is released when its call throws.
     do {
         Note kept = try pass(Note("arg"), true);

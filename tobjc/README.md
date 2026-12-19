@@ -75,7 +75,9 @@ if (to_error)
 id f = TO_tmp_1;
 ```
 
-A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_caught()` takes the error and `to_is_kind` chooses the `catch`.
+A `defer` body may catch errors of its own, so when one runs on the way, the error waits in `TO_thrown`, between `to_caught()` and `to_throw()`; `to_dead` does the same around `dealloc`.
+
+A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_caught()` takes the error and `to_is_kind` chooses the `catch`. In a `defer`, whose body the C repeats at each exit, each copy adds a number of its own to the labels.
 
 **A closure is an object with its captures** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)). Closure *n* of module `M` gives `struct TO_cl_M_n`, a `struct TOClosure` followed by the captures; `TO_cl_M_n_fn`, its body, whose first parameter is the closure; `TO_cl_M_n_new`, which makes one; and `TO_cl_M_n_drop`, which releases the captures. The body reads a capture as `TO_e->x`. The compiler lowers the body first, and captures the names it used.
 

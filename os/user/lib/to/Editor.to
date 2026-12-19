@@ -823,7 +823,7 @@ public class TOEditor : TOScene {
         name.text = "";
         do {
             if (TOTransfer.folder(of: field.text).isEqual(homeFolder()) && !TOFile.exists(homeFolder())) {
-                try makeRoomyFolder(homeFolder());
+                try TODirectory.make(homeFolder());
             }
         } catch let e {
             self.say(e.description());

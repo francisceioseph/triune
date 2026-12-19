@@ -273,15 +273,21 @@ id to_weak_load(id *slot) {
     return to_retain(*slot);
 }
 
+id to_error = NULL;
+
 /* Frees obj, whose last reference to_release has just taken away. The
    count stays 0 meanwhile, so that what dealloc does with self does not
-   free it again. */
+   free it again. An error being thrown waits outside the slot, since
+   dealloc may catch errors of its own. */
 void to_dead(id obj) {
     if (obj->refcount != 0) {
         obj->refcount = 0;
         weak_zero(obj);
     }
+    id thrown = to_error;
+    to_error = NULL;
     ((void (*)(id, SEL))to_msgSend)(obj, TO_sel_dealloc);
+    to_error = thrown;
 }
 
 Class to_class_of(id obj) {
@@ -300,8 +306,6 @@ id to_created(id obj, Class cls) {
     }
     return obj;
 }
-
-id to_error = NULL;
 
 void to_throw(id err) {
     to_release(to_error);
