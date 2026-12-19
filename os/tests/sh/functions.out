@@ -1,0 +1,40 @@
+hello Ada, 2 arguments, in ./script
+Ada 4 one
+status 7
+status 1
+step 1
+early gave 4
+return keeps the status
+X is inside
+X is outside
+X is changed
+X is alone
+status 3, X is changed
+8 a
+7 b
+6 c
+5 d
+4 e
+3 f
+2 g
+1 h
+back with 0
+back with 1
+back with 2
+back with 3
+back with 4
+back with 5
+back with 6
+back with 7
+my cat: file
+my second cat
+real
+inner of x
+hello Bob, 1 arguments, in ./script
+one
+two
+X is changed
+hello pipe, 1 arguments, in ./script
+who is Bob
+no, 7
+status 0

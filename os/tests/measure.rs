@@ -55,6 +55,16 @@ fn instructions() {
             "for x in a b c d e f g h i j; do echo $x; done\n".to_owned(),
             1,
         ),
+        (
+            "calling a function in a for loop",
+            "f() { :; }\nfor x in a b c d e f g h i j; do f $x; done\n".to_owned(),
+            10,
+        ),
+        (
+            "running an empty script",
+            "echo : > /tmp/s\nsh /tmp/s\nsh /tmp/s\n".to_owned(),
+            2,
+        ),
     ];
     eprintln!("boot and exit: {base}");
     for (name, input, n) in cases {

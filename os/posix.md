@@ -17,7 +17,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Area | Implemented | Differs | Missing |
 |------|-------------|---------|---------|
-| Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid`, process groups (`setpgid`, `getpgid`, `getpgrp`, `killpg`) | | `vfork`, `posix_spawn`, sessions, `nice` |
+| Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`, and through `sh` for scripts), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid`, process groups (`setpgid`, `getpgid`, `getpgrp`, `killpg`) | | `vfork`, `posix_spawn`, sessions, `nice` |
 | Signals | `kill`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `pause`, `alarm`, the `sigset_t` functions, `SIGPIPE`, `EINTR` | Signals 1 … 31; stop and continue signals do nothing; calls are never restarted; a fault always ends the process | job control, `sigqueue`, real-time signals, `SA_SIGINFO`, `setitimer` intervals |
 | Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat`, `rename`, `link`, `access`, `ftruncate`, `truncate`, `remove` | `open` with a directory descriptor other than `AT_FDCWD` is refused; `access` only tells whether a file exists | `symlink`, `fcntl`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
@@ -44,7 +44,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Utility | Options |
 |---------|---------|
-| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `cd`, `exit`, `wait`, `export`, `unset` ([sh.md](sh.md)); no functions, `case`, `$(…)` or scripts in files |
+| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `until`, `case`, `{ }`, `( )`, functions, scripts in files, `$1` … `$@`, `cd`, `exit`, `wait`, `export`, `unset`, `break`, `continue`, `return`, `set --`, `shift`, `.`, `:` ([sh.md](sh.md)); no `$(…)`, arithmetic or here-documents |
 | `cat`, `cp`, `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`, `-NAME`, `-s NAME`, `-l`, groups), `ln` (hard links), `ls` (`-a`, `-l`, with the day of the last change), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sleep`, `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`), `yes` | as listed |
 
 ## Tests

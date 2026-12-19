@@ -81,11 +81,32 @@ int execv(const char *path, char *const argv[]) {
     return execve(path, argv, environ);
 }
 
+/* Runs the file at path. One that is no program is a script, which the
+   shell runs with the same arguments (ADR-0071). */
+static int run_file(const char *path, char *const argv[]) {
+    execv(path, argv);
+    if (errno != ENOEXEC)
+        return -1;
+    char *args[18];
+    int n = 2;
+    args[0] = "sh";
+    args[1] = (char *)path;
+    for (int i = 1; argv[0] != NULL && argv[i] != NULL; i++) {
+        if (n == 17) {
+            errno = E2BIG;
+            return -1;
+        }
+        args[n++] = argv[i];
+    }
+    args[n] = NULL;
+    return execv("/bin/sh", args);
+}
+
 /* Runs file from each directory of PATH in turn, /bin if PATH is not set,
    unless its name holds a slash. */
 int execvp(const char *file, char *const argv[]) {
     if (strchr(file, '/') != NULL)
-        return execv(file, argv);
+        return run_file(file, argv);
     const char *dirs = getenv("PATH");
     if (dirs == NULL)
         dirs = "/bin";
@@ -103,7 +124,7 @@ int execvp(const char *file, char *const argv[]) {
                 path[len++] = '.';
             path[len] = '/';
             strcpy(path + len + 1, file);
-            execv(path, argv);
+            run_file(path, argv);
             if (errno != ENOENT)
                 err = errno;
         }

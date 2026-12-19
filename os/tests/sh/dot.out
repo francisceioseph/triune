@@ -1,0 +1,13 @@
+in lib: one
+status 3, V is set
+f of lib2, here
+2 a b c
+status 9, W is outer
+name x 2
+one
+two
+status 1
+from a pipe
+1
+2
+status 0

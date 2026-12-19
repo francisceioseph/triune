@@ -31,7 +31,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery` and `paint`, a menu for the window in front, and windows that move and overlap (milestones M15 to M19, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
-| `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with variables and control flow, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md)) |
+| `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 

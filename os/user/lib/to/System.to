@@ -161,6 +161,16 @@ public class TOFile {
         return TOFile(descriptor: 2, path: nil, closes: false);
     }
 
+    // Another descriptor, the lowest that is free, for what descriptor d
+    // refers to.
+    public class func duplicate(of d: int) throws -> TOFile {
+        int fd = dup(d);
+        if (fd < 0) {
+            throw TOSystemError(code: errno, name: #(d).description());
+        }
+        return TOFile(descriptor: fd, path: nil, closes: true);
+    }
+
     // At most max octets: empty at the end of the file.
     public func read(max: int) throws -> TOData {
         TOData out = TOData();

@@ -1,0 +1,20 @@
+a b a   b $X $X
+ab cd
+a   b
+[] end
+0
+1
+3: xa|by za|b|
+a "quoted" word it's
+a#b
+f1 f2 f1 g1 f* f1 f2 h*
+f* f1 f2
+0
+0
+a
+b
+1
+12
+a
+if then fi do done case esac { } !
+status 0

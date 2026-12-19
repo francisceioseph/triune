@@ -225,9 +225,15 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 **Demo:** a session in the Workspace deletes a file and brings it back, changes another in Edit, closes it without saving, finds the change there when it opens again, and saves it. Log Out closes the window. Done.
 
+### M20: Paint
+
+- [ ] `paint` written again as a window of the Workspace, in the look of M18
+
+**Demo:** a session in the Workspace opens Paint from the Dock, draws, and goes back to the other windows.
+
 ### Programs for the desktop
 
-Candidates for M20 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
+Candidates for after M20. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
 
 | Program | Does | Status |
 |---------|------|--------|
@@ -255,6 +261,24 @@ Mail and a web browser need a network, which the platform does not have. An inte
 
 - A window server in its own process, with IPC between it and the programs
 - Vector fonts, which want floating point or careful fixed point
+
+## M21: Software we did not write
+
+The goal is that existing C programs and shell scripts run on Triune OS, not that it covers all of POSIX: each program chosen decides what is added, and [os/posix.md](../../os/posix.md) tracks it.
+
+- [x] `sh`: scripts in files, functions and `case` ([ADR-0071](../adr/0071-shell-scripts.md))
+- [ ] `sh`: `$(…)`, arithmetic, here-documents and descriptors
+- [ ] [zForth](https://github.com/zevv/zForth), a small Forth, built from its own source with few or no changes, and what it needs of the C library and the preprocessor
+- [ ] [kilo](https://github.com/antirez/kilo), an editor for the terminal, in the same way
+
+**Demo:** a shell script in a file runs a program in zForth and uses its result, and kilo edits the script.
+
+Later, in the same direction:
+
+- Lua, which wants `setjmp` and floating point. Tri-C has no floating point ([spec §11](../../spec/11-c-abi.md)), so it waits for the extension below or for a way to build Lua with integers only.
+- A larger editor, in the style of `vi`, with `fcntl`, `select` or `poll`, and job control
+
+Threads, `mmap`, owners and permissions, and sockets wait until a program needs them.
 
 ## Beyond
 
