@@ -49,6 +49,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 - The cursor keys and the keys of the editing pad come as escape sequences, and give `keyUp`, `keyDown`, `keyLeft`, `keyRight`, `keyHome`, `keyEnd`, `keyPageUp`, `keyPageDown`, `keyInsert`, `keyDelete` and `keyBackTab` (Shift-Tab). A sequence the library does not know gives `keyUnknown`.
 - Escape alone is 27. The library tells it from the start of a sequence by waiting a tenth of a second for what follows, through `VTIME`.
 - Alt with a key is `keyAlt` plus the key, such as `keyAlt + 'c'` ([ADR-0065](../docs/adr/0065-alt-commands.md)). It is for commands: letters alone are typed, or find a line of a list.
+- Shift with a key that moves is `keyShift` plus the key, such as `keyShift + keyLeft`, and selects ([ADR-0070](../docs/adr/0070-one-editor-that-keeps-changes.md)). If no view takes it, the application sends the key without Shift.
 
 ### Views, windows and responders
 
@@ -221,7 +222,7 @@ class Show : TOApplication {
 }
 ```
 
-The modules `Calculator`, `Trits`, `Browser`, `Gallery` and `Viewer` are windows for either context. `calc`, `trits`, `files` and `gallery` fill the terminal with the first four, and `workspace` shows them all on the screen.
+The modules `Calculator`, `Trits`, `Browser`, `Gallery` and `Editor` are windows for either context. `calc`, `trits`, `files`, `gallery` and `edit` fill the terminal with one each, and `workspace` shows them all on the screen.
 
 ## Windows from descriptions
 
@@ -279,6 +280,16 @@ class Counter : TOScene {
 Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()`, `fillAcross()` and `fillDown()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
 
 `drawsPixels()` of the context tells the screen from a terminal, for a body that shows less there, as that of [Browser](user/lib/to/Browser.to) does.
+
+## Text and what is kept of it
+
+[Editor](user/lib/to/Editor.to) is the editor of the terminal and of the Workspace ([ADR-0070](../docs/adr/0070-one-editor-that-keeps-changes.md)), in three parts that other programs can use:
+
+- `TOLines`, in [Text](user/lib/to/Text.to), is a text as lines that wrap between words. `setWidth(_:)` says how wide its rows are, and `rowCount(_:)` and `start(_:row:)` where they start. `TOTextChange` is a change of it, for `TOUndo`.
+- `TOTextView` shows and edits a `TOLines`, with a cursor, a selection and a history.
+- `TODrafts`, in [Drafts](user/lib/to/Drafts.to), keeps a text that was not saved in `.edit`, in the user's folder, with the path of its file and how the file was.
+
+A window that has changes in no file sets `edited`, and its title has a dot. `mayEnd()` of a window is asked before the program ends: there it keeps what it has to, and returning `false` stops the program from ending.
 
 ## Undo and the Bin
 

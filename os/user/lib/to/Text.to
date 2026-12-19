@@ -1,0 +1,423 @@
+// Text: a text to edit, as lines that wrap between words, and its changes, which
+// come undone (milestone M19, ADR-0070). edit and the Edit of the Workspace show
+// it with the module Editor.
+module Text;
+
+cimport "stdlib.h";
+cimport "string.h";
+import System;
+import TUI;
+import Undo;
+
+// Lines of octets, each ending in a 0 that is not part of it. Each wraps in rows
+// as wide as setWidth(_:) says; where they start is found when it is asked for,
+// and again only after the line changes.
+public class TOLines {
+    private char **lines;
+    private tword *lengths;
+    private tword *capacities;
+    // For each line nil, or how many rows it has and where each starts.
+    private tword **rows;
+    private tword used;
+    private tword room;
+    private int across;
+    // Whether the file ends with the end of a line, as it should.
+    public bool ends;
+    // Whether nothing at all, and not an empty line, is an empty text.
+    private bool blank;
+
+    public init() {
+        super.init();
+        room = 64;
+        used = 0;
+        across = 80;
+        _ends = true;
+        blank = true;
+        lines = (char **)malloc((size_t)room * sizeof(char *));
+        lengths = (tword *)malloc((size_t)room * sizeof(tword));
+        capacities = (tword *)malloc((size_t)room * sizeof(tword));
+        rows = (tword **)malloc((size_t)room * sizeof(tword *));
+        self.insertLine(0, c"", 0);
+    }
+
+    func dealloc() {
+        for (tword i = 0; i < used; i++) {
+            free(lines[i]);
+            free(rows[i]);
+        }
+        free(lines);
+        free(lengths);
+        free(capacities);
+        free(rows);
+    }
+
+    public func count() -> tword {
+        return used;
+    }
+
+    public func length(_ l: tword) -> tword {
+        return lengths[l];
+    }
+
+    public func octets(_ l: tword) -> const char * {
+        return lines[l];
+    }
+
+    // Line l changed, so its rows have to be found again.
+    private func spoil(_ l: tword) {
+        free(rows[l]);
+        rows[l] = NULL;
+    }
+
+    // How wide the rows are.
+    public func setWidth(_ w: int) {
+        if (w == across) {
+            return;
+        }
+        across = w;
+        for (tword i = 0; i < used; i++) {
+            self.spoil(i);
+        }
+    }
+
+    // Finds where the rows of line l start: after the last blank that fits, or, in
+    // a word that is longer than a row, where it has to.
+    private func wrap(_ l: tword) {
+        TOContext x = drawingContext();
+        const char *s = lines[l];
+        int n = (int)lengths[l];
+        int many = 4;
+        tword *r = (tword *)malloc((size_t)many * sizeof(tword));
+        int k = 1;
+        int at = 0;
+        r[1] = 0;
+        while (true) {
+            int end = at + x.fitting(s + at, n - at, in: across);
+            if (end >= n) {
+                break;
+            }
+            int cut = end;
+            while (cut > at && s[cut - 1] != ' ') {
+                cut--;
+            }
+            at = cut > at ? cut : end > at ? end : at + 1;
+            k++;
+            if (k >= many) {
+                many = 2 * many;
+                r = (tword *)realloc(r, (size_t)many * sizeof(tword));
+            }
+            r[k] = (tword)at;
+        }
+        r[0] = (tword)k;
+        rows[l] = r;
+    }
+
+    public func rowCount(_ l: tword) -> int {
+        if (rows[l] == NULL) {
+            self.wrap(l);
+        }
+        return (int)rows[l][0];
+    }
+
+    // The first octet of row r of line l; for the row after the last, its length.
+    public func start(_ l: tword, row r: int) -> tword {
+        return r < self.rowCount(l) ? rows[l][r + 1] : lengths[l];
+    }
+
+    // The row of line l that octet c is in.
+    public func row(_ l: tword, _ c: tword) -> int {
+        int r = self.rowCount(l) - 1;
+        while (r > 0 && rows[l][r + 1] > c) {
+            r--;
+        }
+        return r;
+    }
+
+    private func reserve(_ l: tword, _ n: tword) {
+        if (n + 1 <= capacities[l]) {
+            return;
+        }
+        tword c = capacities[l] * 2;
+        if (c < n + 1) {
+            c = n + 1;
+        }
+        lines[l] = (char *)realloc(lines[l], (size_t)c);
+        capacities[l] = c;
+    }
+
+    private func insertLine(_ l: tword, _ s: const char *, _ n: tword) {
+        if (used == room) {
+            room = room * 2;
+            lines = (char **)realloc(lines, (size_t)room * sizeof(char *));
+            lengths = (tword *)realloc(lengths, (size_t)room * sizeof(tword));
+            capacities = (tword *)realloc(capacities, (size_t)room * sizeof(tword));
+            rows = (tword **)realloc(rows, (size_t)room * sizeof(tword *));
+        }
+        for (tword i = used; i > l; i--) {
+            lines[i] = lines[i - 1];
+            lengths[i] = lengths[i - 1];
+            capacities[i] = capacities[i - 1];
+            rows[i] = rows[i - 1];
+        }
+        used++;
+        tword c = n + 16;
+        lines[l] = (char *)malloc((size_t)c);
+        capacities[l] = c;
+        memcpy(lines[l], s, (size_t)n);
+        lines[l][n] = 0;
+        lengths[l] = n;
+        rows[l] = NULL;
+    }
+
+    // Takes away the lines from a to b − 1.
+    private func removeLines(_ a: tword, _ b: tword) {
+        for (tword i = a; i < b; i++) {
+            free(lines[i]);
+            free(rows[i]);
+        }
+        for (tword i = b; i < used; i++) {
+            lines[i - b + a] = lines[i];
+            lengths[i - b + a] = lengths[i];
+            capacities[i - b + a] = capacities[i];
+            rows[i - b + a] = rows[i];
+        }
+        used = used - (b - a);
+    }
+
+    // Puts n octets from s in line l before octet c.
+    private func put(_ l: tword, _ c: tword, _ s: const char *, _ n: tword) {
+        self.reserve(l, lengths[l] + n);
+        char *p = lines[l];
+        memmove(p + c + n, p + c, (size_t)(lengths[l] - c + 1));
+        memcpy(p + c, s, (size_t)n);
+        lengths[l] = lengths[l] + n;
+        self.spoil(l);
+    }
+
+    // Puts s, which may have ends of lines, before octet c of line l.
+    public func insert(_ s: TOString, _ l: tword, _ c: tword) {
+        const char *p = s.cString();
+        const char *end = strchr(p, '\n');
+        if (end == NULL) {
+            self.put(l, c, p, (tword)s.length());
+            return;
+        }
+        // What follows c goes after the last line of s.
+        self.insertLine(l + 1, lines[l] + c, lengths[l] - c);
+        lengths[l] = c;
+        lines[l][c] = 0;
+        self.put(l, c, p, (tword)(end - p));
+        p = end + 1;
+        tword at = l + 1;
+        end = strchr(p, '\n');
+        while (end != NULL) {
+            self.insertLine(at, p, (tword)(end - p));
+            at++;
+            p = end + 1;
+            end = strchr(p, '\n');
+        }
+        self.put(at, 0, p, (tword)strlen(p));
+    }
+
+    // The text from octet c of line l up to octet d of line m, with an end of line
+    // after each line but the last.
+    public func string(_ l: tword, _ c: tword, to m: tword, _ d: tword) -> TOString {
+        size_t n = 1;
+        for (tword i = l; i <= m; i++) {
+            n = n + (size_t)lengths[i] + 1;
+        }
+        char *out = (char *)malloc(n);
+        size_t at = 0;
+        for (tword i = l; i <= m; i++) {
+            tword from = i == l ? c : 0;
+            tword end = i == m ? d : lengths[i];
+            memcpy(out + at, lines[i] + from, (size_t)(end - from));
+            at = at + (size_t)(end - from);
+            if (i < m) {
+                out[at] = '\n';
+                at++;
+            }
+        }
+        out[at] = 0;
+        TOString s = TOString(cString: out);
+        free(out);
+        return s;
+    }
+
+    // Takes away the same.
+    public func remove(_ l: tword, _ c: tword, to m: tword, _ d: tword) {
+        if (l == m) {
+            char *p = lines[l];
+            memmove(p + c, p + d, (size_t)(lengths[l] - d + 1));
+            lengths[l] = lengths[l] - (d - c);
+            self.spoil(l);
+            return;
+        }
+        lengths[l] = c;
+        lines[l][c] = 0;
+        self.put(l, c, lines[m] + d, lengths[m] - d);
+        self.removeLines(l + 1, m + 1);
+    }
+
+    // The first octet at or after from in line l where needle starts, or −1.
+    public func find(_ needle: const char *, line l: tword, from: tword) -> tword {
+        tword n = (tword)strlen(needle);
+        for (tword c = from; c + n <= lengths[l]; c++) {
+            if (memcmp(lines[l] + c, needle, (size_t)n) == 0) {
+                return c;
+            }
+        }
+        return -1;
+    }
+
+    // Reads all of a file in place of what there is. Returns whether it is text:
+    // octets that no text has would be lost, and nothing is kept of it then.
+    public func read(from path: TOString) throws -> bool {
+        TOFile f = try TOFile.reading(path);
+        defer { f.close(); }
+        self.removeLines(0, used);
+        _ends = false;
+        blank = false;
+        bool text = true;
+        while (text) {
+            TOString? next = try f.readLine();
+            guard let line = next else {
+                break;
+            }
+            const char *s = line.cString();
+            int n = line.length();
+            for (int i = 0; i < n && text; i++) {
+                int c = (int)(unsigned char)s[i];
+                text = c >= 32 && c != 127 || c >= 8 && c <= 13 || c == 27;
+            }
+            _ends = n > 0 && s[n - 1] == '\n';
+            self.insertLine(used, s, (tword)(_ends ? n - 1 : n));
+        }
+        if (!text) {
+            self.removeLines(0, used);
+        }
+        if (used == 0) {
+            self.insertLine(0, c"", 0);
+            _ends = true;
+            blank = true;
+        }
+        return text;
+    }
+
+    // Writes all of it to a file.
+    public func write(to path: TOString) throws {
+        TOFile f = try TOFile.writing(path);
+        defer { f.close(); }
+        for (tword l = 0; l < used && !(blank && self.isEmpty()); l++) {
+            if (l + 1 < used || _ends) {
+                lines[l][lengths[l]] = '\n';
+                // The 0 after the line gives its place to the end of it.
+                int n = (int)lengths[l] + 1;
+                do {
+                    try f.write(octets: lines[l], count: n);
+                } catch let e {
+                    lines[l][lengths[l]] = 0;
+                    throw e;
+                }
+                lines[l][lengths[l]] = 0;
+            } else {
+                try f.write(octets: lines[l], count: (int)lengths[l]);
+            }
+        }
+    }
+
+    // Whether it has nothing at all.
+    public func isEmpty() -> bool {
+        return used == 1 && lengths[0] == 0;
+    }
+}
+
+// The most octets that are typed, or deleted one by one, as one change.
+private int mostTyped = 40;
+
+// A part of a text that another takes the place of.
+public class TOTextChange : TOChange {
+    private TOLines text;
+    private tword line;
+    private tword column;
+    private TOString removed;
+    private TOString added;
+    // Where the cursor goes after it: the end of what came in.
+    public readonly tword toLine;
+    public readonly tword toColumn;
+
+    // What is from octet c of line l up to octet d of line m gives its place to s.
+    public init(_ t: TOLines, _ l: tword, _ c: tword, to m: tword, _ d: tword, with s: TOString) {
+        super.init(title: "Edit");
+        text = t;
+        line = l;
+        column = c;
+        removed = t.string(l, c, to: m, d);
+        added = s;
+        _toLine = l;
+        _toColumn = c;
+    }
+
+    // Where s ends if it starts at the place of the change.
+    private func moveTo(end s: TOString) {
+        _toLine = line;
+        _toColumn = column;
+        const char *p = s.cString();
+        for (int i = 0; p[i] != 0; i++) {
+            if (p[i] == '\n') {
+                _toLine++;
+                _toColumn = 0;
+            } else {
+                _toColumn++;
+            }
+        }
+    }
+
+    private func swap(_ out: TOString, _ into: TOString) {
+        if (out.length() > 0) {
+            self.moveTo(end: out);
+            text.remove(line, column, to: _toLine, _toColumn);
+        }
+        if (into.length() > 0) {
+            text.insert(into, line, column);
+        }
+        self.moveTo(end: into);
+    }
+
+    public func again() throws {
+        self.swap(removed, added);
+    }
+
+    public func back() throws {
+        self.swap(added, removed);
+    }
+
+    // Types s, with no end of line, after what this added, as part of it. Returns
+    // whether it did: not if the cursor is elsewhere, or a word ended.
+    public func grow(_ s: TOString, _ l: tword, _ c: tword) -> bool {
+        int n = added.length();
+        if (l != _toLine || c != _toColumn || n == 0 || n >= mostTyped
+            || added.octet(at: n - 1) == ' ' && s.octet(at: 0) != ' ' || added.octet(at: n - 1) == '\n') {
+            return false;
+        }
+        text.insert(s, l, c);
+        added = added.appending(s);
+        _toColumn = _toColumn + (tword)s.length();
+        return true;
+    }
+
+    // Takes away the octet before the place of this, which only took away, as part
+    // of it. Returns whether it did.
+    public func shrink(_ l: tword, _ c: tword) -> bool {
+        if (added.length() > 0 || removed.length() >= mostTyped || l != line || c != column
+            || c == 0) {
+            return false;
+        }
+        TOString s = text.string(l, c - 1, to: l, c);
+        text.remove(l, c - 1, to: l, c);
+        removed = s.appending(removed);
+        column = c - 1;
+        _toColumn = column;
+        return true;
+    }
+}

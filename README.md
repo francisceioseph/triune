@@ -60,7 +60,7 @@ Sat Dec 12 20:04:32 UTC 2026
 
 | Command | What it is |
 |---------|------------|
-| `edit notes.txt` | a text editor: Ctrl-S saves, Ctrl-Q quits, Ctrl-F finds, a click places the cursor |
+| `edit notes.txt` | a text editor: Alt-S or Ctrl-S saves, Alt-Q or Ctrl-Q quits, Alt-F or Ctrl-F finds, Alt-Z undoes, Shift with the cursor keys selects, and Alt-X, Alt-C and Alt-V cut, copy and paste; changes that are not saved are there the next time |
 | `ls /bin \| more` | a pager: space, `b`, `/text`, `q` |
 | `calc` | a calculator that shows each result in decimal, balanced ternary and heptavintimal |
 | `trits` | a word as its 27 trits: `-`, `0` and `+` change one, and a number can be typed in decimal or base 27 |
@@ -68,7 +68,7 @@ Sat Dec 12 20:04:32 UTC 2026
 | `snake` | a game: the cursor keys turn the snake |
 | `files` | browses folders: Enter opens, letters find a name, and Alt gives commands: Alt-E edits, Alt-R renames, Delete moves to the Bin, Alt-B opens it, Alt-Z undoes, Alt-X, Alt-C and Alt-V move and copy, Alt-N makes a folder, Alt-1 and Alt-2 show columns or a table, Alt-F searches, Alt-I shows what a file is, Alt-Q quits; the mouse clicks too |
 
-`tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `workspace`, where the session starts, is a desktop: a Dock opens the browser of folders, the calculator, the Trit Inspector, the gallery of controls and `paint`, its first tile goes between day and night, and a menu shows what the window in front can do. Log Out stops the machine and closes the window; `--shell` starts in the shell instead, and Log Out then goes back to it. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
+`tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There, `paint` draws rectangles with the mouse, in the 27 colors whose channels are a trit each, blended by a weight that the wheel changes, and `workspace`, where the session starts, is a desktop: a Dock opens the browser of folders, the editor, the calculator, the Trit Inspector, the gallery of controls and `paint`, its first tile goes between day and night, and a menu shows what the window in front can do. Log Out stops the machine and closes the window; `--shell` starts in the shell instead, and Log Out then goes back to it. A disk from before milestone M14 lacks `/dev/screen`: use `--fresh` once.
 
 `exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
 
@@ -147,6 +147,7 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M16 | the look of the kit in pixels, from the design tokens of Ant Design, with tables, tabs and selects, and `gallery` |
 | M17 | the Workspace: a screen of 1024 × 768, a menu, a Dock, and a file viewer in columns where the mouse moves files |
 | M18 | a design of its own, by day and by night: smooth letters, commands with Alt, windows described by what they show, the Calculator written that way and the Trit Inspector |
+| M19 | Files anew, with Undo, a Bin, a shelf and an Inspector, and Edit on the screen, which keeps what was not saved |
 
 ## Contributing
 

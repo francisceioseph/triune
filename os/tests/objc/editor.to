@@ -1,0 +1,58 @@
+// Edit on the screen (ADR-0070). Ctrl-R paints everything again, Ctrl-N goes
+// between day and night, and Ctrl-O opens a file that changed after its draft.
+module Main;
+
+import Canvas;
+import Drafts;
+import Editor;
+import System;
+import TUI;
+import Text;
+
+class Show : TOApplication {
+    private TOCanvas canvas;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        self.show(TOEditor(path: "/t", row: 40, column: 100));
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+        } else if (k == 14) {
+            canvas.setNight(!canvas.isNight());
+        } else if (k == 15) {
+            self.show(TOEditor(path: "/u", row: 80, column: 140));
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func write(_ path: TOString, _ text: TOString) throws {
+    TOFile f = try TOFile.writing(path);
+    defer { f.close(); }
+    try f.write(text);
+}
+
+func main() -> int {
+    do {
+        TOString s = "A balanced ternary machine counts with three digits, minus one, zero and one, so a number and its negative are the same digits turned over, and no sign is needed.\n\n";
+        for (int i = 1; i < 40; i++) {
+            s = s.appending("Line \(i) of the text.\n");
+        }
+        try write("/t", s);
+        try write("/u", "what the other program wrote\n");
+        TOLines mine = TOLines();
+        mine.insert("what was typed here", 0, 0);
+        try TODrafts.keep(mine, -1, of: "/u", stamp: "1 1");
+    } catch let e {
+        e.report(program: "editor");
+        return 1;
+    }
+    Show(canvas: TOCanvas()).run();
+    return 0;
+}

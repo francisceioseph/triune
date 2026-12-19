@@ -63,7 +63,17 @@ pub fn octets(plain: u32, shifted: u32, state: u16) -> Vec<u8> {
         out.push(0x1b);
     }
     if let Some(seq) = special(sym, shift) {
-        out.extend(seq);
+        // With Shift, a key that moves selects: the sequence says so as xterm's
+        // does, with the modifier 2.
+        match seq {
+            [0x1b, b'[', last @ b'A'..=b'H'] if shift => {
+                out.extend([0x1b, b'[', b'1', b';', b'2', *last]);
+            }
+            [0x1b, b'[', page @ (b'5' | b'6'), b'~'] if shift => {
+                out.extend([0x1b, b'[', *page, b';', b'2', b'~']);
+            }
+            _ => out.extend(seq),
+        }
         return out;
     }
     let Some(c) = character(sym) else {
@@ -115,6 +125,9 @@ mod tests {
         assert_eq!(octets(0xff0d, 0, 0), b"\r");
         assert_eq!(octets(0xff09, 0xfe20, SHIFT), b"\x1b[Z");
         assert_eq!(octets(0xffff, 0, 0), b"\x1b[3~");
+        assert_eq!(octets(0xff53, 0, SHIFT), b"\x1b[1;2C");
+        assert_eq!(octets(0xff57, 0, SHIFT), b"\x1b[1;2F");
+        assert_eq!(octets(0xff56, 0, SHIFT), b"\x1b[6;2~");
         // Shift_L sends nothing.
         assert_eq!(octets(0xffe1, 0, 0), b"");
     }

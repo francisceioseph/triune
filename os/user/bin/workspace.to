@@ -19,7 +19,7 @@ import System;
 import TUI;
 import Trits;
 import Undo;
-import Viewer;
+import Editor;
 
 // Whether the user chose the colors of the night. Without a file that says so,
 // it is day.
@@ -46,6 +46,7 @@ class Workspace : TOApplication {
     private TODock dock;
     private TOArray<TODockItem> programs;
     private TODockItem files;
+    private TODockItem editors;
     private TOArray<TOBrowser> browsers;
     // The window the menu is for.
     private weak TOWindow? shown;
@@ -64,6 +65,9 @@ class Workspace : TOApplication {
         files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
             self?.browse();
         });
+        editors = TODockItem(title: "Edit", icon: iconEdit, start: { [weak self] () in
+            self?.edit(nil);
+        });
         TODockItem calculator = TODockItem(title: "Calculator", icon: iconCalculator,
                                            start: { [weak self] () in
             self?.calculate();
@@ -79,7 +83,7 @@ class Workspace : TOApplication {
         TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
             self?.runProgram(["/bin/paint"]);
         });
-        programs = [files, calculator, trits, gallery, paint];
+        programs = [files, editors, calculator, trits, gallery, paint];
         dock = TODock(items: programs);
         dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
             return self?.systemMenu() ?? TOArray();
@@ -140,9 +144,8 @@ class Workspace : TOApplication {
 
     func browse() {
         TOBrowser b = TOBrowser(folder: "/", row: 0, column: 0);
-        b.canEdit = false;
         b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
-            self?.read(path, name: name);
+            self?.edit(path);
         };
         b.filesChanged = { [weak self, weak b] () in
             self?.refresh(except: b);
@@ -164,20 +167,31 @@ class Workspace : TOApplication {
     }
 
     func calculate() {
-        self.open(TOCalculator(row: 0, column: 0), of: programs.at(1));
+        self.open(TOCalculator(row: 0, column: 0), of: programs.at(2));
     }
 
     func inspect() {
-        self.open(TOTritInspector(row: 0, column: 0), of: programs.at(2));
+        self.open(TOTritInspector(row: 0, column: 0), of: programs.at(3));
     }
 
     func showControls() {
-        self.open(TOGallery(row: 0, column: 0), of: programs.at(3));
+        self.open(TOGallery(row: 0, column: 0), of: programs.at(4));
     }
 
-    // A file belongs to Files, which opened it.
-    func read(_ path: TOString, name: TOString) {
-        self.open(TOViewer(path: path, name: name, row: 0, column: 0), of: files);
+    // Shows a file in Edit, in the window that has it if one does, or a new text.
+    func edit(_ path: TOString?) {
+        for (int i = editors.windows.count() - 1; path != nil && i >= 0; i--) {
+            TOEditor there = (TOEditor)editors.windows.at(i);
+            if (self.windows.index(of: there) >= 0 && (there.path ?? "").isEqual(path ?? "")) {
+                self.show(there);
+                return;
+            }
+        }
+        TOEditor e = TOEditor(path: path, row: 0, column: 0);
+        e.saved = { [weak self] () in
+            self?.refresh(except: nil);
+        };
+        self.open(e, of: editors);
     }
 
     // The program that a window belongs to.

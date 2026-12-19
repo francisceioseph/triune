@@ -1233,50 +1233,61 @@ fn edit_edits_and_saves_a_file() {
         ("/bin/sh", "sh"),
         ("/bin/edit", "edit"),
         ("/bin/cat", "cat"),
+        ("/bin/ls", "ls"),
     ]);
-    // Write two lines, go up and to the end, add "!", save and quit. Then
-    // find "sec", cut its line, quit, and choose not to save in the alert.
-    let parts: [(&str, &[u8]); 8] = [
+    // Write two lines, go up and to the end, add "!", save and quit. Then find
+    // "sec", cut its line and quit: nothing is asked, the file is as it was, and
+    // the change is there when it opens again, where it is undone to the start,
+    // done again and saved.
+    let parts: [(&str, &[u8]); 12] = [
         ("$ ", b"edit /n\n"),
         ("?25h", b"hello world\rsecond\x1b[A\x1b[F!\x13\x11"),
         ("$ ", b"cat /n\n"),
         ("$ ", b"edit /n\n"),
-        ("?25h", b"\x06sec\r\x0b\x11"),
-        ("Cancel", b"d"),
+        ("?25h", b"\x06sec\r\x1b\x0b\x11"),
         ("$ ", b"cat /n\n"),
+        ("$ ", b"ls -a /home/.edit\n"),
+        ("$ ", b"edit /n\n"),
+        ("?25h", b"top \x1bz\x1bZ\x13\x11"),
+        ("$ ", b"cat /n\n"),
+        ("$ ", b"ls /home/.edit\n"),
         ("$ ", b"exit\n"),
     ];
     let (stop, output) = boot_typing(&disk, &parts);
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let mut screen = screen::Screen::new(24, 80);
     screen.play(&output);
-    let blank = "\n".repeat(20);
-    // On quitting with changes, an alert asks whether to save them; d
-    // chooses Don't save.
+    let left = |name: &str, text: &str, blank: usize, message: &str, place: &str| {
+        let last = format!("  {message:<44}{place:>32}");
+        format!(
+            " edit: /n{name}\n{text}{}{}",
+            "\n".repeat(blank),
+            last.trim_end()
+        )
+    };
     assert_eq!(
         screen.left,
         [
-            format!(
-                "hello world!\nsecond{blank}\n edit: /n{:>70}\nWrote 2 lines",
-                "line 1/2, column 13"
+            left(
+                "",
+                "hello world!\nsecond",
+                21,
+                "Saved 2 lines",
+                "line 1 of 2, column 13"
             ),
-            format!(
-                "hello world!{}\n\
-                 {:20}+---------- Unsaved changes -----------+\n\
-                 {:20}|       Save the changes to /n?        |\n\
-                 {:20}|                                      |\n\
-                 {:20}| [ Save ]  [ Don't save ]  [ Cancel ] |\n\
-                 {:20}+--------------------------------------+{}\n\
-                 \x20edit: /n (modified){:>59}\n\
-                 ^S save  ^Q quit  ^F find  ^K cut line",
-                "\n".repeat(8),
+            left(
+                " (not saved)",
+                "hello world!",
+                22,
                 "",
+                "line 1 of 1, column 13"
+            ),
+            left(
                 "",
-                "",
-                "",
-                "",
-                "\n".repeat(8),
-                "line 1/1, column 1"
+                "top hello world!",
+                22,
+                "Saved 1 line",
+                "line 1 of 1, column 5"
             ),
         ]
     );
@@ -1290,6 +1301,15 @@ fn edit_edits_and_saves_a_file() {
          / $ cat /n\n\
          hello world!\n\
          second\n\
+         / $ ls -a /home/.edit\n\
+         .\n\
+         ..\n\
+         1.from\n\
+         1.text\n\
+         / $ edit /n\n\
+         / $ cat /n\n\
+         top hello world!\n\
+         / $ ls /home/.edit\n\
          / $ exit"
     );
 }

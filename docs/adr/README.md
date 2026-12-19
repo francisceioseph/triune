@@ -79,3 +79,4 @@ Rules:
 | [0067](0067-log-out-ends-the-session.md) | Let Log Out end the session that `tos run --display` starts | Proposed |
 | [0068](0068-undo-and-the-bin.md) | Let changes of files be undone, and keep what is deleted in a Bin | Proposed |
 | [0069](0069-files-as-a-scene.md) | Describe the window of Files, with a toolbar, a shelf and an Inspector | Proposed |
+| [0070](0070-one-editor-that-keeps-changes.md) | Use one editor in the terminal and on the screen, and keep changes that were not saved | Proposed |

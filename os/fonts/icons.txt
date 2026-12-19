@@ -18,6 +18,11 @@ icon Files 2.5
 fill M6 14q0-4 4-4h9l5 5h14q4 0 4 4v17q0 4-4 4h-28q-4 0-4-4z
 line M6 21h36
 
+icon Edit 2.5
+fill M14 5h14l10 10v24q0 4-4 4h-20q-4 0-4-4v-30q0-4 4-4z
+line M28 5v10h10
+line M16 23h16M16 29h16M16 35h9
+
 icon Calculator 2.5
 fill M15 5h18q4 0 4 4v30q0 4-4 4h-18q-4 0-4-4v-30q0-4 4-4z
 line M17 12h14v5h-14z

@@ -435,6 +435,23 @@ fn changes_of_files_come_undone() {
     );
 }
 
+/// A text (ADR-0070), against a plain string that gets the same changes: the
+/// program prints what differs.
+#[test]
+fn changes_of_text_come_undone() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/text.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "56 octets in 11 lines\n\
+         a program is not text\n\
+         1 2: 1 2 -1 -1\n\
+         -1\n"
+    );
+}
+
 /// A window described by what it shows (ADR-0066), without a frame, in a
 /// terminal: the same body as on the screen, in cells.
 #[test]

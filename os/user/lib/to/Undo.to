@@ -44,6 +44,12 @@ public class TOUndo {
         return undone.count() > 0;
     }
 
+    // The last change done, or nil: a program may make it larger, as when more is
+    // typed, or compare it with what it was when it saved.
+    public func last() -> TOChange? {
+        return done.count() > 0 ? (TOChange?)done.at(done.count() - 1) : nil;
+    }
+
     // Does c, and keeps it to undo.
     public func perform(_ c: TOChange) throws {
         try c.again();

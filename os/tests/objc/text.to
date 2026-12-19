@@ -1,0 +1,144 @@
+// A text changed at random, undone to what it was and done again (ADR-0070), and
+// read and written. Each change is made on a plain string too, which says what
+// the text must be.
+module Main;
+
+cimport "stdio.h";
+cimport "string.h";
+import Drafts;
+import System;
+import TUI;
+import Text;
+import Undo;
+
+private int seed = 4321;
+
+func random(_ n: int) -> int {
+    seed = (seed * 1103 + 12345) % 65536;
+    return seed / 16 % n;
+}
+
+func all(_ t: TOLines) -> TOString {
+    tword last = t.count() - 1;
+    return t.string(0, 0, to: last, t.length(last));
+}
+
+func expect(_ what: TOString, _ found: TOString, _ wanted: TOString) {
+    if (!found.isEqual(wanted)) {
+        printf(c"%s:\n[%s]\nnot\n[%s]\n", what.cString(), found.cString(), wanted.cString());
+    }
+}
+
+// Every row must fit, start where the one before ends, and none but the last be
+// short of a word that fits.
+func checkRows(_ t: TOLines, _ w: int) {
+    for (tword l = 0; l < t.count(); l++) {
+        int n = t.rowCount(l);
+        tword at = 0;
+        for (int r = 0; r < n; r++) {
+            tword end = t.start(l, row: r + 1);
+            if (t.start(l, row: r) != at || end < at || (int)(end - at) > w + 1
+                || t.row(l, at) != r) {
+                printf(c"line %d, row %d: %d to %d\n", (int)l, r, (int)at, (int)end);
+            }
+            at = end;
+        }
+        if (at != t.length(l)) {
+            printf(c"line %d ends at %d, not %d\n", (int)l, (int)at, (int)t.length(l));
+        }
+    }
+}
+
+func main() -> int {
+    // Only to have a context, whose cells the rows are measured in.
+    TOApplication app = TOApplication(context: TOContext(), keyboard: TOKeyboard());
+    TOLines t = TOLines();
+    TOUndo u = TOUndo();
+    t.setWidth(12);
+    TOArray<TOString> pieces = ["a", " ", "word", "two words", "\n", "x\ny", "\n\n",
+                                "a-word-longer-than-a-row", "end\n", ""];
+    TOString plain = "";
+    TOArray<TOString> states = [plain];
+    for (int i = 0; i < 200; i++) {
+        // Two places in the string, as lines and columns.
+        int n = plain.length();
+        int from = random(n + 1);
+        int to = from + (random(3) == 0 ? random(n - from + 1) : 0);
+        tword l = 0;
+        tword c = 0;
+        tword m = 0;
+        tword d = 0;
+        for (int j = 0; j < to; j++) {
+            bool end = plain.octet(at: j) == '\n';
+            if (j < from) {
+                l = end ? l + 1 : l;
+                c = end ? 0 : c + 1;
+            }
+            m = end ? m + 1 : m;
+            d = end ? 0 : d + 1;
+        }
+        TOString s = pieces.at(random(pieces.count()));
+        TOTextChange change = TOTextChange(t, l, c, to: m, d, with: s);
+        try? u.perform(change);
+        plain = plain.substring(from: 0, to: from).appending(s).appending(plain.substring(from: to));
+        expect("after \(i)", all(t), plain);
+        checkRows(t, 12);
+        states.add(plain);
+    }
+    for (int i = 199; i >= 0; i--) {
+        try? u.undo();
+        expect("undone to \(i)", all(t), states.at(i));
+    }
+    for (int i = 1; i <= 200; i++) {
+        try? u.redo();
+        expect("done again to \(i)", all(t), states.at(i));
+    }
+    checkRows(t, 12);
+    printf(c"%d octets in %d lines\n", plain.length(), (int)t.count());
+
+    // Files come back as they were, with and without the end of the last line.
+    TOArray<TOString> files = ["", "\n", "one", "one\n", "one\n\n", "\n\none", "a\tb\r\nc"];
+    for (int i = 0; i < files.count(); i++) {
+        do {
+            TOFile f = try TOFile.writing("/f");
+            try f.write(files.at(i));
+            f.close();
+            bool text = try t.read(from: "/f");
+            try t.write(to: "/g");
+            TOFile g = try TOFile.reading("/g");
+            TOData back = try g.read(max: 100);
+            g.close();
+            if (!text || back.count() != files.at(i).length()
+                || memcmp(back.octets(), files.at(i).cString(), (size_t)back.count()) != 0) {
+                printf(c"file %d came back as %d octets\n", i, back.count());
+            }
+        } catch let e {
+            printf(c"%s\n", e.description().cString());
+        }
+    }
+    do {
+        bool text = try t.read(from: "/bin/sh");
+        printf(c"a program is %s\n", text ? c"text" : c"not text");
+
+        // Drafts of a file, of none, and of none but the one that is open.
+        t.insert("mine\nand yours", 0, 0);
+        int a = try TODrafts.keep(t, -1, of: "/f", stamp: "1 2");
+        int b = try TODrafts.keep(t, -1, of: "", stamp: "none");
+        TOLines back = TOLines();
+        try TODrafts.read(a, into: back);
+        expect("a draft", all(back), "mine\nand yours");
+        back.insert("again ", 0, 0);
+        try TODrafts.keep(back, a, of: "/f", stamp: "3 4");
+        try TODrafts.read(a, into: t);
+        expect("kept again", all(t), "again mine\nand yours");
+        expect("its stamp", TODrafts.stamp(a), "3 4");
+        printf(c"%d %d: %d %d %d %d\n", a, b, TODrafts.find("/f", except: []),
+               TODrafts.find("", except: []), TODrafts.find("", except: ["\(b)"]),
+               TODrafts.find("/g", except: []));
+        TODrafts.drop(a);
+        printf(c"%d\n", TODrafts.find("/f", except: []));
+    } catch let e {
+        printf(c"%s\n", e.description().cString());
+    }
+    return 0;
+}

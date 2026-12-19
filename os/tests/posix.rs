@@ -1116,11 +1116,12 @@ fn the_workspace_opens_programs_and_windows() {
         click(system, 60, 48)?;
         click(system, 60, 144)?;
         keep("work-3", &system.picture());
-        // Open, then the second program: the calculator, over Files.
+        // Open, then the third program: the calculator, over Files.
+        keys(system, b"\x1b[B")?;
         keys(system, b"\x1b[B")?;
         keys(system, b"\r")?;
         keep("work-4", &system.picture());
-        assert_eq!(at(system, 958, 195), look::ACCENT);
+        assert_eq!(at(system, 958, 260), look::ACCENT);
         let typed = keys(system, b"12*(3+0t1T)\r")?;
         eprintln!("an expression: {typed} instructions, with the wait after it");
         keep("work-4", &system.picture());
@@ -1149,10 +1150,10 @@ fn the_workspace_opens_programs_and_windows() {
         // which Alt W closes.
         click(system, 982, 105)?;
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
-        click(system, 982, 170)?;
+        click(system, 982, 235)?;
         assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
         keys(system, b"\x1bw")?;
-        assert_eq!(at(system, 958, 195), look::RAISED);
+        assert_eq!(at(system, 958, 260), look::RAISED);
         // Up to the root, where bin is selected, to etc, the second by its
         // size, and the file there.
         keys(system, b"\r")?;
@@ -1169,7 +1170,7 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
         // Paint takes the whole screen, and gives it back.
         before = system.picture();
-        click(system, 982, 365)?;
+        click(system, 982, 430)?;
         until(system, 5, 758, pixel(6, 6, 6))?;
         keep("work-7", &system.picture());
         // The x at its top right, which acts as the mouse lets go.
@@ -1181,7 +1182,7 @@ fn the_workspace_opens_programs_and_windows() {
             "the windows are back"
         );
         // The gallery of controls.
-        click(system, 982, 300)?;
+        click(system, 982, 365)?;
         keep("work-8", &system.picture());
         keys(system, b"\x1bw")?;
         keys(system, b"\x1bw")?;
@@ -1352,17 +1353,68 @@ fn a_scene_keeps_its_views() {
     );
 }
 
+/// What a test does to a window.
+enum Do {
+    Key(&'static str),
+    Click(i64, i64),
+    Drag((i64, i64), (i64, i64)),
+}
+
+/// Does each of `steps`, with its name, and checks that it leaves the picture
+/// that painting everything again, as Ctrl-R does, leaves.
+fn check_steps(
+    name: &str,
+    system: &mut System<Typed, Vec<u8>>,
+    input: &Typed,
+    steps: &[(&str, Do)],
+) -> std::io::Result<()> {
+    use tvm::screen::PointerEvent;
+    for (i, (what, step)) in steps.iter().enumerate() {
+        let before = system.picture();
+        match *step {
+            Do::Key(keys) => input.type_in(keys.as_bytes()),
+            Do::Click(x, y) => {
+                system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            }
+            Do::Drag((x, y), (to_x, to_y)) => {
+                system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                settle(system)?;
+                system.push_pointer(PointerEvent::Move {
+                    x: x + 20,
+                    y: y - 10,
+                });
+                settle(system)?;
+                system.push_pointer(PointerEvent::Move { x: to_x, y: to_y });
+                settle(system)?;
+                keep(&format!("{name}-{i:02}-drag"), &system.picture());
+                system.push_pointer(PointerEvent::Release {
+                    x: to_x,
+                    y: to_y,
+                    button: 1,
+                });
+            }
+        }
+        settle_changed(system, &before)?;
+        // What writes to the disk shows in parts.
+        system.run(Some(system.steps() + 5_000_000))?;
+        let alone = system.picture();
+        keep(&format!("{name}-{i:02}"), &alone);
+        repaint(system, input)?;
+        let all = system.picture();
+        if all != alone {
+            keep(&format!("{name}-{i:02}-all"), &all);
+            panic!("after {i}, {what}");
+        }
+    }
+    Ok(())
+}
+
 /// Files on the screen (ADR-0069): its toolbar, its shelf, the name in the
 /// Inspector and the line that says what happened. Each key and click leaves the
 /// picture that painting everything leaves.
 #[test]
 fn files_on_the_screen() {
-    use tvm::screen::PointerEvent;
-    enum Do {
-        Key(&'static str),
-        Click(i64, i64),
-        Drag((i64, i64), (i64, i64)),
-    }
     use Do::{Click, Drag, Key};
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/browser.to");
     let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
@@ -1398,51 +1450,60 @@ fn files_on_the_screen() {
             ("with it", Key("\x1bi")),
             ("home", Click(144, 140)),
         ];
-        for (i, (what, step)) in steps.into_iter().enumerate() {
-            let before = system.picture();
-            match step {
-                Key(keys) => input.type_in(keys.as_bytes()),
-                Click(x, y) => {
-                    system.push_pointer(PointerEvent::Press { x, y, button: 1 });
-                    system.push_pointer(PointerEvent::Release { x, y, button: 1 });
-                }
-                Drag((x, y), (to_x, to_y)) => {
-                    system.push_pointer(PointerEvent::Press { x, y, button: 1 });
-                    settle(system)?;
-                    system.push_pointer(PointerEvent::Move {
-                        x: x + 20,
-                        y: y - 10,
-                    });
-                    settle(system)?;
-                    system.push_pointer(PointerEvent::Move { x: to_x, y: to_y });
-                    settle(system)?;
-                    keep(&format!("files-{i:02}-drag"), &system.picture());
-                    system.push_pointer(PointerEvent::Release {
-                        x: to_x,
-                        y: to_y,
-                        button: 1,
-                    });
-                }
-            }
-            let took = settle_changed(system, &before)?;
-            // What writes to the disk shows in parts.
-            system.run(Some(system.steps() + 5_000_000))?;
-            let alone = system.picture();
-            keep(&format!("files-{i:02}"), &alone);
-            repaint(system, input)?;
-            let all = system.picture();
-            if all != alone {
-                keep(&format!("files-{i:02}-all"), &all);
-                panic!("after {i}, {what}");
-            }
-            eprintln!("{i}, {what}: {took} instructions, with the wait after it");
-        }
+        check_steps("files", system, input, &steps)?;
         // An empty folder has nothing selected: no field with a name.
         let at = (207 * WIDTH_PIXELS + 800) as usize;
         assert_ne!(
             i64::from(system.picture().pixels[at].value()),
             look::NIGHT_SUNKEN
         );
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
+/// Edit on the screen (ADR-0070): typing, selecting with the keys and the mouse,
+/// finding, undoing, and the choice between a file and what was kept of it.
+#[test]
+fn edit_on_the_screen() {
+    use Do::{Click, Drag, Key};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/editor.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        keep("edit", &system.picture());
+        let steps = [
+            ("typed", Key("Really. ")),
+            ("a new line", Key("\r")),
+            ("undone", Key("\x1bz")),
+            ("selected by keys", Key("\x1b[1;2C\x1b[1;2C\x1b[1;2B")),
+            ("selected by dragging", Drag((300, 110), (420, 160))),
+            ("cut", Key("\x1bx")),
+            ("pasted", Key("\x1bv")),
+            ("a click", Click(250, 180)),
+            ("erased", Key("\x7f\x7f")),
+            ("a page down", Key("\x1b[6~\x1b[6~")),
+            ("the find bar", Key("\x1bfLine 7")),
+            ("found", Key("\r")),
+            ("by night", Key("\x0e")),
+            ("the bar closed", Key("\x1b")),
+            ("saved", Key("\x1bs")),
+            ("changed again", Key("x")),
+            ("all selected", Key("\x1ba")),
+            ("a file and its draft", Key("\x0f")),
+            ("the file", Key("\x1br")),
+            ("the draft back", Key("\x1bz")),
+            ("closed", Key("\x1bw")),
+            ("by day", Key("\x0e")),
+        ];
+        check_steps("edit", system, input, &steps)?;
         input.type_in(b"\x03");
         system.run(Some(system.steps() + LIMIT))
     });
@@ -1535,6 +1596,63 @@ fn log_out_stops_the_machine() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
+/// What milestone M19 is for: a file is deleted and comes back, another is
+/// changed in Edit and closed without saving, and opens with the change, which is
+/// then saved. Log Out keeps what is not saved.
+#[test]
+fn nothing_is_lost_in_a_session() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"mkdir /t; echo first >/t/a; echo second >/t/b; workspace && \
+        cat /t/a /t/b && cat /home/.edit/*; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        let at = (760 * WIDTH_PIXELS + 630) as usize;
+        while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let steps: [&[u8]; 11] = [
+            b"t\x1b[Ca", // the file /t/a,
+            b"\x1b[3~",  // deleted
+            b"\x1bz",    // and back;
+            b"\x1b[F\r", // /t/b in Edit,
+            b"kept ",    // changed
+            b"\x1bw",    // and closed,
+            b"\r",       // and opened again,
+            b"\x1bs",    // and saved,
+            b"and this", // and changed once more,
+            b"\x1bs",    // and saved,
+            b"!",        // and changed by what would join the change before.
+        ];
+        for (i, keys) in steps.into_iter().enumerate() {
+            let before = system.picture();
+            input.type_in(keys);
+            settle_changed(system, &before)?;
+            system.run(Some(system.steps() + 8_000_000))?;
+            keep(&format!("session-{i}"), &system.picture());
+        }
+        // The system's tile, and Log Out in its menu.
+        for (x, y) in [(982, 40), (900, 72)] {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
+                break;
+            }
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let told: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let from = told.iter().rposition(|l| l.ends_with("first"));
+    let rest = &told[from.expect("the file is back")..];
+    assert!(rest[0].ends_with("first"), "{rest:?}");
+    assert_eq!(rest[1..3], ["and thiskept second", "/t/b"], "{rest:?}");
+    assert_eq!(rest[4], "and this!kept second", "{rest:?}");
+}
+
 /// The colors of the night (ADR-0064), chosen in the menu of the system's tile,
 /// are kept for the next session.
 #[test]
@@ -1588,8 +1706,8 @@ fn the_night_is_kept() {
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             settle_changed(system, &before)
         };
-        open(system, 982, 170)?;
         open(system, 982, 235)?;
+        open(system, 982, 300)?;
         let trits = |system: &System<Typed, Vec<u8>>| {
             // At the left of the sign of two trits, t17 and t16.
             [453, 477].map(|x| {

@@ -560,11 +560,14 @@ public class TOCanvas : TOContext {
     // The color of text of a style, and the color behind it. Text in reverse
     // without colors is on a bar, as a line that says where one is.
     private func inkOf(_ style: int) -> tword {
-        tword plain = style >= styleQuiet ? inkSecondary : ink;
+        tword plain = style / styleQuiet % 2 == 1 ? inkSecondary : ink;
         return style / 4 % 2 == 1 ? ansi(style / 256 % 16, ink) : ansi(style / 16 % 16, plain);
     }
 
     private func paperOf(_ style: int) -> tword {
+        if (style >= styleSelected) {
+            return active ? selection : selectionIdle;
+        }
         return style / 4 % 2 == 1 ? ansi(style / 16 % 16, surfaceBar)
                                   : ansi(style / 256 % 16, self.here());
     }
@@ -896,6 +899,47 @@ public class TOCanvas : TOContext {
         }
         self.sign(sign, (height - signSide) / 2, (width - signSide) / 2, enabled ? ink : inkDisabled,
                   behind);
+    }
+
+    public func drawEdited(key: bool) {
+        self.round(10, 12, 8, 8, controlRadius, key ? onTitleKey : onTitleIdle);
+    }
+
+    public func drawPaper(height: int, width: int) {
+        self.paint(0, 0, height, width, surfaceSunken);
+        self.surface = -1;
+    }
+
+    public func drawSelection(row: int, column: int, width: int, focused: bool) {
+        self.paint(row, column, self.lineHeight(), width, active ? selection : selectionIdle);
+    }
+
+    public func fitting(_ s: const char *, _ n: int, in w: int) -> int {
+        int x = 0;
+        for (int i = 0; i < n; i++) {
+            x = x + (int)fontAdvances[clamped((int)(unsigned char)s[i])];
+            if (x > w) {
+                return i;
+            }
+        }
+        return n;
+    }
+
+    public func width(octets s: const char *, count n: int) -> int {
+        return measure(s, n, 0);
+    }
+
+    // The octet whose left half, or that before whose right half, is at c.
+    public func index(octets s: const char *, count n: int, at c: int) -> int {
+        int x = 0;
+        for (int i = 0; i < n; i++) {
+            int w = (int)fontAdvances[clamped((int)(unsigned char)s[i])];
+            if (c < x + w / 2) {
+                return i;
+            }
+            x = x + w;
+        }
+        return n;
     }
 
     // What cannot be used is not raised.

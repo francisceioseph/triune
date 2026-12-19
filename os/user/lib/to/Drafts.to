@@ -1,0 +1,140 @@
+// Drafts: text that was changed and not saved, kept until it is (milestone M19,
+// ADR-0070). The folder .edit of the user's has two files for each: N.text, the
+// text, and N.from, a line with the path of the file it is of, empty if it has
+// none yet, and one that says how the file was when the changes began.
+module Drafts;
+
+cimport "stdlib.h";
+import Bin;
+import System;
+import Text;
+import Undo;
+
+private func folder() -> TOString {
+    return TOPath.joining(homeFolder(), ".edit");
+}
+
+private func path(_ n: int, _ end: TOString) -> TOString {
+    return TOPath.joining(folder(), "\(n)\(end)");
+}
+
+// Line i of the file at path, without its end, or nil.
+private func line(_ i: int, _ path: TOString) -> TOString? {
+    TOString? found = nil;
+    do {
+        TOFile f = try TOFile.reading(path);
+        for (int j = 0; j <= i; j++) {
+            found = try f.readLine();
+        }
+        f.close();
+    } catch {
+        return nil;
+    }
+    guard let s = found else {
+        return nil;
+    }
+    int n = s.length();
+    return n > 0 && s.octet(at: n - 1) == '\n' ? s.substring(from: 0, to: n - 1) : s;
+}
+
+public class TODrafts {
+    // How the file at path is: another program that writes it changes this.
+    public class func stamp(of path: TOString) -> TOString {
+        TOFileStatus? found = try? TOFileStatus.of(path);
+        guard let st = found else {
+            return "none";
+        }
+        return "\(st.modified) \(st.size)";
+    }
+
+    // The numbers of those there are.
+    private class func numbers() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        TOArray<TOString>? list = try? TODirectory.names(at: folder());
+        guard let all = list else {
+            return out;
+        }
+        for (int i = 0; i < all.count(); i++) {
+            TOArray<TOString> parts = all.at(i).components(separatedBy: ".");
+            if (parts.count() == 2 && parts.at(1).isEqual("from")) {
+                out.add(parts.at(0));
+            }
+        }
+        return out;
+    }
+
+    // The draft of the file at path, or, for "", the first that has no file and is
+    // not among those open; or −1.
+    public class func find(_ file: TOString, except open: TOArray<TOString>) -> int {
+        TOArray<TOString> all = TODrafts.numbers();
+        for (int i = 0; i < all.count(); i++) {
+            bool used = false;
+            for (int j = 0; j < open.count(); j++) {
+                used = used || open.at(j).isEqual(all.at(i));
+            }
+            int n = atoi(all.at(i).cString());
+            TOString? from = line(0, path(n, ".from"));
+            if (!used && from != nil && from?.isEqual(file)) {
+                return n;
+            }
+        }
+        return -1;
+    }
+
+    // How the file was when the changes of draft n began.
+    public class func stamp(_ n: int) -> TOString {
+        return line(1, path(n, ".from")) ?? "";
+    }
+
+    public class func read(_ n: int, into text: TOLines) throws {
+        try text.read(from: path(n, ".text"));
+    }
+
+    // Keeps text as draft n, or as a new one for −1, and returns its number. What
+    // was kept before stays until the new text is complete.
+    public class func keep(_ text: TOLines, _ n: int, of file: TOString, stamp s: TOString) throws -> int {
+        if (!TOFile.exists(homeFolder())) {
+            try makeRoomyFolder(homeFolder());
+        }
+        if (!TOFile.exists(folder())) {
+            try makeRoomyFolder(folder());
+        }
+        int number = n;
+        for (int i = 1; number < 0; i++) {
+            if (!TOFile.exists(path(i, ".from")) && !TOFile.exists(path(i, ".text"))) {
+                number = i;
+            }
+        }
+        TOString part = path(number, ".part");
+        try writeAll(text, part, path(number, ".text"));
+        TOString from = path(number, ".from");
+        do {
+            TOFile f = try TOFile.writing(part);
+            defer { f.close(); }
+            try f.write("\(file)\n\(s)\n");
+        } catch let e {
+            try? TOFile.remove(part);
+            throw e;
+        }
+        try TOFile.rename(part, to: from);
+        return number;
+    }
+
+    // Forgets draft n.
+    public class func drop(_ n: int) {
+        try? TOFile.remove(path(n, ".from"));
+        try? TOFile.remove(path(n, ".text"));
+    }
+}
+
+// Writes text to part, which takes the name target when it is complete: a full
+// disk leaves what was there.
+public func writeAll(_ text: TOLines, _ part: TOString, _ target: TOString) throws {
+    do {
+        try text.write(to: part);
+        try TOFile.rename(part, to: target);
+    } catch let e {
+        try? TOFile.remove(part);
+        throw e;
+    }
+}

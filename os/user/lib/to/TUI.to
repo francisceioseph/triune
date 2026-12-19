@@ -44,6 +44,9 @@ public int keyMouseDragged = 1016;
 // Alt and another key: keyAlt plus that key, as keyAlt + 'c'. Alt is the key of
 // commands; letters alone are typed, or look for a name in a list.
 public int keyAlt = 2000;
+// Shift and a key that moves, as keyShift + keyLeft: it selects. A view that has
+// nothing to select gets the key without Shift.
+public int keyShift = 3000;
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -57,6 +60,8 @@ public int styleLarge = 8;
 // Text of less weight, such as a label before a value. A terminal shows it as
 // any other.
 public int styleQuiet = 4096;
+// Text that is selected: a terminal shows it in reverse.
+public int styleSelected = 8192;
 public int colorBlack = 1;
 public int colorRed = 2;
 public int colorGreen = 3;
@@ -445,6 +450,32 @@ public class TOContext {
                            key: bool, closable: bool) {
     }
 
+    // The mark in the title of a window that has changes which are in no file yet.
+    public func drawEdited(key: bool) {
+    }
+
+    // What a text is written on, from edge to edge of a view.
+    public func drawPaper(height: int, width: int) {
+    }
+
+    // What is behind selected text, which is then put with styleSelected.
+    public func drawSelection(row: int, column: int, width: int, focused: bool) {
+    }
+
+    // How many of the n octets at s fit in a width.
+    public func fitting(_ s: const char *, _ n: int, in w: int) -> int {
+        return n < w ? n : w < 0 ? 0 : w;
+    }
+
+    // The width of n octets at s, and how many of them are before column c.
+    public func width(octets s: const char *, count n: int) -> int {
+        return n;
+    }
+
+    public func index(octets s: const char *, count n: int, at c: int) -> int {
+        return c < 0 ? 0 : c < n ? c : n;
+    }
+
     // Whether row and column of a window of this width are on the box that closes it. A
     // terminal has none.
     public func isCloseBox(row: int, column: int, width: int) -> bool {
@@ -699,6 +730,9 @@ public class TOScreen : TOContext {
         int r = originRow + row;
         if (r < clipTop || r >= clipBottom) {
             return;
+        }
+        if (style >= styleSelected) {
+            style = style - styleSelected + styleReverse;
         }
         tword at = (tword)r * (tword)_columns;
         int c = originColumn + column;
@@ -1161,7 +1195,6 @@ public class TOKeyboard {
             held = k >= 0 ? k : -1;
             return 27;
         }
-        int number = 0;
         int f = self.octet();
         if (f < 0) {
             return keyAlt + k;
@@ -1169,14 +1202,30 @@ public class TOKeyboard {
         if (k == '[' && f == '<') {
             return self.mouse();
         }
+        return self.sequence(f);
+    }
+
+    // The key of a sequence whose octet after the bracket is f: a letter, or
+    // numbers and a letter. The first number is the key, and the second, of which
+    // only 2 for Shift matters, the modifiers.
+    private func sequence(_ f: int) -> int {
+        int number = 0;
+        int first = -1;
         while (f >= '0' && f <= '9' || f == ';') {
             if (f != ';') {
                 number = number * 10 + (f - '0');
             } else {
+                first = number;
                 number = 0;
             }
             f = self.octet();
         }
+        int key = self.named(f, first < 0 ? number : first);
+        bool moves = key >= keyUp && key <= keyPageDown && key != keyDelete && key != keyInsert;
+        return first >= 0 && number == 2 && moves ? keyShift + key : key;
+    }
+
+    private func named(_ f: int, _ number: int) -> int {
         if (f == 'A') {
             return keyUp;
         }
@@ -1501,17 +1550,21 @@ public class TOView : TOResponder {
 public class TOLabel : TOView {
     public TOString text;
     public int style;
+    // Whether the text ends at the right of the view.
+    public bool atRight;
 
     public init(text t: TOString, row r: int, column c: int, width w: int) {
         super.init(row: r, column: c, height: drawingContext().lineHeight(), width: w);
         _text = t;
         _style = 0;
+        _atRight = false;
     }
 
     public func draw(on screen: TOContext) {
         screen.fill(row: 0, column: 0, height: self.height, width: self.width, octet: ' ',
                     style: _style);
-        screen.put(_text, row: 0, column: 0, style: _style);
+        int c = _atRight ? self.width - screen.width(octets: _text.cString(), count: _text.length()) : 0;
+        screen.put(_text, row: 0, column: c, style: _style);
     }
 }
 
@@ -1675,6 +1728,8 @@ public class TOWindow : TOView {
     // Whether its frame has a box that closes it, where the context draws
     // one.
     public bool closable;
+    // Whether it has changes that are in no file yet, which its title marks.
+    public bool edited;
     // Where the button went down on the title, while it drags the window,
     // or −1; and whether it went down on the box that closes it.
     private int dragRow;
@@ -1723,6 +1778,12 @@ public class TOWindow : TOView {
 
     // Called before the window is shown, for one that makes its views then.
     public func prepare() {
+    }
+
+    // The program is about to end: what the window has to keep it keeps now.
+    // Returns whether the program may.
+    public func mayEnd() -> bool {
+        return true;
     }
 
     // Takes the window off the screen; a click on the box that closes it
@@ -1860,6 +1921,9 @@ public class TOWindow : TOView {
     public func draw(on screen: TOContext) {
         screen.drawWindow(title: _title, height: self.height, width: self.width, style: _style,
                           bordered: _bordered, key: _key, closable: _closable);
+        if (_edited && _bordered) {
+            screen.drawEdited(key: _key);
+        }
     }
 }
 
@@ -2844,6 +2908,11 @@ public class TOApplication : TOResponder {
                 return;
             }
             r = x.nextResponder();
+            // Nobody selects: the key moves as it does without Shift.
+            if (r == nil && k > keyShift) {
+                self.send(key: k - keyShift);
+                return;
+            }
             // A modal window keeps the keys from the application.
             if (modal && r == self) {
                 return;
@@ -3007,7 +3076,13 @@ public class TOApplication : TOResponder {
         _screen.refresh();
     }
 
+    // Ends the loop, unless a window says no.
     public func stop() {
+        for (int i = _windows.count() - 1; i >= 0 && i < _windows.count(); i--) {
+            if (!_windows.at(i).mayEnd()) {
+                return;
+            }
+        }
         running = false;
     }
 

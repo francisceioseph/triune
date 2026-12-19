@@ -216,16 +216,25 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 **Demo:** a session in the Workspace goes to the night, opens the Calculator and the Trit Inspector, and changes a number by clicking on its trits. After Log Out, the next session starts by night. Done.
 
+### M19: Files and Edit
+
+- [x] Log Out closes the window of the machine ([ADR-0067](../adr/0067-log-out-ends-the-session.md))
+- [x] Changes of files that can be undone, and a Bin ([ADR-0068](../adr/0068-undo-and-the-bin.md))
+- [x] Files with a toolbar, a shelf, an Inspector and a search ([ADR-0069](../adr/0069-files-as-a-scene.md))
+- [x] One editor for the terminal and the screen, which keeps changes that were not saved ([ADR-0070](../adr/0070-one-editor-that-keeps-changes.md))
+
+**Demo:** a session in the Workspace deletes a file and brings it back, changes another in Edit, closes it without saving, finds the change there when it opens again, and saves it. Log Out closes the window. Done.
+
 ### Programs for the desktop
 
-Candidates for M18 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
+Candidates for M20 and after. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
 
 | Program | Does | Status |
 |---------|------|--------|
 | **The desktop** | | |
-| Workspace | Browses files and starts programs, with the Dock | `workspace` (M17) |
+| Workspace | Browses files and starts programs, with the Dock | `workspace` (M17, M19) |
 | Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | **first** |
-| Edit | Edits text | `edit`, to move to pixels |
+| Edit | Edits text | `edit`, and in `workspace` (M19) |
 | Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
 | Preferences | Sets colors, the background and the clock | idea |
 | Monitor | Shows processes and memory | idea |
@@ -235,7 +244,7 @@ Candidates for M18 and after. `paint` and the terminal versions of `files`, `edi
 | Logic Lab | Connects ternary gates and shows their truth tables | idea |
 | TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
 | **Play** | | |
-| Paint | Draws with the mouse | `paint` (M14) |
+| Paint | Draws with the mouse | `paint` (M14), to be written again as a window in M20 |
 | Icon Builder | Draws icons as ternary masks | idea |
 | Mandelbrot | Explores the set in fixed point | idea |
 | Games | `snake`, and others | `snake`, to move to pixels |

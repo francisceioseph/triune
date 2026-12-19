@@ -240,7 +240,8 @@ public class TOFile {
         try self.write(octets: s.cString(), count: s.length());
     }
 
-    func write(octets p: const char *, count n: int) throws {
+    // Writes the n octets at p.
+    public func write(octets p: const char *, count n: int) throws {
         if (fd == 1 || fd == 2) {
             FILE *f = fd == 1 ? stdout : stderr;
             if (fd == 2) {
