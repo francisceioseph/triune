@@ -582,7 +582,7 @@ public class TOBrowser : TOWindow {
             return;
         }
         TOTransfer.hold(TOTransfer.joining(folder, name), toMove: move);
-        message.text = "p \(move ? "moves" : "copies") \(name) into the folder shown";
+        message.text = "Alt V \(move ? "moves" : "copies") \(name) into the folder shown";
     }
 
     private func paste() {

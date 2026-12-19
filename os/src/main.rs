@@ -35,9 +35,9 @@ the console shows the size of this terminal.
 Options of run:
   --fresh            build a new disk.img even if one exists
   --display          show the machine's screen in a window of the X server
-                     of $DISPLAY, with the Workspace in it, as if the
-                     command workspace were typed first; the window's keys
-                     reach the console, and closing it stops the machine
+                     of $DISPLAY, with the Workspace in it, whose Log Out
+                     stops the machine; the window's keys reach the console,
+                     and closing it stops the machine too
   --shell            with --display, start in the shell instead
   --epoch <SECONDS>  the clock's time at reset, in seconds since 1970
                      [default: the host's time]
@@ -202,9 +202,10 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
     };
     let (keys, input) = HostInput::channel();
     if options.display == Display::Workspace {
-        // The session is still the shell's: leaving the Workspace goes back
-        // to it (ADR-0062).
-        let _ = keys.send(Ok(b"workspace\n".to_vec()));
+        // The session is the Workspace: Log Out ends the shell too, and with
+        // it the machine. Where the Workspace fails, the shell stays, and the
+        // terminal shows why (ADR-0067).
+        let _ = keys.send(Ok(tos::WORKSPACE_SESSION.as_bytes().to_vec()));
     }
     HostInput::feed(io::stdin(), keys.clone());
     let mut system = System::boot(

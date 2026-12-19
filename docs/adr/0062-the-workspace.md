@@ -1,6 +1,6 @@
 # ADR-0062: Give Triune OS a Workspace, with a menu, a Dock and windows that float
 
-- **Status:** Accepted
+- **Status:** Accepted; where Log Out goes is superseded by [ADR-0067](0067-log-out-ends-the-session.md)
 - **Date:** 2026-12-18
 - **Affects:** OS, TObjC libraries, `tos`
 

@@ -3,7 +3,8 @@
 // The Dock at the right starts programs, as windows here or, for paint, on the
 // whole screen. The menu at the left shows what the window that gets the keys
 // can do. A window's title drags it, and the box in its corner, or Alt W, closes
-// it. Log Out goes back to the shell. tos run --display starts it.
+// it. Log Out ends it: in a session that tos run --display started, the machine
+// stops (ADR-0067).
 module Main;
 
 import Browser;

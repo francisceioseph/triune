@@ -1172,7 +1172,9 @@ fn the_workspace_opens_programs_and_windows() {
         click(system, 982, 365)?;
         until(system, 5, 758, pixel(6, 6, 6))?;
         keep("work-7", &system.picture());
-        keys(system, b"q")?;
+        // The x at its top right, which acts as the mouse lets go.
+        assert_eq!(at(system, 998, 20), pixel(-13, -13, -13));
+        click(system, 998, 20)?;
         until(system, 5, 758, look::DESKTOP)?;
         assert!(
             before.pixels == system.picture().pixels,
@@ -1403,6 +1405,34 @@ fn the_calculator_and_the_trits() {
             assert!(took < 1_000_000, "a click: {took}");
         }
         input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
+/// A session of `tos run --display` ends with Log Out, and the machine with it
+/// (ADR-0067).
+#[test]
+fn log_out_stops_the_machine() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = tos::WORKSPACE_SESSION.as_bytes();
+    let (stop, output) = run_on(disk, 0, session, |system, _| {
+        let at = (760 * WIDTH_PIXELS + 630) as usize;
+        while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        for (x, y) in [(982, 40), (900, 72)] {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
+                break;
+            }
+        }
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");

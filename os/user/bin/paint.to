@@ -2,7 +2,8 @@
 // A click on the palette below picks one of its 27 colors: every color
 // whose channels are −13, 0 or 13, a trit each. Dragging in the canvas
 // draws a rectangle, with a shadow blended under it. The wheel changes how
-// opaque the next rectangle is. c clears the canvas; q quits.
+// opaque the next rectangle is. c clears the canvas; q, or a click on the x at
+// the top right, leaves.
 //   paint
 // It draws on /dev/screen, which tos run --display shows in a window.
 module Paint;
@@ -10,6 +11,8 @@ module Paint;
 cimport "stdio.h";
 cimport "stdlib.h";
 cimport "unistd.h";
+import Font;
+import Icons;
 import System;
 import Pixels;
 
@@ -21,6 +24,9 @@ private int swatch = 20;
 private int swatchStep = 23;
 private int swatchTop = 0;
 private int swatchLeft = 12;
+// The x that leaves: how far its left edge is from the right one, and its side.
+private int closeAway = 40;
+private int closeSide = 28;
 
 // The letters of "TRIUNE", 5 × 7 pixels each, row by row.
 func letter(_ c: char) -> const char * {
@@ -69,6 +75,7 @@ class Paint {
     private int startX;
     private int startY;
     private bool done;
+    private bool leaving;
 
     init(screen s: TOPixels, pointer p: TOPointer) {
         super.init();
@@ -80,6 +87,7 @@ class Paint {
         weight = 27;
         dragging = false;
         done = false;
+        leaving = false;
     }
 
     // Draws text in letters of scale s, each with a shadow one step down
@@ -110,6 +118,33 @@ class Paint {
         free(mask);
     }
 
+    // A drawing of the kit, in black on the bar: its two masks have the five
+    // levels of its edges (ADR-0063), which are grays between the two.
+    func smooth(_ masks: const tword *, words n: int, _ w: int, _ h: int, x: int, y: int) {
+        screen.glyph(mask: (const tryte *)masks, width: w, height: h, x: x, y: y,
+                     foreground: pixel(-13, -13, -13), background: pixel(0, 0, 0));
+        screen.glyph(mask: (const tryte *)(masks + n), width: w, height: h, x: x, y: y,
+                     foreground: pixel(-7, -7, -7), background: pixel(6, 6, 6));
+    }
+
+    // How to leave, in the words of the bar and as the x of a window.
+    func drawWayOut() {
+        const char *words = c"Q: back";
+        int x = screen.width - closeAway - 56;
+        for (int i = 0; words[i] != 0; i++) {
+            int c = words[i] - 32;
+            int w = (int)fontWidths[c];
+            int h = (int)fontHeights[c];
+            if (w > 0) {
+                self.smooth(fontMasks + (int)fontStarts[c], words: (w * h + 26) / 27, w, h,
+                            x: x + (int)fontLefts[c], y: 12 + (int)fontTops[c]);
+            }
+            x = x + (int)fontAdvances[c];
+        }
+        self.smooth(signMasks + signClose * signWords, words: signWords / 2, signSide, signSide,
+                    x: screen.width - closeAway + 6, y: 12);
+    }
+
     func drawBar() {
         screen.fill(x: 0, y: 0, width: screen.width, height: barHeight,
                     color: pixel(12, 12, 12), weight: opaque);
@@ -123,6 +158,7 @@ class Paint {
             tword c = i < weight / 3 ? pixel(-11, -1, 13) : pixel(8, 8, 8);
             screen.fill(x: 440 + i * 20, y: 14, width: 16, height: 12, color: c, weight: opaque);
         }
+        self.drawWayOut();
     }
 
     func drawPalette() {
@@ -170,7 +206,10 @@ class Paint {
 
     func handle(_ p: TOPointer) {
         if (p.kind == pointerPress && p.button == 1) {
-            if (p.y >= swatchTop && p.y < swatchTop + swatch && p.x >= swatchLeft) {
+            int right = p.x - (screen.width - closeAway);
+            if (p.y < barHeight && right >= 0 && right < closeSide) {
+                leaving = true;
+            } else if (p.y >= swatchTop && p.y < swatchTop + swatch && p.x >= swatchLeft) {
                 int n = (p.x - swatchLeft) / swatchStep;
                 if (n < 27 && (p.x - swatchLeft) % swatchStep < swatch) {
                     chosen = n;
@@ -181,6 +220,10 @@ class Paint {
                 startX = p.x;
                 startY = p.y;
             }
+        } else if (p.kind == pointerRelease && p.button == 1 && leaving) {
+            // Acts as the mouse lets go, as buttons do, so that the release does
+            // not reach the program that comes back.
+            done = true;
         } else if (p.kind == pointerRelease && p.button == 1 && dragging) {
             dragging = false;
             self.rectangle(startX, startY, p.x, p.y);
