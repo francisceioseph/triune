@@ -1,6 +1,6 @@
 # ADR-0063: Draw letters and icons with five levels of edge, and take the letters from Noto Sans
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), the library modules `Canvas`, `Font` and `Icons`, `scripts/font.py`, `scripts/icons.py`, `LICENSE`
 

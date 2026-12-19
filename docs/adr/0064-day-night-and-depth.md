@@ -1,6 +1,6 @@
 # ADR-0064: Give the kit in pixels a look of its own: depth as a trit, one accent, day and night
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), the library modules `TUI`, `Canvas`, `Controls`, `Columns`, `Menu` and `Dock`, `workspace`, `scripts/check.py`
 

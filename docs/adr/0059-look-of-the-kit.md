@@ -1,6 +1,6 @@
 # ADR-0059: Give the kit in pixels the design tokens of Ant Design, and add a table, tabs and a choice from a list
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0064](0064-day-night-and-depth.md)
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), the library modules `TUI`, `Canvas`, `Calculator`, `Browser` and `Viewer`, the new modules `Controls` and `Gallery`, `desk`, `files`, and the new program `gallery` (does not affect the specification, the kernel or TVM)
 

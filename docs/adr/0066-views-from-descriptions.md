@@ -1,6 +1,6 @@
 # ADR-0066: Describe a window by what it shows, and let the library change the views
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), the new library module `Views`, `TUI`, `Controls`, `Canvas`
 

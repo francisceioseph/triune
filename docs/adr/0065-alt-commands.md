@@ -1,6 +1,6 @@
 # ADR-0065: Give commands the key Alt, and letters alone to typing and finding
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** [os/tui.md](../../os/tui.md), the library modules `TUI`, `Menu`, `Browser`, `Calculator`, `Gallery` and `Viewer`, `files`, `calc`, `gallery`, `workspace`
 
