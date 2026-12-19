@@ -1,0 +1,30 @@
+x value 4 5 sub $i \ "q" 'q' bt \a
+joined line
+x $X \$i $(echo no)
+tabs go
+here too value
+first
+after
+second
+a
+b
+in f: one
+in f: two
+[one][two][three four]
+[x][y][]
+[][][]
+[a b][cd][ef]
+[a\ b \d]
+l1
+1 x
+rest
+of it
+1 2
+    in an if
+$X
+1 []
+quoted "value"
+got one line
+got another
+end
+status 0

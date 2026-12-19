@@ -21,7 +21,7 @@ The kernel stays as it is. A process has 8 pages of stack ([interface §1](../..
 
 ### 2. The language
 
-The parts that [os/sh.md](../../os/sh.md) describes are added: positional parameters, `shift` and `set --`; functions and `return`; `case`; `until`, `break` and `continue`; `{ … }` and `( … )`; redirections of compound commands, functions and built-ins; `.` and `:`; `$(…)` and `` `…` ``; `$((…))`; redirections of any descriptor up to 9; here-documents; and `read`.
+The parts that [os/sh.md](../../os/sh.md) describes are added: positional parameters, `shift` and `set --`; functions and `return`; `case`; `until`, `break` and `continue`; `{ … }` and `( … )`; redirections of compound commands, functions and built-ins; `.` and `:`; `$(…)` and `` `…` ``; `$((…))`; redirections of any descriptor up to 9; here-documents; `read`; and `exec`.
 
 `${NAME:-word}` and its relatives, `trap`, `set -e`, `eval`, `local`, `getopts` and aliases stay out until a script needs them.
 
@@ -31,8 +31,9 @@ The parts that [os/sh.md](../../os/sh.md) describes are added: positional parame
 - A redirection of something that the shell runs itself keeps copies of the descriptors it replaces, and brings them back after. Children close those copies, so that a pipe does not stay open in a program that knows nothing of it.
 - A list, a pipeline or a chain of `&&` that holds one command is that command in the tree. It costs less to run, and less stack.
 - The shell looks at how much stack is left when it calls a function and when it reads a command inside another. Under 4200 octets, it says that there are too many calls inside each other and ends with status 2. A function that only calls itself gets about 100 calls deep.
-- `$(…)` runs in a child whose output the shell reads from a pipe.
-- A here-document goes into a file in `/tmp` that is removed as soon as it is open, as a pipe is too small for it.
+- The commands of `$(…)` are read when the word that holds them is, so that quotes, comments and `case` inside them end where they should. They run in a child whose output the shell reads from a pipe.
+- A here-document of up to 2000 octets goes through a pipe. A longer one, which a pipe cannot hold, goes into a file in `/tmp` that is removed as soon as it is open.
+- `read`, and the shell itself when its commands come from something that is not a terminal, read one octet at a time, so that what follows a line is left for other programs.
 
 ### 4. Checked against another shell
 
@@ -55,7 +56,8 @@ More pages of stack would let functions go deeper. That changes the kernel's int
 ## Consequences
 
 - Scripts with functions, loops and tests run as they are, if they keep to the list above.
-- `sh` grows from 80 134 to 103 687 trytes of text. It reads tokens one at a time, as the parser needs them, so an empty line costs less than before: 25 497 instructions, against 32 039.
-- A call of a function costs about 108 000 instructions with the step of the loop around it, and a script 3.2 million, most of it to load `sh`.
+- `sh` grows from 80 134 to 123 705 trytes of text. It reads tokens one at a time, as the parser needs them, so an empty line costs less than before: 26 336 instructions, against 32 039.
+- With the step of the loop around it, a call of a function costs about 108 000 instructions, `i=$((i + 1))` 97 000 and `X=$(:)` 323 000. A script costs 3.6 million, most of it to load `sh`.
 - `test` is still a program, so a loop that tests something forks each time.
+- Triune OS has no `/dev/null`, which many scripts write to. It needs a device in the kernel, so it is not decided here.
 - A glob that gives a program more than 15 names fails with "Argument list too long", as before. Built-ins and functions have no such limit.

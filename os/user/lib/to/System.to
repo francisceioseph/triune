@@ -171,6 +171,29 @@ public class TOFile {
         return TOFile(descriptor: fd, path: nil, closes: true);
     }
 
+    // The same as descriptor to, in place of what that referred to.
+    public class func duplicate(of d: int, as to: int) throws -> TOFile {
+        int fd = dup2(d, to);
+        if (fd < 0) {
+            throw TOSystemError(code: errno, name: #(d).description());
+        }
+        return TOFile(descriptor: fd, path: nil, closes: true);
+    }
+
+    // Whether descriptor d refers to a file.
+    public class func isOpen(_ d: int) -> bool {
+        struct stat st;
+        return fstat(d, &st) == 0;
+    }
+
+    // Closes descriptor d, whatever it refers to.
+    public class func close(descriptor d: int) {
+        if (d == 1 || d == 2) {
+            fflush(d == 1 ? stdout : stderr);
+        }
+        close(d);
+    }
+
     // At most max octets: empty at the end of the file.
     public func read(max: int) throws -> TOData {
         TOData out = TOData();
@@ -240,6 +263,32 @@ public class TOFile {
         }
     }
 
+    // The next line, as readLine gives it, read an octet at a time: what is
+    // after it stays in the file, for another program or another TOFile.
+    public func readShortLine() throws -> TOString? {
+        TOData line = TOData();
+        if (fd == 0) {
+            fflush(stdout);
+        }
+        for (;;) {
+            char c = 0;
+            int n = read(fd, &c, 1);
+            if (n < 0) {
+                throw TOSystemError(code: errno, name: path);
+            }
+            if (n == 0) {
+                if (line.count() == 0) {
+                    return nil;
+                }
+                return line.string();
+            }
+            line.append(octets: &c, count: 1);
+            if (c == '\n') {
+                return line.string();
+            }
+        }
+    }
+
     // Writes all of d.
     public func write(data d: TOData) throws {
         try self.write(octets: (const char *)d.octets(), count: d.count());
@@ -277,6 +326,8 @@ public class TOFile {
     // file's own descriptor (ADR-0039).
     public func move(to d: int) throws {
         if (fd == d) {
+            // It was free, and the file took it when it was opened.
+            fd = -1;
             return;
         }
         if (dup2(fd, d) < 0) {

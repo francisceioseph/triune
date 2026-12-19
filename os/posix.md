@@ -44,7 +44,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Utility | Options |
 |---------|---------|
-| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `until`, `case`, `{ }`, `( )`, functions, scripts in files, `$1` … `$@`, `cd`, `exit`, `wait`, `export`, `unset`, `break`, `continue`, `return`, `set --`, `shift`, `.`, `:` ([sh.md](sh.md)); no `$(…)`, arithmetic or here-documents |
+| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `until`, `case`, `{ }`, `( )`, functions, scripts in files, `$1` … `$@`, `$(…)`, `$((…))`, `<<`, `2>&1`, `cd`, `exec`, `exit`, `wait`, `export`, `unset`, `break`, `continue`, `read`, `return`, `set --`, `shift`, `.`, `:` ([sh.md](sh.md)); no `${NAME:-word}`, `trap` or `set -e` |
 | `cat`, `cp`, `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `kill` (`-N`, `-NAME`, `-s NAME`, `-l`, groups), `ln` (hard links), `ls` (`-a`, `-l`, with the day of the last change), `mkdir`, `mv`, `pwd`, `rm` (`-d`), `sleep`, `sort` (`-r`, `-n`), `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`), `yes` | as listed |
 
 ## Tests

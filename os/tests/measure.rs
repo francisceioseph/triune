@@ -61,6 +61,16 @@ fn instructions() {
             10,
         ),
         (
+            "i=$((i + 1)) in a for loop",
+            "for x in a b c d e f g h i j; do i=$((i + 1)); done\n".to_owned(),
+            10,
+        ),
+        (
+            "X=$(:) in a for loop",
+            "for x in a b c d e f g h i j; do X=$(:); done\n".to_owned(),
+            10,
+        ),
+        (
             "running an empty script",
             "echo : > /tmp/s\nsh /tmp/s\nsh /tmp/s\n".to_owned(),
             2,

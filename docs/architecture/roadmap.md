@@ -266,8 +266,7 @@ Mail and a web browser need a network, which the platform does not have. An inte
 
 The goal is that existing C programs and shell scripts run on Triune OS, not that it covers all of POSIX: each program chosen decides what is added, and [os/posix.md](../../os/posix.md) tracks it.
 
-- [x] `sh`: scripts in files, functions and `case` ([ADR-0071](../adr/0071-shell-scripts.md))
-- [ ] `sh`: `$(…)`, arithmetic, here-documents and descriptors
+- [x] `sh`: scripts in files, functions, `case`, `$(…)`, arithmetic, here-documents and descriptors ([ADR-0071](../adr/0071-shell-scripts.md))
 - [ ] [zForth](https://github.com/zevv/zForth), a small Forth, built from its own source with few or no changes, and what it needs of the C library and the preprocessor
 - [ ] [kilo](https://github.com/antirez/kilo), an editor for the terminal, in the same way
 

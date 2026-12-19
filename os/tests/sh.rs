@@ -85,10 +85,14 @@ fn errors_name_the_script_and_the_line() {
             "nosuch\ncd /nodir\n\\\n: < /nofile\nexport 2x\nshift 9\nbreak x\necho \"still $?\"\n",
         ),
         ("/w/name", "a-b() { :; }\n"),
+        ("/w/sums", "echo $((2 + ))\necho never\n"),
+        ("/w/zero", "i=0\necho a\necho $((7 / i))\n"),
+        ("/w/inner", "echo a\necho \"$(if true; then\necho x)\"\n"),
+        ("/w/here", "echo a\ncat <<END\nnever ends\n"),
         ("/w/deep", "f() { f; }\nf\n"),
         ("/w/octets", "echo a\n\0\n"),
     ];
-    let input = "cd /w\nsh open\nsh wrong\nsh quote\nsh run\nsh name\nsh deep\nsh octets\n\
+    let input = "cd /w\nsh open\nsh wrong\nsh quote\nsh run\nsh name\nsh sums\nsh zero\nsh inner\nsh here\nsh deep\nsh octets\n\
                  sh none\nsh -x\necho $?\nexit\n";
     let (stop, output) = boot(&files, input);
     assert_eq!(stop, Stop::Exit(0), "{output}");
@@ -111,6 +115,14 @@ fn errors_name_the_script_and_the_line() {
          still 2\n\
          /w $ sh name\n\
          name: 1: syntax error: 'a-b' cannot name a function\n\
+         /w $ sh sums\n\
+         sums: 1: arithmetic: a number expected\n\
+         /w $ sh zero\na\n\
+         zero: 3: arithmetic: division by zero\n\
+         /w $ sh inner\na\n\
+         inner: 3: syntax error: 'fi' expected\n\
+         /w $ sh here\na\n\
+         here: 3: syntax error: unexpected end of the text\n\
          /w $ sh deep\n\
          deep: 1: f: too many calls inside each other\n\
          /w $ sh octets\n\
@@ -121,6 +133,35 @@ fn errors_name_the_script_and_the_line() {
          usage: sh [FILE [ARG...] | -c COMMANDS [NAME [ARG...]]]\n\
          /w $ echo $?\n2\n\
          /w $ exit\n"
+    );
+}
+
+/// Expansions at the prompt: what goes on over several lines, an error that
+/// keeps only its own command from running, a here-document too long for a
+/// pipe, and one read by `read`.
+#[test]
+fn expansions_work_at_the_prompt() {
+    let line = "0123456789".repeat(7);
+    let long = format!("{line}\n").repeat(40);
+    let input = format!(
+        "X=$(echo a\necho b)\necho $X $((1 +\n2))\necho $((1 / 0)) never\necho $?\n\
+         cat <<END\nX is $X\nEND\ncat > /all <<'END'\n{long}END\ntest -s /all && echo \\\nkept\n\
+         ls /tmp\nread a b\none two three\necho \"$b\"\nexit 4\n"
+    );
+    let (stop, output) = boot(&[], &input);
+    assert_eq!(stop, Stop::Exit(4), "{output}");
+    let typed = format!("> {line}\n").repeat(40);
+    assert_eq!(
+        output,
+        format!(
+            "/ $ X=$(echo a\n> echo b)\n/ $ echo $X $((1 +\n> 2))\na b 3\n\
+             / $ echo $((1 / 0)) never\nsh: arithmetic: division by zero\n\
+             / $ echo $?\n2\n\
+             / $ cat <<END\n> X is $X\n> END\nX is a\nb\n\
+             / $ cat > /all <<'END'\n{typed}> END\n\
+             / $ test -s /all && echo \\\n> kept\nkept\n\
+             / $ ls /tmp\n/ $ read a b\none two three\n/ $ echo \"$b\"\ntwo three\n/ $ exit 4\n"
+        )
     );
 }
 
@@ -178,4 +219,4 @@ macro_rules! scripts {
     };
 }
 
-scripts! { args case dot functions groups loops words }
+scripts! { args arithmetic case descriptors dot functions groups here loops substitution words }
