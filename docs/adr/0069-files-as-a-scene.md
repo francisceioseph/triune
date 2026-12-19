@@ -1,6 +1,6 @@
 # ADR-0069: Describe the window of Files, with a toolbar, a shelf and an Inspector
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** [os/tui.md](../../os/tui.md), the library modules `Browser`, `Views`, `Columns`, `Controls`, `TUI`, `Canvas`, `Icons`, and the new `Shelf` and `Preferences`; `files`, `workspace`
 

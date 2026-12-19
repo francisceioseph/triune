@@ -1,6 +1,6 @@
 # ADR-0070: Use one editor in the terminal and on the screen, and keep changes that were not saved
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** [os/tui.md](../../os/tui.md), the new library modules `Text`, `Editor` and `Drafts`, and `TUI`, `Canvas` and `Undo`; `edit`, `workspace`, and the keys that the window of `tdisplay` sends. The module `Viewer` goes
 

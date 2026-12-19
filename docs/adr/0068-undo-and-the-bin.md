@@ -1,6 +1,6 @@
 # ADR-0068: Let changes of files be undone, and keep what is deleted in a Bin
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** [os/tui.md](../../os/tui.md), new library modules `Undo` and `Bin`, `Transfer`, `Browser`, `files`, `workspace`
 

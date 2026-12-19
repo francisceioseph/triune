@@ -1,6 +1,6 @@
 # ADR-0067: Let Log Out end the session that `tos run --display` starts
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** `tos run`, `paint`
 
