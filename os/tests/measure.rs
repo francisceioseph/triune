@@ -75,6 +75,11 @@ fn instructions() {
             "echo : > /tmp/s\nsh /tmp/s\nsh /tmp/s\n".to_owned(),
             2,
         ),
+        (
+            "zforth, which loads its core",
+            "zforth -q /lib/zforth/core.zf < /dev/console\n\x04".to_owned(),
+            1,
+        ),
     ];
     eprintln!("boot and exit: {base}");
     for (name, input, n) in cases {

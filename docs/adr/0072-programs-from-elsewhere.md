@@ -38,4 +38,5 @@ The files would be exactly as they came, with the changes in a file applied by t
 
 - The repository holds about 80 KB of code under other licenses.
 - What these programs need shows what Triune OS lacks: see [ADR-0073](0073-c-for-ported-programs.md).
+- They are small. `zforth` has 20 369 trytes of code and `kilo` 24 681, next to 139 344 of `edit`. zForth takes 8 897 263 instructions to start, most of them to read its core, and a key in kilo takes 353 000.
 - They do not get updates by themselves. `PORT.md` says what to compare with.

@@ -10,6 +10,7 @@ void *realloc(void *p, size_t n);
 void free(void *p);
 _Noreturn void exit(int status);
 _Noreturn void abort(void);
+int atexit(void (*f)(void));
 int atoi(const char *s);
 long atol(const char *s);
 long strtol(const char *s, char **end, int base);

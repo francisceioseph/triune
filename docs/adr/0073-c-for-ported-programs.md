@@ -22,7 +22,10 @@ With the preprocessor of another compiler in the place of its own, `tricc` compi
 |--------|-------|
 | `<setjmp.h>` | `setjmp`, `longjmp` |
 | `<stdio.h>` | `sscanf`, `vsscanf`: the conversions `d i u x X o c s [ n %`, with `*`, a width, and the lengths `hh h l ll z` |
-| `<stdlib.h>` | `strtol`, `strtoul` |
+| `<stdio.h>` | the precision in `printf` (`%.20s`, `%.*s`, `%.3d`) and `*` as a width; `getline` |
+| `<stdlib.h>` | `strtol`, `strtoul`, `atexit` for 32 functions |
+| `<string.h>` | `strstr` |
+| `<sys/time.h>` | `struct timeval`, `gettimeofday` |
 | `<getopt.h>`, `<unistd.h>` | `getopt`, as POSIX defines it: options end at the first argument that is none |
 
 `jmp_buf` is 12 words: `ra`, `sp` and `s0` to `s9`, which is what a function must leave as it found it ([spec §11.4](../../spec/11-c-abi.md#114-registers)).

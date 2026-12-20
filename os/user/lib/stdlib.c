@@ -131,7 +131,23 @@ void *realloc(void *p, size_t n) {
     return q;
 }
 
+/* What exit calls, the last one first; C11 §7.22.4.2 asks for 32. */
+static void (*at_exit[32])(void);
+static int at_exit_count;
+
+int atexit(void (*f)(void)) {
+    if (at_exit_count == 32)
+        return -1;
+    at_exit[at_exit_count] = f;
+    at_exit_count++;
+    return 0;
+}
+
 _Noreturn void exit(int status) {
+    while (at_exit_count > 0) {
+        at_exit_count--;
+        at_exit[at_exit_count]();
+    }
     fflush(stdout);
     fflush(stderr);
     _exit(status);

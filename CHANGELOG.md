@@ -142,6 +142,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M21a: `sh` runs scripts, `sh FILE`, `sh -c` and a script by its name, with functions, `case`, `until`, `break`, `continue`, `return`, `{ }`, `( )`, the positional parameters, `.`, `shift` and redirections around compound commands; `os/tests/sh/` compares it with `dash` (ADR-0071, proposed).
 - M21b: `sh` has `$(…)`, `` `…` ``, `$((…))`, here-documents, redirections of any descriptor, `read` and `exec` (ADR-0071, proposed). `TOFile.move(to:)` no longer closes a file that was opened as the descriptor it moves to.
 - M21c: zForth, a Forth written for other systems, in `os/ports/zforth` (ADR-0072, proposed). `tricc` has `#`, `##` and `__VA_ARGS__`, ignores advisory `__attribute__`s, and keeps `volatile` locals in memory; the C library has `setjmp`, `longjmp`, `sscanf`, `strtol`, `strtoul` and `getopt` (ADR-0073, proposed).
+- M21d: kilo, an editor written for other systems, in `os/ports/kilo`, with one line changed (ADR-0072, proposed); every screen it draws is the one it draws on Linux. The C library has `getline`, `strstr`, `atexit`, `<sys/time.h>` and precision in `printf` (ADR-0073, proposed). `/etc/demo.sh` is a script that uses zForth.
 - ADR-0058 accepted as proposed.
 
 ### Changed

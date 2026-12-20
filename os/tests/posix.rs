@@ -237,6 +237,15 @@ fn strings_are_scanned_as_on_linux() {
     assert_eq!(output, include_str!("posix/scan.out"));
 }
 
+/// The precision of `printf`, `getline`, `strstr` and `atexit` (ADR-0073), as
+/// the C library of Linux has them.
+#[test]
+fn lines_are_read_and_printed_as_on_linux() {
+    let (stop, output) = run("lines");
+    assert_eq!(stop, Stop::Exit(3), "{output}");
+    assert_eq!(output, include_str!("posix/lines.out"));
+}
+
 /// The clocks, sleeping and calendar time, and the times of files
 /// (ADR-0044).
 #[test]
@@ -1124,7 +1133,7 @@ fn the_workspace_opens_programs_and_windows() {
             [look::SELECTION, look::SUNKEN]
         );
         keep("columns-1", &system.picture());
-        // etc has one file, which Right, then Enter, shows.
+        // Right, then Enter, shows the first file of etc.
         keys(system, b"\x1b[C")?;
         keys(system, b"\r")?;
         keep("columns-2", &system.picture());
@@ -1197,10 +1206,17 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
         keys(system, b"\x1bw")?;
         assert_eq!(at(system, 958, 260), look::RAISED);
-        // Up to the root, where bin is selected, to etc, the second by its
-        // size, and the file there.
+        // Up to the root, where bin is selected, to etc, the third by its
+        // size, and the larger file there.
         keys(system, b"\r")?;
-        for key in [&b"\x1b[H"[..], b"\x1b[B", b"\r", b"\x1b[F", b"\r"] {
+        for key in [
+            &b"\x1b[H"[..],
+            b"\x1b[B",
+            b"\x1b[B",
+            b"\r",
+            b"\x1b[F",
+            b"\r",
+        ] {
             keys(system, key)?;
         }
         keep("work-6", &system.picture());

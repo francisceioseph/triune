@@ -3,6 +3,7 @@
 #define _STDIO_H
 #include <stddef.h>
 #include <stdarg.h>
+#include <sys/types.h>
 #define EOF (-1)
 #define BUFSIZ 512
 typedef struct FILE FILE;
@@ -18,6 +19,7 @@ int fgetc(FILE *f);
 int getc(FILE *f);
 int getchar(void);
 char *fgets(char *s, int n, FILE *f);
+ssize_t getline(char **line, size_t *cap, FILE *f);
 int fputc(int c, FILE *f);
 int putc(int c, FILE *f);
 int putchar(int c);

@@ -1,8 +1,9 @@
 /* stdio.c: buffered streams and formatted output.
 
    Standard output is flushed at each new line, standard error at once.
-   printf understands the flags '-' and '0', a width, the length 'l', and
-   the conversions d i u x X o c s p and %. */
+   printf understands the flags '-' and '0', a width and a precision, each
+   a number or '*', the lengths 'l' and 'z', and the conversions
+   d i u x X o c s p and %. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -154,6 +155,37 @@ char *fgets(char *s, int n, FILE *f) {
     return s;
 }
 
+/* Reads a line of any length into *line, a block of *cap octets from malloc,
+   or NULL, which grows as needed. Returns its length, or −1 at the end. */
+ssize_t getline(char **line, size_t *cap, FILE *f) {
+    size_t n = 0;
+    if (*line == NULL)
+        *cap = 0;
+    for (;;) {
+        if (n + 2 > *cap) {
+            size_t more = *cap < 60 ? 120 : 2 * *cap;
+            char *p = realloc(*line, more);
+            if (p == NULL) {
+                errno = ENOMEM;
+                return -1;
+            }
+            *line = p;
+            *cap = more;
+        }
+        int c = fgetc(f);
+        if (c != EOF) {
+            (*line)[n] = (char)c;
+            n++;
+        }
+        if (c == '\n' || (c == EOF && n > 0)) {
+            (*line)[n] = 0;
+            return (ssize_t)n;
+        }
+        if (c == EOF)
+            return -1;
+    }
+}
+
 int fputc(int c, FILE *f) {
     setup();
     f->wbuf[f->wlen] = (char)c;
@@ -269,9 +301,32 @@ static int format(struct sink *k, const char *fmt, va_list ap) {
                 break;
         }
         int width = 0;
+        if (*fmt == '*') {
+            fmt++;
+            width = va_arg(ap, int);
+            if (width < 0) {
+                left = 1;
+                width = -width;
+            }
+        }
         while (*fmt >= '0' && *fmt <= '9') {
             width = width * 10 + (*fmt - '0');
             fmt++;
+        }
+        /* The precision, or −1: the most octets of a string, or the least
+           digits of a number, which then gets no zeros for its width. */
+        int most = -1;
+        if (*fmt == '.') {
+            fmt++;
+            most = 0;
+            if (*fmt == '*') {
+                fmt++;
+                most = va_arg(ap, int);
+            }
+            while (*fmt >= '0' && *fmt <= '9') {
+                most = most * 10 + (*fmt - '0');
+                fmt++;
+            }
         }
         int lng = 0;
         while (*fmt == 'l') {
@@ -303,12 +358,29 @@ static int format(struct sink *k, const char *fmt, va_list ap) {
                 v = lng ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int);
             }
             int n = 0;
-            do {
+            while (v != 0 || (n == 0 && most != 0)) {
                 unsigned long d = v % base;
                 digits[n] = (char)(d < 10 ? '0' + d : (c == 'X' ? 'A' : 'a') + d - 10);
                 n++;
                 v = v / base;
-            } while (v != 0);
+            }
+            if (most >= 0)
+                pad = ' ';
+            /* The zeros of the precision, and what comes before them. */
+            int zeros = most > n ? most - n : 0;
+            if (zeros > 0) {
+                int len = n + zeros + neg;
+                if (!left)
+                    emit_padded(k, "", 0, width - len, 0, ' ');
+                if (neg)
+                    emit(k, '-');
+                emit_padded(k, "", 0, zeros, 0, '0');
+                while (n > 0)
+                    emit(k, digits[--n]);
+                if (left)
+                    emit_padded(k, "", 0, width - len, 0, ' ');
+                continue;
+            }
             if (c == 'p') {
                 digits[n] = 'x';
                 digits[n + 1] = '0';
@@ -332,7 +404,10 @@ static int format(struct sink *k, const char *fmt, va_list ap) {
             const char *s = va_arg(ap, const char *);
             if (s == NULL)
                 s = "(null)";
-            emit_padded(k, s, (int)strlen(s), width, left, ' ');
+            int len = 0;
+            while (len != most && s[len] != 0)
+                len++;
+            emit_padded(k, s, len, width, left, ' ');
         } else {
             emit(k, c);
         }

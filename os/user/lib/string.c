@@ -71,6 +71,19 @@ char *strrchr(const char *s, int c) {
     }
 }
 
+/* The first place in s where part is, or NULL. */
+char *strstr(const char *s, const char *part) {
+    size_t n = strlen(part);
+    if (n == 0)
+        return (char *)s;
+    for (;;) {
+        s = strchr(s, part[0]);
+        if (s == NULL || strncmp(s, part, n) == 0)
+            return (char *)s;
+        s++;
+    }
+}
+
 char *strdup(const char *s) {
     size_t n = strlen(s) + 1;
     char *d = malloc(n);

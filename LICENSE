@@ -20,6 +20,7 @@ Noto Sans, the font of the kit over pixels
 
 Programs written for other systems
   os/ports/zforth/: MIT. Copyright 2000 Ico Doornekamp.
+  os/ports/kilo/: BSD 2-Clause. Copyright 2016 Salvatore Sanfilippo.
   See the LICENSE file in each directory. The files PORT.md, and
   os/ports/README.md, are documentation of TRIUNE.
 

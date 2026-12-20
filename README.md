@@ -148,6 +148,7 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M17 | the Workspace: a screen of 1024 × 768, a menu, a Dock, and a file viewer in columns where the mouse moves files |
 | M18 | a design of its own, by day and by night: smooth letters, commands with Alt, windows described by what they show, the Calculator written that way and the Trit Inspector |
 | M19 | Files anew, with Undo, a Bin, a shelf and an Inspector, and Edit on the screen, which keeps what was not saved |
+| M21 | software we did not write: shell scripts, zForth and the editor kilo |
 
 ## Contributing
 

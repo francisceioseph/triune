@@ -1,0 +1,27 @@
+# What is typed at kilo, one part to a line: a marker, a tab, and the keys.
+# A part is typed once the marker shows in what kilo wrote since the part
+# before. An ESC that is a key, and not the start of an arrow, goes alone.
+find	\e[B\e[B\e[B\e[B\e[C\e[C
+\e[5;3H\e[?25h	/* new */
+\e[5;12H\e[?25h	\r\tint added = 42;\r
+\e[7;1H\e[?25h	\e[A\e[B\e[D\x7f\x7f
+\e[6;21H\e[?25h	\e[6~
+\e[22;1H\e[?25h	\e[6~
+\e[22;1H\e[?25h	\e[5~
+\e[1;1H\e[?25h	\x06
+Search: 	tot
+Search: tot	\e[B\e[B
+\e[1;21H\e[?25h	\e[A\r
+\e[1;29H\e[?25h	\x06zzz
+Search: zzz	\x7f\x7f\x7fhalf
+Search: half	\e
+\e[1;29H\e[?25h	\x06wide\r
+\e[1;5H\e[?25h	\e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C
+\e[1;15H\e[?25h	X\x7f\e[3~\x03\x0c
+\e[1;14H\e[?25h	\x13
+bytes written	\e[B\e[BY
+\e[3;2H\e[?25h	\e[A\e[A\x06past\r
+\e[1;81H\e[?25h	\e[C\e[C\e[D
+\e[1;82H\e[?25h	\x11\x11
+2 more times	\x13
+bytes written	\x11

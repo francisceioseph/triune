@@ -5,8 +5,9 @@
 | Program | Is | License |
 |---------|----|---------|
 | [`zforth`](zforth/PORT.md) | a small Forth | MIT |
+| [`kilo`](kilo/PORT.md) | a small editor for the terminal, with colors for C | BSD, 2 clauses |
 
-The tests are in [os/tests/ports.rs](../tests/ports.rs). They compare what a program writes with what the same sources write on Linux.
+The tests are in [os/tests/ports.rs](../tests/ports.rs). They compare what a program writes with what the same sources write on Linux: for kilo, every screen it draws. The script `/etc/demo.sh` uses zForth.
 
 ## Adding a program
 

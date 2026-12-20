@@ -1,0 +1,22 @@
+[abc] [abc] [] [] [       abc] [abc       ] [ab] [   abc] [abc   ] [abc   ]
+[xyz]
+[00042] [-00042] [   00042] [-00042  ] [   00042] [] [7] [     ] [0]
+[0000beef] [      00ff] [007] [0012] [12] [123456] [1234567]
+[-0042] [42   ] [    c] [%] [0]
+11 [kilo.c ]
+'o w' in 'hello world': 4
+'aab' in 'aaab': 1
+'' in 'abc': 0
+'a' in '': -1
+'abcd' in 'abc': -1
+'b' in 'abab': 1
+4 1 one
+
+1 1 
+
+301 1 abcdefghij
+24 1 last, with
+the end: 1
+0 1
+second
+first registered, last called

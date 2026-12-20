@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <stddef.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,6 +20,16 @@ static int ret(word r) {
 
 int clock_gettime(clockid_t id, struct timespec *ts) {
     return ret(__syscall(113, (word)id, (word)ts, 0, 0, 0));
+}
+
+int gettimeofday(struct timeval *tv, void *zone) {
+    (void)zone;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) < 0)
+        return -1;
+    tv->tv_sec = ts.tv_sec;
+    tv->tv_usec = ts.tv_nsec / 1000;
+    return 0;
 }
 
 int nanosleep(const struct timespec *req, struct timespec *rem) {

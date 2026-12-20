@@ -268,7 +268,7 @@ The goal is that existing C programs and shell scripts run on Triune OS, not tha
 
 - [x] `sh`: scripts in files, functions, `case`, `$(…)`, arithmetic, here-documents and descriptors ([ADR-0071](../adr/0071-shell-scripts.md))
 - [x] [zForth](../../os/ports/zforth/PORT.md), a small Forth, built from its own source, and what it needs of the C library and the preprocessor ([ADR-0072](../adr/0072-programs-from-elsewhere.md), [ADR-0073](../adr/0073-c-for-ported-programs.md))
-- [ ] [kilo](https://github.com/antirez/kilo), an editor for the terminal, in the same way
+- [x] [kilo](../../os/ports/kilo/PORT.md), an editor for the terminal, in the same way, with one line changed
 
 **Demo:** a shell script in a file runs a program in zForth and uses its result, and kilo edits the script.
 
