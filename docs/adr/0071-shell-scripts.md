@@ -1,6 +1,6 @@
 # ADR-0071: Run scripts with the shell, with functions, `case`, `$(…)` and arithmetic
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** `/bin/sh`, [os/sh.md](../../os/sh.md), `execvp` in the C library, `TOFile` in `System`
 

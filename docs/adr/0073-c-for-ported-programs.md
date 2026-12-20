@@ -1,6 +1,6 @@
 # ADR-0073: Add to Tri-C and its library what ported programs need
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** `tricc`, the C library of Triune OS, [os/posix.md](../../os/posix.md)
 

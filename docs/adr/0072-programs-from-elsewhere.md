@@ -1,6 +1,6 @@
 # ADR-0072: Keep programs written for other systems in `os/ports/`, as they came
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Affects:** the new directory [os/ports/](../../os/ports/README.md), the system disk, `LICENSE`
 
