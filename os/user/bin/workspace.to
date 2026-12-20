@@ -1,7 +1,6 @@
 // workspace: the desktop of Triune OS on the screen (milestone M17, ADR-0062).
 //   workspace
-// The Dock at the right starts programs, as windows here or, for paint, on the
-// whole screen. The menu at the left shows what the window that gets the keys
+// The Dock at the right starts programs, as windows here. The menu at the left shows what the window that gets the keys
 // can do. A window's title drags it, and the box in its corner, or Alt W, closes
 // it. Log Out ends it: in a session that tos run --display started, the machine
 // stops (ADR-0067).
@@ -14,6 +13,8 @@ import Dock;
 import Gallery;
 import Icons;
 import Menu;
+import Image;
+import Paint;
 import Preferences;
 import System;
 import TUI;
@@ -81,7 +82,7 @@ class Workspace : TOApplication {
             self?.showControls();
         });
         TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
-            self?.runProgram(["/bin/paint"]);
+            self?.picture(nil);
         });
         programs = [files, editors, calculator, trits, gallery, paint];
         dock = TODock(items: programs);
@@ -172,6 +173,11 @@ class Workspace : TOApplication {
 
     func inspect() {
         self.open(TOTritInspector(row: 0, column: 0), of: programs.at(3));
+    }
+
+    // A new picture in Paint (ADR-0075).
+    func picture(_ path: TOString?) {
+        self.open(TOPaint(row: 0, column: 0), of: programs.at(5));
     }
 
     func showControls() {

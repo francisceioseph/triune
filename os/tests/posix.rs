@@ -486,97 +486,58 @@ fn the_cost_of_drawing() {
     eprintln!("{}", run("cost").1);
 }
 
-/// `paint` (ADR-0055): a click picks blue from the palette, a drag draws a
-/// rectangle with its shadow, the wheel makes the next one less opaque,
-/// and q quits.
+/// `paint` alone (ADR-0075): the window of Paint on the desk, with a white
+/// picture; a stroke of the pencil draws, and Alt Q ends it, without a
+/// cursor.
 #[test]
 fn paint_draws_with_the_mouse() {
     use tvm::screen::{PointerEvent, pixel};
     let paint = tos::program("paint").unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let mut seen = None;
     let mut after = None;
     let (stop, output) = run_program(&paint, 0, b"", |system, input| {
-        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
-            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        let white = pixel(13, 13, 13);
+        let whites = |s: &System<Typed, Vec<u8>>| {
+            s.picture()
+                .pixels
+                .iter()
+                .filter(|p| i64::from(p.value()) == white)
+                .count()
         };
-        // The palette's background shows once paint has drawn.
-        while at(system, 5, 758) != pixel(6, 6, 6) {
+        while whites(system) < 150_000 {
             let stop = system.run(Some(system.steps() + 100_000))?;
             if stop != Stop::StepLimit || system.steps() >= LIMIT {
                 return Ok(stop);
             }
         }
-        let events = [
-            // Swatch 2, −11 = 0tTT1 in trits: blue.
+        settle(system)?;
+        let before = whites(system);
+        // The picture is at the middle of the screen.
+        for e in [
             PointerEvent::Press {
-                x: 12 + 2 * 23 + 5,
-                y: 738,
+                x: 400,
+                y: 200,
                 button: 1,
             },
+            PointerEvent::Move { x: 450, y: 250 },
             PointerEvent::Release {
-                x: 12 + 2 * 23 + 5,
-                y: 738,
+                x: 500,
+                y: 250,
                 button: 1,
             },
-            PointerEvent::Press {
-                x: 100,
-                y: 100,
-                button: 1,
-            },
-            PointerEvent::Move { x: 150, y: 120 },
-            PointerEvent::Release {
-                x: 199,
-                y: 149,
-                button: 1,
-            },
-            PointerEvent::Wheel {
-                x: 300,
-                y: 300,
-                direction: -1,
-            },
-        ];
-        for e in events {
+        ] {
             system.push_pointer(e);
-            system.run(Some(system.steps() + 2_000_000))?;
+            settle(system)?;
         }
-        seen = Some(system.picture());
-        input.type_in(b"q");
-        let stop = system.run(Some(LIMIT));
+        let drawn = before - whites(system);
+        assert!(drawn > 200, "{drawn} pixels drawn");
+        input.type_in(b"\x1bq");
+        let stop = system.run(Some(system.steps() + LIMIT));
         after = Some(system.picture());
         stop
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
-    let picture = seen.expect("paint drew");
-    let at = |x: i64, y: i64| i64::from(picture.pixels[(y * WIDTH_PIXELS + x) as usize].value());
-    let blue = pixel(-13, -13, 13);
-    // The rectangle, its shadow where the rectangle is not, and the canvas:
-    // black at a weight of 9 over white is (9 × −13 + 18 × 13) / 27 = 4.33…,
-    // so 4.
-    assert_eq!([at(100, 100), at(199, 149)], [blue, blue]);
-    assert_eq!(
-        [at(202, 152), at(104, 152)],
-        [pixel(4, 4, 4), pixel(13, 13, 13)]
-    );
-    // The title's T, in the blue of Ant Design, and its shadow, the
-    // glyph's −1 trits.
-    assert_eq!(
-        [at(13, 9), at(15, 11)],
-        [pixel(-11, -1, 13), pixel(4, 4, 6)]
-    );
-    // The wheel took the weight from 27 to 24: the ninth block is gray.
-    assert_eq!(
-        [at(445, 20), at(605, 20)],
-        [pixel(-11, -1, 13), pixel(8, 8, 8)]
-    );
-    // The cursor's hot spot, its corner, followed the pointer.
-    let cursor = picture.cursor.expect("a cursor");
-    assert_eq!((cursor.x, cursor.y, cursor.mask[0]), (300, 300, -1));
-    // Quitting leaves the screen gray, without a cursor.
     let after = after.expect("paint quit");
-    assert_eq!(
-        (i64::from(after.pixels[0].value()), after.cursor),
-        (0, None)
-    );
+    assert_eq!(after.cursor, None);
 }
 
 /// Runs `system` until it waits for input, which takes it some time with
@@ -982,6 +943,151 @@ fn check_shapes(seen: &[Vec<i64>], w: i64, h: i64) {
         }
     }
     assert!(count > 5_000, "{count} pixels filled");
+}
+
+/// Sends `events`, one at a time as moves that come together count as one,
+/// then types `keys`; keeps the picture as `NAME`, and checks that painting
+/// everything leaves the same. Returns the most instructions an event took.
+/// `slow` waits for the picture to change, for what takes long to start.
+fn paint_step(
+    system: &mut System<Typed, Vec<u8>>,
+    input: &Typed,
+    name: &str,
+    events: Vec<tvm::screen::PointerEvent>,
+    keys: &[u8],
+    slow: bool,
+) -> std::io::Result<u64> {
+    let mut most = 0;
+    for e in events {
+        let start = system.steps();
+        let before = system.picture();
+        system.push_pointer(e);
+        let waited = if slow && matches!(e, tvm::screen::PointerEvent::Press { .. }) {
+            settle_changed(system, &before)?
+        } else {
+            system.steps() - start + settle(system)?
+        };
+        most = most.max(waited);
+    }
+    if !keys.is_empty() {
+        let start = system.steps();
+        let before = system.picture();
+        input.type_in(keys);
+        settle_changed(system, &before)?;
+        most = most.max(system.steps() - start);
+    }
+    let alone = system.picture();
+    keep(name, &alone);
+    // Painting everything copies the whole picture, and takes longer to start
+    // than settle waits.
+    repaint(system, input)?;
+    assert!(system.picture() == alone, "after {name}");
+    Ok(most)
+}
+
+/// The window of Paint (ADR-0075): each tool draws, Undo takes a stroke back,
+/// and after each event the picture is the one that painting everything
+/// leaves.
+#[test]
+fn paint_draws_in_a_window() {
+    use tvm::screen::PointerEvent;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/paint.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        keep("paint-0", &system.picture());
+        // The picture is white, and its top left pixel the first white one
+        // with white 100 pixels to its right and below it: not a letter.
+        let white = 13 * 729 + 13 * 27 + 13;
+        let shown = system.picture();
+        let is_white = |i: i64| i64::from(shown.pixels[i as usize].value()) == white;
+        let first = (0..WIDTH_PIXELS * 600)
+            .find(|&i| is_white(i) && is_white(i + 100) && is_white(i + 100 * WIDTH_PIXELS));
+        let origin = first.expect("a white picture");
+        let (ox, oy) = (origin % WIDTH_PIXELS, origin / WIDTH_PIXELS);
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[((oy + y) * WIDTH_PIXELS + ox + x) as usize].value())
+        };
+        // The tools, one under the other at the left, and the swatches under
+        // the picture, in its coordinates.
+        let button = |t: i64| (-22, 20 + 28 * t);
+        let swatch = |n: i64| (-32 + 18 * n + 8, 363);
+        let press = |(x, y): (i64, i64)| PointerEvent::Press {
+            x: ox + x,
+            y: oy + y,
+            button: 1,
+        };
+        let release = |(x, y): (i64, i64)| PointerEvent::Release {
+            x: ox + x,
+            y: oy + y,
+            button: 1,
+        };
+        let drag = |(x, y): (i64, i64)| PointerEvent::Move {
+            x: ox + x,
+            y: oy + y,
+        };
+        let click = |p| vec![press(p), release(p)];
+        let stroke = |a, b, c| vec![press(a), drag(b), drag(c), release(c)];
+        let red = 13 * 729 - 13 * 27 - 13;
+        let black = -(13 * 729 + 13 * 27 + 13);
+        let steps: Vec<(&str, Vec<PointerEvent>, &[u8])> = vec![
+            ("pencil", stroke((10, 10), (60, 30), (100, 20)), b""),
+            ("line tool", click(button(2)), b""),
+            ("line", stroke((20, 200), (150, 150), (300, 100)), b""),
+            ("red", click(swatch(18)), b""),
+            ("rectangle tool", click(button(3)), b""),
+            ("rectangle", stroke((40, 60), (120, 100), (200, 160)), b""),
+            ("ellipse tool", click(button(4)), b""),
+            ("ellipse", stroke((250, 150), (300, 200), (350, 250)), b""),
+            ("fill tool", click(button(5)), b""),
+            ("fill", click((100, 80)), b""),
+            ("black", click(swatch(0)), b""),
+            ("text tool", click(button(6)), b""),
+            ("text", click((60, 300)), b"Hi"),
+            ("return", vec![], b"\r"),
+            ("undo", vec![], b"\x1bz"),
+            ("redo", vec![], b"\x1bZ"),
+            ("undo again", vec![], b"\x1bz"),
+        ];
+        for (i, (what, events, keys)) in steps.into_iter().enumerate() {
+            let name = format!("paint-{:02}", i + 1);
+            let most = paint_step(system, input, &name, events, keys, what == "fill")?;
+            eprintln!("{what}: at most {most} instructions an event");
+            match what {
+                "pencil" => assert_eq!([at(system, 10, 10), at(system, 100, 20)], [black, black]),
+                "line" => assert_eq!(at(system, 300, 100), black),
+                "rectangle" => assert_eq!([at(system, 40, 60), at(system, 120, 100)], [red, white]),
+                "ellipse" => assert_eq!([at(system, 251, 200), at(system, 251, 151)], [red, white]),
+                "fill" => assert_eq!([at(system, 100, 80), at(system, 400, 40)], [red, white]),
+                _ => {}
+            }
+        }
+        // Before the text, after the undo, and after the redo, the letters.
+        let text = |s: &System<Typed, Vec<u8>>| {
+            (295..315)
+                .flat_map(|y| (60..80).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(s, x, y) != white)
+                .count()
+        };
+        assert_eq!(text(system), 0, "the text was undone");
+        paint_step(system, input, "paint-redo", vec![], b"\x1bZ", false)?;
+        assert!(text(system) > 10, "the text again");
+        // A fill of the white around everything: most of the picture.
+        paint_step(system, input, "paint-fill-tool", vec![], b"\x1b6", false)?;
+        let most = paint_step(system, input, "paint-fill", click((500, 340)), b"", true)?;
+        eprintln!("a fill of most of the picture: {most} instructions");
+        assert!(most < 40_000_000, "{most}");
+        assert_eq!(at(system, 500, 340), black);
+        input.type_in(b"\x1bq");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
 /// Windows in pixels (ADR-0058): a click brings one to the front, its title
@@ -1406,15 +1512,20 @@ fn the_workspace_opens_programs_and_windows() {
         );
         keys(system, b"\x1bw")?;
         assert_eq!(at(system, 300, 50), look::TITLE_KEY);
-        // Paint takes the whole screen, and gives it back.
+        // Paint is a window too (ADR-0075), with a white picture, and Alt W
+        // closes it.
         before = system.picture();
         click(system, 982, 430)?;
-        until(system, 5, 758, pixel(6, 6, 6))?;
         keep("work-7", &system.picture());
-        // The x at its top right, which acts as the mouse lets go.
-        assert_eq!(at(system, 998, 20), pixel(-13, -13, -13));
-        click(system, 998, 20)?;
-        until(system, 5, 758, look::DESKTOP)?;
+        let white = pixel(13, 13, 13);
+        let shown = system.picture();
+        let whites = shown
+            .pixels
+            .iter()
+            .filter(|p| i64::from(p.value()) == white)
+            .count();
+        assert!(whites > 150_000, "{whites} white pixels");
+        keys(system, b"\x1bw")?;
         assert!(
             before.pixels == system.picture().pixels,
             "the windows are back"

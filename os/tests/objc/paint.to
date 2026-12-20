@@ -1,0 +1,39 @@
+// The window of Paint (ADR-0075), with Ctrl-R, which paints everything again,
+// so that the test can compare what one event painted with it.
+module Main;
+
+import Canvas;
+import Image;
+import Paint;
+import System;
+import TUI;
+
+class Test : TOApplication {
+    private TOCanvas canvas;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        TOPaint p = TOPaint(row: 0, column: 0);
+        p.prepare();
+        p.setFrame(row: 20, column: 20, height: p.height, width: p.width);
+        self.show(p);
+    }
+
+    func handle(key k: int) -> bool {
+        if (k == 18) {
+            canvas.forget();
+            return true;
+        }
+        return super.handle(key: k);
+    }
+}
+
+func main() -> int {
+    TOCanvas c = TOCanvas();
+    if (!c.isOpen()) {
+        return 1;
+    }
+    Test(canvas: c).run();
+    return 0;
+}

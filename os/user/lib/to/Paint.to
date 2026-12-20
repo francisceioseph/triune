@@ -1,0 +1,750 @@
+// Paint: a window that draws pictures with the mouse (milestone M20, ADR-0075).
+// workspace shows it among its windows, and paint alone on the screen.
+//
+// The tools are at the left: pencil, eraser, line, rectangle, ellipse, fill and
+// text. The colors are below: the 27 whose channels are −13, 0 or 13, one trit
+// each, and the trits of the chosen color's red, green and blue, which a click
+// changes. Each stroke can be undone.
+module Paint;
+
+cimport "stdlib.h";
+cimport "string.h";
+import Font;
+import Icons;
+import Image;
+import Pixels;
+import System;
+import TUI;
+import Undo;
+import Views;
+
+public int toolPencil = 0;
+public int toolEraser = 1;
+public int toolLine = 2;
+public int toolRectangle = 3;
+public int toolEllipse = 4;
+public int toolFill = 5;
+public int toolText = 6;
+private int tools = 7;
+
+// The size of a new picture.
+public int paintWidth = 512;
+public int paintHeight = 352;
+
+// What the eraser paints, and a new picture is: white.
+private tword paper = 9841;
+
+// How many trytes the changes kept for Undo may take.
+private int undoRoom = 512000;
+
+// A swatch of the palette, and the space between two.
+private int swatchSide = 16;
+private int swatchStep = 18;
+
+// The widths of the pen.
+private int pens[4] = {1, 2, 4, 8};
+
+public func toolName(_ t: int) -> TOString {
+    if (t == toolPencil) {
+        return "Pencil";
+    } else if (t == toolEraser) {
+        return "Eraser";
+    } else if (t == toolLine) {
+        return "Line";
+    } else if (t == toolRectangle) {
+        return "Rectangle";
+    } else if (t == toolEllipse) {
+        return "Ellipse";
+    } else if (t == toolFill) {
+        return "Fill";
+    }
+    return "Text";
+}
+
+private func toolSign(_ t: int) -> int {
+    return signPencil + t;
+}
+
+// Color n of the palette, 0 to 26: channel i is trit i of n − 13, times 13.
+public func paletteColor(_ n: int) -> tword {
+    tword out = 0;
+    int v = n - 13;
+    int weight = 1;
+    for (int i = 0; i < 3; i++) {
+        int t = (v + 1) % 3 - 1;
+        if (t < -1) {
+            t = t + 3;
+        }
+        out = out + (tword)(13 * t * weight);
+        weight = weight * 27;
+        v = (v - t) / 3;
+    }
+    return out;
+}
+
+// Writes text into image with its top left at (x, y), in color, as the kit
+// writes on the screen; returns how wide it is.
+public func write(_ text: TOString, _ image: TOImage, _ x: int, _ y: int, _ color: tword) -> int {
+    const char *s = text.cString();
+    int at = x;
+    for (int i = 0; s[i] != 0; i++) {
+        int e = (int)(unsigned char)s[i] - 32;
+        if (e < 0 || e >= 95) {
+            e = 0;
+        }
+        int w = (int)fontWidths[e];
+        int h = (int)fontHeights[e];
+        if (h > 0) {
+            const tword *m = fontMasks + (int)fontStarts[e];
+            int top = y + (int)fontTops[e];
+            int left = at + (int)fontLefts[e];
+            image.stamp(mask: m, width: w, height: h, x: left, y: top, color: color, plus: 4,
+                        minus: 2);
+            image.stamp(mask: m + (w * h + 26) / 27, width: w, height: h, x: left, y: top,
+                        color: color, plus: 3, minus: 1);
+        }
+        at = at + (int)fontAdvances[e];
+    }
+    return at - x;
+}
+
+// What the parts of the window below ask of it: TOPaint, which comes after
+// them, does it.
+public class TOPainter : TOScene {
+    public init(title t: TOString) {
+        super.init(title: t);
+    }
+
+    public func press(x: int, y: int) {
+    }
+
+    public func drag(x: int, y: int) {
+    }
+
+    public func release(x: int, y: int) {
+    }
+
+    public func choose(_ c: tword) {
+    }
+
+    public func put(_ saved: const tryte *, x: int, y: int, width w: int, height h: int) {
+    }
+}
+
+// A stroke, as Undo keeps it: the rectangle it changed, before and after.
+class Stroke : TOChange {
+    private weak TOPainter? painter;
+    private int left;
+    private int top;
+    private int w;
+    private int h;
+    private tryte *before;
+    private tryte *after;
+
+    init(title t: TOString, painter o: TOPainter, x: int, y: int, width: int, height: int,
+         before b: tryte *, after a: tryte *) {
+        super.init(title: t);
+        painter = o;
+        left = x;
+        top = y;
+        w = width;
+        h = height;
+        before = b;
+        after = a;
+        self.cost = 2 * w * h;
+    }
+
+    func dealloc() {
+        free(before);
+        free(after);
+    }
+
+    func again() throws {
+        painter?.put(after, x: left, y: top, width: w, height: h);
+    }
+
+    func back() throws {
+        painter?.put(before, x: left, y: top, width: w, height: h);
+    }
+}
+
+// The part of the window that shows the picture, and that the mouse draws on.
+class Sheet : TOView {
+    private weak TOPainter? painter;
+    private TOImage image;
+    // The pixel of the picture at the top left corner of the view.
+    private int left;
+    private int top;
+
+    init(image i: TOImage, painter p: TOPainter) {
+        super.init(row: 0, column: 0, height: i.height, width: i.width);
+        image = i;
+        painter = p;
+        left = 0;
+        top = 0;
+    }
+
+    func draw(on screen: TOContext) {
+        screen.drawWell(height: self.height, width: self.width);
+        screen.drawImage(image, row: -top, column: -left);
+    }
+
+    // Keeps what shows inside the picture.
+    func keepInside() {
+        int most = image.height - self.height;
+        top = top > most ? most : top;
+        top = top < 0 ? 0 : top;
+        most = image.width - self.width;
+        left = left > most ? most : left;
+        left = left < 0 ? 0 : left;
+    }
+
+    func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        painter?.press(x: c + left, y: r + top);
+        return true;
+    }
+
+    func mouseDragged(row r: int, column c: int) -> bool {
+        painter?.drag(x: c + left, y: r + top);
+        return true;
+    }
+
+    func mouseUp(row r: int, column c: int) -> bool {
+        painter?.release(x: c + left, y: r + top);
+        return true;
+    }
+
+    func scrollWheel(_ lines: int) -> bool {
+        top = top + 24 * lines;
+        self.keepInside();
+        return true;
+    }
+}
+
+// The 27 colors: a click picks one.
+class Swatches : TOView {
+    private weak TOPainter? painter;
+    private TOImage image;
+
+    init(painter p: TOPainter) {
+        TOImage i = TOImage(width: 27 * swatchStep - 2, height: swatchSide, color: 0);
+        super.init(row: 0, column: 0, height: i.height, width: i.width);
+        image = i;
+        painter = p;
+    }
+
+    // Draws the swatches, the one of color marked.
+    func show(_ color: tword) {
+        for (int n = 0; n < 27; n++) {
+            tword c = paletteColor(n);
+            image.fill(x: n * swatchStep - 1, y: 0, width: swatchStep, height: swatchSide,
+                       color: 0);
+            image.fill(x: n * swatchStep, y: 0, width: swatchSide, height: swatchSide, color: c);
+            if (c == color) {
+                // A ring that shows on light colors and on dark.
+                image.frame(x: n * swatchStep, y: 0, width: swatchSide, height: swatchSide, pen: 2,
+                            color: pixel(-13, -13, -13));
+                image.frame(x: n * swatchStep + 2, y: 2, width: swatchSide - 4,
+                            height: swatchSide - 4, pen: 1, color: paper);
+            }
+        }
+    }
+
+    func draw(on screen: TOContext) {
+        screen.drawImage(image, row: 0, column: 0);
+    }
+
+    func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        int i = c / swatchStep;
+        if (i >= 0 && i < 27 && c % swatchStep < swatchSide) {
+            painter?.choose(paletteColor(i));
+        }
+        return true;
+    }
+}
+
+// A view that shows a picture as it is.
+class Still : TOView {
+    private TOImage image;
+
+    init(image i: TOImage) {
+        super.init(row: 0, column: 0, height: i.height, width: i.width);
+        image = i;
+    }
+
+    func draw(on screen: TOContext) {
+        screen.drawImage(image, row: 0, column: 0);
+    }
+}
+
+// A node that holds a view of a size in pixels, and may grow.
+class Sized : TONode {
+    private TOView held;
+    private int high;
+    private int wide;
+
+    init(_ v: TOView, height h: int, width w: int) {
+        super.init(children: []);
+        held = v;
+        high = h;
+        wide = w;
+    }
+
+    func make() -> TOView? {
+        return held;
+    }
+
+    func measure() {
+        self.wantHeight = high;
+        self.wantWidth = wide;
+    }
+}
+
+public class TOPaint : TOPainter {
+    public readonly TOImage image;
+    // The picture as the last change left it: strokes and previews are drawn
+    // on image, and what they change is taken back from here.
+    private tryte *kept;
+    private Sheet sheet;
+    private Swatches swatches;
+    private TOImage well;
+    public readonly TOUndo undo;
+    public readonly int tool;
+    public readonly int pen;
+    public readonly bool filled;
+    public readonly tword color;
+    public readonly bool modified;
+    // A stroke: where it started and where the mouse was last, and the
+    // rectangle that it changed, from top and left up to bottom and right.
+    private bool pressing;
+    private int startX;
+    private int startY;
+    private int lastX;
+    private int lastY;
+    private int top;
+    private int left;
+    private int bottom;
+    private int right;
+    // Where the shape was drawn last while the mouse moves: x, y, width, height.
+    private int shownX;
+    private int shownY;
+    private int shownWidth;
+    private int shownHeight;
+    // Text being typed, and where.
+    private bool typing;
+    private TOString words;
+    private int textX;
+    private int textY;
+    private TOField? entry;
+    private TOString said;
+
+    public init(row r: int, column c: int) {
+        super.init(title: "Paint");
+        self.setFrame(row: r, column: c, height: 0, width: 0);
+        _image = TOImage(width: paintWidth, height: paintHeight, color: paper);
+        kept = (tryte *)malloc((size_t)(paintWidth * paintHeight));
+        memcpy(kept, _image.pixels, (size_t)(paintWidth * paintHeight));
+        sheet = Sheet(image: _image, painter: self);
+        swatches = Swatches(painter: self);
+        well = TOImage(width: 32, height: swatchSide, color: 0);
+        _undo = TOUndo();
+        _tool = toolPencil;
+        _pen = 2;
+        _filled = false;
+        _color = pixel(-13, -13, -13);
+        _modified = false;
+        pressing = false;
+        typing = false;
+        words = "";
+        said = "";
+        self.choose(_color);
+    }
+
+    func dealloc() {
+        free(kept);
+    }
+
+    public func edge() -> int {
+        return 0;
+    }
+
+    public func firstView() -> TOView? {
+        return sheet;
+    }
+
+    public func body() -> TONode {
+        TOArray<TONode> buttons = TOArray();
+        for (int t = 0; t < tools; t++) {
+            int which = t;
+            buttons.add(TOPush(toolName(t), action: { [weak self] () in
+                self?.use(which);
+            }).sign(toolSign(t)).down(t == _tool));
+        }
+        int chosenPen = 0;
+        for (int i = 0; i < 4; i++) {
+            chosenPen = pens[i] == _pen ? i : chosenPen;
+        }
+        TOArray<TOString> names = ["1", "2", "4", "8"];
+        buttons.add(TOSpacer().fillDown());
+        TONode bar = TOInset(TOVStack(buttons).spacing(1), 2);
+        TOArray<TONode> under = TOArray();
+        TOArray<TOString> letters = ["R", "G", "B"];
+        for (int k = 0; k < 3; k++) {
+            int which = k;
+            under.add(TOText(letters.at(k)).quiet());
+            under.add(TOTrits((tword)channel(_color, k), count: 3,
+                              changed: { [weak self] (v: tword) in
+                self?.setChannel(which, (int)v);
+            }));
+        }
+        under.add(TOText("Pen").quiet());
+        under.add(TOChoice(names, selected: chosenPen, changed: { [weak self] (i: int) in
+            self?.setPen(i);
+        }));
+        under.add(TOToggle("Filled", _filled, changed: { [weak self] (yes: bool) in
+            self?.setFilled(yes);
+        }));
+        TONode last = TOSpacer();
+        if (typing) {
+            TOField f = TOField(words, changed: { [weak self] (t: TOString) in
+                self?.type(t);
+            }).hint("Text, then Return").submit({ [weak self] () in
+                self?.finishText();
+            });
+            entry = f;
+            last = f.key("text").fillAcross();
+        } else {
+            entry = nil;
+            last = TOText(said).key("said").fillAcross();
+        }
+        TONode picture = Sized(sheet, height: paintHeight < 400 ? paintHeight : 400,
+                               width: paintWidth < 640 ? paintWidth : 640).fill();
+        return TOVStack([
+            TOHStack([bar, picture]).spacing(0).fill(),
+            TOStrip([
+                Sized(swatches, height: swatches.height, width: swatches.width),
+                Sized(Still(image: well), height: well.height, width: well.width),
+                TOSpacer(),
+            ], line: -1),
+            TOStrip(under, line: -1),
+            TOStrip([last], line: -1).least(8),
+        ]).spacing(0);
+    }
+
+    public func layout() {
+        super.layout();
+        sheet.keepInside();
+    }
+
+    // What the window says at its bottom.
+    private func say(_ t: TOString) {
+        said = t;
+        self.changed();
+    }
+
+    // The controls.
+
+    public func use(_ t: int) {
+        if (typing) {
+            self.finishText();
+        }
+        _tool = t;
+        self.changed();
+    }
+
+    public func choose(_ c: tword) {
+        _color = c;
+        swatches.show(c);
+        well.fill(x: 0, y: 0, width: well.width, height: well.height, color: c);
+        well.frame(x: 0, y: 0, width: well.width, height: well.height, pen: 1,
+                   color: pixel(-13, -13, -13));
+        if (typing) {
+            self.type(words);
+        }
+        self.changed();
+    }
+
+    public func setChannel(_ k: int, _ v: int) {
+        tword c = 0;
+        for (int i = 0; i < 3; i++) {
+            c = c * 27 + (tword)(i == k ? v : channel(_color, i));
+        }
+        self.choose(c);
+    }
+
+    public func setPen(_ i: int) {
+        _pen = pens[i];
+        self.changed();
+    }
+
+    public func setFilled(_ yes: bool) {
+        _filled = yes;
+        self.changed();
+    }
+
+    // Strokes.
+
+    // Adds a rectangle to that of the stroke.
+    private func mark(_ x: int, _ y: int, _ w: int, _ h: int) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        if (top >= bottom) {
+            top = y;
+            left = x;
+            bottom = y + h;
+            right = x + w;
+            return;
+        }
+        top = y < top ? y : top;
+        left = x < left ? x : left;
+        bottom = y + h > bottom ? y + h : bottom;
+        right = x + w > right ? x + w : right;
+    }
+
+    // The box between the start of a stroke and (x, y), both in.
+    private func box(_ x: int, _ y: int, _ out: int *) {
+        out[0] = startX < x ? startX : x;
+        out[1] = startY < y ? startY : y;
+        out[2] = (startX < x ? x - startX : startX - x) + 1;
+        out[3] = (startY < y ? y - startY : startY - y) + 1;
+    }
+
+    // Draws the shape of the tool from the start to (x, y), over what the
+    // picture was.
+    private func shape(_ x: int, _ y: int) {
+        // Only what the last drawing of the shape changed is taken back.
+        _image.restore(x: shownX, y: shownY, width: shownWidth, height: shownHeight, from: kept);
+        int b[4];
+        self.box(x, y, b);
+        int back = (_pen - 1) / 2;
+        if (_tool == toolLine) {
+            b[0] = b[0] - back;
+            b[1] = b[1] - back;
+            b[2] = b[2] + _pen;
+            b[3] = b[3] + _pen;
+            _image.line(x0: startX, y0: startY, x1: x, y1: y, pen: _pen, color: _color);
+        } else if (_tool == toolRectangle) {
+            if (_filled) {
+                _image.fill(x: b[0], y: b[1], width: b[2], height: b[3], color: _color);
+            } else {
+                _image.frame(x: b[0], y: b[1], width: b[2], height: b[3], pen: _pen,
+                            color: _color);
+            }
+        } else {
+            _image.ellipse(x: b[0], y: b[1], width: b[2], height: b[3], pen: _pen,
+                          filled: _filled, color: _color);
+        }
+        self.mark(b[0], b[1], b[2], b[3]);
+        shownX = b[0];
+        shownY = b[1];
+        shownWidth = b[2];
+        shownHeight = b[3];
+    }
+
+    public func press(x: int, y: int) {
+        if (typing) {
+            self.finishText();
+        }
+        top = 0;
+        bottom = 0;
+        left = 0;
+        right = 0;
+        shownWidth = 0;
+        shownHeight = 0;
+        startX = x;
+        startY = y;
+        lastX = x;
+        lastY = y;
+        tword ink = _tool == toolEraser ? paper : _color;
+        if (_tool == toolPencil || _tool == toolEraser) {
+            pressing = true;
+            int back = (_pen - 1) / 2;
+            _image.dot(x: x, y: y, pen: _pen, color: ink);
+            self.mark(x - back, y - back, _pen, _pen);
+        } else if (_tool == toolFill) {
+            if (_image.flood(x: x, y: y, color: _color)) {
+                self.mark(_image.changedLeft, _image.changedTop,
+                          _image.changedRight - _image.changedLeft,
+                          _image.changedBottom - _image.changedTop);
+                self.commit("Fill");
+            }
+        } else if (_tool == toolText) {
+            typing = true;
+            words = "";
+            textX = x;
+            textY = y - fontHeight / 2;
+            self.say("");
+            self.changed();
+            self.prepare();
+            self.makeFirstResponder(entry?.view);
+        } else {
+            pressing = true;
+            self.shape(x, y);
+        }
+    }
+
+    public func drag(x: int, y: int) {
+        if (!pressing) {
+            return;
+        }
+        if (_tool == toolPencil || _tool == toolEraser) {
+            int back = (_pen - 1) / 2;
+            _image.line(x0: lastX, y0: lastY, x1: x, y1: y, pen: _pen,
+                       color: _tool == toolEraser ? paper : _color);
+            int b[4];
+            startX = lastX;
+            startY = lastY;
+            self.box(x, y, b);
+            self.mark(b[0] - back, b[1] - back, b[2] + _pen, b[3] + _pen);
+        } else {
+            self.shape(x, y);
+        }
+        lastX = x;
+        lastY = y;
+    }
+
+    public func release(x: int, y: int) {
+        if (!pressing) {
+            return;
+        }
+        self.drag(x: x, y: y);
+        pressing = false;
+        self.commit(toolName(_tool));
+    }
+
+    // Text.
+
+    public func type(_ t: TOString) {
+        words = t;
+        _image.restore(x: left, y: top, width: right - left, height: bottom - top, from: kept);
+        top = 0;
+        bottom = 0;
+        int w = write(t, _image, textX, textY, _color);
+        self.mark(textX, textY, w + 1, fontHeight);
+    }
+
+    public func finishText() {
+        if (!typing) {
+            return;
+        }
+        typing = false;
+        self.changed();
+        self.makeFirstResponder(sheet);
+        if (words.length() > 0) {
+            self.commit("Text");
+        }
+    }
+
+    public func cancelText() {
+        if (!typing) {
+            return;
+        }
+        typing = false;
+        _image.restore(x: left, y: top, width: right - left, height: bottom - top, from: kept);
+        self.changed();
+        self.makeFirstResponder(sheet);
+    }
+
+    // Keeps the rectangle of the stroke for Undo.
+    private func commit(_ title: TOString) {
+        int x = left < 0 ? 0 : left;
+        int y = top < 0 ? 0 : top;
+        int r = right > _image.width ? _image.width : right;
+        int b = bottom > _image.height ? _image.height : bottom;
+        top = 0;
+        bottom = 0;
+        if (x >= r || y >= b) {
+            return;
+        }
+        int w = r - x;
+        int h = b - y;
+        tryte *before = (tryte *)malloc((size_t)(w * h));
+        tryte *after = (tryte *)malloc((size_t)(w * h));
+        for (int row = 0; row < h; row++) {
+            memcpy(before + row * w, kept + (y + row) * _image.width + x, (size_t)w);
+        }
+        _image.copy(x: x, y: y, width: w, height: h, into: after);
+        try? _undo.perform(Stroke(title: title, painter: self, x: x, y: y, width: w, height: h,
+                                 before: before, after: after));
+        _undo.keep(atMost: undoRoom);
+        _modified = true;
+    }
+
+    // Puts pixels saved for Undo back, into the picture and what it was.
+    public func put(_ saved: const tryte *, x: int, y: int, width w: int, height h: int) {
+        _image.paste(x: x, y: y, width: w, height: h, from: saved);
+        _image.keep(x: x, y: y, width: w, height: h, into: kept);
+        _modified = true;
+    }
+
+    public func takeBack(again: bool) {
+        if (typing) {
+            self.cancelText();
+        }
+        if (again) {
+            try? _undo.redo();
+        } else {
+            try? _undo.undo();
+        }
+    }
+
+    // Paints the whole picture white, as a change.
+    public func clear() {
+        if (typing) {
+            self.cancelText();
+        }
+        top = 0;
+        bottom = 0;
+        _image.fill(x: 0, y: 0, width: _image.width, height: _image.height, color: paper);
+        self.mark(0, 0, _image.width, _image.height);
+        self.commit("Clear");
+    }
+
+    // The menu.
+
+    private func item(_ title: TOString, _ k: int) -> TOMenuItem {
+        return TOMenuItem(title: title, key: k, action: { [weak self] (sender: TOMenuItem) in
+            self?.obey(k);
+        });
+    }
+
+    public func menuItems() -> TOArray<TOMenuItem> {
+        TOMenuItem undoIt = self.item("Undo", keyAlt + 'z');
+        TOMenuItem redoIt = self.item("Redo", keyAlt + 'Z');
+        undoIt.enabled = _undo.canUndo();
+        redoIt.enabled = _undo.canRedo();
+        TOMenuItem wipe = self.item("Clear", keyAlt + 'k');
+        wipe.startsGroup = true;
+        TOArray<TOMenuItem> all = TOArray();
+        for (int t = 0; t < tools; t++) {
+            TOMenuItem m = self.item(toolName(t), keyAlt + '1' + t);
+            m.checked = t == _tool;
+            all.add(m);
+        }
+        return [TOMenuItem(title: "Edit", items: [undoIt, redoIt, wipe]),
+                TOMenuItem(title: "Tool", items: all)];
+    }
+
+    private func obey(_ k: int) {
+        if (k == keyAlt + 'z' || k == keyAlt + 'Z') {
+            self.takeBack(again: k == keyAlt + 'Z');
+        } else if (k == keyAlt + 'k') {
+            self.clear();
+        } else if (k >= keyAlt + '1' && k < keyAlt + '1' + tools) {
+            self.use(k - keyAlt - '1');
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 27 && typing) {
+            self.cancelText();
+        } else if (k == keyAlt + 'z' || k == keyAlt + 'Z' || k == keyAlt + 'k'
+                   || (k >= keyAlt + '1' && k < keyAlt + '1' + tools)) {
+            self.obey(k);
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}

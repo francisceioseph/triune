@@ -363,25 +363,60 @@ public class TOImage {
     // Copies the rectangle of the picture at (x, y) of w × h into out, row by
     // row; out holds w × h trytes. Pixels outside are 0.
     public func copy(x: int, y: int, width w: int, height h: int, into out: tryte *) {
+        int left = x < 0 ? 0 : x;
+        int right = x + w > _width ? _width : x + w;
         for (int row = 0; row < h; row++) {
-            for (int column = 0; column < w; column++) {
-                out[row * w + column] = (tryte)self.at(x: x + column, y: y + row);
+            tryte *to = out + row * w;
+            int py = y + row;
+            if (py < 0 || py >= _height || left >= right) {
+                memset(to, 0, (size_t)w);
+                continue;
             }
+            if (left > x) {
+                memset(to, 0, (size_t)(left - x));
+            }
+            memcpy(to + (left - x), _pixels + py * _width + left, (size_t)(right - left));
+            if (x + w > right) {
+                memset(to + (right - x), 0, (size_t)(x + w - right));
+            }
+        }
+    }
+
+    // Copies the rectangle at (x, y) of w × h, cut to the picture, from a
+    // whole picture of the same size: what the picture was before.
+    public func restore(x: int, y: int, width w: int, height h: int, from whole: const tryte *) {
+        int left = x < 0 ? 0 : x;
+        int top = y < 0 ? 0 : y;
+        int right = x + w > _width ? _width : x + w;
+        int bottom = y + h > _height ? _height : y + h;
+        for (int row = top; row < bottom && left < right; row++) {
+            memcpy(_pixels + row * _width + left, whole + row * _width + left,
+                   (size_t)(right - left));
+        }
+        self.touch(x: left, y: top, width: right - left, height: bottom - top);
+    }
+
+    // The other way: copies the rectangle into the whole picture at whole.
+    public func keep(x: int, y: int, width w: int, height h: int, into whole: tryte *) {
+        int left = x < 0 ? 0 : x;
+        int top = y < 0 ? 0 : y;
+        int right = x + w > _width ? _width : x + w;
+        int bottom = y + h > _height ? _height : y + h;
+        for (int row = top; row < bottom && left < right; row++) {
+            memcpy(whole + row * _width + left, _pixels + row * _width + left,
+                   (size_t)(right - left));
         }
     }
 
     // Puts back what copy(x:y:width:height:into:) took.
     public func paste(x: int, y: int, width w: int, height h: int, from saved: const tryte *) {
-        for (int row = 0; row < h; row++) {
+        int left = x < 0 ? 0 : x;
+        int right = x + w > _width ? _width : x + w;
+        for (int row = 0; row < h && left < right; row++) {
             int py = y + row;
-            if (py < 0 || py >= _height) {
-                continue;
-            }
-            for (int column = 0; column < w; column++) {
-                int px = x + column;
-                if (px >= 0 && px < _width) {
-                    _pixels[py * _width + px] = saved[row * w + column];
-                }
+            if (py >= 0 && py < _height) {
+                memcpy(_pixels + py * _width + left, saved + row * w + (left - x),
+                       (size_t)(right - left));
             }
         }
         self.touch(x: x, y: y, width: w, height: h);

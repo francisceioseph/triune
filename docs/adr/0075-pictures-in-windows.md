@@ -45,6 +45,25 @@ The canvas keeps the pictures of the drawing alive until it has sent them. The l
 
 To paint part of an image record, the canvas copies the rows of that part into one `SCREEN_IMAGE` command. An image record covers what is behind it, as an opaque rectangle does.
 
+### 3. Paint, a window
+
+`TOPaint`, of a new module `Paint`, is a scene, as Edit is ([ADR-0066](0066-views-from-descriptions.md)):
+
+| Part | What it is |
+|---|---|
+| The picture | 512 × 352 pixels, white at first. The wheel scrolls it when the window is smaller |
+| The tools, at the left | pencil, eraser, line, rectangle, ellipse, fill and text, each a button with a sign, and Alt 1 to Alt 7. The eraser paints white |
+| The colors, under it | the 27 colors whose channels are −13, 0 or 13, and the one chosen |
+| Its trits | the three trits of each of the chosen color's red, green and blue. A click on a trit changes it, so any of the 19 683 colors can be chosen |
+| The pen | 1, 2, 4 or 8 pixels wide, and whether rectangles and ellipses are filled |
+| Text | a click with the text tool opens a field at the bottom of the window. The letters show on the picture as they are typed, Return keeps them, and Escape takes them away |
+
+Paint keeps a second copy of the picture, as the last change left it. While the mouse drags a line, a rectangle or an ellipse, Paint takes back from it only the rectangle of the shape drawn before, then draws the shape again.
+
+When the button goes up, the rectangle that the stroke changed goes to Undo ([ADR-0068](0068-undo-and-the-bin.md)) as a change, with its pixels before and after. `TOChange` gets a `cost`, and `TOUndo` gets `keep(atMost:)`, which forgets the oldest changes once all cost more. Paint keeps 512 000 trytes of changes. The last change always stays.
+
+`workspace` opens Paint from the Dock as one of its windows, as it does Edit. `paint` shows the same window alone on the desk, with a menu that has its commands and Quit. Closing the window or Alt Q ends it. The `paint` of milestone M14, which took the whole screen, is gone.
+
 ## Consequences
 
 - A program can keep a picture and draw on it, and the canvas paints only the pixels that the program changed. Measured with `tests/objc/image.to` (`the_canvas_paints_what_changed_in_a_picture`), in instructions from the key to the end of the drawing, to the nearest 20 000:
@@ -61,7 +80,20 @@ To paint part of an image record, the canvas copies the rows of that part into o
 
 - The test also compares each of these pictures with the one that painting everything leaves, and the shapes with models written in Rust: Bresenham's line, the equation of the ellipse, and a fill by search.
 - A record that changes nothing costs as before: the canvas looks at the image records once more after the comparison.
-- The pixels of a picture are in the heap of the program that draws it: 256 000 trytes for 640 × 400.
+- The pixels of a picture are in the heap of the program that draws it: 256 000 trytes for 640 × 400. A window of Paint takes its picture twice, 360 448 trytes, and its Undo up to 512 000 more.
+- Paint, measured with `tests/objc/paint.to` (`paint_draws_in_a_window`), in instructions from an event to the end of the drawing, to the nearest 20 000:
+
+  | Event | Instructions |
+  |---|---|
+  | A move of the pencil | 160 000 at most |
+  | A move while a line, a rectangle or an ellipse is dragged | 340 000 to 520 000 |
+  | A click on a tool, which describes the window again | 460 000 to 520 000 |
+  | A fill of a rectangle's inside | 2 940 000 |
+  | A fill of most of the picture, about 150 000 pixels | 20 080 000 |
+  | Undo or Redo of a few letters, with Alt and its key | 1 140 000 |
+
+  Painting the whole window again copies the whole picture, and takes about 1 600 000 before it starts to draw.
+- Text on the picture is drawn with the letters of the kit, so it looks as text in a window does.
 
 ## Alternatives considered
 

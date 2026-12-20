@@ -10,10 +10,14 @@ public class TOChange {
     public readonly TOString title;
     // Where what it is about is now, for a window to select: a path, or nil.
     public TOString? place;
+    // How much memory it keeps, in trytes, for keep(atMost:): 0 unless the
+    // subclass says.
+    public int cost;
 
     public init(title t: TOString) {
         super.init();
         _title = t;
+        _cost = 0;
     }
 
     // Does it, for the first time too.
@@ -81,6 +85,22 @@ public class TOUndo {
         try c.again();
         done.add(c);
         return c;
+    }
+
+    // Forgets the oldest changes done until all that are kept, done and undone,
+    // cost at most `most`. The last one done stays, whatever it costs.
+    public func keep(atMost most: int) {
+        int sum = 0;
+        for (int i = 0; i < done.count(); i++) {
+            sum = sum + done.at(i).cost;
+        }
+        for (int i = 0; i < undone.count(); i++) {
+            sum = sum + undone.at(i).cost;
+        }
+        while (sum > most && done.count() > 1) {
+            sum = sum - done.at(0).cost;
+            done.remove(at: 0);
+        }
     }
 
     public func forget() {
