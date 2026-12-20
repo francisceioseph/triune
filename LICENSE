@@ -1,5 +1,5 @@
 TRIUNE is distributed under two licenses, chosen by file path, with one font
-under a third.
+and the programs of os/ports/ under others.
 
 Specification and documentation
   Everything that is not source code: spec/, docs/, the Markdown files at
@@ -17,6 +17,11 @@ Noto Sans, the font of the kit over pixels
   os/fonts/noto-sans.txt, and os/user/lib/to/Font.to, which is made from it.
   License: SIL Open Font License 1.1. Copyright 2015 Google LLC.
   See os/fonts/OFL.txt.
+
+Programs written for other systems
+  os/ports/zforth/: MIT. Copyright 2000 Ico Doornekamp.
+  See the LICENSE file in each directory. The files PORT.md, and
+  os/ports/README.md, are documentation of TRIUNE.
 
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in TRIUNE is licensed as above, without any

@@ -14,9 +14,11 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [user/lib/](user/lib/), [user/include/](user/include/) | the C library and its headers |
 | [user/lib/to/](user/lib/to/) | library modules of [Triune Objective-C](../tobjc/README.md), which programs import: `System`, the system layer ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)), `TUI`, for full-screen programs ([tui.md](tui.md)), and `Shapes` |
 | [user/bin/](user/bin/) | the programs: `init` in Tri-C, `sh` and the utilities in Triune Objective-C, the demos `zoo` and `shapes` ([below](#the-programs)) |
+| [ports/](ports/README.md) | programs written for other systems, such as zForth |
 | [root/](root/) | files copied to the system disk, such as `/etc/motd` |
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
+| [tests/sh.rs](tests/sh.rs), [tests/ports.rs](tests/ports.rs) | tests that compare the shell with `dash`, and the programs of `ports/` with the same on Linux |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
 ## The programs
@@ -32,6 +34,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
+| `zforth` | C, by others | a program that was not written for Triune OS (milestone M21, [ADR-0072](../docs/adr/0072-programs-from-elsewhere.md), [ports/](ports/README.md)) |
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 

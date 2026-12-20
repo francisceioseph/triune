@@ -1,0 +1,7 @@
+/* <getopt.h>: the options of a command line, of one letter each. */
+#ifndef _GETOPT_H
+#define _GETOPT_H
+extern char *optarg;
+extern int optind, opterr, optopt;
+int getopt(int argc, char *const argv[], const char *options);
+#endif

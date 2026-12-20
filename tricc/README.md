@@ -31,9 +31,9 @@ The first version accepts the subset of ADR-0022:
 - functions, pointers to functions and variadic functions (`<stdarg.h>`);
 - every statement: `if`, `while`, `do`, `for`, `switch`, `goto`, `break`, `continue` and `return`;
 - constant initializers for objects with static storage, brace lists for locals, and string literals;
-- the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (no `#` or `##`), `#undef`, the conditional directives with `defined`, `#error`, and `#line` (C11 §6.10.4).
+- the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (`#`, `##` and `__VA_ARGS__` included), `#undef`, the conditional directives with `defined`, `#error`, and `#line` (C11 §6.10.4).
 
-Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas`, `__VA_ARGS__` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced. `volatile` is accepted and needs no tracking: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
+Not yet supported: unions, bit-fields, floating point, inline assembly, designated initializers, compound literals, variable-length arrays, `_Alignas` and `#pragma`. `va_arg` reads scalars only. `const` is accepted but not enforced. `__attribute__((…))` has no effect, and one that would change a meaning, such as `packed`, is an error ([ADR-0073](../docs/adr/0073-c-for-ported-programs.md)). A `volatile` local lives in memory, so that its value outlives a `longjmp`; nothing else needs to track `volatile`: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
 
 ### Headers and runtime
 

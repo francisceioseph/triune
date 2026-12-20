@@ -81,3 +81,5 @@ Rules:
 | [0069](0069-files-as-a-scene.md) | Describe the window of Files, with a toolbar, a shelf and an Inspector | Accepted |
 | [0070](0070-one-editor-that-keeps-changes.md) | Use one editor in the terminal and on the screen, and keep changes that were not saved | Accepted |
 | [0071](0071-shell-scripts.md) | Run scripts with the shell, with functions, `case`, `$(…)` and arithmetic | Proposed |
+| [0072](0072-programs-from-elsewhere.md) | Keep programs written for other systems in `os/ports/`, as they came | Proposed |
+| [0073](0073-c-for-ported-programs.md) | Add to Tri-C and its library what ported programs need | Proposed |

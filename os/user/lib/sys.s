@@ -22,3 +22,44 @@ __syscall:
 __restore_rt:
         LI      a5, 139
         ECALL
+
+; setjmp keeps in its argument what a function must leave as it found it
+; (spec §11.4), and where it returns to; it returns 0. longjmp brings that back,
+; so that setjmp returns again, with longjmp's second argument, or 1 if that
+; is 0 (C11 §7.13).
+        .global setjmp
+setjmp:
+        SW      ra, 0(a0)
+        SW      sp, 3(a0)
+        SW      s0, 6(a0)
+        SW      s1, 9(a0)
+        SW      s2, 12(a0)
+        SW      s3, 15(a0)
+        SW      s4, 18(a0)
+        SW      s5, 21(a0)
+        SW      s6, 24(a0)
+        SW      s7, 27(a0)
+        SW      s8, 30(a0)
+        SW      s9, 33(a0)
+        LI      a0, 0
+        RET
+
+        .global longjmp
+longjmp:
+        LW      ra, 0(a0)
+        LW      sp, 3(a0)
+        LW      s0, 6(a0)
+        LW      s1, 9(a0)
+        LW      s2, 12(a0)
+        LW      s3, 15(a0)
+        LW      s4, 18(a0)
+        LW      s5, 21(a0)
+        LW      s6, 24(a0)
+        LW      s7, 27(a0)
+        LW      s8, 30(a0)
+        LW      s9, 33(a0)
+        MV      a0, a1
+        BNE     a0, zero, longjmp_return
+        LI      a0, 1
+longjmp_return:
+        RET

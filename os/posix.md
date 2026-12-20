@@ -32,9 +32,11 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 
 | Header | Implemented |
 |--------|-------------|
-| `<stdio.h>` | `fopen`, `fclose`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fputc`, `putc`, `putchar`, `fputs`, `puts`, `fread`, `fwrite`, `feof`, `ferror`, `fileno`, `printf`, `fprintf`, `sprintf`, `snprintf`, `vfprintf`, `vsnprintf`, `perror`. `printf` knows the flags `-` and `0`, a width, `l`, and `d i u x X o c s p %`; no precision and no floating point |
-| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `getenv`, `setenv`, `unsetenv`, `putenv`; `environ` is in `<unistd.h>` |
+| `<stdio.h>` | `fopen`, `fclose`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fputc`, `putc`, `putchar`, `fputs`, `puts`, `fread`, `fwrite`, `feof`, `ferror`, `fileno`, `printf`, `fprintf`, `sprintf`, `snprintf`, `vfprintf`, `vsnprintf`, `sscanf`, `vsscanf`, `perror`. `printf` knows the flags `-` and `0`, a width, `l`, and `d i u x X o c s p %`; no precision and no floating point |
+| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `exit`, `abort`, `atoi`, `atol`, `strtol`, `strtoul`, `getenv`, `setenv`, `unsetenv`, `putenv`; `environ` is in `<unistd.h>` |
 | `<string.h>` | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strdup`, `strerror`, `memcpy`, `memmove`, `memset`, `memcmp` |
+| `<setjmp.h>` | `setjmp`, `longjmp` |
+| `<getopt.h>` | `getopt` with `optarg`, `optind`, `opterr`, `optopt`; also in `<unistd.h>` |
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
 | `<time.h>` | `time`, `clock_gettime`, `nanosleep`, `gmtime`, `gmtime_r`, `timegm`, `strftime` (`%a %b %d %e %H %M %S %Y %y %m %j %s %F %T %D %Z %n %t %%`) |
 | `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |

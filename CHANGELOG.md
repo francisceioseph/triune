@@ -141,6 +141,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M19d: one editor, `TOEditor`, in `edit` and in a window of the Workspace, where it takes the place of the viewer (ADR-0070, accepted). Lines wrap between words, the mouse and Shift with the cursor keys select, Alt Z undoes without end, and Alt F opens a bar to find text. Closing asks nothing: changes that were not saved are kept in `~/.edit` and are there when the file opens again. New library modules: `Text`, `Editor` and `Drafts`; `Viewer` is gone. The window of `tdisplay` sends Shift with the cursor keys as terminals do.
 - M21a: `sh` runs scripts, `sh FILE`, `sh -c` and a script by its name, with functions, `case`, `until`, `break`, `continue`, `return`, `{ }`, `( )`, the positional parameters, `.`, `shift` and redirections around compound commands; `os/tests/sh/` compares it with `dash` (ADR-0071, proposed).
 - M21b: `sh` has `$(…)`, `` `…` ``, `$((…))`, here-documents, redirections of any descriptor, `read` and `exec` (ADR-0071, proposed). `TOFile.move(to:)` no longer closes a file that was opened as the descriptor it moves to.
+- M21c: zForth, a Forth written for other systems, in `os/ports/zforth` (ADR-0072, proposed). `tricc` has `#`, `##` and `__VA_ARGS__`, ignores advisory `__attribute__`s, and keeps `volatile` locals in memory; the C library has `setjmp`, `longjmp`, `sscanf`, `strtol`, `strtoul` and `getopt` (ADR-0073, proposed).
 - ADR-0058 accepted as proposed.
 
 ### Changed

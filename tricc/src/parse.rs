@@ -133,6 +133,7 @@ enum Class {
 struct Specs {
     class: Class,
     is_const: bool,
+    is_volatile: bool,
 }
 
 impl Specs {
@@ -153,6 +154,8 @@ impl Specs {
 struct Declarator {
     name: Option<(String, Pos)>,
     ty: Ty,
+    /// For a pointer, whether the pointer itself is `volatile`.
+    is_volatile: bool,
 }
 
 /// A parameter of a function declarator.
@@ -211,6 +214,7 @@ pub struct Parser {
 ///
 /// Returns the first syntax or semantic error.
 pub fn parse(toks: Vec<Token>, file: &str) -> Result<(Unit, Vec<Diagnostic>)> {
+    let toks = without_attributes(toks)?;
     let eof = toks.last().map_or_else(
         || Pos {
             file: file.into(),
@@ -708,7 +712,8 @@ impl Parser {
                     specs.class = class;
                 }
                 "const" => specs.is_const = true,
-                "volatile" | "restrict" | "inline" | "_Noreturn" | "auto" | "register" => {}
+                "volatile" => specs.is_volatile = true,
+                "restrict" | "inline" | "_Noreturn" | "auto" | "register" => {}
                 "struct" | "enum" => {
                     if named.is_some() || !counts.is_empty() {
                         return Err(Diagnostic::error(&wpos, "too many type specifiers"));
@@ -970,15 +975,24 @@ impl Parser {
         Ok(ty)
     }
 
-    fn qualifiers(&mut self) {
-        while self.eat("const") || self.eat("volatile") || self.eat("restrict") {}
+    /// The qualifiers of a pointer; returns whether `volatile` is one.
+    fn qualifiers(&mut self) -> bool {
+        let mut volatile = false;
+        loop {
+            if self.eat("volatile") {
+                volatile = true;
+            } else if !self.eat("const") && !self.eat("restrict") {
+                return volatile;
+            }
+        }
     }
 
     /// A declarator, possibly abstract (C11 §6.7.6).
     fn declarator(&mut self, mut ty: Ty) -> Result<Declarator> {
+        let mut is_volatile = false;
         while self.eat("*") {
             ty = basic::ptr(ty);
-            self.qualifiers();
+            is_volatile = self.qualifiers();
         }
         let nested = self.is("(")
             && (self.is_at(1, "*")
@@ -1010,7 +1024,11 @@ impl Parser {
             _ => None,
         };
         let ty = self.suffix(ty)?;
-        Ok(Declarator { name, ty })
+        Ok(Declarator {
+            name,
+            ty,
+            is_volatile,
+        })
     }
 
     fn skip_parens(&mut self) -> Result<()> {
@@ -1351,7 +1369,17 @@ impl Parser {
                         format!("{name} has incomplete type {ty}"),
                     ));
                 }
+                let volatile = if ty.is_ptr() {
+                    d.is_volatile
+                } else {
+                    specs.is_volatile
+                };
                 let v = self.local(&name, &npos, ty)?;
+                // In memory, where its value outlives a `longjmp`
+                // (C11 §7.13.2.1) and every access is one (§6.7.3).
+                if volatile {
+                    v.addr_taken.set(true);
+                }
                 out.push(Stmt::Decl(v, init));
             }
             if !self.eat(",") {
@@ -2268,6 +2296,67 @@ fn mark_addr_taken(e: &Expr) {
         ExprKind::Member(s, _) => mark_addr_taken(s),
         _ => {}
     }
+}
+
+/// The attributes of GNU C that only advise a compiler, or ask for warnings.
+const ADVICE: &[&str] = &[
+    "always_inline",
+    "cold",
+    "const",
+    "deprecated",
+    "format",
+    "hot",
+    "malloc",
+    "noinline",
+    "nonnull",
+    "noreturn",
+    "pure",
+    "unused",
+    "used",
+    "warn_unused_result",
+];
+
+/// The tokens without `__attribute__((…))`, which programs written for other
+/// compilers use (ADR-0073). One that changes what a declaration means, such
+/// as `packed`, is an error.
+fn without_attributes(toks: Vec<Token>) -> Result<Vec<Token>> {
+    if !toks.iter().any(|t| t.ident() == Some("__attribute__")) {
+        return Ok(toks);
+    }
+    let mut out = Vec::with_capacity(toks.len());
+    let mut it = toks.into_iter().peekable();
+    while let Some(t) = it.next() {
+        if t.ident() != Some("__attribute__") {
+            out.push(t);
+            continue;
+        }
+        let bad = || Diagnostic::error(&t.pos, "expected __attribute__((…))");
+        let mut depth = 0;
+        loop {
+            let a = it.next().ok_or_else(bad)?;
+            if a.is("(") {
+                depth += 1;
+            } else if a.is(")") {
+                depth -= 1;
+            } else if depth < 2 {
+                return Err(bad());
+            } else if depth == 2 {
+                if let Some(name) = a.ident() {
+                    let plain = name.trim_start_matches("__").trim_end_matches("__");
+                    if !ADVICE.contains(&plain) {
+                        return Err(Diagnostic::error(
+                            &a.pos,
+                            format!("the attribute {name} is not supported"),
+                        ));
+                    }
+                }
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `s` is a keyword of Tri-C.

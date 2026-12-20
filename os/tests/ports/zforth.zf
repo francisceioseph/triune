@@ -1,0 +1,29 @@
+( Words, loops, strings, errors and what is kept after them. )
+1 2 + .
+: square dup * ;
+7 square . 12345 square .
+: fact dup 2 < if drop 1 else dup 1 - fact * fi ;
+: facts 11 0 do i . i fact . loop ;
+facts
+: stars 0 do 42 emit loop cr ;
+5 stars
+: hello ." hello, world" cr ;
+hello
+: count 10 begin dup . 1 - dup =0 until drop ;
+count
+7 2 / . 7 2 % . -7 2 / . -7 2 % .
+6 3 & . 6 3 | . 6 3 ^ . 1 20 << . -16 2 >> .
+var v 41 v ! v inc v @ .
+nosuch
+1 0 /
+drop
+hello
+: loops 3 0 do 3 0 do i j + . loop cr loop ;
+loops
+2147483647 1 + .
+: fib dup 2 < unless dup 1 - fib swap 2 - fib + fi ;
+15 fib .
+1 2 3 swap . . .
+: many 100 0 do i loop ;
+many
+5 square .

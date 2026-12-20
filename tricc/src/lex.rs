@@ -48,6 +48,9 @@ pub struct Token {
     pub space: bool,
     /// The macros that must not expand this token again (C11 §6.10.3.4).
     pub hide: Rc<BTreeSet<String>>,
+    /// A character constant or a string literal as the source writes it,
+    /// which `#` needs (C11 §6.10.3.2).
+    pub raw: Option<Rc<str>>,
 }
 
 impl Token {
@@ -76,6 +79,14 @@ impl Token {
             Kind::Punct(p) => (*p).to_string(),
             Kind::FileEnd => String::new(),
         }
+    }
+
+    /// The token as the source writes it.
+    #[must_use]
+    pub fn written(&self) -> String {
+        self.raw
+            .as_ref()
+            .map_or_else(|| self.spelling(), ToString::to_string)
     }
 }
 
@@ -213,6 +224,7 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
             continue;
         }
         let pos = cs.pos();
+        let start = cs.at;
         let kind =
             if c.is_ascii_digit() || (c == '.' && cs.peek(1).is_some_and(|d| d.is_ascii_digit())) {
                 Kind::Number(number(&mut cs))
@@ -250,12 +262,17 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
             } else {
                 return Err(Diagnostic::error(&pos, format!("stray character '{c}'")));
             };
+        let raw = matches!(kind, Kind::Char(_) | Kind::Str(_)).then(|| {
+            let written: String = cs.items[start..cs.at].iter().map(|c| c.0).collect();
+            written.into()
+        });
         out.push(Token {
             kind,
             pos,
             bol,
             space,
             hide: Rc::default(),
+            raw,
         });
         bol = false;
         space = false;
@@ -266,6 +283,7 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
         bol: true,
         space: false,
         hide: Rc::default(),
+        raw: None,
     });
     Ok(out)
 }

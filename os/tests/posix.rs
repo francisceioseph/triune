@@ -228,6 +228,15 @@ fn a_full_disk_refuses_a_directory() {
     );
 }
 
+/// Numbers and fields read from strings, options, and `setjmp` (ADR-0073), as
+/// the C library of Linux gives them.
+#[test]
+fn strings_are_scanned_as_on_linux() {
+    let (stop, output) = run("scan");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/scan.out"));
+}
+
 /// The clocks, sleeping and calendar time, and the times of files
 /// (ADR-0044).
 #[test]
@@ -1307,7 +1316,7 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-3", &system.picture());
         let line = |s: &System<Typed, Vec<u8>>, y| (205..225).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 338) && !line(system, 360),
+            line(system, 360) && !line(system, 382),
             "w is in the first window"
         );
         // Log Out.

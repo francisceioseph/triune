@@ -1,7 +1,7 @@
 //! The preprocessor (C11 §6.10), in the subset of ADR-0022.
 //!
 //! Supported: `#include "…"` and `#include <…>`; object-like and
-//! function-like `#define` without `#` and `##`; `#undef`; `#if`, `#ifdef`,
+//! function-like `#define`, with `#`, `##` and `__VA_ARGS__`; `#undef`; `#if`, `#ifdef`,
 //! `#ifndef`, `#elif`, `#else`, `#endif` with integer constant expressions
 //! and `defined`; `#error`. Macro expansion follows C11 §6.10.3: arguments
 //! are expanded before substitution, and the result is rescanned with the
@@ -47,7 +47,10 @@ pub type Reader<'a> = &'a dyn Fn(&Path) -> std::io::Result<String>;
 
 #[derive(Clone, Debug)]
 struct Macro {
+    /// The parameters of a function-like macro; `...` is `__VA_ARGS__`.
     params: Option<Vec<String>>,
+    /// Whether the last parameter takes every argument left.
+    variadic: bool,
     body: Vec<Token>,
 }
 
@@ -162,6 +165,7 @@ pub fn preprocess_sources(
             (*n).to_string(),
             Macro {
                 params: None,
+                variadic: false,
                 body: body[..body.len() - 1].to_vec(),
             },
         );
@@ -532,6 +536,13 @@ impl Pp<'_> {
                 "\"defined\" cannot be a macro name",
             ));
         }
+        if name == "__VA_ARGS__" {
+            return Err(Diagnostic::error(
+                &first.pos,
+                "\"__VA_ARGS__\" cannot be a macro name",
+            ));
+        }
+        let mut variadic = false;
         let mut rest = &line[1..];
         let params = if rest.first().is_some_and(|t| t.is("(") && !t.space) {
             let mut params = Vec::new();
@@ -544,14 +555,23 @@ impl Pp<'_> {
                         return Err(Diagnostic::error(&first.pos, "unterminated parameter list"));
                     };
                     if t.is("...") {
-                        return Err(Diagnostic::error(
-                            &t.pos,
-                            "variadic macros are not supported by this version of tricc",
-                        ));
+                        if !rest.get(i + 1).is_some_and(|t| t.is(")")) {
+                            return Err(Diagnostic::error(&t.pos, "expected ')' after '...'"));
+                        }
+                        variadic = true;
+                        params.push("__VA_ARGS__".to_owned());
+                        i += 2;
+                        break;
                     }
                     let Some(p) = t.ident() else {
                         return Err(Diagnostic::error(&t.pos, "expected a parameter name"));
                     };
+                    if p == "__VA_ARGS__" {
+                        return Err(Diagnostic::error(
+                            &t.pos,
+                            "__VA_ARGS__ stands for the arguments of '...'",
+                        ));
+                    }
                     if params.iter().any(|q| q == p) {
                         return Err(Diagnostic::error(
                             &t.pos,
@@ -576,16 +596,10 @@ impl Pp<'_> {
         } else {
             None
         };
-        if let Some(t) = rest.iter().find(|t| t.is("#") || t.is("##")) {
-            if params.is_some() || t.is("##") {
-                return Err(Diagnostic::error(
-                    &t.pos,
-                    "the # and ## operators are not supported by this version of tricc",
-                ));
-            }
-        }
+        check_body(rest, params.as_deref(), variadic)?;
         let new = Macro {
             params,
+            variadic,
             body: rest.to_vec(),
         };
         if let Some(old) = self.macros.get(&name) {
@@ -689,7 +703,7 @@ impl Pp<'_> {
         let Some(params) = &m.params else {
             let mut hide = (*tok.hide).clone();
             hide.insert(name.to_string());
-            return Ok(Some(substitute(&m.body, tok, &Rc::new(hide), &[], &[])));
+            return substitute(&m.body, tok, &Rc::new(hide), None).map(Some);
         };
         if !src.last().is_some_and(|t| t.is("(")) {
             return Ok(None);
@@ -717,7 +731,7 @@ impl Pp<'_> {
                     break t;
                 }
                 depth -= 1;
-            } else if t.is(",") && depth == 0 {
+            } else if t.is(",") && depth == 0 && !(m.variadic && args.len() == params.len()) {
                 args.push(Vec::new());
                 continue;
             }
@@ -725,6 +739,10 @@ impl Pp<'_> {
         };
         if params.is_empty() && args.len() == 1 && args[0].is_empty() {
             args.clear();
+        }
+        // `f(a, ...)` called as `f(x)`, which C23 allows and C11 does not.
+        if m.variadic && args.len() + 1 == params.len() {
+            args.push(Vec::new());
         }
         if args.len() != params.len() {
             return Err(Diagnostic::error(
@@ -737,58 +755,186 @@ impl Pp<'_> {
             ));
         }
         let mut expanded = Vec::with_capacity(args.len());
-        for a in args {
-            expanded.push(self.expand_all(a)?);
+        for a in &args {
+            expanded.push(self.expand_all(a.clone())?);
         }
         let mut hide: BTreeSet<String> = tok.hide.intersection(&rparen.hide).cloned().collect();
         hide.insert(name.to_string());
-        Ok(Some(substitute(
-            &m.body,
-            tok,
-            &Rc::new(hide),
+        let args = Args {
             params,
-            &expanded,
-        )))
+            written: &args,
+            expanded: &expanded,
+        };
+        substitute(&m.body, tok, &Rc::new(hide), Some(&args)).map(Some)
     }
 }
 
-/// The body of a macro with parameters replaced by their arguments, each
-/// token given `hide` and the position of the macro's use.
+/// The arguments of a call of a function-like macro.
+struct Args<'m> {
+    params: &'m [String],
+    /// Each argument as written, for `#` and `##`.
+    written: &'m [Vec<Token>],
+    /// Each argument with its macros expanded, for everything else.
+    expanded: &'m [Vec<Token>],
+}
+
+impl Args<'_> {
+    /// Which parameter `t` names.
+    fn index(&self, t: &Token) -> Option<usize> {
+        let n = t.ident()?;
+        self.params.iter().position(|p| p == n)
+    }
+}
+
+/// Checks the operators in the body of a macro (C11 §6.10.3.2, §6.10.3.3),
+/// and that only one with `...` names `__VA_ARGS__`.
+fn check_body(body: &[Token], params: Option<&[String]>, variadic: bool) -> Result<()> {
+    if let Some(t) = body.iter().find(|t| t.ident() == Some("__VA_ARGS__")) {
+        if !variadic {
+            return Err(Diagnostic::error(
+                &t.pos,
+                "__VA_ARGS__ needs a macro with '...'",
+            ));
+        }
+    }
+    for (i, t) in body.iter().enumerate() {
+        if t.is("##") && (i == 0 || i + 1 == body.len()) {
+            return Err(Diagnostic::error(
+                &t.pos,
+                "## must stand between two tokens",
+            ));
+        }
+        let Some(params) = params else {
+            continue;
+        };
+        let named = |t: &Token| t.ident().is_some_and(|n| params.iter().any(|p| p == n));
+        if t.is("#") && !body.get(i + 1).is_some_and(named) {
+            return Err(Diagnostic::error(&t.pos, "# must come before a parameter"));
+        }
+    }
+    Ok(())
+}
+
+/// The body of a macro with parameters replaced by their arguments and the
+/// operators `#` and `##` applied, each token given `hide` and the position
+/// of the macro's use. `args` is `None` for an object-like macro.
 fn substitute(
     body: &[Token],
     at: &Token,
     hide: &Rc<BTreeSet<String>>,
-    params: &[String],
-    args: &[Vec<Token>],
-) -> Vec<Token> {
-    let mut out = Vec::new();
-    for (i, t) in body.iter().enumerate() {
-        let arg = t.ident().and_then(|n| params.iter().position(|p| p == n));
-        let first = out.len();
-        if let Some(k) = arg {
-            for a in &args[k] {
-                let mut a = a.clone();
-                let mut h = (*a.hide).clone();
-                h.extend(hide.iter().cloned());
-                a.hide = Rc::new(h);
-                out.push(a);
+    args: Option<&Args<'_>>,
+) -> Result<Vec<Token>> {
+    let mut out: Vec<Token> = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let space = if i == 0 { at.space } else { body[i].space };
+        let pasted = |k: usize| body.get(k).is_some_and(|t| t.is("##"));
+        let (mut toks, mut next) = operand(
+            body,
+            i,
+            at,
+            args,
+            !pasted(i + usize::from(body[i].is("#") && args.is_some()) + 1),
+        );
+        while pasted(next) {
+            let (right, after) = operand(body, next + 1, at, args, false);
+            toks = paste(toks, right, &body[next].pos)?;
+            next = after;
+        }
+        for (k, mut t) in toks.into_iter().enumerate() {
+            let mut h = (*t.hide).clone();
+            h.extend(hide.iter().cloned());
+            t.hide = Rc::new(h);
+            if k == 0 {
+                t.space = space;
+                t.bol = false;
             }
-        } else {
-            let mut t = t.clone();
-            t.hide = hide.clone();
-            t.pos = at.pos.clone();
             out.push(t);
         }
-        if let Some(t) = out.get_mut(first) {
-            t.space = if i == 0 { at.space } else { body[i].space };
-            t.bol = false;
+        i = next;
+    }
+    Ok(out)
+}
+
+/// What the part of a macro's body at `i` gives, and where the next part is:
+/// an argument, expanded or as written, the string that `#` makes, or the
+/// token itself.
+fn operand(
+    body: &[Token],
+    i: usize,
+    at: &Token,
+    args: Option<&Args<'_>>,
+    expanded: bool,
+) -> (Vec<Token>, usize) {
+    if let Some(args) = args {
+        if body[i].is("#") {
+            let k = args.index(&body[i + 1]).expect("checked by check_body");
+            return (vec![stringize(&args.written[k], at)], i + 2);
+        }
+        if let Some(k) = args.index(&body[i]) {
+            let from = if expanded {
+                args.expanded
+            } else {
+                args.written
+            };
+            return (from[k].clone(), i + 1);
         }
     }
-    out
+    let mut t = body[i].clone();
+    t.pos = at.pos.clone();
+    t.hide = Rc::default();
+    (vec![t], i + 1)
+}
+
+/// The string literal of the operator `#`: the tokens as written, with one
+/// space where there was white space between them.
+fn stringize(toks: &[Token], at: &Token) -> Token {
+    let mut text = String::new();
+    for (i, t) in toks.iter().enumerate() {
+        if i > 0 && (t.space || t.bol) {
+            text.push(' ');
+        }
+        text.push_str(&t.written());
+    }
+    let mut t = at.clone();
+    t.raw = Some(crate::lex::quote(text.as_bytes()).into());
+    t.kind = Kind::Str(text.into_bytes());
+    t.hide = Rc::default();
+    t
+}
+
+/// The operator `##`: the last token of `a` and the first of `b` become one.
+/// With nothing on a side, the other side is the result.
+fn paste(mut a: Vec<Token>, b: Vec<Token>, pos: &Pos) -> Result<Vec<Token>> {
+    let (Some(x), Some(y)) = (a.last(), b.first()) else {
+        a.extend(b);
+        return Ok(a);
+    };
+    let text = format!("{}{}", x.written(), y.written());
+    let made = tokenize(&x.pos.file, &text).ok().filter(|t| t.len() == 2);
+    let Some(mut t) = made.and_then(|t| t.into_iter().next()) else {
+        return Err(Diagnostic::error(
+            pos,
+            format!(
+                "'{}' and '{}' do not make one token with ##",
+                x.written(),
+                y.written()
+            ),
+        ));
+    };
+    t.pos = x.pos.clone();
+    t.bol = x.bol;
+    t.space = x.space;
+    t.hide = Rc::new(x.hide.intersection(&y.hide).cloned().collect());
+    a.pop();
+    a.push(t);
+    a.extend(b.into_iter().skip(1));
+    Ok(a)
 }
 
 fn same_macro(a: &Macro, b: &Macro) -> bool {
     a.params == b.params
+        && a.variadic == b.variadic
         && a.body.len() == b.body.len()
         && a.body
             .iter()
@@ -983,6 +1129,90 @@ mod tests {
         );
     }
 
+    /// The examples of C11 §6.10.3.5, as their results are given there.
+    #[test]
+    fn the_examples_of_c11() {
+        // Example 3.
+        let defs = "#define x 3\n#define f(a) f(x * (a))\n#undef x\n#define x 2\n#define g f\n\
+                    #define z z[0]\n#define h g(~\n#define m(a) a(w)\n#define w 0,1\n\
+                    #define t(a) a\n#define p() int\n#define q(x) x\n#define r(x,y) x ## y\n\
+                    #define str(x) # x\n";
+        let same = |text: &str, want: &str| {
+            let norm = |s: &str| pp(s).unwrap();
+            assert_eq!(norm(&format!("{defs}{text}")), norm(want), "{text}");
+        };
+        same(
+            "f(y+1) + f(f(z)) % t(t(g)(0) + t)(1);",
+            "f(2 * (y+1)) + f(2 * (f(2 * (z[0])))) % f(2 * (0)) + t(1);",
+        );
+        same(
+            "g(x+(3,4)-w) | h 5) & m\n(f)^m(m);",
+            "f(2 * (2+(3,4)-0,1)) | f(2 * (~ 5)) & f(2 * (0,1))^m(0,1);",
+        );
+        same(
+            "p() i[q()] = { q(1), r(2,3), r(4,), r(,5), r(,) };",
+            "int i[] = { 1, 23, 4, 5, };",
+        );
+        same(
+            "char c[2][6] = { str(hello), str() };",
+            "char c[2][6] = { \"hello\", \"\" };",
+        );
+        // Example 4.
+        let defs = "#define str(s) # s\n#define xstr(s) str(s)\n\
+                    #define debug(s, t) printf(\"x\" # s \"= %d, x\" # t \"= %s\", x ## s, x ## t)\n\
+                    #define INCFILE(n) vers ## n\n#define glue(a, b) a ## b\n\
+                    #define xglue(a, b) glue(a, b)\n#define HIGHLOW \"hello\"\n\
+                    #define LOW LOW \", world\"\n";
+        let same = |text: &str, want: &str| {
+            assert_eq!(
+                pp(&format!("{defs}{text}")).unwrap(),
+                pp(want).unwrap(),
+                "{text}"
+            );
+        };
+        same(
+            "debug(1, 2);",
+            "printf(\"x\" \"1\" \"= %d, x\" \"2\" \"= %s\", x1, x2);",
+        );
+        // Without its `str(: @\n)`: a `@` or `\` alone is an error to `tricc`.
+        same(
+            r#"fputs(str(strncmp("abc\0d", "abc", '\4') == 0), s);"#,
+            r#"fputs("strncmp(\"abc\\0d\", \"abc\", '\\4') == 0", s);"#,
+        );
+        same("xstr(INCFILE(2).h)", "\"vers2.h\"");
+        same("glue(HIGH, LOW);", "\"hello\";");
+        same("xglue(HIGH, LOW)", "\"hello\" \", world\"");
+        // Example 5.
+        same(
+            "#define t(x,y,z) x ## y ## z\nint j[] = { t(1,2,3), t(,4,5), t(6,,7), t(8,9,), t(10,,), t(,11,), t(,,12), t(,,) };",
+            "int j[] = { 123, 45, 67, 89, 10, 11, 12, };",
+        );
+        // Example 7.
+        let defs = "#define debug(...) fprintf(stderr, __VA_ARGS__)\n\
+                    #define showlist(...) puts(#__VA_ARGS__)\n\
+                    #define report(test, ...) ((test)?puts(#test):\\\n printf(__VA_ARGS__))\n";
+        let same = |text: &str, want: &str| {
+            assert_eq!(
+                pp(&format!("{defs}{text}")).unwrap(),
+                pp(want).unwrap(),
+                "{text}"
+            );
+        };
+        same("debug(\"Flag\");", "fprintf(stderr, \"Flag\");");
+        same(
+            "debug(\"X = %d\\n\", x);",
+            "fprintf(stderr, \"X = %d\\n\", x);",
+        );
+        same(
+            "showlist(The first, second, and third items.);",
+            "puts(\"The first, second, and third items.\");",
+        );
+        same(
+            "report(x>y, \"x is %d but y is %d\", x, y);",
+            "((x>y)?puts(\"x>y\"): printf(\"x is %d but y is %d\", x, y));",
+        );
+    }
+
     #[test]
     fn conditionals() {
         let src = "#if defined(A) || 2 > 1\nyes\n#else\nno\n#endif\n#ifdef A\nA\n#elif 0\nB\n#elif 1+1 == 2\nC\n#endif";
@@ -1042,7 +1272,16 @@ mod tests {
         );
         assert!(pp("#if 1\n").is_err());
         assert!(pp("#endif\n").is_err());
-        assert!(pp("#define s(x) #x\n").is_err());
+        assert!(pp("#define s(x) #y\n").is_err());
+        assert!(pp("#define s(x) ## x\n").is_err());
+        assert!(pp("#define s(x) x ##\n").is_err());
+        assert!(pp("#define s __VA_ARGS__\n").is_err());
+        assert!(pp("#define s(..., x) x\n").is_err());
+        assert!(pp("#define s(a, b, ...) a\ns(1)").is_err());
+        assert_eq!(
+            pp("#define c(a, b) a ## b\nc(+, /)").unwrap_err().message,
+            "'+' and '/' do not make one token with ##"
+        );
         assert!(pp("#pragma once\n").is_err());
         assert!(pp("#define f(a) a\nf(1,2)").is_err());
         assert!(pp("#include \"nothing.h\"").is_err());

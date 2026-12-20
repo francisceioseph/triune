@@ -353,7 +353,21 @@ pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
     tld::link_exec(&tld::collect(&inputs), USER_BASE).map_err(link_errors)
 }
 
-/// The names of the programs in `os/user/bin`.
+/// The names of the programs in `os/ports`, in order.
+fn port_names() -> Vec<String> {
+    let Ok(entries) = fs::read_dir(ports()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The names of the programs in `os/user/bin` and `os/ports`.
 ///
 /// # Errors
 ///
@@ -364,13 +378,14 @@ pub fn program_names() -> Result<Vec<String>, Vec<String>> {
         .into_iter()
         .chain(files(&dir, "to")?)
         .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .chain(port_names())
         .collect();
     names.sort();
     Ok(names)
 }
 
 /// Program `name` of `os/user/bin`, as an executable: `NAME.c` in Tri-C,
-/// or `NAME.to` in Triune Objective-C.
+/// or `NAME.to` in Triune Objective-C; or the C program of `os/ports/NAME/`.
 ///
 /// # Errors
 ///
@@ -384,12 +399,25 @@ pub fn program(name: &str) -> Result<Executable, Vec<String>> {
     tld::link_exec(&c_program_inputs(name)?, USER_BASE).map_err(link_errors)
 }
 
-/// The objects of the C program `name`, without unused sections.
+/// Where the programs written for other systems are (ADR-0072).
+fn ports() -> PathBuf {
+    os_dir().join("ports")
+}
+
+/// The objects of the C program `name`, without unused sections: the one
+/// file of `os/user/bin/`, or every file of `os/ports/NAME/`.
 fn c_program_inputs(name: &str) -> Result<Vec<tld::Input>, Vec<String>> {
     let include = vec![os_dir().join("user/include")];
-    let path = os_dir().join(format!("user/bin/{name}.c"));
+    let port = ports().join(name);
+    let sources = if port.is_dir() {
+        files(&port, "c")?
+    } else {
+        vec![os_dir().join(format!("user/bin/{name}.c"))]
+    };
     let mut inputs = library()?;
-    inputs.insert(1, object(&path, &include)?);
+    for (i, path) in sources.iter().enumerate() {
+        inputs.insert(1 + i, object(path, &include)?);
+    }
     Ok(tld::collect(&inputs))
 }
 
@@ -538,6 +566,9 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     }
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
+    for name in port_names() {
+        add_tree(&mut fs, &ports().join(name).join("root"), "")?;
+    }
     fs.image().map_err(err)
 }
 
