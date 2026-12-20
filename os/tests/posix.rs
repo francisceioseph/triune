@@ -985,9 +985,63 @@ fn paint_step(
     Ok(most)
 }
 
-/// The window of Paint (ADR-0075): each tool draws, Undo takes a stroke back,
-/// and after each event the picture is the one that painting everything
-/// leaves.
+/// Saves the picture of Paint under the name that Save As offers, replaces it
+/// with a new one, and opens the file again, which Open offers to find in
+/// /home (ADR-0076). The picture's top left pixel is at (`ox`, `oy`).
+fn save_and_open(
+    system: &mut System<Typed, Vec<u8>>,
+    input: &Typed,
+    ox: i64,
+    oy: i64,
+) -> std::io::Result<()> {
+    let white = 13 * 729 + 13 * 27 + 13;
+    let picture = |s: &System<Typed, Vec<u8>>| {
+        let p = s.picture();
+        (0..352)
+            .map(|y| p.pixels[((oy + y) * WIDTH_PIXELS + ox + 300) as usize])
+            .collect::<Vec<_>>()
+    };
+    let drawn = picture(system);
+    // While an alert is shown, Ctrl-R would go to it: keys alone.
+    let typed = |system: &mut System<Typed, Vec<u8>>, keys: &[u8]| {
+        let before = system.picture();
+        input.type_in(keys);
+        settle_changed(system, &before)
+    };
+    typed(system, b"\x1bS")?;
+    let took = typed(system, b"\r")?;
+    eprintln!("saving: {took} instructions");
+    paint_step(system, input, "paint-saved", vec![], b"", false)?;
+    paint_step(system, input, "paint-new", vec![], b"\x1bn", false)?;
+    let corner = ((oy + 340) * WIDTH_PIXELS + ox + 500) as usize;
+    assert_eq!(i64::from(system.picture().pixels[corner].value()), white);
+    typed(system, b"\x1bo")?;
+    typed(system, b"Untitled.ppm")?;
+    settle(system)?;
+    // Reading the file draws nothing for a while.
+    let start = system.steps();
+    input.type_in(b"\r");
+    for turn in 0.. {
+        if picture(system) == drawn {
+            break;
+        }
+        if turn == 3000 {
+            keep("paint-not-opened", &system.picture());
+            panic!("the picture of the file");
+        }
+        let stop = system.run(Some(system.steps() + 100_000))?;
+        assert_eq!(stop, Stop::StepLimit, "Paint stopped");
+    }
+    settle(system)?;
+    eprintln!("opening: {} instructions", system.steps() - start);
+    paint_step(system, input, "paint-opened", vec![], b"", false)?;
+    Ok(())
+}
+
+/// The window of Paint (ADR-0075, ADR-0076): each tool draws, Undo takes a
+/// stroke back, and after each event the picture is the one that painting
+/// everything leaves. The picture is saved, a new one replaces it, and the
+/// file brings it back.
 #[test]
 fn paint_draws_in_a_window() {
     use tvm::screen::PointerEvent;
@@ -1084,6 +1138,7 @@ fn paint_draws_in_a_window() {
         eprintln!("a fill of most of the picture: {most} instructions");
         assert!(most < 40_000_000, "{most}");
         assert_eq!(at(system, 500, 340), black);
+        save_and_open(system, input, ox, oy)?;
         input.type_in(b"\x1bq");
         system.run(Some(system.steps() + LIMIT))
     });
@@ -2000,6 +2055,55 @@ fn nothing_is_lost_in_a_session() {
     assert!(rest[0].ends_with("first"), "{rest:?}");
     assert_eq!(rest[1..3], ["and thiskept second", "/t/b"], "{rest:?}");
     assert_eq!(rest[4], "and this!kept second", "{rest:?}");
+}
+
+/// Files opens a picture in Paint (ADR-0076): one made by `printf` in `P3`,
+/// with a red pixel and a blue one, which Paint saves in `P6`.
+#[test]
+fn files_opens_pictures_in_paint() {
+    use tvm::screen::{PointerEvent, pixel};
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"mkdir /t; printf 'P3 2 1 26 26 0 0 0 0 26\\n' >/t/p.ppm; workspace && \
+        wc -c /t/p.ppm; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        let at = (760 * WIDTH_PIXELS + 630) as usize;
+        while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        // The file /t/p.ppm, opened, and saved.
+        for (i, keys) in [&b"t\x1b[Cp"[..], b"\r", b"\x1bs"].into_iter().enumerate() {
+            let before = system.picture();
+            input.type_in(keys);
+            settle_changed(system, &before)?;
+            system.run(Some(system.steps() + 8_000_000))?;
+            keep(&format!("picture-{i}"), &system.picture());
+            if i == 1 {
+                // The red pixel, with the blue one at its right.
+                let shown = system.picture();
+                let (red, blue) = (pixel(13, -13, -13), pixel(-13, -13, 13));
+                let value = |i: usize| i64::from(shown.pixels[i].value());
+                let found =
+                    (0..shown.pixels.len() - 1).any(|i| value(i) == red && value(i + 1) == blue);
+                assert!(found, "the picture is shown");
+            }
+        }
+        // The system's tile, and Log Out in its menu.
+        for (x, y) in [(982, 40), (900, 72)] {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
+                break;
+            }
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // P6, 2 1 and 26, each with a new line, then 6 octets.
+    assert!(output.contains("16 /t/p.ppm"), "{output}");
 }
 
 /// The colors of the night (ADR-0064), chosen in the menu of the system's tile,

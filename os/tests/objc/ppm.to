@@ -1,0 +1,91 @@
+// Pictures in PPM files (ADR-0076): one written and read back, one written
+// elsewhere in P3, and files that are not pictures Paint opens. It prints what
+// it finds, for the test to check.
+module Main;
+
+cimport "stdio.h";
+import Image;
+import Paint;
+import Pixels;
+import System;
+
+// The channels of each pixel of image, as "r g b" with commas between.
+func show(_ image: TOImage) -> TOString {
+    TOString out = "\(image.width) × \(image.height):";
+    for (int i = 0; i < image.width * image.height; i++) {
+        tword p = (tword)image.pixels[i];
+        out = out.appending(" \(channel(p, 0)) \(channel(p, 1)) \(channel(p, 2))");
+        if (i + 1 < image.width * image.height) {
+            out = out.appending(",");
+        }
+    }
+    return out;
+}
+
+func writeText(_ text: TOString, _ path: TOString) {
+    TOFile? f = try? TOFile.writing(path);
+    try? f?.write(text);
+    f?.close();
+}
+
+func tryToRead(_ path: TOString) {
+    do {
+        TOImage i = try readPicture(path);
+        printf(c"%s\n", show(i).cString());
+    } catch let e {
+        printf(c"%s\n", ("no: \(e.description())").cString());
+    }
+}
+
+func main() -> int {
+    TOImage image = TOImage(width: 3, height: 2, color: 0);
+    int channels[18] = {-13, 0, 13, 13, 13, 13, 0, 0, 0, 5, -7, 2, -1, 1, -13, 13, -13, 0};
+    for (int i = 0; i < 6; i++) {
+        image.pixels[i] = (tryte)pixel(channels[3 * i], channels[3 * i + 1], channels[3 * i + 2]);
+    }
+    do {
+        try writePicture(image, "/a.ppm");
+    } catch let e {
+        printf(c"%s\n", ("no: \(e.description())").cString());
+    }
+    // The octets of the file, the header as text.
+    TOFile? f = try? TOFile.reading("/a.ppm");
+    TOData? all = try? f?.read(max: 1000);
+    guard let data = all else {
+        printf(c"no file\n");
+        return 1;
+    }
+    // The header as text, with | for each new line, then the octets.
+    TOString octets = "";
+    int newlines = 0;
+    for (int i = 0; i < data.count(); i++) {
+        int c = data.octet(at: i);
+        if (newlines < 3) {
+            char one[2];
+            one[0] = (char)(c == 10 ? '|' : c);
+            one[1] = 0;
+            octets = octets.appending(TOString(cString: one));
+            newlines = newlines + (c == 10 ? 1 : 0);
+        } else {
+            octets = octets.appending(" \(c)");
+        }
+    }
+    printf(c"%s\n", octets.cString());
+    tryToRead("/a.ppm");
+    bool names = isPicture("/a.ppm") && !isPicture("/a.ppm.txt") && !isPicture(".ppm");
+    printf(c"%s\n", names ? c"names" : c"not names");
+    writeText("P3\n# made elsewhere\n2 1\n255\n0 128 255  64 191 200\n", "/b.ppm");
+    tryToRead("/b.ppm");
+    writeText("P3 1 1 1 0 1 1", "/c.ppm");
+    tryToRead("/c.ppm");
+    writeText("P5\n1 1\n255\n\0", "/d.ppm");
+    tryToRead("/d.ppm");
+    writeText("P6\n2000 10\n255\n", "/e.ppm");
+    tryToRead("/e.ppm");
+    writeText("P6\n2 2\n26\nabc", "/f.ppm");
+    tryToRead("/f.ppm");
+    writeText("P3\n1 1\n26\n27 0 0\n", "/g.ppm");
+    tryToRead("/g.ppm");
+    tryToRead("/none.ppm");
+    return 0;
+}

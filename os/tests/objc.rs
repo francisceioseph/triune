@@ -442,6 +442,57 @@ fn changes_of_files_come_undone() {
     );
 }
 
+/// Pictures in PPM files (ADR-0076): what Paint writes, read back; a file in
+/// P3 made elsewhere, each value to the nearest channel; and files that it
+/// refuses, each with why.
+#[test]
+fn pictures_are_kept_in_ppm() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/ppm.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let channels = [
+        -13, 0, 13, 13, 13, 13, 0, 0, 0, 5, -7, 2, -1, 1, -13, 13, -13, 0,
+    ];
+    let octets = channels
+        .iter()
+        .map(|c| (c + 13).to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pixels = |c: &[i64]| {
+        c.chunks(3)
+            .map(|p| format!(" {} {} {}", p[0], p[1], p[2]))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    // A value v of 0 … most is the channel nearest to 26 v / most, less 13.
+    // The quotient, and one more when the remainder is half the divisor or more.
+    let nearest = |v: i64, most: i64| {
+        let (q, r) = ((26 * v) / most, (26 * v) % most);
+        q + i64::from(2 * r >= most) - 13
+    };
+    let elsewhere: Vec<i64> = [0, 128, 255, 64, 191, 200]
+        .iter()
+        .map(|&v| nearest(v, 255))
+        .collect();
+    let expected = format!(
+        "P6|3 2|26| {octets}\n\
+         3 × 2:{}\n\
+         names\n\
+         2 × 1:{}\n\
+         1 × 1:{}\n\
+         no: d.ppm is not a picture in PPM\n\
+         no: e.ppm is 2000 × 10: Paint opens pictures up to 1024 × 768\n\
+         no: f.ppm ends before its picture does\n\
+         no: g.ppm is not a picture in PPM\n\
+         no: /none.ppm: No such file or directory\n",
+        pixels(&channels),
+        pixels(&elsewhere),
+        pixels(&[-13, 13, 13]),
+    );
+    assert_eq!(output, expected);
+}
+
 /// A text (ADR-0070), against a plain string that gets the same changes: the
 /// program prints what differs.
 #[test]

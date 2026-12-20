@@ -227,13 +227,14 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 ### M20: Paint
 
-- [ ] `paint` written again as a window of the Workspace, in the look of M18
+- [x] `paint` written again as a window of the Workspace, in the look of M18, with pictures of pixels in the canvas ([ADR-0075](../adr/0075-pictures-in-windows.md))
+- [x] Pictures kept in PPM files, which Files opens in Paint ([ADR-0076](../adr/0076-pictures-in-ppm-files.md))
 
-**Demo:** a session in the Workspace opens Paint from the Dock, draws, and goes back to the other windows.
+**Demo:** a session in the Workspace opens Paint from the Dock, draws with its seven tools, undoes a stroke, saves the picture in `/home`, goes back to the other windows, and Files opens the picture again in Paint. Done.
 
 ### Programs for the desktop
 
-Candidates for after M20. `paint` and the terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
+Candidates for after M20. The terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
 
 | Program | Does | Status |
 |---------|------|--------|
@@ -250,7 +251,7 @@ Candidates for after M20. `paint` and the terminal versions of `files`, `edit`, 
 | Logic Lab | Connects ternary gates and shows their truth tables | idea |
 | TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
 | **Play** | | |
-| Paint | Draws with the mouse | `paint` (M14), to be written again as a window in M20 |
+| Paint | Draws pictures with the mouse, and keeps them in PPM | `paint`, and in `workspace` (M20) |
 | Icon Builder | Draws icons as ternary masks | idea |
 | Mandelbrot | Explores the set in fixed point | idea |
 | Games | `snake`, and others | `snake`, to move to pixels |

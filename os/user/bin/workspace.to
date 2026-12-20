@@ -145,8 +145,13 @@ class Workspace : TOApplication {
 
     func browse() {
         TOBrowser b = TOBrowser(folder: "/", row: 0, column: 0);
+        // Pictures open in Paint, and the rest in Edit.
         b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
-            self?.edit(path);
+            if (isPicture(name)) {
+                self?.picture(path);
+            } else {
+                self?.edit(path);
+            }
         };
         b.filesChanged = { [weak self, weak b] () in
             self?.refresh(except: b);
@@ -175,9 +180,22 @@ class Workspace : TOApplication {
         self.open(TOTritInspector(row: 0, column: 0), of: programs.at(3));
     }
 
-    // A new picture in Paint (ADR-0075).
+    // Shows a picture in Paint (ADR-0075, ADR-0076), in the window that has it
+    // if one does, or a new picture.
     func picture(_ path: TOString?) {
-        self.open(TOPaint(row: 0, column: 0), of: programs.at(5));
+        TODockItem painters = programs.at(5);
+        for (int i = painters.windows.count() - 1; path != nil && i >= 0; i--) {
+            TOPaint there = (TOPaint)painters.windows.at(i);
+            if (self.windows.index(of: there) >= 0 && (there.path ?? "").isEqual(path ?? "")) {
+                self.show(there);
+                return;
+            }
+        }
+        TOPaint p = TOPaint(path: path, row: 0, column: 0);
+        p.saved = { [weak self] () in
+            self?.refresh(except: nil);
+        };
+        self.open(p, of: painters);
     }
 
     func showControls() {
