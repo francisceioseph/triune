@@ -84,3 +84,4 @@ Rules:
 | [0072](0072-programs-from-elsewhere.md) | Keep programs written for other systems in `os/ports/`, as they came | Accepted |
 | [0073](0073-c-for-ported-programs.md) | Add to Tri-C and its library what ported programs need | Accepted |
 | [0074](0074-null-device-and-longer-arguments.md) | Add `/dev/null`, let `execve` take 8192 octets of arguments, and write `printf` | Accepted |
+| [0075](0075-pictures-in-windows.md) | Draw pictures of pixels in windows, and paint again only what changed in them | Proposed |

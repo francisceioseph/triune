@@ -15,6 +15,7 @@ cimport "string.h";
 cimport "time.h";
 cimport "unistd.h";
 import System;
+import Image;
 
 // The keys that are not octets. An octet key is its value: 'a', 13, 27.
 public int keyNone = -1;
@@ -582,6 +583,11 @@ public class TOContext {
 
     // A tile of the Dock at row, with the icon that starts at word mask.
     // Only a context of pixels draws icons.
+    // A picture of pixels, its top left pixel at row and column (ADR-0075). A
+    // context of characters has no pixels, and draws nothing.
+    public func drawImage(_ image: TOImage, row: int, column: int) {
+    }
+
     // What holds content, sunken in a window: what is drawn after it, until
     // pop(), is on it.
     public func drawWell(height: int, width: int) {

@@ -817,6 +817,173 @@ fn the_canvas_paints_only_what_changed() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
+/// A picture in a window (ADR-0075): what a key draws on it is painted alone,
+/// and leaves what painting everything leaves. A dot costs little.
+#[test]
+fn the_canvas_paints_what_changed_in_a_picture() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/image.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, input| {
+        while i64::from(system.picture().pixels[0].value()) != look::SURFACE {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        // The picture is white, and its top left pixel the first white one.
+        let white = 13 * 729 + 13 * 27 + 13;
+        let first = system
+            .picture()
+            .pixels
+            .iter()
+            .position(|p| i64::from(p.value()) == white);
+        let origin = first.expect("a white pixel") as i64;
+        let (ox, oy) = (origin % WIDTH_PIXELS, origin / WIDTH_PIXELS);
+        let (w, h) = (300, 200);
+        let grab = |s: &System<Typed, Vec<u8>>| -> Vec<i64> {
+            let picture = s.picture();
+            let mut out = Vec::new();
+            for y in 0..h {
+                for x in 0..w {
+                    let at = ((oy + y) * WIDTH_PIXELS + ox + x) as usize;
+                    out.push(i64::from(picture.pixels[at].value()));
+                }
+            }
+            out
+        };
+        let mut seen: Vec<Vec<i64>> = Vec::new();
+        let mut dots = Vec::new();
+        for (i, key) in [
+            "d", "l", "r", "e", "E", "f", "t", "d", "p", "d", "o", "d", "m", "d",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Until the picture changes, then until it stops changing.
+            let before = system.picture();
+            let start = system.steps();
+            input.type_in(key.as_bytes());
+            while system.picture().pixels == before.pixels {
+                assert!(system.steps() < start + LIMIT, "{key:?} changes nothing");
+                system.run(Some(system.steps() + 20_000))?;
+            }
+            let took = system.steps() - start + settle(system)?;
+            let alone = system.picture();
+            keep(&format!("image-{i:02}"), &alone);
+            input.type_in(b"\x12");
+            let all = settle(system)?;
+            assert!(system.picture() == alone, "after {i}, {key:?}");
+            eprintln!("{key:?}: {took} instructions, all: {all}");
+            if key == "d" {
+                dots.push(took);
+            }
+            if i < 6 {
+                seen.push(grab(system));
+            }
+        }
+        check_shapes(&seen, w, h);
+        // A dot of the pen, in a picture under another window too.
+        for took in dots {
+            assert!(took < 1_000_000, "a dot took {took}");
+        }
+        input.type_in(b"\x1bq");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
+/// Checks the shapes of `image.to` against models written here: a line as
+/// Bresenham's, a filled ellipse by its equation, and a fill by a search.
+/// `seen` holds the picture after each of its first six keys.
+fn check_shapes(seen: &[Vec<i64>], w: i64, h: i64) {
+    let red = 13 * 729 - 13 * 27 - 13;
+    let blue = -11 * 729 - 27 + 13;
+    let green = 13 * 27;
+    let white = 13 * 729 + 13 * 27 + 13;
+    let index = |x: i64, y: i64| (y * w + x) as usize;
+    // The line from (5, 190) to (290, 10), a pen of 3: a square at each step.
+    let mut line = vec![false; (w * h) as usize];
+    let (mut x, mut y, x1, y1) = (5i64, 190i64, 290i64, 10i64);
+    let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
+    let (sx, sy) = ((x1 - x).signum(), (y1 - y).signum());
+    let mut error = dx + dy;
+    loop {
+        for (ax, ay) in (-1..2).flat_map(|a| (-1..2).map(move |b| (x + a, y + b))) {
+            if (0..w).contains(&ax) && (0..h).contains(&ay) {
+                line[index(ax, ay)] = true;
+            }
+        }
+        if (x, y) == (x1, y1) {
+            break;
+        }
+        let twice = 2 * error;
+        if twice >= dy {
+            error += dy;
+            x += sx;
+        }
+        if twice <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let was = seen[0][index(x, y)];
+            let expected = if line[index(x, y)] { blue } else { was };
+            assert_eq!(seen[1][index(x, y)], expected, "the line at ({x}, {y})");
+        }
+    }
+    // The filled ellipse in the box at (160, 140) of 40 × 50: a pixel is in
+    // when (2x − cx)² h² + (2y − cy)² w² ≤ w² h², centers doubled.
+    let (bx, by, bw, bh) = (160i64, 140i64, 40i64, 50i64);
+    let (cx, cy) = (2 * bx + bw - 1, 2 * by + bh - 1);
+    for y in by..by + bh {
+        let dy = 2 * y - cy;
+        let inside: Vec<i64> = (bx..bx + bw)
+            .filter(|x| (2 * x - cx).pow(2) * bh * bh + dy * dy * bw * bw <= bw * bw * bh * bh)
+            .collect();
+        for x in bx..bx + bw {
+            // A row too thin to hold a pixel by the equation keeps its middle one.
+            let middle = inside.is_empty() && x == cx / 2;
+            let expected = if inside.contains(&x) || middle {
+                red
+            } else {
+                white
+            };
+            assert_eq!(seen[4][index(x, y)], expected, "the ellipse at ({x}, {y})");
+        }
+    }
+    // The fill from (80, 80): what touches it, across or down, in its color.
+    let before = &seen[4];
+    let old = before[index(80, 80)];
+    let mut filled = vec![false; (w * h) as usize];
+    let mut todo = vec![(80i64, 80i64)];
+    while let Some((x, y)) = todo.pop() {
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            continue;
+        }
+        if filled[index(x, y)] || before[index(x, y)] != old {
+            continue;
+        }
+        filled[index(x, y)] = true;
+        todo.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+    }
+    let mut count = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let expected = if filled[index(x, y)] {
+                green
+            } else {
+                before[index(x, y)]
+            };
+            count += usize::from(filled[index(x, y)]);
+            assert_eq!(seen[5][index(x, y)], expected, "the fill at ({x}, {y})");
+        }
+    }
+    assert!(count > 5_000, "{count} pixels filled");
+}
+
 /// Windows in pixels (ADR-0058): a click brings one to the front, its title
 /// drags it, also partly off the screen, and its box closes it. After each
 /// event the picture is the one that painting everything leaves.

@@ -175,6 +175,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
 - **`TOCanvasKeyboard`** gives the keys of the terminal and the mouse of `/dev/pointer`:
   - the view that used `mouseDown` gets `mouseDragged(row:column:)` while the button is held, and `mouseUp(row:column:)`;
   - moves that arrive together count as one, the last.
+- **Pictures** ([ADR-0075](../docs/adr/0075-pictures-in-windows.md)) are `TOImage`s of the module [Image](user/lib/to/Image.to): a tryte for each pixel, and the shapes of `fill`, `frame`, `dot`, `line`, `ellipse`, `flood` and `stamp`, in integers. A view shows one with `drawImage(_:row:column:)` of its context. Each picture remembers what changed in it, and the canvas paints only that again, so a stroke costs its own pixels and not the picture's. A terminal draws nothing for a picture.
 - **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
 - **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
 - **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.

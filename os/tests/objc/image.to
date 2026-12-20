@@ -1,0 +1,108 @@
+// A picture in a window (ADR-0075). Each key draws on it; the test compares
+// what the canvas paints then with what Ctrl-R, which paints everything again,
+// leaves.
+module Main;
+
+import Canvas;
+import Font;
+import Image;
+import Pixels;
+import System;
+import TUI;
+
+class Picture : TOView {
+    private TOImage image;
+
+    init(image i: TOImage, row r: int, column c: int) {
+        super.init(row: r, column: c, height: i.height, width: i.width);
+        image = i;
+    }
+
+    func draw(on screen: TOContext) {
+        screen.drawImage(image, row: 0, column: 0);
+    }
+}
+
+class Test : TOApplication {
+    private TOCanvas canvas;
+    private TOImage image;
+    private TOWindow window;
+    private TOWindow other;
+    private int dots;
+
+    init(canvas c: TOCanvas) {
+        super.init(context: c, keyboard: TOCanvasKeyboard());
+        canvas = c;
+        dots = 0;
+        image = TOImage(width: 300, height: 200, color: pixel(13, 13, 13));
+        window = TOWindow(title: "Picture", row: 40, column: 60, height: 240, width: 320);
+        window.contentView.addSubview(Picture(image: image, row: 8, column: 10));
+        self.show(window);
+        other = TOWindow(title: "Over", row: 200, column: 300, height: 120, width: 200);
+        self.show(other);
+    }
+
+    // The letters of text at (x, y), in color, as the kit draws them.
+    func write(_ text: const char *, x: int, y: int, color: tword) {
+        int at = x;
+        for (int i = 0; text[i] != 0; i++) {
+            int e = (int)text[i] - 32;
+            int w = (int)fontWidths[e];
+            int h = (int)fontHeights[e];
+            const tword *m = fontMasks + (int)fontStarts[e];
+            if (h > 0) {
+                int top = y + (int)fontTops[e];
+                int left = at + (int)fontLefts[e];
+                image.stamp(mask: m, width: w, height: h, x: left, y: top, color: color, plus: 4,
+                            minus: 2);
+                image.stamp(mask: m + (w * h + 26) / 27, width: w, height: h, x: left, y: top,
+                            color: color, plus: 3, minus: 1);
+            }
+            at = at + (int)fontAdvances[e];
+        }
+    }
+
+    func handle(key k: int) -> bool {
+        tword red = pixel(13, -13, -13);
+        tword blue = pixel(-11, -1, 13);
+        if (k == 18) {
+            canvas.forget();
+        } else if (k == 'd') {
+            image.dot(x: 20 + dots, y: 20, pen: 2, color: red);
+            dots++;
+        } else if (k == 'l') {
+            image.line(x0: 5, y0: 190, x1: 290, y1: 10, pen: 3, color: blue);
+        } else if (k == 'r') {
+            image.frame(x: 30, y: 40, width: 120, height: 80, pen: 4, color: red);
+        } else if (k == 'e') {
+            image.ellipse(x: 150, y: 60, width: 101, height: 60, pen: 5, filled: false,
+                          color: blue);
+        } else if (k == 'E') {
+            image.ellipse(x: 160, y: 140, width: 40, height: 50, pen: 1, filled: true,
+                          color: red);
+        } else if (k == 'f') {
+            image.flood(x: 80, y: 80, color: pixel(0, 13, 0));
+        } else if (k == 't') {
+            self.write(c"Triune", x: 40, y: 150, color: pixel(-13, -13, -13));
+        } else if (k == 'm') {
+            window.setFrame(row: window.row + 30, column: window.column + 50,
+                            height: window.height, width: window.width);
+        } else if (k == 'o') {
+            self.show(other);
+        } else if (k == 'p') {
+            self.show(window);
+        } else {
+            return super.handle(key: k);
+        }
+        return true;
+    }
+}
+
+func main() -> int {
+    TOCanvas c = TOCanvas();
+    if (!c.isOpen()) {
+        return 1;
+    }
+    Test(canvas: c).run();
+    return 0;
+}

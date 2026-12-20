@@ -1,0 +1,389 @@
+// Image: a picture of pixels that a program keeps and draws on (milestone M20,
+// ADR-0075). A pixel is a tryte, 729r + 27g + b, as on /dev/screen. The
+// picture remembers the rectangle that changed since a context last showed it,
+// so that the canvas paints only that part again.
+//
+// The shapes use integers only. A line steps as Bresenham's does, and a pen of
+// side t is a square of t pixels at each step. An ellipse is found row by row:
+// the half of each row inside it is the integer square root of what the
+// equation of the ellipse leaves. A fill grows spans along rows from a stack.
+module Image;
+
+cimport "stdlib.h";
+cimport "string.h";
+
+// How many pictures were made, so that each has its own number: a canvas
+// tells two pictures apart by it, even at the same address.
+private int pictures = 0;
+
+// The largest integer whose square is at most n, for n ≥ 0. A word holds
+// the products of the ellipse: 1024⁴ is less than (3²⁷ − 1) / 2.
+public func squareRoot(_ n: tword) -> tword {
+    if (n <= 0) {
+        return 0;
+    }
+    tword x = n;
+    tword y = (x + 1) / 2;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    return x;
+}
+
+// Channel k (0 red, 1 green, 2 blue) of pixel p, in −13 … 13.
+public func channel(_ p: tword, _ k: int) -> int {
+    tword v = p;
+    for (int i = 0; i < 3; i++) {
+        tword low = v % 27;
+        if (low > 13) {
+            low = low - 27;
+        } else if (low < -13) {
+            low = low + 27;
+        }
+        if (i == 2 - k) {
+            return (int)low;
+        }
+        v = (v - low) / 27;
+    }
+    return 0;
+}
+
+// a × (4 − k) + b × k, over 4, channel by channel and rounded to the
+// nearest: the color k quarters of the way from a to b.
+public func between(_ a: tword, _ b: tword, _ k: int) -> tword {
+    tword out = 0;
+    for (int i = 0; i < 3; i++) {
+        int x = channel(a, i) * (4 - k) + channel(b, i) * k;
+        int c = x >= 0 ? (x + 2) / 4 : -((-x + 2) / 4);
+        out = out * 27 + (tword)c;
+    }
+    return out;
+}
+
+public class TOImage {
+    public readonly int width;
+    public readonly int height;
+    // The number of this picture, which no other has.
+    public readonly int serial;
+    // The pixels, row by row.
+    public readonly tryte *pixels;
+    // What changed since clean(): from row top and column left up to, but
+    // not including, bottom and right. Nothing, when top is not above bottom.
+    public readonly int changedTop;
+    public readonly int changedLeft;
+    public readonly int changedBottom;
+    public readonly int changedRight;
+
+    // A picture of one color.
+    public init(width w: int, height h: int, color: tword) {
+        super.init();
+        _width = w;
+        _height = h;
+        pictures++;
+        _serial = pictures;
+        _pixels = (tryte *)malloc((size_t)(w * h > 0 ? w * h : 1));
+        for (int i = 0; i < w * h; i++) {
+            _pixels[i] = (tryte)color;
+        }
+        self.clean();
+    }
+
+    func dealloc() {
+        free(_pixels);
+    }
+
+    // The pixel at (x, y); 0 outside.
+    public func at(x: int, y: int) -> tword {
+        if (x < 0 || y < 0 || x >= _width || y >= _height) {
+            return 0;
+        }
+        return (tword)_pixels[y * _width + x];
+    }
+
+    // Says that the rectangle changed, cut to the picture.
+    public func touch(x: int, y: int, width w: int, height h: int) {
+        int left = x < 0 ? 0 : x;
+        int top = y < 0 ? 0 : y;
+        int right = x + w > _width ? _width : x + w;
+        int bottom = y + h > _height ? _height : y + h;
+        if (left >= right || top >= bottom) {
+            return;
+        }
+        if (_changedTop >= _changedBottom) {
+            _changedTop = top;
+            _changedLeft = left;
+            _changedBottom = bottom;
+            _changedRight = right;
+            return;
+        }
+        _changedTop = top < _changedTop ? top : _changedTop;
+        _changedLeft = left < _changedLeft ? left : _changedLeft;
+        _changedBottom = bottom > _changedBottom ? bottom : _changedBottom;
+        _changedRight = right > _changedRight ? right : _changedRight;
+    }
+
+    // Forgets what changed: a context showed it.
+    public func clean() {
+        _changedTop = 0;
+        _changedLeft = 0;
+        _changedBottom = 0;
+        _changedRight = 0;
+    }
+
+    // A rectangle of one color, cut to the picture.
+    public func fill(x: int, y: int, width w: int, height h: int, color: tword) {
+        int left = x < 0 ? 0 : x;
+        int top = y < 0 ? 0 : y;
+        int right = x + w > _width ? _width : x + w;
+        int bottom = y + h > _height ? _height : y + h;
+        if (left >= right || top >= bottom) {
+            return;
+        }
+        for (int row = top; row < bottom; row++) {
+            tryte *p = _pixels + row * _width;
+            for (int column = left; column < right; column++) {
+                p[column] = (tryte)color;
+            }
+        }
+        self.touch(x: left, y: top, width: right - left, height: bottom - top);
+    }
+
+    // The edges of a rectangle, each `pen` pixels wide, inside it.
+    public func frame(x: int, y: int, width w: int, height h: int, pen: int, color: tword) {
+        if (2 * pen >= w || 2 * pen >= h) {
+            self.fill(x: x, y: y, width: w, height: h, color: color);
+            return;
+        }
+        self.fill(x: x, y: y, width: w, height: pen, color: color);
+        self.fill(x: x, y: y + h - pen, width: w, height: pen, color: color);
+        self.fill(x: x, y: y + pen, width: pen, height: h - 2 * pen, color: color);
+        self.fill(x: x + w - pen, y: y + pen, width: pen, height: h - 2 * pen, color: color);
+    }
+
+    // A square of side pen around (x, y): the mark of a pen there.
+    public func dot(x: int, y: int, pen: int, color: tword) {
+        int back = (pen - 1) / 2;
+        self.fill(x: x - back, y: y - back, width: pen, height: pen, color: color);
+    }
+
+    // A line from (x0, y0) to (x1, y1), both ends in, with a pen of side pen.
+    public func line(x0: int, y0: int, x1: int, y1: int, pen: int, color: tword) {
+        int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+        int dy = y1 > y0 ? y0 - y1 : y1 - y0;
+        int sx = x0 < x1 ? 1 : -1;
+        int sy = y0 < y1 ? 1 : -1;
+        int error = dx + dy;
+        int x = x0;
+        int y = y0;
+        while (true) {
+            self.dot(x: x, y: y, pen: pen, color: color);
+            if (x == x1 && y == y1) {
+                break;
+            }
+            int twice = 2 * error;
+            if (twice >= dy) {
+                error = error + dy;
+                x = x + sx;
+            }
+            if (twice <= dx) {
+                error = error + dx;
+                y = y + sy;
+            }
+        }
+    }
+
+    // Writes into out[0] and out[1] the first and last column of row y inside
+    // the ellipse that fills the box at (x, y0) of w × h; returns false if the
+    // row has none. With doubled coordinates the center is (2x + w − 1,
+    // 2y0 + h − 1), and a pixel is inside when
+    // (2c − cx)² h² + (2y − cy)² w² ≤ w² h².
+    private func span(_ x: int, _ y0: int, _ w: int, _ h: int, _ y: int, _ out: int *) -> bool {
+        if (w <= 0 || h <= 0 || y < y0 || y >= y0 + h) {
+            return false;
+        }
+        tword cx = (tword)(2 * x + w - 1);
+        tword dy = (tword)(2 * y) - (tword)(2 * y0 + h - 1);
+        tword ww = (tword)w * (tword)w;
+        tword hh = (tword)h * (tword)h;
+        tword room = ww * hh - dy * dy * ww;
+        if (room < 0) {
+            return false;
+        }
+        // The largest d with d² h² ≤ room, then the columns with |2c − cx| ≤ d.
+        tword d = squareRoot(room / hh);
+        while ((d + 1) * (d + 1) * hh <= room) {
+            d++;
+        }
+        while (d > 0 && d * d * hh > room) {
+            d--;
+        }
+        tword first = (cx - d + 1) / 2;
+        tword last = (cx + d) / 2;
+        if (first > last) {
+            first = cx / 2;
+            last = first;
+        }
+        out[0] = (int)first;
+        out[1] = (int)last;
+        return true;
+    }
+
+    // The ellipse inside the box at (x, y) of w × h: all of it, or a ring
+    // pen pixels wide.
+    public func ellipse(x: int, y: int, width w: int, height h: int, pen: int, filled: bool,
+                        color: tword) {
+        int outer[2];
+        int inner[2];
+        bool ring = !filled && 2 * pen < w && 2 * pen < h;
+        for (int row = y; row < y + h; row++) {
+            if (!self.span(x, y, w, h, row, outer)) {
+                continue;
+            }
+            if (ring && self.span(x + pen, y + pen, w - 2 * pen, h - 2 * pen, row, inner)) {
+                self.fill(x: outer[0], y: row, width: inner[0] - outer[0], height: 1, color: color);
+                self.fill(x: inner[1] + 1, y: row, width: outer[1] - inner[1], height: 1,
+                          color: color);
+            } else {
+                self.fill(x: outer[0], y: row, width: outer[1] - outer[0] + 1, height: 1,
+                          color: color);
+            }
+        }
+    }
+
+    // Paints the pixels of the color at (x, y) that touch it, across or down,
+    // and those that touch them. Returns false if there was nothing to change.
+    public func flood(x: int, y: int, color: tword) -> bool {
+        if (x < 0 || y < 0 || x >= _width || y >= _height) {
+            return false;
+        }
+        tryte old = _pixels[y * _width + x];
+        if ((tword)old == color) {
+            return false;
+        }
+        // Seeds, two ints each: a pixel whose row is still to look at.
+        int room = 256;
+        int *seeds = (int *)malloc((size_t)(2 * room) * sizeof(int));
+        int count = 1;
+        seeds[0] = x;
+        seeds[1] = y;
+        int top = y;
+        int bottom = y;
+        int left = x;
+        int right = x;
+        while (count > 0) {
+            count--;
+            int sx = seeds[2 * count];
+            int sy = seeds[2 * count + 1];
+            tryte *p = _pixels + sy * _width;
+            if (p[sx] != old) {
+                continue;
+            }
+            int a = sx;
+            while (a > 0 && p[a - 1] == old) {
+                a--;
+            }
+            int b = sx;
+            while (b + 1 < _width && p[b + 1] == old) {
+                b++;
+            }
+            for (int c = a; c <= b; c++) {
+                p[c] = (tryte)color;
+            }
+            top = sy < top ? sy : top;
+            bottom = sy > bottom ? sy : bottom;
+            left = a < left ? a : left;
+            right = b > right ? b : right;
+            // One seed for each run of the old color above and below.
+            for (int k = -1; k <= 1; k = k + 2) {
+                int ry = sy + k;
+                if (ry < 0 || ry >= _height) {
+                    continue;
+                }
+                tryte *q = _pixels + ry * _width;
+                bool inRun = false;
+                for (int c = a; c <= b; c++) {
+                    if (q[c] != old) {
+                        inRun = false;
+                        continue;
+                    }
+                    if (inRun) {
+                        continue;
+                    }
+                    inRun = true;
+                    if (count == room) {
+                        room = room * 2;
+                        seeds = (int *)realloc(seeds, (size_t)(2 * room) * sizeof(int));
+                    }
+                    seeds[2 * count] = c;
+                    seeds[2 * count + 1] = ry;
+                    count++;
+                }
+            }
+        }
+        free(seeds);
+        self.touch(x: left, y: top, width: right - left + 1, height: bottom - top + 1);
+        return true;
+    }
+
+    // A mask of w × h trits, packed as /dev/screen's GLYPH takes them, 27 to
+    // a word: where a trit is 1 the pixel becomes `plus`, and where it is −1
+    // `minus`, each the number of quarters of the way from the pixel to color.
+    // The letters of the kit are two such masks (ADR-0063): 4 and 2 quarters,
+    // then 3 and 1.
+    public func stamp(mask m: const tword *, width w: int, height h: int, x: int, y: int,
+                      color: tword, plus: int, minus: int) {
+        int n = w * h;
+        tword v = 0;
+        for (int i = 0; i < n; i++) {
+            if (i % 27 == 0) {
+                v = m[i / 27];
+            }
+            tword t = v % 3;
+            if (t == 2) {
+                t = -1;
+            } else if (t == -2) {
+                t = 1;
+            }
+            v = (v - t) / 3;
+            if (t == 0) {
+                continue;
+            }
+            int px = x + i % w;
+            int py = y + i / w;
+            if (px < 0 || py < 0 || px >= _width || py >= _height) {
+                continue;
+            }
+            tryte *p = _pixels + py * _width + px;
+            *p = (tryte)between((tword)*p, color, t > 0 ? plus : minus);
+        }
+        self.touch(x: x, y: y, width: w, height: h);
+    }
+
+    // Copies the rectangle of the picture at (x, y) of w × h into out, row by
+    // row; out holds w × h trytes. Pixels outside are 0.
+    public func copy(x: int, y: int, width w: int, height h: int, into out: tryte *) {
+        for (int row = 0; row < h; row++) {
+            for (int column = 0; column < w; column++) {
+                out[row * w + column] = (tryte)self.at(x: x + column, y: y + row);
+            }
+        }
+    }
+
+    // Puts back what copy(x:y:width:height:into:) took.
+    public func paste(x: int, y: int, width w: int, height h: int, from saved: const tryte *) {
+        for (int row = 0; row < h; row++) {
+            int py = y + row;
+            if (py < 0 || py >= _height) {
+                continue;
+            }
+            for (int column = 0; column < w; column++) {
+                int px = x + column;
+                if (px >= 0 && px < _width) {
+                    _pixels[py * _width + px] = saved[row * w + column];
+                }
+            }
+        }
+        self.touch(x: x, y: y, width: w, height: h);
+    }
+}

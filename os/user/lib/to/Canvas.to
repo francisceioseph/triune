@@ -13,6 +13,7 @@ cimport "sys/screen.h";
 cimport "time.h";
 import Font;
 import Icons;
+import Image;
 import Pixels;
 import System;
 import TUI;
@@ -28,16 +29,20 @@ import TUI;
 //         larger than what shows of it, the radius of its corners, and 1 if
 //         only its edges are drawn, as wide as the radius;
 //   mask: its four colors, as of text, then the row and column where it
-//         starts, its side in pixels, and the address of its two masks.
+//         starts, its side in pixels, and the address of its two masks;
+//   image: the address of the pixels of a TOImage and its number, then the row and column
+//         of its top left pixel, its width and its height (ADR-0075).
 private tword kinds = 9;
 private tword kindFill = 1;
 private tword kindText = 2;
 private tword kindRound = 3;
 private tword kindMask = 4;
+private tword kindImage = 5;
 private int fillWords = 7;
 private int textWords = 13;
 private int roundWords = 13;
 private int maskWords = 13;
+private int imageWords = 11;
 
 // How far to look for a record of one list in the other.
 private int lookAhead = 24;
@@ -328,6 +333,8 @@ public class TOCanvas : TOContext {
     private tword bandLeft;
     private tword bandBottom;
     private tword bandRight;
+    // The pictures that the records of this drawing show, kept until it is sent.
+    private TOArray<TOImage> images;
 
     // The screen of /dev/screen; isOpen() says whether there is one. Keys
     // come from the terminal, in raw mode.
@@ -346,6 +353,7 @@ public class TOCanvas : TOContext {
         shownUsed = 0;
         listUsed = 0;
         cursorShown = false;
+        images = TOArray();
         useLook(atNight);
         self.resume();
     }
@@ -831,6 +839,25 @@ public class TOCanvas : TOContext {
         r[10] = (tword)(region[1] + column);
         r[11] = (tword)side;
         r[12] = (tword)from;
+    }
+
+    // A picture, its top left pixel at row and column. What changed in it since
+    // the last refresh is painted again, even where the record is the same.
+    public func drawImage(_ image: TOImage, row: int, column: int) {
+        tword *r = self.record(kindImage, imageWords, row, column, image.height, image.width,
+                               (tword)image.pixels, image.serial);
+        if (r == NULL) {
+            return;
+        }
+        if (images.index(of: image) < 0) {
+            images.add(image);
+        }
+        int region[6];
+        self.region(into: region);
+        r[7] = (tword)(region[0] + row);
+        r[8] = (tword)(region[1] + column);
+        r[9] = (tword)image.width;
+        r[10] = (tword)image.height;
     }
 
     private func sign(_ sign: int, _ row: int, _ column: int, _ color: tword, _ behind: tword) {
@@ -1420,6 +1447,68 @@ public class TOCanvas : TOContext {
         listUsed = listUsed + 19 + 2 * words;
     }
 
+    // Adds the pixels of the image record r inside the rectangle of the bands.
+    private func draw(image r: const tword *) {
+        tword w = bandRight - bandLeft;
+        tword h = bandBottom - bandTop;
+        tword words = (w * h + 2) / 3;
+        self.reserve(6 + words);
+        tword *l = list + listUsed;
+        l[0] = SCREEN_IMAGE;
+        l[1] = w;
+        l[2] = h;
+        l[3] = bandLeft;
+        l[4] = bandTop;
+        l[5] = (tword)opaque;
+        l[words + 5] = 0;
+        tryte *to = (tryte *)(l + 6);
+        tword across = r[9];
+        const tryte *from = (const tryte *)r[5] + (bandTop - r[7]) * across + (bandLeft - r[8]);
+        for (tword y = 0; y < h; y++) {
+            memcpy(to, from, (size_t)w);
+            to = to + w;
+            from = from + across;
+        }
+        listUsed = listUsed + 6 + words;
+    }
+
+    // What changed in the pictures drawn now, to paint again.
+    private func spoilImages() {
+        tword *end = wanted + used;
+        for (tword *r = wanted; r < end; r = r + r[0] / kinds) {
+            if (r[0] % kinds != kindImage) {
+                continue;
+            }
+            TOImage? found = nil;
+            for (int i = 0; i < images.count(); i++) {
+                if ((tword)images.at(i).serial == r[6]) {
+                    found = images.at(i);
+                }
+            }
+            guard let image = found else {
+                continue;
+            }
+            if (image.changedTop >= image.changedBottom) {
+                continue;
+            }
+            tword d[5];
+            d[1] = r[7] + (tword)image.changedTop;
+            d[2] = r[8] + (tword)image.changedLeft;
+            d[3] = r[7] + (tword)image.changedBottom;
+            d[4] = r[8] + (tword)image.changedRight;
+            d[1] = d[1] > r[1] ? d[1] : r[1];
+            d[2] = d[2] > r[2] ? d[2] : r[2];
+            d[3] = d[3] < r[3] ? d[3] : r[3];
+            d[4] = d[4] < r[4] ? d[4] : r[4];
+            if (d[1] < d[3] && d[2] < d[4]) {
+                self.spoil(d);
+            }
+        }
+        for (int i = 0; i < images.count(); i++) {
+            images.at(i).clean();
+        }
+    }
+
     // Adds a rectangle of one color, cut to that of the bands.
     private func band(_ top: tword, _ left: tword, _ bottom: tword, _ right: tword,
                       _ color: tword, _ weight: tword) {
@@ -1492,8 +1581,13 @@ public class TOCanvas : TOContext {
     // Whether record r leaves nothing of what is behind it in rectangle d.
     private func covers(_ r: const tword *, _ d: const tword *) -> bool {
         tword kind = r[0] % kinds;
-        if ((kind != kindFill && kind != kindRound) || r[6] != (tword)opaque || r[1] > d[0]
-            || r[2] > d[1] || r[3] < d[2] || r[4] < d[3]) {
+        if (r[1] > d[0] || r[2] > d[1] || r[3] < d[2] || r[4] < d[3]) {
+            return false;
+        }
+        if (kind == kindImage) {
+            return true;
+        }
+        if ((kind != kindFill && kind != kindRound) || r[6] != (tword)opaque) {
             return false;
         }
         if (kind == kindFill) {
@@ -1548,6 +1642,8 @@ public class TOCanvas : TOContext {
             tword kind = r[0] % kinds;
             if (kind == kindFill) {
                 self.band(bandTop, bandLeft, bandBottom, bandRight, r[5], r[6]);
+            } else if (kind == kindImage) {
+                self.draw(image: r);
             } else {
                 self.draw(round: r);
             }
@@ -1587,6 +1683,7 @@ public class TOCanvas : TOContext {
         } else {
             self.compare();
         }
+        self.spoilImages();
         listUsed = 0;
         for (int i = 0; i < damaged; i++) {
             self.draw(in: damage + 4 * i);
@@ -1603,6 +1700,7 @@ public class TOCanvas : TOContext {
         room = n;
         shownUsed = used;
         used = 0;
+        images = TOArray();
     }
 }
 
