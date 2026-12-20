@@ -2,10 +2,6 @@
    descriptors, in one process or several, may share it. */
 #include "kernel.h"
 
-#define CONSOLE_MAJOR 1
-#define SCREEN_MAJOR 2
-#define POINTER_MAJOR 3
-
 static struct file files[NFILE];
 
 struct file *filealloc(void) {
@@ -52,6 +48,8 @@ word fileread(struct file *f, word dst, word n) {
             return consoleread(dst, n);
         if (f->ip->major == POINTER_MAJOR)
             return pointerread(dst, n);
+        if (f->ip->major == NULL_MAJOR)
+            return 0;
         return -EINVAL;
     }
     if (f->type == FD_INODE) {
@@ -76,6 +74,8 @@ word filewrite(struct file *f, word src, word n) {
             return consolewrite(src, n);
         if (f->ip->major == SCREEN_MAJOR)
             return screenwrite(src, n);
+        if (f->ip->major == NULL_MAJOR)
+            return n;             /* takes everything, and does not look at it */
         return -EINVAL;
     }
     if (f->type == FD_INODE) {

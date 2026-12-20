@@ -114,6 +114,7 @@ fn run_program(
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/screen", 2).unwrap();
     fs.add_device("/dev/pointer", 3).unwrap();
+    fs.add_device("/dev/null", 4).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
     run_on(fs.image().unwrap(), epoch, typed, drive)
@@ -144,8 +145,8 @@ fn run_on(
     (stop, rest)
 }
 
-/// `rename`, `link`, `access` and `ftruncate` (ADR-0042), the environment
-/// and the limits of `execve` (ADR-0041).
+/// `rename`, `link`, `access` and `ftruncate` (ADR-0042), the environment,
+/// the limits of `execve` and `/dev/null` (ADR-0074).
 #[test]
 fn files_and_the_environment() {
     let (stop, output) = run("files");
@@ -189,8 +190,19 @@ fn files_and_the_environment() {
          size 0\n\
          ftruncate read-only: -1 Invalid argument\n\
          ftruncate -1: -1 Invalid argument\n\
-         execve 17 arguments: -1 Argument list too long\n\
-         execve 299 octets: -1 Argument list too long\n"
+         execve 911 empty arguments: -1 Argument list too long\n\
+         execve 910 empty arguments: -1 No such file or directory\n\
+         execve 8184 octets: -1 Argument list too long\n\
+         execve 8183 octets: -1 No such file or directory\n\
+         execve 4000 and 4175 octets: -1 Argument list too long\n\
+         execve 4000 and 4174 octets: -1 No such file or directory\n\
+         execve a bad pointer: -1 Bad address\n\
+         started with 910 arguments, 910 empty, then 1\n\
+         started with 4000 and 4174 octets, y z\n\
+         null: write 3, read 0, lseek 0, abc\n\
+         null: device 1, size 0\n\
+         null: ftruncate: -1 Invalid argument\n\
+         null: ioctl: -1 Inappropriate ioctl for device\n"
     );
 }
 

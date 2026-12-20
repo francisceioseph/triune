@@ -143,6 +143,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M21b: `sh` has `$(…)`, `` `…` ``, `$((…))`, here-documents, redirections of any descriptor, `read` and `exec` (ADR-0071, accepted). `TOFile.move(to:)` no longer closes a file that was opened as the descriptor it moves to.
 - M21c: zForth, a Forth written for other systems, in `os/ports/zforth` (ADR-0072, accepted). `tricc` has `#`, `##` and `__VA_ARGS__`, ignores advisory `__attribute__`s, and keeps `volatile` locals in memory; the C library has `setjmp`, `longjmp`, `sscanf`, `strtol`, `strtoul` and `getopt` (ADR-0073, accepted).
 - M21d: kilo, an editor written for other systems, in `os/ports/kilo`, with one line changed (ADR-0072, accepted); every screen it draws is the one it draws on Linux. The C library has `getline`, `strstr`, `atexit`, `<sys/time.h>` and precision in `printf` (ADR-0073, accepted). `/etc/demo.sh` is a script that uses zForth.
+- ADR-0074 (accepted): Triune OS has `/dev/null`; `execve` takes 8192 octets of arguments and environment, with 8 for each pointer, instead of 16 arguments of 255 octets; and `printf`, a new utility, writes what that of `dash` does. The limits of ADR-0041 change.
 - ADR-0058 accepted as proposed.
 
 ### Changed

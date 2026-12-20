@@ -18,8 +18,9 @@ const LIMIT: u64 = 400_000_000;
 const RAM: usize = 4_782_969;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 11] = [
-    "init", "sh", "echo", "cat", "test", "true", "false", "sort", "grep", "ls", "env",
+const PROGRAMS: [&str; 13] = [
+    "init", "sh", "echo", "cat", "test", "true", "false", "sort", "grep", "ls", "env", "printf",
+    "wc",
 ];
 
 /// Boots with `files` on the disk, types `input` at the shell, and returns how
@@ -27,6 +28,7 @@ const PROGRAMS: [&str; 11] = [
 fn boot(files: &[(&str, &str)], input: &str) -> (Stop, String) {
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
+    fs.add_device("/dev/null", 4).unwrap();
     fs.mkdir("/tmp").unwrap();
     for name in PROGRAMS {
         let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
@@ -219,4 +221,4 @@ macro_rules! scripts {
     };
 }
 
-scripts! { args arithmetic case descriptors dot functions groups here loops substitution words }
+scripts! { args arithmetic case descriptors dot functions groups here loops null printf substitution words }

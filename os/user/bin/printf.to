@@ -1,0 +1,330 @@
+// printf: writes its arguments as a format says (ADR-0074).
+//   printf FORMAT [ARG...]
+//
+// The format is text with escapes and conversions. The escapes are \\, \a,
+// \b, \f, \n, \r, \t, \v and \NNN, an octet of one to three digits in base
+// 8. A conversion is %[FLAGS][WIDTH][.PRECISION]C, where the flags are -, +,
+// a space, # and 0, the width and the precision are numbers or *, and C is:
+//
+//   d i        a signed integer           s    a string
+//   u o x X    an unsigned integer        b    a string with escapes
+//   c          the first octet            %    a percent sign
+//
+// The format is used again while arguments are left. One that is missing is
+// an empty string or 0. In the argument of %b, an octet may also be \0NNN,
+// and \c ends all output.
+module Printf;
+
+cimport "errno.h";
+cimport "stdlib.h";
+import System;
+
+func say(_ text: TOString) {
+    try? TOFile.standardError().write("printf: \(text)\n");
+}
+
+func isDigit(_ c: int, _ limit: int) -> bool {
+    return c >= '0' && c < '0' + limit;
+}
+
+// One conversion: how wide, and in what form.
+class Conversion {
+    bool left;
+    bool plus;
+    bool space;
+    bool alternate;
+    bool zeros;
+    int width;
+    // -1 if there is none.
+    int precision;
+}
+
+class Printer {
+    readonly TOArray<TOString> arguments;
+    // The argument that the next conversion takes.
+    private int next;
+    private TOData out;
+    // Whether \c was seen: nothing more is written.
+    readonly bool ended;
+    readonly int status;
+
+    init(arguments: TOArray<TOString>) {
+        super.init();
+        _arguments = arguments;
+        out = TOData();
+    }
+
+    // How many arguments no conversion has taken.
+    func left() -> int {
+        return _arguments.count() - next;
+    }
+
+    func take() -> TOString? {
+        if (self.left() == 0) {
+            return nil;
+        }
+        next++;
+        return _arguments.at(next - 1);
+    }
+
+    private func put(_ c: int) {
+        char octet = (char)c;
+        out.append(octets: &octet, count: 1);
+    }
+
+    private func put(_ c: int, times n: int) {
+        for (int i = 0; i < n; i++) {
+            self.put(c);
+        }
+    }
+
+    // Adds to data the octet of the escape at s, after its backslash, and
+    // returns how long it is. In the argument of %b, isArgument.
+    private func escape(_ s: const char *, into data: TOData, isArgument: bool) -> int {
+        const char *names = c"\\abfnrtv";
+        const char *values = c"\\\a\b\f\n\r\t\v";
+        char octet = '\\';
+        int length = 0;
+        if (isDigit(s[0], 8)) {
+            int most = isArgument && s[0] == '0' ? 4 : 3;
+            int value = 0;
+            while (length < most && isDigit(s[length], 8)) {
+                value = value * 8 + s[length] - '0';
+                length++;
+            }
+            octet = (char)(value % 256);
+        } else if (isArgument && s[0] == 'c') {
+            _ended = true;
+            return 1;
+        } else {
+            for (int i = 0; names[i] != 0; i++) {
+                if (s[0] == names[i]) {
+                    octet = values[i];
+                    length = 1;
+                }
+            }
+        }
+        data.append(octets: &octet, count: 1);
+        return length;
+    }
+
+    // Writes n octets in the width of the conversion.
+    private func put(octets p: const char *, count n: int, _ c: Conversion) {
+        if (!c.left) {
+            self.put(' ', times: c.width - n);
+        }
+        out.append(octets: p, count: n);
+        if (c.left) {
+            self.put(' ', times: c.width - n);
+        }
+    }
+
+    // The value of an argument as a number: in C's notation, or the octet
+    // after a quote.
+    private func number(_ text: TOString?, hasSign: bool) -> unsigned long {
+        guard let word = text else {
+            return 0;
+        }
+        const char *s = word.cString();
+        if (s[0] == '"' || s[0] == '\'') {
+            return (unsigned long)(unsigned char)s[1];
+        }
+        char *end = (char *)s;
+        errno = 0;
+        unsigned long v = hasSign ? (unsigned long)strtol(s, &end, 0) : strtoul(s, &end, 0);
+        if (errno == ERANGE) {
+            say("\(word): Numerical result out of range");
+            _status = 1;
+        } else if (end == s && s[0] != 0) {
+            say("\(word): expected numeric value");
+            _status = 1;
+        } else if (*end != 0) {
+            say("\(word): not completely converted");
+            _status = 1;
+        }
+        return v;
+    }
+
+    private func put(number text: TOString?, as kind: int, _ c: Conversion) {
+        bool hasSign = kind == 'd' || kind == 'i';
+        unsigned long v = self.number(text, hasSign: hasSign);
+        bool negative = hasSign && (long)v < 0;
+        if (negative) {
+            v = 0 - v;
+        }
+        unsigned long base = kind == 'o' ? 8 : kind == 'x' || kind == 'X' ? 16 : 10;
+        const char *names = kind == 'X' ? c"0123456789ABCDEF" : c"0123456789abcdef";
+        bool isZero = v == 0;
+        // The digits, the last one first: 22 for 64 bits in base 8.
+        char digits[24];
+        int n = 0;
+        while (v != 0 || (n == 0 && c.precision != 0)) {
+            digits[n] = names[(int)(v % base)];
+            v = v / base;
+            n++;
+        }
+        char sign[2];
+        int signs = 0;
+        if (hasSign && (negative || c.plus || c.space)) {
+            sign[0] = negative ? '-' : c.plus ? '+' : ' ';
+            signs = 1;
+        } else if (c.alternate && base == 16 && !isZero) {
+            sign[0] = '0';
+            sign[1] = (char)kind;
+            signs = 2;
+        }
+        int zeros = c.precision > n ? c.precision - n : 0;
+        if (c.alternate && base == 8 && zeros == 0 && (n == 0 || digits[n - 1] != '0')) {
+            zeros = 1;
+        }
+        if (c.zeros && !c.left && c.precision < 0 && c.width > signs + zeros + n) {
+            zeros = c.width - signs - n;
+        }
+        int blanks = c.width - signs - zeros - n;
+        if (!c.left) {
+            self.put(' ', times: blanks);
+        }
+        out.append(octets: sign, count: signs);
+        self.put('0', times: zeros);
+        while (n > 0) {
+            n--;
+            self.put(digits[n]);
+        }
+        if (c.left) {
+            self.put(' ', times: blanks);
+        }
+    }
+
+    // The number at s[*i] on, or the next argument for '*'.
+    private func size(_ s: const char *, _ i: int *) -> int {
+        if (s[*i] == '*') {
+            *i = *i + 1;
+            return (int)self.number(self.take(), hasSign: true);
+        }
+        int n = 0;
+        while (isDigit(s[*i], 10)) {
+            n = n * 10 + s[*i] - '0';
+            *i = *i + 1;
+        }
+        return n;
+    }
+
+    // Writes the conversion at s, after its '%', and returns how long it is,
+    // or -1 if it is wrong.
+    private func convert(_ s: const char *) -> int {
+        Conversion c = Conversion();
+        c.precision = -1;
+        int i = 0;
+        for (;; i++) {
+            if (s[i] == '-') {
+                c.left = true;
+            } else if (s[i] == '+') {
+                c.plus = true;
+            } else if (s[i] == ' ') {
+                c.space = true;
+            } else if (s[i] == '#') {
+                c.alternate = true;
+            } else if (s[i] == '0') {
+                c.zeros = true;
+            } else {
+                break;
+            }
+        }
+        c.width = self.size(s, &i);
+        if (c.width < 0) {
+            c.left = true;
+            c.width = -c.width;
+        }
+        if (s[i] == '.') {
+            i++;
+            c.precision = self.size(s, &i);
+        }
+        int kind = s[i];
+        if (kind == 'd' || kind == 'i' || kind == 'u' || kind == 'o' || kind == 'x' || kind == 'X') {
+            self.put(number: self.take(), as: kind, c);
+        } else if (kind == 'c') {
+            TOString word = self.take() ?? "";
+            self.put(octets: word.cString(), count: 1, c);
+        } else if (kind == 's' || kind == 'b') {
+            TOString word = self.take() ?? "";
+            TOData text = TOData();
+            const char *p = word.cString();
+            for (int k = 0; p[k] != 0 && !_ended; k++) {
+                if (kind == 'b' && p[k] == '\\') {
+                    k = k + self.escape(p + k + 1, into: text, isArgument: true);
+                } else {
+                    text.append(octets: p + k, count: 1);
+                }
+            }
+            int n = text.count();
+            if (c.precision >= 0 && c.precision < n) {
+                n = c.precision;
+            }
+            self.put(octets: (const char *)text.octets(), count: n, c);
+        } else {
+            TOData text = TOData();
+            text.append(octets: s, count: kind == 0 ? i : i + 1);
+            say(kind == 0 ? "missing format character" : "%\(text.string()): invalid directive");
+            _status = 2;
+            return -1;
+        }
+        return i + 1;
+    }
+
+    // Goes through the format once. Returns false to stop there.
+    func run(_ format: TOString) -> bool {
+        const char *s = format.cString();
+        for (int i = 0; s[i] != 0; i++) {
+            if (s[i] == '\\') {
+                i = i + self.escape(s + i + 1, into: out, isArgument: false);
+            } else if (s[i] != '%') {
+                out.append(octets: s + i, count: 1);
+            } else if (s[i + 1] == '%') {
+                self.put('%');
+                i++;
+            } else {
+                int n = self.convert(s + i + 1);
+                if (n < 0 || _ended) {
+                    return false;
+                }
+                i = i + n;
+            }
+        }
+        return true;
+    }
+
+    // Writes what there is to standard output.
+    func finish() throws {
+        try TOFile.standardOutput().write(data: out);
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> words = TOProcess.arguments(argc: argc, argv: argv);
+    int first = 1;
+    if (words.count() > 1 && words.at(1).isEqual("--")) {
+        first = 2;
+    }
+    if (words.count() <= first) {
+        try? TOFile.standardError().write("usage: printf FORMAT [ARG...]\n");
+        return 2;
+    }
+    TOString format = words.at(first);
+    TOArray<TOString> rest = TOArray();
+    for (int i = first + 1; i < words.count(); i++) {
+        rest.add(words.at(i));
+    }
+    Printer printer = Printer(arguments: rest);
+    // Again while arguments are left, if the format takes any.
+    int left;
+    do {
+        left = printer.left();
+    } while (printer.run(format) && printer.left() > 0 && printer.left() < left);
+    do {
+        try printer.finish();
+    } catch let e {
+        e.report(program: "printf");
+        return 1;
+    }
+    return printer.status;
+}

@@ -88,6 +88,7 @@ int main(void) {
     unlink("/dev/console");
     unlink("/dev/screen");
     unlink("/dev/pointer");
+    unlink("/dev/null");
     show("rmdir dev", rmdir("/dev"));
     show("write", one("/v"));
     unlink("/v");

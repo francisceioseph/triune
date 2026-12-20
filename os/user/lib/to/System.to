@@ -86,9 +86,8 @@ public class TOData {
         return (const unsigned char *)store;
     }
 
-    // For this module: adding n octets.
-
-    func append(octets p: const char *, count n: int) {
+    // Adds the n octets at p, of any value.
+    public func append(octets p: const char *, count n: int) {
         if (used + n > capacity) {
             capacity = used + n < 64 ? 64 : 2 * (used + n);
             store = (char *)realloc(store, capacity);

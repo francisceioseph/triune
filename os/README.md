@@ -27,7 +27,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `Pixels` | draws on the screen with the mouse (milestone M14, [ADR-0055](../docs/adr/0055-screen-pointer-blitter.md)) |
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery` and `paint`, a menu for the window in front, and windows that move and overlap (milestones M15 to M19, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |

@@ -9,7 +9,7 @@
 //! | [`program`] | one program of `os/user/bin/`, with the C library of `os/user/lib/`, as an executable linked at `0h3000000` |
 //! | [`objc_program`] | a Triune Objective-C module, with `libtobjc`, as an executable |
 //! | [`objc_c_program`] | a C program that uses `libtobjc`, the runtime of Triune Objective-C (ADR-0031) |
-//! | [`system_disk`] | the disk image: every program in `/bin`, `/dev/console`, and the files of `os/root/` |
+//! | [`system_disk`] | the disk image: every program in `/bin`, the devices in `/dev`, and the files of `os/root/` |
 //! | [`mkfs::Fs`] | any file system image |
 //!
 //! The sources are read from the repository at run time, so that a change
@@ -532,8 +532,9 @@ fn objc_program_inputs(path: &Path) -> Result<Vec<tld::Input>, Vec<String>> {
 }
 
 /// The system disk: every program in `/bin`, `/bin/[` as a second name of
-/// `/bin/test`, `/dev/console`, `/dev/screen`, `/dev/pointer`, an empty `/tmp`, and the files of
-/// `os/root/` at the same paths; their times are 0, 1970-01-01.
+/// `/bin/test`, `/dev/console`, `/dev/screen`, `/dev/pointer`, `/dev/null`,
+/// an empty `/tmp`, and the files of `os/root/` at the same paths; their
+/// times are 0, 1970-01-01.
 ///
 /// # Errors
 ///
@@ -555,6 +556,7 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_device("/dev/console", 1).map_err(err)?;
     fs.add_device("/dev/screen", 2).map_err(err)?;
     fs.add_device("/dev/pointer", 3).map_err(err)?;
+    fs.add_device("/dev/null", 4).map_err(err)?;
     fs.mkdir("/tmp").map_err(err)?;
     for name in program_names()? {
         let exec = program(&name).map_err(|mut e| {

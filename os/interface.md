@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) and [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) and [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -37,7 +37,7 @@ A program starts at its entry in mode U with:
 | `a2` | `envp`: the address just after `argv`'s last pointer, `envp` + 1 pointers of 8 octets each, the last 0 |
 | `sp` | a multiple of 24, at or below `argv` |
 
-The argument strings, and above them the environment's, are above `envp`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
+The argument strings, and above them the environment's, each in the order of its array, are above `envp`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
 
 ## 2. System calls
 
@@ -64,7 +64,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 57 | `close` | fd | 0 |
 | 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
-| 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or the console |
+| 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
 | 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
 | 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
@@ -87,7 +87,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 173 | `getppid` | | its parent's id, or 0 |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 220 | `clone` | flags, stack | `fork`: flags MUST be 17 (`SIGCHLD`) and the stack 0. The parent gets the child's id, the child 0 |
-| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limits of §6 |
+| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6 |
 | 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
 
 Any other number returns `ENOSYS`.
@@ -159,6 +159,10 @@ A read in **canonical** mode (`ICANON`) returns at most one line, up to and incl
 Every read returns early at the end of the host's input, and with `EINTR` for a signal if nothing was read.
 
 The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
+
+### The null device
+
+`/dev/null` is the device with major number 4 (ADR-0074). A read gives 0, the end of the file; a write takes any trytes and gives the count; `ppoll` finds it always ready.
 
 ### The screen and the pointer
 
@@ -244,10 +248,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | processes | 32 |
 | open descriptors per process | 16 |
 | open files in the system | 64 |
-| arguments of `execve` | 16 |
-| strings of the environment of `execve` | 32 |
-| octets in one string of `execve`, its 0 excluded | 255 |
-| octets in all the strings of `execve`, their 0s included (`ARG_MAX`) | 4 096 |
+| octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
 | octets in a path | 127 |
 | octets in a name | 24 |
 | octets in a file | 1 620 567 |

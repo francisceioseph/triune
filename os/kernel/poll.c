@@ -38,9 +38,9 @@ static word ready(word fd, word asked) {
     word in = 1;
     if (f->type == FD_PIPE)
         in = pipe_readable(f->pipe);
-    else if (f->type == FD_DEVICE && f->ip->major == 1)
+    else if (f->type == FD_DEVICE && f->ip->major == CONSOLE_MAJOR)
         in = console_readable();
-    else if (f->type == FD_DEVICE && f->ip->major == 3)
+    else if (f->type == FD_DEVICE && f->ip->major == POINTER_MAJOR)
         in = pointer_readable();
     word got = 0;
     if (in && f->readable && asked % 2 == 1)

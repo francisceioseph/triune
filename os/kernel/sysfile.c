@@ -668,6 +668,8 @@ word sys_lseek(void) {
     struct file *f = argfd(0, NULL);
     if (f == NULL)
         return -EBADF;
+    if (f->type == FD_DEVICE && f->ip->major == NULL_MAJOR)
+        return 0;
     if (f->type != FD_INODE)
         return -ESPIPE;
     word whence = arg(2);
@@ -696,9 +698,9 @@ word sys_ioctl(void) {
         return -EBADF;
     if (f->type != FD_DEVICE)
         return -ENOTTY;
-    if (f->ip->major == 1)
+    if (f->ip->major == CONSOLE_MAJOR)
         return consoleioctl(arg(1), arg(2));
-    if (f->ip->major == 2)
+    if (f->ip->major == SCREEN_MAJOR)
         return screenioctl(arg(1), arg(2));
     return -ENOTTY;
 }

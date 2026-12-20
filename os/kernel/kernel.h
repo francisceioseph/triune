@@ -19,9 +19,8 @@ typedef __tryte tryte;
 #define NINODE 48                 /* inodes in memory */
 #define NBUF 32                   /* blocks in the cache */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
-#define MAXARG 16                 /* arguments of execve */
-#define MAXENV 32                 /* strings of execve's environment */
-#define ARG_MAX 4096              /* octets of execve's strings, with their 0s */
+#define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
+                                     the pointers to them (ADR-0074) */
 #define MAXPATH 128               /* octets in a path, with its 0 */
 #define QUANTUM 20000             /* ticks between preemptions */
 
@@ -198,6 +197,12 @@ void signal_tick(void);
 void signal_pipe(void);
 void signal_keyboard(word pgid, word quit);
 
+/* Major numbers of the devices (os/interface.md §3). */
+#define CONSOLE_MAJOR 1
+#define SCREEN_MAJOR 2
+#define POINTER_MAJOR 3
+#define NULL_MAJOR 4
+
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
 #define SOURCE_CONSOLE 3          /* source 1: 0t10 */
@@ -214,7 +219,7 @@ word arg(word n);
 word fetchstr(word addr, char *buf, word max);
 
 /* exec.c */
-word kexec(const char *path, char **argv, word argc, char **envp, word envc);
+word kexec(const char *path, const char *strs, word used, word argc, word envc);
 
 /* screen.c: the screen and the pointer (ADR-0055). */
 #define SCREEN_SIZE 0x7401        /* ioctl: the width and the height */

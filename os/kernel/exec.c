@@ -9,6 +9,7 @@
 #define HEADER_OCTETS 48
 #define CHUNK (2 * PAGE)          /* octets read at a time: a page of trytes */
 #define EACCES 13
+#define POINTERS 30               /* of argv and envp, written at a time */
 
 static tryte octets[CHUNK + 2];
 
@@ -77,51 +78,47 @@ static word load(struct inode *ip, word root, word va, word off, word n) {
     return 0;
 }
 
-/* Writes n strings downward from *sp, and their addresses into ptrs,
-   ended by 0. Returns 0, or −1 if they do not fit. */
-static word push_strings(word root, word *sp, char **strs, word n, word *ptrs) {
-    for (word i = 0; i < n; i++) {
-        word len = strlen_k(strs[i]) + 1;
-        *sp = *sp - len;
-        if (copyout(root, *sp, (tryte *)strs[i], len) < 0)
-            return -1;
-        ptrs[i] = *sp;
-    }
-    ptrs[n] = 0;
-    return 0;
-}
-
-/* Writes the argument and environment strings, then the argv array and
-   the envp array that follows it, of 8-octet pointers, to the top of the
-   stack. Returns the stack pointer, a multiple of 24, with argv there; or
-   0 if they do not fit. */
-static word push_args(word root, char **argv, word argc, char **envp, word envc) {
-    word ptrs[MAXARG + MAXENV + 2];
-    word sp = STACK_TOP;
-    if (push_strings(root, &sp, envp, envc, ptrs + argc + 1) < 0
-        || push_strings(root, &sp, argv, argc, ptrs) < 0)
+/* Writes the strings of the arguments and the environment to the top of
+   the stack, and below them the argv array and the envp array that follows
+   it, of 8-octet pointers. strs holds the strings one after another, used
+   octets in all: argc arguments, then envc variables. Returns the stack
+   pointer, a multiple of 24, with argv there; or 0 if they do not fit. */
+static word push_args(word root, const char *strs, word used, word argc, word envc) {
+    word at = STACK_TOP - used;   /* where the next string is */
+    if (copyout(root, at, (const tryte *)strs, used) < 0)
         return 0;
     word n = argc + envc + 2;
-    sp = sp - n * 8;
-    sp = sp / 24 * 24;
-    tryte array[(MAXARG + MAXENV + 2) * 8];
+    word sp = (at - n * 8) / 24 * 24;
+    tryte some[8 * POINTERS];
+    word k = 0;
     for (word i = 0; i < n; i++) {
-        word v = ptrs[i];
-        for (word k = 0; k < 8; k++) {
-            array[8 * i + k] = (tryte)(v % 256);
+        word v = 0;
+        if (i != argc && i != n - 1) {
+            v = at;
+            word len = strlen_k(strs) + 1;
+            at = at + len;
+            strs = strs + len;
+        }
+        for (word j = 0; j < 8; j++) {
+            some[k + j] = (tryte)(v % 256);
             v = v / 256;
         }
+        k = k + 8;
+        if (k == 8 * POINTERS || i == n - 1) {
+            if (copyout(root, sp + 8 * (i + 1) - k, some, k) < 0)
+                return 0;
+            k = 0;
+        }
     }
-    if (copyout(root, sp, array, n * 8) < 0)
-        return 0;
     return sp;
 }
 
 /* Replaces the current process's program with the executable at path,
-   passing it argv[0] … argv[argc − 1] and the environment envp[0] …
-   envp[envc − 1]. Returns argc, which the system call
-   leaves in a0 for the new program; or −errno, with the process unchanged. */
-word kexec(const char *path, char **argv, word argc, char **envp, word envc) {
+   passing it the argc arguments and then the envc variables that strs
+   holds, one string after another, used octets in all. Returns argc, which
+   the system call leaves in a0 for the new program; or −errno, with the
+   process unchanged. */
+word kexec(const char *path, const char *strs, word used, word argc, word envc) {
     struct proc *p = myproc();
     struct inode *ip = namei(path);
     if (ip == NULL)
@@ -171,7 +168,7 @@ word kexec(const char *path, char **argv, word argc, char **envp, word envc) {
     iput(ip);
     word sp = 0;
     if (err == 0) {
-        sp = push_args(root, argv, argc, envp, envc);
+        sp = push_args(root, strs, used, argc, envc);
         if (sp == 0)
             err = -E2BIG;
     }

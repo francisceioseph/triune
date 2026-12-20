@@ -249,7 +249,8 @@ word copyin(word root, tryte *dst, word src, word n) {
 }
 
 /* Copies a string of at most max octets, its 0 included. Returns its
-   length, or −1 if it is not mapped or too long. */
+   length; −1 if it is not mapped or holds a tryte that is no octet; or
+   −2 if it is too long. */
 word copyinstr(word root, char *dst, word src, word max) {
     word n = 0;
     while (n < max) {
@@ -272,5 +273,5 @@ word copyinstr(word root, char *dst, word src, word max) {
             left--;
         }
     }
-    return -1;
+    return -2;
 }

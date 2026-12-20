@@ -87,19 +87,23 @@ static int run_file(const char *path, char *const argv[]) {
     execv(path, argv);
     if (errno != ENOEXEC)
         return -1;
-    char *args[18];
-    int n = 2;
+    int n = 0;
+    while (argv[n] != NULL)
+        n++;
+    char **args = malloc((size_t)(n + 3) * sizeof(char *));
+    if (args == NULL)
+        return -1;
     args[0] = "sh";
     args[1] = (char *)path;
-    for (int i = 1; argv[0] != NULL && argv[i] != NULL; i++) {
-        if (n == 17) {
-            errno = E2BIG;
-            return -1;
-        }
-        args[n++] = argv[i];
-    }
-    args[n] = NULL;
-    return execv("/bin/sh", args);
+    int k = 2;
+    for (int i = 1; i < n; i++)
+        args[k++] = argv[i];
+    args[k] = NULL;
+    execv("/bin/sh", args);
+    int err = errno;
+    free(args);
+    errno = err;
+    return -1;
 }
 
 /* Runs file from each directory of PATH in turn, /bin if PATH is not set,

@@ -1,6 +1,6 @@
 # ADR-0041: Pass an environment through `execve`, above `argv` on the stack, as Linux does
 
-- **Status:** Accepted
+- **Status:** Accepted; the limits of `execve` superseded by [ADR-0074](0074-null-device-and-longer-arguments.md)
 - **Date:** 2026-12-10
 - **Affects:** [os/interface.md](../../os/interface.md) §1, §2 and §6, the C library, `System`, `init`
 

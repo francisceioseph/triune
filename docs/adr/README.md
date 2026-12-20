@@ -50,7 +50,7 @@ Rules:
 | [0038](0038-tobjc-string-interpolation.md) | Interpolate values into string literals with `\( … )`, described by the runtime | Accepted |
 | [0039](0039-tobjc-processes-and-the-shell.md) | Give the system layer processes, pipes and redirection, and write `sh` in TObjC | Accepted |
 | [0040](0040-sections-collection-and-method-pruning.md) | Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches | Accepted |
-| [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Accepted |
+| [0041](0041-environment.md) | Pass an environment through `execve`, above `argv` on the stack, as Linux does | Accepted (limits superseded by [0074](0074-null-device-and-longer-arguments.md)) |
 | [0042](0042-file-calls-and-utilities.md) | Add `renameat`, `linkat`, `faccessat` and `ftruncate`, and the utilities that use them | Accepted |
 | [0043](0043-shell-language.md) | Give the shell variables, expansion, `&&` and `\|\|`, and `if`, `while` and `for`, as POSIX defines them | Accepted |
 | [0044](0044-clock-and-time.md) | Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change | Accepted |
@@ -83,3 +83,4 @@ Rules:
 | [0071](0071-shell-scripts.md) | Run scripts with the shell, with functions, `case`, `$(…)` and arithmetic | Accepted |
 | [0072](0072-programs-from-elsewhere.md) | Keep programs written for other systems in `os/ports/`, as they came | Accepted |
 | [0073](0073-c-for-ported-programs.md) | Add to Tri-C and its library what ported programs need | Accepted |
+| [0074](0074-null-device-and-longer-arguments.md) | Add `/dev/null`, let `execve` take 8192 octets of arguments, and write `printf` | Accepted |

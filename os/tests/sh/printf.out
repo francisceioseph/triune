@@ -1,0 +1,35 @@
+a|b c|    x|y    |-0042|+7| 7|0xff|010|005|    h|w|%
+no new line
+a
+b
+c
+1 2
+3 
+0||
+A	\x
+8\q
+a	b|xAy|xAy|stop
+   a
+|b\   |
+31 8 65 98
+0
+status 1
+12
+status 1
+0
+status 0
+9223372036854775807
+status 1
+   42|42   |ab|7   |
+-9223372036854775808 18446744073709551615 ffffffffffffffff
+ff FF 10 0XFF 0 0 0x005
++005| 0005|     005|005     |    +005|+0003|+3   |
+    a|3    |||     |
+-a
+plain
+status 0
+status 2
+a status 2
+status 2
+octets of 0 0
+status 0
