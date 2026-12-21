@@ -135,6 +135,18 @@ word kkill(word pid, word sig) {
     return 0;
 }
 
+/* A fault of p, which s stands for. Returns 1 if a handler of p takes it:
+   it runs when p goes back to U, and once it returns, so does the
+   instruction. A process that blocks or ignores s cannot go on from the
+   fault: returns 0, and the caller ends it, as with no handler. */
+word signal_fault(struct proc *p, word s) {
+    word h = p->sighandler[s];
+    if (h == SIG_DFL || h == SIG_IGN || has(p->sigblocked, s))
+        return 0;
+    p->sigpending = with(p->sigpending, s);
+    return 1;
+}
+
 /* The state a new process starts with: no handlers, nothing pending or
    blocked. */
 void signal_reset(struct proc *p) {

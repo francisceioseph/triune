@@ -299,6 +299,49 @@ fn writes_lose_nothing() {
     );
 }
 
+/// The faults of a program are signals, which it may catch, and `abort` sends
+/// one (ADR-0079).
+#[test]
+fn faults_are_signals() {
+    let (stop, output) = run("faults");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // The kernel says why it ends a process, in the middle of a line.
+    let mut told = String::new();
+    let mut said = 0;
+    for (i, part) in output.split("[kernel] ").enumerate() {
+        said = i;
+        told += if i == 0 {
+            part
+        } else {
+            part.split_once('\n').map_or("", |(_, rest)| rest)
+        };
+    }
+    assert_eq!(said, 5, "{output}");
+    let told: Vec<&str> = told.lines().collect();
+    assert_eq!(
+        told,
+        [
+            "null: caught 11, exit 11",
+            "null, not caught: signal 11",
+            "null, ignored: signal 11",
+            "null, blocked: signal 11",
+            "null in the handler: signal 11",
+            "stack overflow, caught: signal 11",
+            "divide by zero: caught 8, exit 8",
+            "divide by zero, not caught: signal 8",
+            "misaligned: caught 7, exit 7",
+            "breakpoint: caught 5, exit 5",
+            "illegal instruction: caught 4, exit 4",
+            "a handler that returns once: exit 1",
+            "abort: signal 6",
+            "abort, ignored: signal 6",
+            "abort, blocked: signal 6",
+            "abort, caught: caught 6, signal 6",
+        ],
+        "{output}"
+    );
+}
+
 /// The system disk leaves room for the user's files: a picture of Paint takes
 /// 248 blocks.
 #[test]

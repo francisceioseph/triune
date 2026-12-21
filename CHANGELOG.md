@@ -148,6 +148,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0076 (accepted): Paint keeps pictures in PPM files, `P6` with 26 as the largest value, a channel to an octet; it reads `P6` and `P3` up to 255. New, Open, Save, Save As and Revert; Files opens `.ppm` files in Paint. Milestone M20 is complete.
 - M22a: a program can no longer stop the machine by opening many files, and a block that the disk cannot read is `EIO` for the call that needs it (ADR-0077, proposed). Paths and names that are too long are `ENAMETOOLONG`, where the kernel cut names at 24 octets, and a file used as a directory is `ENOTDIR`; `getcwd` is right after a rename. The system disk has 6561 blocks instead of 2187: 29 were free, and a picture of Paint did not fit. The roadmap gains the milestones M22 to M31.
 - M22b: writes lose nothing (ADR-0078, proposed). With `O_APPEND` each write goes to the end of the file, so two programs may append to one; a write to a pipe that a signal stops gives what it wrote, where it gave `EINTR`; a write past the end of a file leaves a hole, where it was `EINVAL`; and `calloc` refuses a size that does not fit.
+- M22c: faults are signals (ADR-0079, proposed). A program can catch `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGTRAP`, where every fault ended it with signal 11, and `abort` raises `SIGABRT`, where it called `_exit(134)`.
 - ADR-0058 accepted as proposed.
 
 ### Changed

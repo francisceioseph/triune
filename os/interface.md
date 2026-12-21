@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk) and [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes) and [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -24,7 +24,7 @@ tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 | 1 549 664 460 … 1 549 681 955 | the stack, 8 pages of 2187 trytes | read, write |
 | `0h4000000` (= 1549681956) | the top of the stack | |
 
-Any other access faults, and the kernel ends the process with signal 11.
+Any other access is a fault, signal 11 (`SIGSEGV`, §2).
 
 ### Start
 
@@ -101,11 +101,23 @@ Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending unt
 - its handler runs, on the process's stack, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
 - or its default action ends the process, except for `SIGCHLD`, `SIGURG` and `SIGWINCH`, and for `SIGCONT`, `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which do nothing: there is no job control.
 
-A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. A fault ends the process with `SIGSEGV`, even if it has a handler. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
+A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
+
+A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privileged.md#74-traps-and-causes)), other than `ECALL`. It is a signal of that process:
+
+| Exception | Signal |
+|-----------|--------|
+| *illegal-instruction* | 4, `SIGILL` |
+| *breakpoint* | 5, `SIGTRAP` |
+| *instruction-address-misaligned*, *load-address-misaligned*, *store-address-misaligned*, *invalid-octet* | 7, `SIGBUS` |
+| *integer-divide-by-zero* | 8, `SIGFPE` |
+| every access fault and page fault | 11, `SIGSEGV` |
+
+If the process has a handler for it and does not block it, the handler runs; when it returns, the instruction runs again. Otherwise, also if it ignores or blocks the signal, the kernel says why on the console and the signal ends the process. A process whose stack has no room for the handler ends too, with `SIGSEGV`: so a stack that overflows cannot be caught.
 
 ### Wait status
 
-`wait4` writes the status as Linux does: (*code* mod 256) × 256 for a process that called `exit(code)`, or the signal's number for one that a signal ended. A fault ends a process with signal 11 (`SIGSEGV`).
+`wait4` writes the status as Linux does: (*code* mod 256) × 256 for a process that called `exit(code)`, or the signal's number for one that a signal ended.
 
 ## 3. Files
 

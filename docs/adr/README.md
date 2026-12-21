@@ -88,3 +88,4 @@ Rules:
 | [0076](0076-pictures-in-ppm-files.md) | Keep pictures in PPM files, a channel to an octet | Accepted |
 | [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Proposed |
 | [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Proposed |
+| [0079](0079-faults-are-signals.md) | Make a fault a signal that a program may catch | Proposed |

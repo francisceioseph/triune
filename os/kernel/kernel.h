@@ -198,6 +198,7 @@ void signal_exec(struct proc *p);
 void signal_deliver(struct proc *p);
 void signal_tick(void);
 void signal_pipe(void);
+word signal_fault(struct proc *p, word s);
 void signal_keyboard(word pgid, word quit);
 
 /* Major numbers of the devices (os/interface.md §3). */

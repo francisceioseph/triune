@@ -8,6 +8,10 @@
 #define CAUSE_ECALL_U 9
 #define CAUSE_TIMER -3
 #define CAUSE_EXTERNAL -5
+#define SIGILL 4
+#define SIGTRAP 5
+#define SIGBUS 7
+#define SIGFPE 8
 #define SIGSEGV 11
 
 static word console_on, pointer_on;
@@ -57,8 +61,44 @@ static word devintr(word cause) {
     return 0;
 }
 
-/* A trap from U: a system call, an interrupt, or a fault that ends the
-   process with SIGSEGV. On the way back the process takes its signals. */
+/* The signal of an exception (os/interface.md §2): a program that did what
+   the machine cannot do, by its code (spec §7.4). */
+static word fault_signal(word cause) {
+    if (cause == 3)
+        return SIGILL;
+    if (cause == 4)
+        return SIGTRAP;
+    if (cause == 12)
+        return SIGFPE;
+    if (cause == 1 || cause == 5 || cause == 7 || cause == 13)
+        return SIGBUS;            /* misaligned, or no octet */
+    return SIGSEGV;
+}
+
+/* Says on the console why the process ends. */
+static void report_fault(struct proc *p, word cause) {
+    kputs("[kernel] pid ");
+    kputnum(p->pid);
+    kputs(" (");
+    kputs(p->name);
+    kputs("): ");
+    if (cause == 14)
+        kputs("instruction-page-fault");
+    else if (cause == 15)
+        kputs("load-page-fault");
+    else if (cause == 16)
+        kputs("store-page-fault");
+    else {
+        kputs("exception ");
+        kputnum(cause);
+    }
+    kputs(" at address ");
+    kputnum(r_stval());
+    kputs("\n");
+}
+
+/* A trap from U: a system call, an interrupt, or a fault, which is a signal
+   (ADR-0079). On the way back the process takes its signals. */
 void usertrap(void) {
     struct proc *p = myproc();
     word cause = r_scause();
@@ -68,26 +108,9 @@ void usertrap(void) {
     } else if (cause < 0) {
         if (devintr(cause) == 2)
             yield();
-    } else {
-        kputs("[kernel] pid ");
-        kputnum(p->pid);
-        kputs(" (");
-        kputs(p->name);
-        kputs("): ");
-        if (cause == 14)
-            kputs("instruction-page-fault");
-        else if (cause == 15)
-            kputs("load-page-fault");
-        else if (cause == 16)
-            kputs("store-page-fault");
-        else {
-            kputs("exception ");
-            kputnum(cause);
-        }
-        kputs(" at address ");
-        kputnum(r_stval());
-        kputs("\n");
-        kexit(SIGSEGV);
+    } else if (!signal_fault(p, fault_signal(cause))) {
+        report_fault(p, cause);
+        kexit(fault_signal(cause));
     }
     signal_deliver(p);
     usertrapret();

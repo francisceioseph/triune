@@ -11,6 +11,7 @@
    and not in size_t, which it divides in many (spec §11.1). */
 #include <ctype.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,6 +162,14 @@ _Noreturn void exit(int status) {
 
 _Noreturn void abort(void) {
     fflush(stdout);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGABRT);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(SIGABRT);
+    /* It was ignored, or its handler returned. */
+    signal(SIGABRT, SIG_DFL);
+    raise(SIGABRT);
     _exit(134);
 }
 
