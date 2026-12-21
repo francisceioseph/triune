@@ -314,7 +314,7 @@ No program can stop the machine or lose data without an error. It comes first be
 
 - [x] Errors where the kernel stopped the machine: the inodes in memory cannot run out, and a disk transfer that fails is `EIO` ([ADR-0077](../adr/0077-errors-instead-of-panics.md))
 - [x] A larger system disk, with room for the user, and a test that checks what is free
-- [ ] `O_APPEND` writes at the end each time; an interrupted write returns what it wrote; writing past the end of a file fills with zeros
+- [x] `O_APPEND` writes at the end each time; an interrupted write returns what it wrote; writing past the end of a file leaves a hole that reads as zeros ([ADR-0078](../adr/0078-writes-that-lose-nothing.md))
 - [x] The right errors for paths: `ENAMETOOLONG` and `ENOTDIR`; `getcwd` follows a directory that was renamed
 - [ ] `SIGSEGV` can be caught, `abort` raises `SIGABRT`, and `calloc` refuses a size that overflows
 - [ ] A fuzzer of system calls on TVM, with a fixed seed in CI: whatever a program asks, the kernel answers and does not panic

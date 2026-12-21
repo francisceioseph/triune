@@ -13,6 +13,7 @@ struct file *filealloc(void) {
             f->readable = 0;
             f->writable = 0;
             f->off = 0;
+            f->append = 0;
             f->pipe = NULL;
             f->ip = NULL;
             return f;
@@ -79,6 +80,8 @@ word filewrite(struct file *f, word src, word n) {
         return -EINVAL;
     }
     if (f->type == FD_INODE) {
+        if (f->append)
+            f->off = f->ip->size;
         word r = writei(f->ip, 1, src, f->off, n);
         if (r > 0)
             f->off = f->off + r;

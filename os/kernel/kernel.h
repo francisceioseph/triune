@@ -306,6 +306,7 @@ struct inode *nameiparent(const char *path, char *name, word *err);
 struct pipe;
 struct file {
     word type, ref, readable, writable, off;
+    word append;                  /* O_APPEND: each write goes to the end */
     struct pipe *pipe;
     struct inode *ip;
 };

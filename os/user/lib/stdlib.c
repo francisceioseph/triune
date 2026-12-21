@@ -10,6 +10,8 @@
    Sizes are computed in words, which TRIUNE divides in one instruction,
    and not in size_t, which it divides in many (spec §11.1). */
 #include <ctype.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,6 +111,10 @@ void free(void *p) {
 }
 
 void *calloc(size_t n, size_t size) {
+    if (size != 0 && (word)n > (word)SIZE_MAX / (word)size) {
+        errno = ENOMEM;
+        return NULL;
+    }
     size_t total = n * size;
     void *p = malloc(total);
     if (p != NULL)

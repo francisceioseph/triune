@@ -227,8 +227,7 @@ word sys_openat(void) {
     f->writable = (word)(mode == O_WRONLY || mode == O_RDWR);
     if ((flags & O_TRUNC) && ip->type == T_FILE && f->writable)
         itrunc(ip);
-    if ((flags & O_APPEND) && ip->type == T_FILE)
-        f->off = ip->size;
+    f->append = (word)((flags & O_APPEND) != 0);
     return fd;
 }
 

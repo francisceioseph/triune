@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) and [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk) and [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -57,7 +57,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
 | 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
-| 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; zeros fill what it grows by |
+| 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
 | 48 | `faccessat` | dirfd, path, mode | 0 if the path exists: there are no permissions; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
 | 56 | `openat` | dirfd, path, flags | a descriptor; see §3 |
@@ -67,7 +67,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
 | 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
-| 64 | `write` | fd, buffer, count | octets written; `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
+| 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
@@ -101,7 +101,7 @@ Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending unt
 - its handler runs, on the process's stack, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
 - or its default action ends the process, except for `SIGCHLD`, `SIGURG` and `SIGWINCH`, and for `SIGCONT`, `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which do nothing: there is no job control.
 
-A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return `EINTR`; calls are not restarted. A fault ends the process with `SIGSEGV`, even if it has a handler. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
+A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. A fault ends the process with `SIGSEGV`, even if it has a handler. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
 
 ### Wait status
 
@@ -119,10 +119,14 @@ Paths are octet strings of at most 127 octets, and names have at most 24; a long
 | `O_CREAT` | 64 | create a file that does not exist |
 | `O_EXCL` | 128 | with `O_CREAT`, fail with `EEXIST` if it exists |
 | `O_TRUNC` | 512 | empty a file opened for writing |
-| `O_APPEND` | 1024 | start at the end of the file |
+| `O_APPEND` | 1024 | each `write` goes to the end of the file, wherever the offset is, and leaves the offset after it |
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
 
-A call that needs a block that the disk cannot read or write fails with `EIO`, and `read` and `write` give what they moved before it.
+A call that needs a block that the disk cannot read or write fails with `EIO`.
+
+A `read` or a `write` that something stops on the way, such as an error, a full disk or a signal, gives the octets it moved before that. It gives the error only if it moved none.
+
+A `write` past the end of a file, after `lseek`, leaves a **hole** between them: it reads as zeros, and whole blocks of it take no room on the disk.
 
 A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
 

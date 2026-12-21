@@ -87,3 +87,4 @@ Rules:
 | [0075](0075-pictures-in-windows.md) | Draw pictures of pixels in windows, and paint again only what changed in them | Accepted |
 | [0076](0076-pictures-in-ppm-files.md) | Keep pictures in PPM files, a channel to an octet | Accepted |
 | [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Proposed |
+| [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Proposed |

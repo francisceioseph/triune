@@ -210,11 +210,12 @@ struct inode *ialloc(word type, word *err) {
     return NULL;
 }
 
-/* The disk block that holds block bn of the file, allocated if needed; 0
-   if the disk is full or bn is past the largest file, or −EIO. */
-static word bmap(struct inode *ip, word bn) {
+/* The disk block that holds block bn of the file, or −EIO. If the file has
+   none there, a hole (ADR-0078): 0 without alloc; with it, a new block, or
+   0 if the disk is full. */
+static word bmap(struct inode *ip, word bn, word alloc) {
     if (bn < NDIRECT) {
-        if (ip->addrs[bn] == 0) {
+        if (ip->addrs[bn] == 0 && alloc) {
             word a = balloc();
             if (a <= 0)
                 return a;
@@ -226,6 +227,8 @@ static word bmap(struct inode *ip, word bn) {
     if (bn >= NINDIRECT)
         return 0;
     if (ip->addrs[NDIRECT] == 0) {
+        if (!alloc)
+            return 0;
         word a = balloc();
         if (a <= 0)
             return a;
@@ -236,7 +239,7 @@ static word bmap(struct inode *ip, word bn) {
         return -EIO;
     word *a = (word *)b->data;
     word addr = a[bn];
-    if (addr == 0) {
+    if (addr == 0 && alloc) {
         addr = balloc();
         if (addr > 0) {
             a[bn] = addr;
@@ -288,8 +291,27 @@ void itrunc(struct inode *ip) {
     iupdate(ip);
 }
 
+/* Before a file grows past its end without writing what is between, zeros
+   the rest of its last block: a file that was made shorter left its old
+   data there. Returns 0, or −EIO. */
+static word zero_tail(struct inode *ip) {
+    word at = ip->size % PAGE;
+    if (at == 0)
+        return 0;
+    word bn = bmap(ip, ip->size / PAGE, 0);
+    if (bn <= 0)
+        return bn;
+    struct buf *b = bread(bn);
+    if (b == NULL)
+        return -EIO;
+    memset_t((tryte *)(b->data + at), 0, PAGE - at);
+    word r = bwrite(b);
+    brelse(b);
+    return r;
+}
+
 /* Makes the file ip size trytes long: frees the blocks past the end, or
-   adds zeros. Returns 0, or −errno. */
+   adds a hole, which reads as zeros. Returns 0, or −errno. */
 word itruncate(struct inode *ip, word size) {
     if (size < 0)
         return -EINVAL;
@@ -297,22 +319,18 @@ word itruncate(struct inode *ip, word size) {
         return -EFBIG;
     if (size <= ip->size) {
         ifree_from(ip, (size + PAGE - 1) / PAGE);
-        ip->size = size;
-        ip->mtime = now_seconds();
-        return iupdate(ip);
-    }
-    tryte zero[243];
-    memset_t(zero, 0, 243);
-    while (ip->size < size) {
-        word m = size - ip->size;
-        if (m > 243)
-            m = 243;
-        word r = writei(ip, 0, (word)zero, ip->size, m);
+    } else {
+        word r = zero_tail(ip);
         if (r < 0)
             return r;
     }
-    return 0;
+    ip->size = size;
+    ip->mtime = now_seconds();
+    return iupdate(ip);
 }
+
+/* What a hole reads as. */
+static tryte zeros[PAGE];
 
 /* Reads n trytes from offset off to dst, an address in the current
    process if user is 1, else in the kernel. Returns the number read, or,
@@ -324,23 +342,25 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
         n = ip->size - off;
     word done = 0;
     while (done < n) {
-        word bn = bmap(ip, off / PAGE);
+        word bn = bmap(ip, off / PAGE, 0);
         struct buf *b = bn > 0 ? bread(bn) : NULL;
-        if (b == NULL)
+        if (bn != 0 && b == NULL)
             return done > 0 ? done : -EIO;
         word m = PAGE - off % PAGE;
         if (m > n - done)
             m = n - done;
-        tryte *src = (tryte *)(b->data + off % PAGE);
+        tryte *src = b != NULL ? (tryte *)(b->data + off % PAGE) : zeros;
         if (user) {
             if (copyout(myproc()->root, dst, src, m) < 0) {
-                brelse(b);
+                if (b != NULL)
+                    brelse(b);
                 return done > 0 ? done : -EFAULT;
             }
         } else {
             memmove_t((tryte *)dst, src, m);
         }
-        brelse(b);
+        if (b != NULL)
+            brelse(b);
         done = done + m;
         off = off + m;
         dst = dst + m;
@@ -348,19 +368,23 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
     return done;
 }
 
-/* Writes n trytes from src at offset off, growing the file. Data from a
-   process must be octets. Returns the number written, or, if there is
+/* Writes n trytes from src at offset off, growing the file; between its end
+   and off, if off is past it, is a hole. Data from a process must be octets. Returns the number written, or, if there is
    none, −errno. */
 word writei(struct inode *ip, word user, word src, word off, word n) {
-    if (off > ip->size || n < 0)
+    if (n < 0)
         return -EINVAL;
-    if (off + n > MAXFILE * PAGE)
+    if (n == 0)
+        return 0;
+    if (off >= MAXFILE * PAGE)
         return -EFBIG;
+    if (n > MAXFILE * PAGE - off)
+        n = MAXFILE * PAGE - off;
     tryte chunk[243];
     word done = 0;
-    word err = 0;
+    word err = off > ip->size ? zero_tail(ip) : 0;
     while (done < n && err == 0) {
-        word bn = bmap(ip, off / PAGE);
+        word bn = bmap(ip, off / PAGE, 1);
         if (bn <= 0) {
             err = bn == 0 ? -ENOSPC : bn;
             break;

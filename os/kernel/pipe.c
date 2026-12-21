@@ -53,16 +53,22 @@ word pipe_readable(struct pipe *pi) {
     return pi->nread != pi->nwrite || !pi->writeopen;
 }
 
+/* Writes n octets. Returns how many went in, all of them unless something
+   stops it on the way; or −errno, if none did. */
 word pipewrite(struct pipe *pi, word src, word n) {
     struct proc *p = myproc();
     word done = 0;
-    while (done < n) {
+    word err = 0;
+    while (done < n && err == 0) {
         if (!pi->readopen) {
             signal_pipe();
-            return done > 0 ? done : -EPIPE;
+            err = -EPIPE;
+            break;
         }
-        if (interrupted(p))
-            return -EINTR;
+        if (interrupted(p)) {
+            err = -EINTR;
+            break;
+        }
         if (pi->nwrite == pi->nread + PIPESIZE) {
             wakeup(&pi->nread);
             sleep(&pi->nwrite);
@@ -75,22 +81,22 @@ word pipewrite(struct pipe *pi, word src, word n) {
             m = PIPESIZE - at;
         if (m > pi->nread + PIPESIZE - pi->nwrite)
             m = pi->nread + PIPESIZE - pi->nwrite;
-        if (copyin(p->root, &pi->data[at], src + done, m) < 0)
-            return done > 0 ? done : -EFAULT;
+        if (copyin(p->root, &pi->data[at], src + done, m) < 0) {
+            err = -EFAULT;
+            break;
+        }
         for (word k = 0; k < m; k++) {
             tryte t = pi->data[at + k];
             if (t < 0 || t > 255) {
-                pi->nwrite = pi->nwrite + k;
-                done = done + k;
-                wakeup(&pi->nread);
-                return done > 0 ? done : -EINVAL;
+                err = -EINVAL;
+                m = k;            /* those before it go in */
             }
         }
         pi->nwrite = pi->nwrite + m;
         done = done + m;
     }
     wakeup(&pi->nread);
-    return done;
+    return done > 0 ? done : err;
 }
 
 word piperead(struct pipe *pi, word dst, word n) {

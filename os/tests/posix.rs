@@ -275,6 +275,30 @@ fn a_block_that_cannot_be_read() {
     );
 }
 
+/// Two files open to append, a write to a pipe that a signal stops, files
+/// with holes, and `calloc` of a size that does not fit (ADR-0078).
+#[test]
+fn writes_lose_nothing() {
+    let (stop, output) = run("writes");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "two that append: 11111222\n\
+         after lseek to 0: 11111222333, at 11\n\
+         appended and read: 0 then 11 octets\n\
+         a write of 5000 interrupted: 2100\n\
+         the reader got 2100\n\
+         a write that a bad octet stops: 3\n\
+         three files of 1500001 octets on a disk of 1000 blocks: 3\n\
+         the hole: 0 0 0, then x\n\
+         shorter, then written past the end: abc 0 0 0 z\n\
+         shorter, then longer: abc 0 0 0, size 10\n\
+         at the largest size: 5 of 9, then -1 File too large\n\
+         write 0 past the end: 0, size 2\n\
+         calloc: refused, Cannot allocate memory\n"
+    );
+}
+
 /// The system disk leaves room for the user's files: a picture of Paint takes
 /// 248 blocks.
 #[test]
