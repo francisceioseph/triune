@@ -137,8 +137,9 @@ word sys_utimensat(void) {
     char path[MAXPATH];
     if (arg(1) == 0)
         return -EINVAL;
-    if (fetchstr(arg(1), path, MAXPATH) < 0)
-        return -EFAULT;
+    word err = fetchstr(arg(1), path, MAXPATH);
+    if (err < 0)
+        return err;
     if (arg(0) != -100 && path[0] != '/')
         return -EINVAL;
     word sec = now_seconds();
@@ -154,11 +155,11 @@ word sys_utimensat(void) {
         else if (nsec < 0 || nsec >= BILLION)
             return -EINVAL;
     }
-    struct inode *ip = namei(path);
+    struct inode *ip = namei(path, &err);
     if (ip == NULL)
-        return -ENOENT;
+        return err;
     ip->mtime = sec;
-    iupdate(ip);
+    err = iupdate(ip);
     iput(ip);
-    return 0;
+    return err;
 }

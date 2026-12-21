@@ -49,8 +49,9 @@ static word fdalloc(struct file *f) {
 
 /* Copies the path of arg n, checking the dirfd of arg d if d ≥ 0. */
 static word argpath(word d, word n) {
-    if (fetchstr(arg(n), path, MAXPATH) < 0)
-        return -EFAULT;
+    word r = fetchstr(arg(n), path, MAXPATH);
+    if (r < 0)
+        return r;
     if (d >= 0 && arg(d) != AT_FDCWD && path[0] != '/')
         return -EINVAL;
     if (path[0] == 0)
@@ -60,8 +61,9 @@ static word argpath(word d, word n) {
 
 /* Copies the second path, of arg n, checking the dirfd of arg d. */
 static word argpath2(word d, word n) {
-    if (fetchstr(arg(n), path2, MAXPATH) < 0)
-        return -EFAULT;
+    word r = fetchstr(arg(n), path2, MAXPATH);
+    if (r < 0)
+        return r;
     if (arg(d) != AT_FDCWD && path2[0] != '/')
         return -EINVAL;
     if (path2[0] == 0)
@@ -125,15 +127,12 @@ word sys_dup3(void) {
    Returns NULL and sets *err on failure. */
 static struct inode *create(const char *pth, word type, word excl, word *err) {
     char name[DIRSIZ + 1];
-    struct inode *dp = nameiparent(pth, name);
-    if (dp == NULL) {
-        *err = -ENOENT;
+    struct inode *dp = nameiparent(pth, name, err);
+    if (dp == NULL)
         return NULL;
-    }
-    struct inode *ip = dirlookup(dp, name, NULL);
+    struct inode *ip = dirlookup(dp, name, NULL, err);
     if (ip != NULL) {
         iput(dp);
-        ilock(ip);
         if (type == T_FILE && !excl && ip->type != T_DIR)
             return ip;
         if (ip->type == T_DIR && type == T_FILE)
@@ -143,18 +142,17 @@ static struct inode *create(const char *pth, word type, word excl, word *err) {
         iput(ip);
         return NULL;
     }
-    ip = ialloc(type);
+    if (*err == -ENOENT)
+        ip = ialloc(type, err);
     if (ip == NULL) {
         iput(dp);
-        *err = -ENOSPC;
         return NULL;
     }
     ip->nlink = 1;
-    iupdate(ip);
     /* The disk may fill up at any of these: dp counts the link of ".." only
        when all are there. */
-    word r = 0;
-    if (type == T_DIR) {
+    word r = iupdate(ip);
+    if (r == 0 && type == T_DIR) {
         r = dirlink(ip, ".", ip->inum);
         if (r == 0)
             r = dirlink(ip, "..", dp->inum);
@@ -163,9 +161,16 @@ static struct inode *create(const char *pth, word type, word excl, word *err) {
         r = dirlink(dp, name, ip->inum);
     if (r == 0 && type == T_DIR) {
         ip->nlink = 2;
-        iupdate(ip);
         dp->nlink++;
-        iupdate(dp);
+        r = iupdate(ip);
+        if (r == 0)
+            r = iupdate(dp);
+        if (r < 0) {
+            iput(dp);
+            iput(ip);
+            *err = r;
+            return NULL;
+        }
     }
     iput(dp);
     if (r < 0) {
@@ -190,9 +195,10 @@ word sys_openat(void) {
         if (ip == NULL)
             return err;
     } else {
-        ip = namei(path);
+        word err;
+        ip = namei(path, &err);
         if (ip == NULL)
-            return -ENOENT;
+            return err;
     }
     if (ip->type == T_DIR && mode != 0) {
         iput(ip);
@@ -238,7 +244,7 @@ word sys_mkdirat(void) {
     return 0;
 }
 
-/* Whether directory dp holds only "." and "..". */
+/* Whether directory dp holds only "." and ".."; or −EIO. */
 static word isdirempty(struct inode *dp) {
     char name[DIRSIZ + 1];
     word inum;
@@ -247,17 +253,17 @@ static word isdirempty(struct inode *dp) {
         if (inum != 0)
             return 0;
     }
-    return 1;
+    return off == -1 ? 1 : off;
 }
 
 /* Takes away a link of ip. The last of a directory takes its "." with it,
    which counts too (ADR-0029). */
-static void unlinked(struct inode *ip) {
+static word unlinked(struct inode *ip) {
     if (ip->type == T_DIR)
         ip->nlink = 0;
     else
         ip->nlink--;
-    iupdate(ip);
+    return iupdate(ip);
 }
 
 word sys_unlinkat(void) {
@@ -266,43 +272,43 @@ word sys_unlinkat(void) {
         return r;
     word rmdir = (word)(((int)arg(2) & AT_REMOVEDIR) != 0);
     char name[DIRSIZ + 1];
-    struct inode *dp = nameiparent(path, name);
+    word err = 0;
+    struct inode *dp = nameiparent(path, name, &err);
     if (dp == NULL)
-        return -ENOENT;
+        return err;
     if (strncmp_k(name, ".", DIRSIZ) == 0 || strncmp_k(name, "..", DIRSIZ) == 0) {
         iput(dp);
         return -EINVAL;
     }
     word off;
-    struct inode *ip = dirlookup(dp, name, &off);
+    struct inode *ip = dirlookup(dp, name, &off, &err);
     if (ip == NULL) {
         iput(dp);
-        return -ENOENT;
+        return err;
     }
-    ilock(ip);
-    word err = 0;
+    err = 0;
     if (ip->type == T_DIR && !rmdir)
         err = -EISDIR;
     else if (ip->type != T_DIR && rmdir)
         err = -ENOTDIR;
-    else if (ip->type == T_DIR && !isdirempty(ip))
-        err = -ENOTEMPTY;
-    if (err != 0) {
-        iput(ip);
-        iput(dp);
-        return err;
+    else if (ip->type == T_DIR) {
+        word empty = isdirempty(ip);
+        err = empty == 1 ? 0 : empty == 0 ? -ENOTEMPTY : empty;
     }
-    tryte zero[27];
-    memset_t(zero, 0, 27);
-    writei(dp, 0, (word)zero, off, 27);
-    if (ip->type == T_DIR) {
-        dp->nlink--;
-        iupdate(dp);
+    if (err == 0)
+        err = dirset(dp, off, "", 0);
+    if (err == 0) {
+        if (ip->type == T_DIR) {
+            dp->nlink--;
+            err = iupdate(dp);
+        }
+        r = unlinked(ip);
+        if (err == 0)
+            err = r;
     }
-    iput(dp);
-    unlinked(ip);
     iput(ip);
-    return 0;
+    iput(dp);
+    return err;
 }
 
 /* Whether name is "." or "..". */
@@ -311,7 +317,7 @@ static word isdots(const char *name) {
 }
 
 /* Whether directory dp is the directory of inode number inum or lies
-   inside it. */
+   inside it; or −errno. */
 static word inside(struct inode *dp, word inum) {
     struct inode *cur = idup(dp);
     for (;;) {
@@ -319,16 +325,16 @@ static word inside(struct inode *dp, word inum) {
             iput(cur);
             return 1;
         }
-        struct inode *up = dirlookup(cur, "..", NULL);
+        word err = 0;
+        struct inode *up = dirlookup(cur, "..", NULL, &err);
         if (up == NULL || up->inum == cur->inum) {
             if (up != NULL)
                 iput(up);
             iput(cur);
-            return 0;
+            return err;
         }
         iput(cur);
         cur = up;
-        ilock(cur);
     }
 }
 
@@ -340,13 +346,15 @@ static word replace(struct inode *dp, struct inode *ip, struct inode *target) {
     if (ip->type != T_DIR && target->type == T_DIR)
         return -EISDIR;
     if (target->type == T_DIR) {
-        if (!isdirempty(target))
-            return -ENOTEMPTY;
+        word empty = isdirempty(target);
+        if (empty != 1)
+            return empty == 0 ? -ENOTEMPTY : empty;
         dp->nlink--;
-        iupdate(dp);
+        word r = iupdate(dp);
+        if (r < 0)
+            return r;
     }
-    unlinked(target);
-    return 0;
+    return unlinked(target);
 }
 
 /* renameat(olddirfd, old, newdirfd, new): moves the entry old to new,
@@ -358,33 +366,33 @@ word sys_renameat(void) {
     if (r < 0)
         return r;
     char oname[DIRSIZ + 1], nname[DIRSIZ + 1];
-    struct inode *odp = nameiparent(path, oname);
-    if (odp == NULL)
-        return -ENOENT;
-    word ooff;
-    struct inode *ip = isdots(oname) ? NULL : dirlookup(odp, oname, &ooff);
-    if (ip == NULL) {
-        word dots = isdots(oname);
-        iput(odp);
-        if (dots)
-            return -EINVAL;
-        return -ENOENT;
-    }
-    ilock(ip);
-    struct inode *ndp = nameiparent(path2, nname);
     word err = 0;
-    if (ndp == NULL)
-        err = -ENOENT;
-    else if (isdots(nname))
-        err = -EINVAL;
-    else if (ip->type == T_DIR && inside(ndp, ip->inum))
-        err = -EINVAL;
+    struct inode *odp = nameiparent(path, oname, &err);
+    if (odp == NULL)
+        return err;
+    word ooff;
+    err = -EINVAL;
+    struct inode *ip = isdots(oname) ? NULL : dirlookup(odp, oname, &ooff, &err);
+    if (ip == NULL) {
+        iput(odp);
+        return err;
+    }
+    err = 0;
+    struct inode *ndp = nameiparent(path2, nname, &err);
+    if (ndp != NULL) {
+        if (isdots(nname))
+            err = -EINVAL;
+        else if (ip->type == T_DIR) {
+            word in = inside(ndp, ip->inum);
+            err = in == 1 ? -EINVAL : in;
+        }
+    }
     word noff = 0;
     struct inode *target = NULL;
     if (err == 0) {
-        target = dirlookup(ndp, nname, &noff);
-        if (target != NULL)
-            ilock(target);
+        target = dirlookup(ndp, nname, &noff, &err);
+        if (err == -ENOENT)
+            err = 0;
     }
     if (err == 0 && target != NULL && target->inum != ip->inum)
         err = replace(ndp, ip, target);
@@ -394,13 +402,15 @@ word sys_renameat(void) {
         else
             err = dirlink(ndp, nname, ip->inum);
         if (err == 0) {
-            dirset(odp, ooff, "", 0);
-            if (ip->type == T_DIR && odp->inum != ndp->inum) {
-                dirset(ip, DIRENT_TRYTES_K, "..", ndp->inum);
+            err = dirset(odp, ooff, "", 0);
+            if (err == 0 && ip->type == T_DIR && odp->inum != ndp->inum) {
                 odp->nlink--;
-                iupdate(odp);
                 ndp->nlink++;
-                iupdate(ndp);
+                err = dirset(ip, DIRENT_TRYTES_K, "..", ndp->inum);
+                if (err == 0)
+                    err = iupdate(odp);
+                if (err == 0)
+                    err = iupdate(ndp);
             }
         }
     }
@@ -421,25 +431,21 @@ word sys_linkat(void) {
         r = argpath2(2, 3);
     if (r < 0)
         return r;
-    struct inode *ip = namei(path);
+    word err = 0;
+    struct inode *ip = namei(path, &err);
     if (ip == NULL)
-        return -ENOENT;
+        return err;
     if (ip->type == T_DIR) {
         iput(ip);
         return -EPERM;
     }
     char name[DIRSIZ + 1];
-    struct inode *dp = nameiparent(path2, name);
-    word err = 0;
-    if (dp == NULL)
-        err = -ENOENT;
-    else if (isdots(name))
-        err = -EEXIST;
-    else
-        err = dirlink(dp, name, ip->inum);
+    struct inode *dp = nameiparent(path2, name, &err);
+    if (dp != NULL)
+        err = isdots(name) ? -EEXIST : dirlink(dp, name, ip->inum);
     if (err == 0) {
         ip->nlink++;
-        iupdate(ip);
+        err = iupdate(ip);
     }
     if (dp != NULL)
         iput(dp);
@@ -455,9 +461,10 @@ word sys_faccessat(void) {
         return r;
     if (arg(2) < 0 || arg(2) > 7)
         return -EINVAL;
-    struct inode *ip = namei(path);
+    word err;
+    struct inode *ip = namei(path, &err);
     if (ip == NULL)
-        return -ENOENT;
+        return err;
     iput(ip);
     return 0;
 }
@@ -472,60 +479,14 @@ word sys_ftruncate(void) {
     return itruncate(f->ip, arg(1));
 }
 
-/* Makes cwd the normal form of cwd joined with rel: no ".", "..", or
-   repeated slashes. */
-static void joinpath(char *cwd, const char *rel) {
-    char out[MAXPATH];
-    word n = 0;
-    const char *parts[2];
-    parts[0] = rel[0] == '/' ? "" : cwd;
-    parts[1] = rel;
-    out[0] = '/';
-    n = 1;
-    for (word k = 0; k < 2; k++) {
-        const char *s = parts[k];
-        while (*s) {
-            while (*s == '/')
-                s++;
-            if (*s == 0)
-                break;
-            const char *start = s;
-            while (*s && *s != '/')
-                s++;
-            word len = (word)(s - start);
-            if (len == 1 && start[0] == '.')
-                continue;
-            if (len == 2 && start[0] == '.' && start[1] == '.') {
-                if (n > 1) {
-                    n--;
-                    while (n > 1 && out[n - 1] != '/')
-                        n--;
-                    if (n > 1)
-                        n--;
-                }
-                continue;
-            }
-            if (n > 1 && n < MAXPATH - 1) {
-                out[n] = '/';
-                n++;
-            }
-            for (word i = 0; i < len && n < MAXPATH - 1; i++) {
-                out[n] = start[i];
-                n++;
-            }
-        }
-    }
-    out[n] = 0;
-    strncpy_k(cwd, out, MAXPATH);
-}
-
 word sys_chdir(void) {
     word r = argpath(-1, 0);
     if (r < 0)
         return r;
-    struct inode *ip = namei(path);
+    word err;
+    struct inode *ip = namei(path, &err);
     if (ip == NULL)
-        return -ENOENT;
+        return err;
     if (ip->type != T_DIR) {
         iput(ip);
         return -ENOTDIR;
@@ -533,16 +494,63 @@ word sys_chdir(void) {
     struct proc *p = myproc();
     iput(p->cwd);
     p->cwd = ip;
-    joinpath(p->cwdpath, path);
     return 0;
 }
 
+/* The name of the entry of directory dp for inode inum, with a 0 after it.
+   Returns its length, −ENOENT or −EIO. */
+static word name_in(struct inode *dp, word inum, char *name) {
+    word i;
+    word off = 0;
+    while ((off = dirent_at(dp, off, &i, name)) >= 0) {
+        if (i == inum && !isdots(name))
+            return strlen_k(name);
+    }
+    return off == -1 ? -ENOENT : off;
+}
+
+/* getcwd: goes up from the working directory by "..", looking in each
+   directory for the name of the last. So the path is right after a rename
+   of any of them (ADR-0077). */
 word sys_getcwd(void) {
+    static char out[PAGE];
     struct proc *p = myproc();
-    word len = strlen_k(p->cwdpath) + 1;
+    if (p->cwd->nlink == 0)
+        return -ENOENT;
+    word at = PAGE - 1;           /* where the path begins, which grows down */
+    out[at] = 0;
+    word err = 0;
+    struct inode *cur = idup(p->cwd);
+    while (err == 0 && cur->inum != ROOTINO) {
+        char name[DIRSIZ + 1];
+        struct inode *up = dirlookup(cur, "..", NULL, &err);
+        if (up == NULL)
+            break;
+        word len = name_in(up, cur->inum, name);
+        iput(cur);
+        cur = up;
+        if (len < 0)
+            err = len;
+        else if (at < len + 1)
+            err = -ENAMETOOLONG;
+        else {
+            at = at - len - 1;
+            out[at] = '/';
+            for (word i = 0; i < len; i++)
+                out[at + 1 + i] = name[i];
+        }
+    }
+    iput(cur);
+    if (err < 0)
+        return err;
+    if (at == PAGE - 1) {
+        at--;
+        out[at] = '/';
+    }
+    word len = PAGE - at;
     if (arg(1) < len)
         return -ERANGE;
-    if (copyout(p->root, arg(0), (tryte *)p->cwdpath, len) < 0)
+    if (copyout(p->root, arg(0), (tryte *)out + at, len) < 0)
         return -EFAULT;
     return len;
 }
@@ -628,6 +636,8 @@ word sys_getdents64(void) {
     for (;;) {
         word inum;
         word next = dirent_at(f->ip, f->off, &inum, name);
+        if (next == -EIO && done == 0)
+            return next;
         if (next < 0)
             break;
         if (inum == 0) {
@@ -642,11 +652,12 @@ word sys_getdents64(void) {
             break;
         }
         struct inode *ip = iget(inum);
-        ilock(ip);
-        word dtype = 8;
-        if (ip->type == T_DIR)
+        word dtype = 0;           /* unknown, if the inode cannot be read */
+        if (ilock(ip) == 0)
+            dtype = 8;
+        if (dtype != 0 && ip->type == T_DIR)
             dtype = 4;
-        else if (ip->type == T_DEV)
+        else if (dtype != 0 && ip->type == T_DEV)
             dtype = 2;
         iput(ip);
         memset_t(rec, 0, reclen);

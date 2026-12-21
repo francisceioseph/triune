@@ -206,6 +206,88 @@ fn files_and_the_environment() {
     );
 }
 
+/// More open files than the 48 inodes that the kernel once kept, which stopped
+/// the machine; and the errors of paths, with `getcwd` after a rename
+/// (ADR-0077).
+#[test]
+fn paths_and_many_files() {
+    let (stop, output) = run("paths");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "4 children opened 13 files each\n\
+         a name of 24: 0 \n\
+         a name of 25: -1 File name too long\n\
+         a folder of 25: -1 File name too long\n\
+         a path of 127: -1 No such file or directory\n\
+         a path of 128: -1 File name too long\n\
+         a file as a folder: -1 Not a directory\n\
+         a file with a slash: -1 Not a directory\n\
+         a missing folder: -1 No such file or directory\n\
+         cwd: /d1/in\n\
+         cwd after a rename: /d2/in\n\
+         cwd in 6 octets: -1 Numerical result out of range\n\
+         cwd removed: -1 No such file or directory\n\
+         a file in a removed folder: -1 No such file or directory\n\
+         cwd at the root: /\n"
+    );
+}
+
+/// A disk that cannot read a block gives `EIO` to the program that asks for
+/// it, and the machine goes on (ADR-0077). A tryte of the image outside
+/// ±9841 makes the disk fail (spec §9.8).
+#[test]
+fn a_block_that_cannot_be_read() {
+    use tos::mkfs::BLOCK;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/badblock.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = Fs::new(1000, 100);
+    fs.add_device("/dev/console", 1).unwrap();
+    fs.add_file("/bin/init", &tos::program("init").unwrap().to_octets())
+        .unwrap();
+    fs.add_file("/bin/sh", &program.to_octets()).unwrap();
+    // A file of two blocks, whose second cannot be read; and a folder.
+    let mut file = vec![b'1'; BLOCK];
+    file.extend([b'~'; BLOCK]);
+    fs.add_file("/data", &file).unwrap();
+    fs.add_file("/bad/inside", b"x").unwrap();
+    let mut image = fs.image().unwrap();
+    let mut spoil = |found: &dyn Fn(&[u8]) -> bool| {
+        let block = image
+            .chunks_exact_mut(2 * BLOCK)
+            .find(|b| found(b))
+            .expect("the block");
+        block[..2].copy_from_slice(&10_000_i16.to_le_bytes());
+    };
+    spoil(&|b| b.iter().step_by(2).all(|&o| o == b'~'));
+    let inside: Vec<u8> = b"inside".iter().flat_map(|&o| [o, 0]).collect();
+    spoil(&|b| b.windows(inside.len()).any(|w| w == inside));
+    let (stop, output) = run_on(image, 0, b"", |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "read 3000: 2187 \n\
+         read on: -1 Input/output error\n\
+         open in a bad folder: -1 Input/output error\n\
+         make in a bad folder: -1 Input/output error\n\
+         remove a bad folder: -1 Input/output error\n\
+         a new file: 2 \n"
+    );
+}
+
+/// The system disk leaves room for the user's files: a picture of Paint takes
+/// 248 blocks.
+#[test]
+fn the_system_disk_has_room() {
+    use tos::mkfs::BLOCK;
+    let image = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let empty = image
+        .chunks_exact(2 * BLOCK)
+        .filter(|b| b.iter().all(|&o| o == 0))
+        .count();
+    assert!(empty >= 4000, "{empty} free blocks");
+}
+
 /// On a full disk `mkdir` gives `ENOSPC`, and no inode, block or link is
 /// lost; a directory that goes gives back its own, also one of the image. A
 /// directory counts its entry, its `.` and the `..` of each in it (ADR-0029).

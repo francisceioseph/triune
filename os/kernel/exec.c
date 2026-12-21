@@ -25,7 +25,8 @@ static word pair(tryte lo, tryte hi) {
 }
 
 /* Copies n trytes of the file, starting at octet off, to user address va
-   of the address space root. Returns 0, or −ENOEXEC.
+   of the address space root. Returns 0, −ENOEXEC
+   or −EIO.
 
    This loop runs for every tryte of every program the shell starts, so it
    works a run of trytes at a time, each run inside one page: one walk of
@@ -41,8 +42,9 @@ static word load(struct inode *ip, word root, word va, word off, word n) {
            boundary: readi then copies a word at a time, whatever the
            sizes of the program's sections. */
         tryte *buf = octets + ((off - (word)octets) % 3 + 3) % 3;
-        if (readi(ip, 0, (word)buf, off, 2 * m) != 2 * m)
-            return -ENOEXEC;
+        word r = readi(ip, 0, (word)buf, off, 2 * m);
+        if (r != 2 * m)
+            return r < 0 ? r : -ENOEXEC;
         const tryte *src = buf;
         word left = m;
         word a = va;
@@ -120,16 +122,22 @@ static word push_args(word root, const char *strs, word used, word argc, word en
    process unchanged. */
 word kexec(const char *path, const char *strs, word used, word argc, word envc) {
     struct proc *p = myproc();
-    struct inode *ip = namei(path);
+    word err = 0;
+    struct inode *ip = namei(path, &err);
     if (ip == NULL)
-        return -ENOENT;
+        return err;
     if (ip->type != T_FILE) {
         iput(ip);
         return -EACCES;
     }
     tryte h[HEADER_OCTETS];
     word t[24];
-    word bad = (word)(readi(ip, 0, (word)h, 0, HEADER_OCTETS) != HEADER_OCTETS);
+    word got = readi(ip, 0, (word)h, 0, HEADER_OCTETS);
+    if (got < 0) {
+        iput(ip);
+        return got;
+    }
+    word bad = (word)(got != HEADER_OCTETS);
     for (word i = 0; i < 24 && !bad; i++) {
         t[i] = pair(h[2 * i], h[2 * i + 1]);
         bad = (word)(t[i] == 10000);
@@ -154,7 +162,6 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         return -ENOEXEC;
     }
     word root = uvmcreate();
-    word err = 0;
     if (root == 0)
         err = -ENOMEM;
     if (err == 0 && (uvmgrow(root, tbase, tbase + tsize, PTE_TEXT) < 0

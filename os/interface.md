@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) and [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) and [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -49,7 +49,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 
 | `a5` | Call | Arguments | Result and restrictions |
 |-----:|------|-----------|-------------------------|
-| 17 | `getcwd` | buffer, size | the length of the path with its 0; `ERANGE` if it does not fit |
+| 17 | `getcwd` | buffer, size | the length of the path with its 0, as it is now, also after a rename; `ERANGE` if it does not fit, `ENOENT` if the directory was removed |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
 | 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on the console: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
@@ -109,7 +109,7 @@ A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_
 
 ## 3. Files
 
-Paths are octet strings of at most 127 octets; names have at most 24 octets (longer ones are cut). A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
+Paths are octet strings of at most 127 octets, and names have at most 24; a longer path or name is `ENAMETOOLONG`. An element that something follows, a `/` included, MUST name a directory, else `ENOTDIR`; one that does not exist is `ENOENT`. Nothing can be made in a directory that was removed: `ENOENT`. A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
 
 `openat` takes these flags, as Linux defines them:
 
@@ -121,6 +121,8 @@ Paths are octet strings of at most 127 octets; names have at most 24 octets (lon
 | `O_TRUNC` | 512 | empty a file opened for writing |
 | `O_APPEND` | 1024 | start at the end of the file |
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
+
+A call that needs a block that the disk cannot read or write fails with `EIO`, and `read` and `write` give what they moved before it.
 
 A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
 
@@ -206,13 +208,14 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 | 2 | `ENOENT` | | 20 | `ENOTDIR` |
 | 3 | `ESRCH` | | 21 | `EISDIR` |
 | 4 | `EINTR` | | 22 | `EINVAL` |
-| 7 | `E2BIG` | | 23 | `ENFILE` |
-| 8 | `ENOEXEC` | | 24 | `EMFILE` |
-| 9 | `EBADF` | | 27 | `EFBIG` |
-| 10 | `ECHILD` | | 28 | `ENOSPC` |
-| 11 | `EAGAIN` | | 29 | `ESPIPE` |
-| 12 | `ENOMEM` | | 32 | `EPIPE` |
-| 13 | `EACCES` | | 34 | `ERANGE` |
+| 5 | `EIO` | | 23 | `ENFILE` |
+| 7 | `E2BIG` | | 24 | `EMFILE` |
+| 8 | `ENOEXEC` | | 27 | `EFBIG` |
+| 9 | `EBADF` | | 28 | `ENOSPC` |
+| 10 | `ECHILD` | | 29 | `ESPIPE` |
+| 11 | `EAGAIN` | | 32 | `EPIPE` |
+| 12 | `ENOMEM` | | 34 | `ERANGE` |
+| 13 | `EACCES` | | 36 | `ENAMETOOLONG` |
 | 14 | `EFAULT` | | 38 | `ENOSYS` |
 | 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
 
@@ -231,7 +234,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | 24–31 | `st_size` | `long` | the size in octets |
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
 
-`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device), then the name and a 0.
+`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device, 0 if the inode cannot be read), then the name and a 0.
 
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
 

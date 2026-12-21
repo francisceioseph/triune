@@ -129,7 +129,7 @@ int execvp(const char *file, char *const argv[]) {
             path[len] = '/';
             strcpy(path + len + 1, file);
             run_file(path, argv);
-            if (errno != ENOENT)
+            if (errno != ENOENT && errno != ENOTDIR)
                 err = errno;
         }
         if (end == NULL)

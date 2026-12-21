@@ -61,6 +61,8 @@ word arg(word n) {
 /* Copies the string at user address addr. Returns its length, or −errno. */
 word fetchstr(word addr, char *buf, word max) {
     word n = copyinstr(myproc()->root, buf, addr, max);
+    if (n == -2)
+        return -ENAMETOOLONG;
     if (n < 0)
         return -EFAULT;
     return n;

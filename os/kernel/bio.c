@@ -24,9 +24,12 @@ void binit(void) {
     }
 }
 
-/* The buffer of block blockno, read from the disk if needed. */
+/* The buffer of block blockno, read from the disk if needed; NULL if the
+   disk cannot read it. */
 struct buf *bread(word blockno) {
     struct buf *b;
+    if (blockno < 0)
+        return NULL;
     for (b = head.next; b != &head; b = b->next) {
         if (b->blockno == blockno) {
             b->refcnt++;
@@ -35,9 +38,11 @@ struct buf *bread(word blockno) {
     }
     for (b = head.prev; b != &head; b = b->prev) {
         if (b->refcnt == 0) {
+            b->blockno = -1;
+            if (disk_rw(blockno, b->data, 0) < 0)
+                return NULL;
             b->blockno = blockno;
             b->refcnt = 1;
-            disk_rw(blockno, b->data, 0);
             b->valid = 1;
             return b;
         }
@@ -45,9 +50,9 @@ struct buf *bread(word blockno) {
     panic("bread: no buffers");
 }
 
-/* Writes a buffer through to the disk. */
-void bwrite(struct buf *b) {
-    disk_rw(b->blockno, b->data, 1);
+/* Writes a buffer through to the disk. Returns 0, or −EIO. */
+word bwrite(struct buf *b) {
+    return disk_rw(b->blockno, b->data, 1);
 }
 
 /* Releases a buffer and moves it to the front of the list. */

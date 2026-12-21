@@ -234,20 +234,20 @@ Since M14 the platform has a screen of pixels and a pointer of its own, and sinc
 
 ### Programs for the desktop
 
-Candidates for after M20. The terminal versions of `files`, `edit`, `calc` and `snake` exist today. The first to write are marked.
+The terminal versions of `files`, `edit`, `calc` and `snake` exist today. *Status* names the milestone that plans each of the others; an idea has none yet.
 
 | Program | Does | Status |
 |---------|------|--------|
 | **The desktop** | | |
 | Workspace | Browses files and starts programs, with the Dock | `workspace` (M17, M19) |
-| Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | **first** |
+| Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | M25 |
 | Edit | Edits text | `edit`, and in `workspace` (M19) |
 | Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
-| Preferences | Sets colors, the background and the clock | idea |
-| Monitor | Shows processes and memory | idea |
+| Preferences | Sets colors, the background and the clock | M28 |
+| Monitor | Shows processes and memory | M28 |
 | **Ternary** | | |
 | Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
-| Librarian | Searches and reads the specification and the teaching material inside Triune OS | **first** |
+| Librarian | Searches and reads the specification and the teaching material inside Triune OS | M28 |
 | Logic Lab | Connects ternary gates and shows their truth tables | idea |
 | TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
 | **Play** | | |
@@ -256,12 +256,7 @@ Candidates for after M20. The terminal versions of `files`, `edit`, `calc` and `
 | Mandelbrot | Explores the set in fixed point | idea |
 | Games | `snake`, and others | `snake`, to move to pixels |
 
-Mail and a web browser need a network, which the platform does not have. An interface builder needs a mature kit.
-
-### Later
-
-- A window server in its own process, with IPC between it and the programs
-- Vector fonts, which want floating point or careful fixed point
+Mail and a web browser need the network of M30, and an interface builder the kit of M28.
 
 ## M21: Software we did not write
 
@@ -274,16 +269,189 @@ The goal is that existing C programs and shell scripts run on Triune OS, not tha
 
 **Demo:** a shell script in a file runs a program in zForth and uses its result, and kilo edits the script.
 
-Later, in the same direction:
+## From M22 on: Unix, NeXTSTEP, and what came after
 
-- Lua, which wants `setjmp` and floating point. Tri-C has no floating point ([spec §11](../../spec/11-c-abi.md)), so it waits for the extension below or for a way to build Lua with integers only.
-- A larger editor, in the style of `vi`, with `fcntl`, `select` or `poll`, and job control
+M4 to M21 went wide: a shell, a language, a kit, a desktop. The next milestones go deep. They make the system hold up under programs that misbehave, cover POSIX by measure and not by example, and turn the Workspace from one program into a desktop of many.
 
-Threads, `mmap`, owners and permissions, and sockets wait until a program needs them.
+**Status:** Proposed. Each choice named *Open* below needs an ADR before code.
+
+### What is missing today
+
+Found by reading the kernel, the C library and the kit, and by running small C programs on the system, in December 2026.
+
+| Gap | What happens | Milestone |
+|-----|--------------|-----------|
+| A program can stop the machine | Four processes that open 13 files each run past the 48 inodes in memory: `panic: iget: no inodes`. A failed disk transfer is a panic too | M22 |
+| The system disk is full when it is built | 2158 of 2187 blocks are used. 63 423 octets are left, and a picture of Paint takes 540 686 | M22 |
+| Data is lost without a sign | Two files open with `O_APPEND` write over each other; a write to a pipe that a signal interrupts returns `EINTR` after 2100 octets went through | M22 |
+| Names are cut at 24 octets | Two names that differ after that are the same file, instead of `ENAMETOOLONG` | M22, M24 |
+| Memory is copied and fixed | `fork` copies every page of data; the stack has 8 pages and never grows; there is no `mmap` | M23 |
+| Every program carries its libraries | `echo` takes 33 690 octets and `workspace` 855 666, over half of the largest file there can be | M23 |
+| A crash can corrupt the disk | There is no journal, no `fsync` and no `fsck` ([ADR-0029](../adr/0029-triune-os-file-system.md)) | M24 |
+| One user, one terminal, no jobs | No permissions, sessions, pseudo-terminals or Ctrl-Z ([os/posix.md](../../os/posix.md)) | M24, M25 |
+| C is a subset | No floating point, unions or bit-fields, which most programs use | M26 |
+| Text is ASCII | The kit takes an octet for a character, and its font has 94 of them | M26 |
+| The desktop is one process | A fault in Paint takes Edit and Files with it, and every program is known when `workspace` is built | M27 |
+
+### What we keep, and what we learned since
+
+| From Unix and NeXTSTEP | Learned since | Here |
+|------------------------|---------------|------|
+| `fork`, `exec` and small programs joined by pipes | Copy-on-write, `posix_spawn`, pages loaded when touched | M23 |
+| Files in a tree of inodes | Journals or copy-on-write, so that a crash loses at most the last changes | M24 |
+| Owners, groups and mode bits; `setuid` | A program should hold only the rights it needs, as with OpenBSD's `pledge` and `unveil` or FreeBSD's Capsicum | M24, M25 |
+| Everything is a file | Events from many sources in one wait, and calls relative to a directory descriptor | M25 |
+| Display PostScript: programs send drawing, not pixels | Buffers for each window, joined by a compositor that repaints only what changed | M27 |
+| Objective-C, delegates, bundles, Services, Interface Builder | Reference counting by the compiler, null safety, interfaces that are described; the first two are here since M5, the last since M18 | M28 |
+| Threads and locks | Structured concurrency, and actors | M29 |
+| Tests by example | Fuzzing, faults injected on purpose, and runs that repeat exactly and can be replayed | every milestone, M31 |
+
+The rule of M21 stays: a real program shows what is missing. What changes is that POSIX is now also measured, with a public test suite, so that gaps are found before a program meets them.
+
+### M22: Firm ground
+
+No program can stop the machine or lose data without an error. It comes first because everything after it builds on the kernel.
+
+- [x] Errors where the kernel stopped the machine: the inodes in memory cannot run out, and a disk transfer that fails is `EIO` ([ADR-0077](../adr/0077-errors-instead-of-panics.md))
+- [x] A larger system disk, with room for the user, and a test that checks what is free
+- [ ] `O_APPEND` writes at the end each time; an interrupted write returns what it wrote; writing past the end of a file fills with zeros
+- [x] The right errors for paths: `ENAMETOOLONG` and `ENOTDIR`; `getcwd` follows a directory that was renamed
+- [ ] `SIGSEGV` can be caught, `abort` raises `SIGABRT`, and `calloc` refuses a size that overflows
+- [ ] A fuzzer of system calls on TVM, with a fixed seed in CI: whatever a program asks, the kernel answers and does not panic
+
+**Demo:** the fuzzer makes a million calls, and the shell still answers. Paint saves a picture on a new disk.
+
+### M23: Memory
+
+- [ ] `fork` shares pages and copies them when written; pages of a program are read from the disk when touched
+- [ ] A stack that grows, with a page under it that is never mapped
+- [ ] `mmap`, `munmap` and `mprotect`, for files and for memory shared between processes; `posix_spawn`
+- [ ] Shared libraries for the C library, the Foundation and the kit
+- [ ] Constants in pages that cannot be executed ([ADR-0027](../adr/0027-executable-format.md) left this for later)
+
+*Open:* how a library is found and bound, and whether its addresses are fixed when the system is built, which is simpler and keeps runs exact, or chosen when it is loaded.
+
+**Demo:** `fork` in a program with a large heap copies only the pages that change, and the programs of `/bin` take less than half of the disk they take today.
+
+### M24: A file system that survives
+
+- [ ] A journal, so that each call happens whole or not at all; `fsync` and `sync`; `fsck`
+- [ ] Larger files, names of 255 octets, symbolic links, and the times of access and of change of status
+- [ ] Owners, groups, modes and `umask`, with users in `/etc/passwd`
+- [ ] A disk that takes time, by interrupt, so that other programs run meanwhile ([spec §9.11](../../spec/09-platform.md#911-open-questions)); the kernel gains locks that sleep
+- [ ] A test that stops the machine after each write to the disk in a session, and checks the file system every time
+
+*Open:* a journal, as in xv6 and ext3, or copy-on-write, as in ZFS. A journal is smaller and changes less; copy-on-write gives snapshots. The journal is recommended.
+
+**Demo:** the machine is stopped in the middle of copying a folder. It starts again, and every file is either there or not.
+
+### M25: POSIX by measure
+
+- [ ] The tests of [os-test](https://sortix.org/os-test/), a public suite for POSIX.1-2024 under the ISC license, built on the host and run on Triune OS by a harness of our own, since its own reaches each system over ssh; the result goes in [os/posix.md](../../os/posix.md); that page moves from POSIX.1-2017 to the edition of 2024
+- [ ] Sessions, job control (Ctrl-Z, `fg`, `bg`, `jobs`), `SA_RESTART` and `SA_SIGINFO`
+- [ ] Pseudo-terminals, and **Terminal**, `sh` in a window of the Workspace
+- [ ] `fcntl`, `select`, `poll` on every kind of file, calls relative to a directory descriptor, `sysconf`
+- [ ] The shell: `${NAME:-word}`, `IFS`, `trap`, `set -e`, `eval`, `local`, `getopts`
+- [ ] The utilities a Unix user misses first: `find`, `sed`, `cut`, `tr`, `xargs`, `ps`, `diff`, `tar`, `make`, `man`, and `grep` with regular expressions
+- [ ] `init` that starts services, takes in orphans and starts a session again, and a login
+
+*Open:* how a program gives up rights it does not need, and what takes the place of `setuid`.
+
+**Demo:** in Terminal, `make` builds a project with a port of someone else's `sed`, Ctrl-Z stops it, and `fg` goes on. `os/posix.md` shows the share of os-test that passes, and CI does not let it fall.
+
+### M26: C and text for the world
+
+- [ ] The rest of C11 that programs use: unions, bit-fields, designated initializers, compound literals, checked `const`
+- [ ] Floating point: `float` and `double` in Tri-C, `<math.h>`, and `printf` and `scanf` with them
+- [ ] UTF-8 in the console, the kit, the editor and the shell, and a font with the Latin letters with accents; `<wchar.h>` and a locale
+- [ ] Lua, from its own source, and an `awk`
+
+*Open:* floating point. C programs expect the binary formats of IEEE 754, and the machine deserves a ternary one. The recommendation is both, apart: binary formats in software first, for POSIX, and a ternary format as an extension of TISA, with its own chapter and types.
+
+**Demo:** Lua runs a script that computes with decimals, and Edit writes *ação*, *façade* and *Übung*.
+
+### M27: A desktop of many programs
+
+- [ ] Local sockets (`AF_UNIX`), and descriptors passed through them
+- [ ] A window server in its own process: it owns the screen and the pointer, keeps a buffer for each window, and joins them, painting only what changed
+- [ ] The kit talks to the server through a `TOContext`, as it does to the terminal and the screen today, so programs change little
+- [ ] The programs of the Workspace become processes. A program that ends or hangs takes only its own windows, and the Dock can start any program
+- [ ] A pasteboard shared by all programs, and dragging from one program to another
+
+*Open:* what crosses the socket. Lists of drawing commands, in the spirit of Display PostScript and of `/dev/screen` today, are small; pixels in shared memory are simpler to join. The recommendation is lists for the controls and shared memory for pictures.
+
+**Demo:** a program with a fault is ended while Paint draws beside it. Text copied in Edit is pasted in Terminal.
+
+### M28: The kit grows up
+
+- [ ] Windows that change size and are put away in the Dock
+- [ ] Programs as bundles, a folder with the program, its icon, its texts and what files it opens, so that Files needs no list built in
+- [ ] Services: a program offers what it does to the selection of any other
+- [ ] One system of defaults for every program, and **Preferences**
+- [ ] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint do each in their own way today
+- [ ] Every control reached by keyboard and named for a reader of the screen
+- [ ] **Monitor** and **Librarian**
+- [ ] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md)
+
+**Demo:** a student draws a window in Interface Builder, writes its actions, and starts the bundle from the Dock.
+
+### M29: More than one hart
+
+- [ ] Threads: `pthread`, with the thread pointer `tp`, which [spec §11.8](../../spec/11-c-abi.md#118-open-questions) leaves open, and a call to wait on a word of memory
+- [ ] TVM with several harts, taking turns in a fixed order, so that runs still repeat exactly
+- [ ] A kernel with locks, and a scheduler that is fair and has priorities
+- [ ] TObjC: `async`/`await`, tasks that end with the scope that started them, and actors
+
+**Demo:** the window server, a long copy and a calculation run at once on three harts, and a run with the same input gives the same picture.
+
+### M30: A network
+
+- [ ] A network device in chapter 9, with a host side for `tos run`, and two machines joined with no host network
+- [ ] IP, UDP, TCP and DNS, and the sockets of POSIX
+- [ ] A client and a server of HTTP, then a reader of simple pages
+
+*Open:* encryption. A protocol in the clear is good for teaching and not for the open network, and code for cryptography should be ported and not written here.
+
+**Demo:** two Triune machines on one host: one serves the teaching material, and Librarian reads it on the other.
+
+### M31: Seeing inside
+
+These steps need little from the others, and each can come earlier.
+
+- [ ] Lines and names for a debugger in objects and executables ([spec §10.11](../../spec/10-assembly-language.md#1011-open-questions) lists the question)
+- [ ] A debugger that goes back in time: without real time TVM repeats every run exactly, so the state before any instruction can be found again
+- [ ] A trace of system calls, and counters and samples for each process
+- [ ] TISA Explorer and Logic Lab
+- [ ] `tas` and `tld` on Triune OS, then a compiler of a small C: the first program built there
+
+**Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it.
+
+### The order, and why
+
+| Milestone | Needs |
+|-----------|-------|
+| M22 Firm ground | |
+| M23 Memory, M24 Files, M26 C and text | M22 |
+| M25 POSIX | M24, for permissions |
+| M27 Desktop of many programs | M23, M25 |
+| M28 The kit | M27 |
+| M29 More than one hart | M23, M24, whose locks it extends |
+| M30 Network | M27, whose sockets it extends |
+| M31 Seeing inside | |
+
+- M22 is first: it repairs what is there.
+- M27 needs the shared memory of M23, and descriptors that all can be waited for, of M25.
+- M25 comes before M26 because it asks for less, and shows a Terminal on the desktop early.
+- A tutorial chapter in `docs/` goes with each milestone, since the system is meant to be taught.
+
+### What is not planned
+
+- **A microkernel.** [ADR-0028](../adr/0028-triune-os-kernel.md) chose a monolithic kernel. Services move out where that isolates a fault a user sees, as the window server does.
+- **Programs of other systems as they are.** They are built from source.
+- **The whole of POSIX at once.** The share that os-test measures says where we are.
 
 ## Beyond
 
-- TObjC: actors and `async`/`await`
-- Ternary floating point extension
 - A native ternary text encoding
+- Vector fonts
 - An FPGA implementation, emulating trits in binary logic

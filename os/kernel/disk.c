@@ -14,8 +14,9 @@ word disk_blocks(void) {
     return *COUNT;
 }
 
-/* Reads block `block` into the page at pa, or writes the page to it. */
-void disk_rw(word block, word pa, word write) {
+/* Reads block `block` into the page at pa, or writes the page to it.
+   Returns 0, or −EIO if the disk could not. */
+word disk_rw(word block, word pa, word write) {
     *BLOCK = block;
     *ADDRESS = pa;
     if (write)
@@ -27,6 +28,5 @@ void disk_rw(word block, word pa, word write) {
         status = *STATUS;
     } while (status == 0);
     *STATUS = 0;
-    if (status != 1)
-        panic("disk error");
+    return status == 1 ? 0 : -EIO;
 }

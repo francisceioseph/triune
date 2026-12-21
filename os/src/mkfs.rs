@@ -373,6 +373,19 @@ pub fn holds_this_format(image: &[u8]) -> bool {
     image.len() >= MAGIC_END && word_at(image, BLOCK) == MAGIC
 }
 
+/// The octets of an image that [`blocks_of`] needs.
+pub const SIZE_END: usize = MAGIC_END + 6;
+
+/// The blocks of the file system in `image`, of this format, or in its first
+/// [`SIZE_END`] octets.
+#[must_use]
+pub fn blocks_of(image: &[u8]) -> Option<usize> {
+    if image.len() < SIZE_END || !holds_this_format(image) {
+        return None;
+    }
+    usize::try_from(word_at(image, BLOCK + 3)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +394,8 @@ mod tests {
     fn only_this_format_is_recognized() {
         let image = Fs::new(100, 80).image().unwrap();
         assert!(holds_this_format(&image));
+        assert_eq!(blocks_of(&image[..SIZE_END]), Some(100));
+        assert_eq!(blocks_of(&image[..SIZE_END - 1]), None);
         assert!(!holds_this_format(&image[..2 * BLOCK]));
         let mut old = image.clone();
         old[2 * BLOCK + 4] = 49; // `TF1`: the format before ADR-0044

@@ -69,8 +69,9 @@ static word fetchvec(word uvec, word *used, word *room) {
 
 /* execve(path, argv, envp): envp may be NULL, an empty environment. */
 word sys_execve(void) {
-    if (fetchstr(arg(0), pathbuf, MAXPATH) < 0)
-        return -EFAULT;
+    word r = fetchstr(arg(0), pathbuf, MAXPATH);
+    if (r < 0)
+        return r;
     word used = 0;
     word room = ARG_MAX;
     word argc = fetchvec(arg(1), &used, &room);

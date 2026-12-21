@@ -30,14 +30,15 @@ use tricc::{Options, Stage};
 pub const KERNEL_BASE: i128 = 39_366;
 /// Where programs are linked: `0h3000000` (ADR-0028).
 pub const USER_BASE: i128 = 1_162_261_467;
-/// The blocks of the system disk.
-pub const DISK_BLOCKS: usize = 2187;
+/// The blocks of the system disk, 3⁸: its programs take about a third
+/// (ADR-0077).
+pub const DISK_BLOCKS: usize = 6561;
 
 /// What `tos run --display` types first, so that the session is the Workspace:
 /// Log Out ends the shell, and the machine with it (ADR-0067).
 pub const WORKSPACE_SESSION: &str = "workspace && exit\n";
 /// The inodes of the system disk.
-pub const DISK_INODES: usize = 400;
+pub const DISK_INODES: usize = 729;
 
 /// The `os/` directory.
 #[must_use]

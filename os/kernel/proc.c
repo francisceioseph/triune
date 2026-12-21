@@ -54,8 +54,6 @@ struct proc *allocproc(void) {
     p->brk = 0;
     p->heap_base = 0;
     p->cwd = NULL;
-    p->cwdpath[0] = '/';
-    p->cwdpath[1] = 0;
     p->name[0] = 0;
     for (word i = 0; i < NOFILE; i++)
         p->ofile[i] = NULL;
@@ -81,8 +79,9 @@ void freeproc(struct proc *p) {
 static void forkret(void) {
     struct proc *p = myproc();
     if (p == initproc && p->tf.epc == 0) {
-        p->cwd = namei("/");
-        if (kexec("/bin/init", "/bin/init", 10, 1, 0) < 0)
+        word err;
+        p->cwd = namei("/", &err);
+        if (p->cwd == NULL || kexec("/bin/init", "/bin/init", 10, 1, 0) < 0)
             panic("cannot run /bin/init");
     }
     usertrapret();
@@ -175,7 +174,6 @@ word kfork(void) {
             np->ofile[i] = filedup(p->ofile[i]);
     }
     np->cwd = idup(p->cwd);
-    strncpy_k(np->cwdpath, p->cwdpath, MAXPATH);
     strncpy_k(np->name, p->name, 16);
     np->parent = p;
     signal_fork(p, np);

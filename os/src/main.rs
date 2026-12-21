@@ -129,10 +129,20 @@ fn build(out: &Path, fresh: bool, seconds: i64) -> Result<(Image, Image), Vec<St
     fs::write(out.join("firmware.tim"), firmware.to_string()).map_err(io)?;
     fs::write(out.join("kernel.tim"), kernel.to_string()).map_err(io)?;
     let path = out.join("disk.img");
-    let current = fs::File::open(&path).is_ok_and(|mut f| {
-        let mut start = vec![0; tos::mkfs::MAGIC_END];
-        f.read_exact(&mut start).is_ok() && tos::mkfs::holds_this_format(&start)
+    let blocks = fs::File::open(&path).ok().and_then(|mut f| {
+        let mut start = vec![0; tos::mkfs::SIZE_END];
+        f.read_exact(&mut start).ok()?;
+        tos::mkfs::blocks_of(&start)
     });
+    let current = blocks.is_some();
+    if let Some(blocks) = blocks.filter(|&b| !fresh && b < tos::DISK_BLOCKS) {
+        eprintln!(
+            "tos: {} has {blocks} blocks, and new disks have {}; --fresh builds a new one, \
+             without the files kept in this one",
+            path.display(),
+            tos::DISK_BLOCKS
+        );
+    }
     if !fresh && path.exists() && !current {
         eprintln!(
             "tos: {} is not a disk of this version of Triune OS; building a new one",

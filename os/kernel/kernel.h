@@ -16,7 +16,11 @@ typedef __tryte tryte;
 #define NPROC 32                  /* processes */
 #define NOFILE 16                 /* open files per process */
 #define NFILE 64                  /* open files in the system */
-#define NINODE 48                 /* inodes in memory */
+/* Inodes in memory: one for each open file, one for the working directory
+   of each process, and some for the call that runs. Calls about files never
+   sleep, so only one runs, and it holds at most six: the table cannot fill
+   (ADR-0077). */
+#define NINODE (NFILE + NPROC + 12)
 #define NBUF 32                   /* blocks in the cache */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
@@ -159,7 +163,6 @@ struct proc {
     struct context ctx;
     struct file *ofile[NOFILE];
     struct inode *cwd;
-    char cwdpath[MAXPATH];
     char name[16];
     word pgid;                    /* the process group */
     word sigpending, sigblocked;  /* sets of signals: digit s − 1 is signal s */
@@ -242,7 +245,7 @@ word consoleread(word dst, word n);
 word consolewrite(word src, word n);
 
 /* disk.c */
-void disk_rw(word block, word pa, word write);
+word disk_rw(word block, word pa, word write);
 word disk_blocks(void);
 
 /* bio.c */
@@ -253,7 +256,7 @@ struct buf {
 };
 void binit(void);
 struct buf *bread(word blockno);
-void bwrite(struct buf *b);
+word bwrite(struct buf *b);
 void brelse(struct buf *b);
 
 /* time.c */
@@ -269,6 +272,7 @@ word timespec_ticks(word addr, word *ticks);
 #define T_DEV 3
 #define DIRSIZ 24
 #define NDIRECT 12
+#define ROOTINO 1                 /* the root directory's inode */
 #define NINDIRECT 729
 struct inode {
     word inum, ref, valid;
@@ -279,20 +283,20 @@ struct inode {
 void fsinit(void);
 struct inode *iget(word inum);
 struct inode *idup(struct inode *ip);
-void ilock(struct inode *ip);
+word ilock(struct inode *ip);
 void iput(struct inode *ip);
-void iupdate(struct inode *ip);
-struct inode *ialloc(word type);
+word iupdate(struct inode *ip);
+struct inode *ialloc(word type, word *err);
 void itrunc(struct inode *ip);
 word itruncate(struct inode *ip, word size);
 word dirset(struct inode *dp, word off, const char *name, word inum);
 word readi(struct inode *ip, word user, word dst, word off, word n);
 word writei(struct inode *ip, word user, word src, word off, word n);
-struct inode *dirlookup(struct inode *dp, const char *name, word *poff);
+struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err);
 word dirlink(struct inode *dp, const char *name, word inum);
 word dirent_at(struct inode *dp, word off, word *inum, char *name);
-struct inode *namei(const char *path);
-struct inode *nameiparent(const char *path, char *name);
+struct inode *namei(const char *path, word *err);
+struct inode *nameiparent(const char *path, char *name, word *err);
 
 /* file.c */
 #define FD_NONE 0

@@ -8,7 +8,6 @@
 #include "kernel.h"
 
 #define FSMAGIC 19372402344       /* the trytes 84, 70, 50: "TF2" */
-#define ROOTINO 1
 #define IPB 38                    /* inodes per block: 38 × 57 trytes */
 #define INODE_TRYTES 57           /* 19 words */
 #define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */
@@ -24,6 +23,8 @@ static struct inode itable[NINODE];
 
 void fsinit(void) {
     struct buf *b = bread(1);
+    if (b == NULL)
+        panic("cannot read the disk");
     word *w = (word *)b->data;
     if (w[0] != FSMAGIC)
         panic("the disk holds no Triune file system");
@@ -36,26 +37,33 @@ void fsinit(void) {
         itable[i].ref = 0;
 }
 
-static void bzero_block(word bn) {
+/* Fills block bn with zeros. Returns 0, or −EIO. */
+static word bzero_block(word bn) {
     struct buf *b = bread(bn);
+    if (b == NULL)
+        return -EIO;
     memset_t((tryte *)b->data, 0, PAGE);
-    bwrite(b);
+    word r = bwrite(b);
     brelse(b);
+    return r;
 }
 
-/* A free block, zeroed and marked used, or 0 if the disk is full. The map
-   holds one tryte per block: 0 free, 1 used. */
+/* A free block, zeroed and marked used; 0 if the disk is full, or −EIO.
+   The map holds one tryte per block: 0 free, 1 used. */
 static word balloc(void) {
     for (word base = 0; base < sb_size; base = base + PAGE) {
         struct buf *b = bread(sb_bmapstart + base / PAGE);
+        if (b == NULL)
+            return -EIO;
         tryte *map = (tryte *)b->data;
         for (word i = 0; i < PAGE && base + i < sb_size; i++) {
             if (map[i] == 0) {
                 map[i] = 1;
-                bwrite(b);
+                word r = bwrite(b);
                 brelse(b);
-                bzero_block(base + i);
-                return base + i;
+                if (r == 0)
+                    r = bzero_block(base + i);
+                return r < 0 ? r : base + i;
             }
         }
         brelse(b);
@@ -63,17 +71,26 @@ static word balloc(void) {
     return 0;
 }
 
+/* Marks block bn free. A block that cannot be marked stays used: lost, but
+   never given to two files. */
 static void bfree(word bn) {
+    if (bn <= 0 || bn >= sb_size)
+        return;
     struct buf *b = bread(sb_bmapstart + bn / PAGE);
+    if (b == NULL)
+        return;
     tryte *map = (tryte *)b->data;
     map[bn % PAGE] = 0;
     bwrite(b);
     brelse(b);
 }
 
-/* The words of inode inum on its disk block, which the caller releases. */
+/* The words of inode inum on its disk block, which the caller releases;
+   NULL if the disk cannot read it. */
 static word *dinode(word inum, struct buf **bp) {
-    *bp = bread(sb_inodestart + inum / IPB);
+    *bp = inum > 0 && inum < sb_ninodes ? bread(sb_inodestart + inum / IPB) : NULL;
+    if (*bp == NULL)
+        return NULL;
     return (word *)((*bp)->data + (inum % IPB) * INODE_TRYTES);
 }
 
@@ -88,6 +105,7 @@ struct inode *iget(word inum) {
         if (empty == NULL && ip->ref == 0)
             empty = ip;
     }
+    /* A bug of the kernel: see NINODE. */
     if (empty == NULL)
         panic("iget: no inodes");
     empty->inum = inum;
@@ -101,12 +119,15 @@ struct inode *idup(struct inode *ip) {
     return ip;
 }
 
-/* Reads the inode from the disk if it is not in memory yet. */
-void ilock(struct inode *ip) {
+/* Reads the inode from the disk if it is not in memory yet. Returns 0, or
+   −EIO if it cannot be read or is free, which no entry should name. */
+word ilock(struct inode *ip) {
     if (ip->valid)
-        return;
+        return 0;
     struct buf *b;
     word *d = dinode(ip->inum, &b);
+    if (d == NULL)
+        return -EIO;
     ip->type = d[0];
     ip->major = d[1];
     ip->minor = d[2];
@@ -116,14 +137,18 @@ void ilock(struct inode *ip) {
         ip->addrs[i] = d[5 + i];
     ip->mtime = d[6 + NDIRECT];
     brelse(b);
-    ip->valid = 1;
     if (ip->type == 0)
-        panic("ilock: free inode");
+        return -EIO;
+    ip->valid = 1;
+    return 0;
 }
 
-void iupdate(struct inode *ip) {
+/* Writes the inode to the disk. Returns 0, or −EIO. */
+word iupdate(struct inode *ip) {
     struct buf *b;
     word *d = dinode(ip->inum, &b);
+    if (d == NULL)
+        return -EIO;
     d[0] = ip->type;
     d[1] = ip->major;
     d[2] = ip->minor;
@@ -132,8 +157,9 @@ void iupdate(struct inode *ip) {
     for (word i = 0; i <= NDIRECT; i++)
         d[5 + i] = ip->addrs[i];
     d[6 + NDIRECT] = ip->mtime;
-    bwrite(b);
+    word r = bwrite(b);
     brelse(b);
+    return r;
 }
 
 /* Drops a reference. The last reference to an inode with no links frees
@@ -148,55 +174,82 @@ void iput(struct inode *ip) {
     ip->ref--;
 }
 
-/* A new inode of the given type, or NULL if none is free. */
-struct inode *ialloc(word type) {
+/* A new inode of the given type; or NULL, with −ENOSPC in *err if none is
+   free, or −EIO. */
+struct inode *ialloc(word type, word *err) {
     for (word inum = 1; inum < sb_ninodes; inum++) {
         struct buf *b;
         word *d = dinode(inum, &b);
+        if (d == NULL) {
+            *err = -EIO;
+            return NULL;
+        }
         if (d[0] == 0) {
             memset_t((tryte *)d, 0, INODE_TRYTES);
             d[0] = type;
             d[6 + NDIRECT] = now_seconds();
-            bwrite(b);
+            word r = bwrite(b);
             brelse(b);
+            if (r < 0) {
+                *err = r;
+                return NULL;
+            }
             struct inode *ip = iget(inum);
             ip->valid = 0;
-            ilock(ip);
+            r = ilock(ip);
+            if (r < 0) {
+                iput(ip);
+                *err = r;
+                return NULL;
+            }
             return ip;
         }
         brelse(b);
     }
+    *err = -ENOSPC;
     return NULL;
 }
 
 /* The disk block that holds block bn of the file, allocated if needed; 0
-   if the disk is full or bn is past the largest file. */
+   if the disk is full or bn is past the largest file, or −EIO. */
 static word bmap(struct inode *ip, word bn) {
     if (bn < NDIRECT) {
-        if (ip->addrs[bn] == 0)
-            ip->addrs[bn] = balloc();
+        if (ip->addrs[bn] == 0) {
+            word a = balloc();
+            if (a <= 0)
+                return a;
+            ip->addrs[bn] = a;
+        }
         return ip->addrs[bn];
     }
     bn = bn - NDIRECT;
     if (bn >= NINDIRECT)
         return 0;
-    if (ip->addrs[NDIRECT] == 0)
-        ip->addrs[NDIRECT] = balloc();
-    if (ip->addrs[NDIRECT] == 0)
-        return 0;
+    if (ip->addrs[NDIRECT] == 0) {
+        word a = balloc();
+        if (a <= 0)
+            return a;
+        ip->addrs[NDIRECT] = a;
+    }
     struct buf *b = bread(ip->addrs[NDIRECT]);
+    if (b == NULL)
+        return -EIO;
     word *a = (word *)b->data;
     word addr = a[bn];
     if (addr == 0) {
         addr = balloc();
-        a[bn] = addr;
-        bwrite(b);
+        if (addr > 0) {
+            a[bn] = addr;
+            if (bwrite(b) < 0)
+                addr = -EIO;
+        }
     }
     brelse(b);
     return addr;
 }
 
-/* Frees the blocks of ip from block n on: with n = 0, all of them. */
+/* Frees the blocks of ip from block n on: with n = 0, all of them. If the
+   indirect block cannot be read, the blocks it names stay used. */
 static void ifree_from(struct inode *ip, word n) {
     for (word i = n; i < NDIRECT; i++) {
         if (ip->addrs[i] != 0) {
@@ -207,18 +260,20 @@ static void ifree_from(struct inode *ip, word n) {
     if (ip->addrs[NDIRECT] != 0) {
         word first = n > NDIRECT ? n - NDIRECT : 0;
         struct buf *b = bread(ip->addrs[NDIRECT]);
-        word *a = (word *)b->data;
-        word changed = 0;
-        for (word i = first; i < NINDIRECT; i++) {
-            if (a[i] != 0) {
-                bfree(a[i]);
-                a[i] = 0;
-                changed = 1;
+        if (b != NULL) {
+            word *a = (word *)b->data;
+            word changed = 0;
+            for (word i = first; i < NINDIRECT; i++) {
+                if (a[i] != 0) {
+                    bfree(a[i]);
+                    a[i] = 0;
+                    changed = 1;
+                }
             }
+            if (changed && first > 0)
+                bwrite(b);
+            brelse(b);
         }
-        if (changed && first > 0)
-            bwrite(b);
-        brelse(b);
         if (first == 0) {
             bfree(ip->addrs[NDIRECT]);
             ip->addrs[NDIRECT] = 0;
@@ -244,8 +299,7 @@ word itruncate(struct inode *ip, word size) {
         ifree_from(ip, (size + PAGE - 1) / PAGE);
         ip->size = size;
         ip->mtime = now_seconds();
-        iupdate(ip);
-        return 0;
+        return iupdate(ip);
     }
     tryte zero[243];
     memset_t(zero, 0, 243);
@@ -261,8 +315,8 @@ word itruncate(struct inode *ip, word size) {
 }
 
 /* Reads n trytes from offset off to dst, an address in the current
-   process if user is 1, else in the kernel. Returns the number read, or
-   −EFAULT. */
+   process if user is 1, else in the kernel. Returns the number read, or,
+   if there is none, −EFAULT or −EIO. */
 word readi(struct inode *ip, word user, word dst, word off, word n) {
     if (off > ip->size || n < 0)
         return 0;
@@ -271,9 +325,9 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
     word done = 0;
     while (done < n) {
         word bn = bmap(ip, off / PAGE);
-        if (bn == 0)
-            break;
-        struct buf *b = bread(bn);
+        struct buf *b = bn > 0 ? bread(bn) : NULL;
+        if (b == NULL)
+            return done > 0 ? done : -EIO;
         word m = PAGE - off % PAGE;
         if (m > n - done)
             m = n - done;
@@ -281,7 +335,7 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
         if (user) {
             if (copyout(myproc()->root, dst, src, m) < 0) {
                 brelse(b);
-                return -EFAULT;
+                return done > 0 ? done : -EFAULT;
             }
         } else {
             memmove_t((tryte *)dst, src, m);
@@ -295,7 +349,8 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
 }
 
 /* Writes n trytes from src at offset off, growing the file. Data from a
-   process must be octets. Returns the number written, or −errno. */
+   process must be octets. Returns the number written, or, if there is
+   none, −errno. */
 word writei(struct inode *ip, word user, word src, word off, word n) {
     if (off > ip->size || n < 0)
         return -EINVAL;
@@ -303,11 +358,18 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
         return -EFBIG;
     tryte chunk[243];
     word done = 0;
-    while (done < n) {
+    word err = 0;
+    while (done < n && err == 0) {
         word bn = bmap(ip, off / PAGE);
-        if (bn == 0)
+        if (bn <= 0) {
+            err = bn == 0 ? -ENOSPC : bn;
             break;
+        }
         struct buf *b = bread(bn);
+        if (b == NULL) {
+            err = -EIO;
+            break;
+        }
         word m = PAGE - off % PAGE;
         if (m > n - done)
             m = n - done;
@@ -315,22 +377,22 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
             m = 243;
         tryte *dst = (tryte *)(b->data + off % PAGE);
         if (user) {
-            if (copyin(myproc()->root, chunk, src, m) < 0) {
-                brelse(b);
-                return done > 0 ? done : -EFAULT;
+            if (copyin(myproc()->root, chunk, src, m) < 0)
+                err = -EFAULT;
+            for (word i = 0; i < m && err == 0; i++) {
+                if (chunk[i] < 0 || chunk[i] > 255)
+                    err = -EINVAL;
             }
-            for (word i = 0; i < m; i++) {
-                if (chunk[i] < 0 || chunk[i] > 255) {
-                    brelse(b);
-                    return done > 0 ? done : -EINVAL;
-                }
-            }
-            memmove_t(dst, chunk, m);
+            if (err == 0)
+                memmove_t(dst, chunk, m);
         } else {
             memmove_t(dst, (tryte *)src, m);
         }
-        bwrite(b);
+        if (err == 0)
+            err = bwrite(b);
         brelse(b);
+        if (err != 0)
+            break;
         done = done + m;
         off = off + m;
         src = src + m;
@@ -339,52 +401,48 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
     }
     if (done > 0)
         ip->mtime = now_seconds();
-    iupdate(ip);
-    if (done == 0 && n > 0)
-        return -ENOSPC;
-    return done;
+    /* Also after an error: a block may have been added. */
+    word r = iupdate(ip);
+    if (r < 0)
+        return r;
+    return done > 0 ? done : err;
 }
 
 static word namecmp(const char *a, const char *b) {
     return strncmp_k(a, b, DIRSIZ);
 }
 
-/* Looks name up in directory dp. Returns its inode and, if poff is not
-   NULL, the entry's offset; or NULL. */
-struct inode *dirlookup(struct inode *dp, const char *name, word *poff) {
+/* Reads the entry at offset off of directory dp. Returns 0, or −EIO. */
+static word direntry(struct inode *dp, word off, struct dirent_k *de) {
+    return readi(dp, 0, (word)de, off, DIRENT_TRYTES) == DIRENT_TRYTES ? 0 : -EIO;
+}
+
+/* Looks name up in directory dp. Returns its inode, read from the disk,
+   and, if poff is not NULL, the entry's offset; or NULL, with −ENOENT or
+   −EIO in *err. */
+struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err) {
     struct dirent_k de;
     for (word off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
-        readi(dp, 0, (word)&de, off, DIRENT_TRYTES);
+        if (direntry(dp, off, &de) < 0) {
+            *err = -EIO;
+            return NULL;
+        }
         if (de.inum == 0)
             continue;
         if (namecmp(name, de.name) == 0) {
             if (poff != NULL)
                 *poff = off;
-            return iget(de.inum);
+            struct inode *ip = iget(de.inum);
+            if (ilock(ip) < 0) {
+                iput(ip);
+                *err = -EIO;
+                return NULL;
+            }
+            return ip;
         }
     }
+    *err = -ENOENT;
     return NULL;
-}
-
-/* Adds the entry (name, inum) to directory dp. Returns 0, or −errno. */
-word dirlink(struct inode *dp, const char *name, word inum) {
-    struct inode *ip = dirlookup(dp, name, NULL);
-    if (ip != NULL) {
-        iput(ip);
-        return -EEXIST;
-    }
-    struct dirent_k de;
-    word off;
-    for (off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
-        readi(dp, 0, (word)&de, off, DIRENT_TRYTES);
-        if (de.inum == 0)
-            break;
-    }
-    strncpy_k(de.name, name, DIRSIZ);
-    de.inum = inum;
-    if (writei(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES)
-        return -ENOSPC;
-    return 0;
 }
 
 /* Writes the entry (name, inum) at offset off of directory dp, over the
@@ -394,18 +452,42 @@ word dirset(struct inode *dp, word off, const char *name, word inum) {
     memset_t((tryte *)&de, 0, DIRENT_TRYTES);
     strncpy_k(de.name, name, DIRSIZ);
     de.inum = inum;
-    if (writei(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES)
-        return -ENOSPC;
-    return 0;
+    word r = writei(dp, 0, (word)&de, off, DIRENT_TRYTES);
+    if (r < 0)
+        return r;
+    return r == DIRENT_TRYTES ? 0 : -ENOSPC;
+}
+
+/* Adds the entry (name, inum) to directory dp. Returns 0, or −errno. */
+word dirlink(struct inode *dp, const char *name, word inum) {
+    word err;
+    struct inode *ip = dirlookup(dp, name, NULL, &err);
+    if (ip != NULL) {
+        iput(ip);
+        return -EEXIST;
+    }
+    if (err != -ENOENT)
+        return err;
+    struct dirent_k de;
+    word off;
+    for (off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
+        if (direntry(dp, off, &de) < 0)
+            return -EIO;
+        if (de.inum == 0)
+            break;
+    }
+    return dirset(dp, off, name, inum);
 }
 
 /* The entry at offset off: its inode number (0 for a free slot) and name,
-   with a 0 after it. Returns the offset of the next entry, or −1 at the end. */
+   with a 0 after it. Returns the offset of the next entry, −1 at the end,
+   or −EIO. */
 word dirent_at(struct inode *dp, word off, word *inum, char *name) {
     if (off >= dp->size)
         return -1;
     struct dirent_k de;
-    readi(dp, 0, (word)&de, off, DIRENT_TRYTES);
+    if (direntry(dp, off, &de) < 0)
+        return -EIO;
     *inum = de.inum;
     for (word i = 0; i < DIRSIZ; i++)
         name[i] = de.name[i];
@@ -413,9 +495,10 @@ word dirent_at(struct inode *dp, word off, word *inum, char *name) {
     return off + DIRENT_TRYTES;
 }
 
-/* Copies the next element of path to name and returns what follows it, or
-   NULL when there is none. */
-static const char *skipelem(const char *path, char *name) {
+/* Copies the next element of path to name, its length to *len, and returns
+   what follows it, or NULL when there is none. A length past DIRSIZ says
+   that the name was cut. */
+static const char *skipelem(const char *path, char *name, word *len) {
     while (*path == '/')
         path++;
     if (*path == 0)
@@ -423,54 +506,70 @@ static const char *skipelem(const char *path, char *name) {
     const char *s = path;
     while (*path != '/' && *path != 0)
         path++;
-    word len = (word)(path - s);
-    if (len > DIRSIZ)
-        len = DIRSIZ;
-    for (word i = 0; i < len; i++)
+    word n = (word)(path - s);
+    *len = n;
+    if (n > DIRSIZ)
+        n = DIRSIZ;
+    for (word i = 0; i < n; i++)
         name[i] = s[i];
-    if (len < DIRSIZ)
-        name[len] = 0;
+    if (n < DIRSIZ)
+        name[n] = 0;
     while (*path == '/')
         path++;
     return path;
 }
 
 /* Walks path. With parent, stops one element early and puts the last
-   element in name. */
-static struct inode *namex(const char *path, word parent, char *name) {
+   element in name. Returns NULL, with −errno in *err, if it cannot. */
+static struct inode *namex(const char *path, word parent, char *name, word *err) {
     struct inode *ip;
     if (*path == '/') {
         ip = iget(ROOTINO);
     } else {
         ip = idup(myproc()->cwd);
     }
-    while ((path = skipelem(path, name)) != NULL) {
-        ilock(ip);
-        if (ip->type != T_DIR) {
-            iput(ip);
-            return NULL;
+    *err = ilock(ip);
+    word len = 0;
+    word slash = 0;               /* whether a '/' follows the last element */
+    while (*err == 0) {
+        const char *rest = skipelem(path, name, &len);
+        if (rest == NULL)
+            break;
+        slash = (word)(rest[-1] == '/');
+        path = rest;
+        if (ip->type != T_DIR)
+            *err = -ENOTDIR;
+        else if (len > DIRSIZ)
+            *err = -ENAMETOOLONG;
+        else if (parent && *path == 0) {
+            /* Nothing can be added to a directory that was removed. */
+            if (ip->nlink > 0)
+                return ip;
+            *err = -ENOENT;
+        } else {
+            struct inode *next = dirlookup(ip, name, NULL, err);
+            if (next != NULL) {
+                iput(ip);
+                ip = next;
+            }
         }
-        if (parent && *path == 0)
-            return ip;
-        struct inode *next = dirlookup(ip, name, NULL);
-        iput(ip);
-        if (next == NULL)
-            return NULL;
-        ip = next;
     }
-    if (parent) {
+    if (*err == 0 && parent)
+        *err = -ENOENT;           /* a path with no element, such as "/" */
+    if (*err == 0 && slash && ip->type != T_DIR)
+        *err = -ENOTDIR;
+    if (*err != 0) {
         iput(ip);
         return NULL;
     }
-    ilock(ip);
     return ip;
 }
 
-struct inode *namei(const char *path) {
+struct inode *namei(const char *path, word *err) {
     char name[DIRSIZ + 1];
-    return namex(path, 0, name);
+    return namex(path, 0, name, err);
 }
 
-struct inode *nameiparent(const char *path, char *name) {
-    return namex(path, 1, name);
+struct inode *nameiparent(const char *path, char *name, word *err) {
+    return namex(path, 1, name, err);
 }
