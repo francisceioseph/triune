@@ -1,6 +1,6 @@
 # ADR-0075: Draw pictures of pixels in windows, and paint again only what changed in them
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Affects:** the modules `Image`, `Canvas` and `TUI` of Triune OS ([os/tui.md](../../os/tui.md)), `paint`, `workspace`
 

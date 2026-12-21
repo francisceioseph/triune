@@ -1,6 +1,6 @@
 # ADR-0076: Keep pictures in PPM files, a channel to an octet
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Affects:** the module `Paint` of Triune OS ([os/tui.md](../../os/tui.md)), `workspace`, `paint`
 

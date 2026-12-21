@@ -1,6 +1,6 @@
 # ADR-0067: Let Log Out end the session that `tos run --display` starts
 
-- **Status:** Accepted
+- **Status:** Accepted; what it says of `paint`, which is now a window, is superseded by [ADR-0075](0075-pictures-in-windows.md)
 - **Date:** 2026-12-19
 - **Affects:** `tos run`, `paint`
 
