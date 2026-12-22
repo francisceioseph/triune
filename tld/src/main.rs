@@ -7,18 +7,26 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 use tisa::object::Object;
-use tld::{Input, link_at, link_exec};
+use tld::{Input, Stub, link_at, link_exec_with, link_library};
 
 const USAGE: &str = "\
-Usage: tld [--exec] [--gc-sections] [--map FILE] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+Usage: tld [--exec] [--uses SYMBOLS]... [--gc-sections] [--map FILE] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+       tld --library NAME [--symbols FILE] [--uses SYMBOLS]... --text ADDRESS [-o OUTPUT] OBJECT.tob...
 
 Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file,
-or with --exec into a TRIUNE executable for Triune OS (spec §12.6).
+or with --exec into a TRIUNE executable for Triune OS, or with --library
+into a shared library for such executables (spec §12.6).
 Sections are placed in the order the objects are given.
 
 Options:
-  -x, --exec            write an executable: binary, with .data on a page
-                        of its own after .rodata
+  -x, --exec            write an executable: binary, with .rodata and .data
+                        on pages of their own
+  --library <NAME>      write the shared library NAME, which holds every
+                        section and has no entry point
+  --symbols <FILE>      with --library, write to FILE what --uses reads: the
+                        library's name, stamp and symbols
+  --uses <FILE>         link with the shared library whose symbols are in
+                        FILE; may be given again, for each library
   --gc-sections         leave out the sections that the entry point cannot
                         reach (spec §12.4)
   --map <FILE>          write to FILE how many trytes each object and each
@@ -42,6 +50,9 @@ struct Options {
     exec: bool,
     gc: bool,
     map: Option<String>,
+    library: Option<String>,
+    symbols: Option<String>,
+    uses: Vec<String>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
@@ -50,6 +61,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     let mut exec = false;
     let mut gc = false;
     let mut map = None;
+    let (mut library, mut symbols, mut uses) = (None, None, Vec::new());
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -62,6 +74,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             }
             "-x" | "--exec" => exec = true,
             "--gc-sections" => gc = true,
+            "--library" => library = Some(args.next().ok_or("--library needs a name")?),
+            "--symbols" => symbols = Some(args.next().ok_or("--symbols needs a file name")?),
+            "--uses" => uses.push(args.next().ok_or("--uses needs a file name")?),
             "--map" => map = Some(args.next().ok_or("--map needs a file name")?),
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "--text" => {
@@ -76,6 +91,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     if inputs.is_empty() {
         return Err("no input given".into());
     }
+    if library.is_some() && (exec || gc) {
+        return Err("--library goes with neither --exec nor --gc-sections".into());
+    }
+    if symbols.is_some() && library.is_none() {
+        return Err("--symbols is for --library".into());
+    }
+    if !uses.is_empty() && library.is_none() && !exec {
+        return Err("--uses is for --exec and --library".into());
+    }
     Ok(Some(Options {
         inputs,
         output,
@@ -83,6 +107,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         exec,
         gc,
         map,
+        library,
+        symbols,
+        uses,
     }))
 }
 
@@ -96,8 +123,14 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
             object,
         });
     }
+    let mut stubs = Vec::new();
+    for path in &options.uses {
+        let text = fs::read_to_string(path).map_err(|e| (EXIT_IO, format!("{path}: {e}")))?;
+        stubs.push(Stub::parse(&text).map_err(|e| (EXIT_INPUT, format!("{path}: {e}")))?);
+    }
+    let uses: Vec<&Stub> = stubs.iter().collect();
     if options.gc {
-        inputs = tld::collect(&inputs);
+        inputs = tld::collect_with(&inputs, &uses);
     }
     if let Some(path) = &options.map {
         fs::write(path, tld::size_map(&inputs)).map_err(|e| (EXIT_IO, format!("{path}: {e}")))?;
@@ -106,10 +139,18 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
         (EXIT_INPUT, lines.join("\n"))
     };
-    if options.exec {
-        let octets = link_exec(&inputs, options.text)
-            .map_err(report)?
-            .to_octets();
+    if options.exec || options.library.is_some() {
+        let file = if let Some(name) = &options.library {
+            let lib = link_library(name, &inputs, options.text, &uses).map_err(report)?;
+            if let Some(path) = &options.symbols {
+                fs::write(path, lib.stub.to_string())
+                    .map_err(|e| (EXIT_IO, format!("{path}: {e}")))?;
+            }
+            lib.file
+        } else {
+            link_exec_with(&inputs, options.text, &uses).map_err(report)?
+        };
+        let octets = file.to_octets();
         return match &options.output {
             Some(path) => fs::write(path, octets),
             None => std::io::stdout().lock().write_all(&octets),

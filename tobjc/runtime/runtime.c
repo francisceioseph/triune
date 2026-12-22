@@ -7,16 +7,13 @@
 #include <unistd.h>
 #include <tobjc.h>
 
-static int attached;
-
 /* Objects allocated and not yet freed. */
 static long live;
 
-/* Attaches the program's extensions to their classes, once. */
-static void attach_extensions(void) {
-    attached = 1;
-    for (long i = 0; TO_extensions[i] != NULL; i++) {
-        struct TOExtension *e = TO_extensions[i];
+/* Attaches the extensions of a list that ends with NULL to their classes. */
+void to_attach(struct TOExtension **extensions) {
+    for (long i = 0; extensions[i] != NULL; i++) {
+        struct TOExtension *e = extensions[i];
         e->next = e->cls->extensions;
         e->cls->extensions = e;
     }
@@ -122,8 +119,6 @@ IMP to_find(Class cls, SEL sel) {
     IMP imp = cache_get(cls, sel);
     if (imp != NULL)
         return imp;
-    if (!attached)
-        attach_extensions();
     imp = search_class(cls, sel);
     if (imp != NULL)
         cache_put(cls, sel, imp);

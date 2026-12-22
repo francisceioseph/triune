@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -113,23 +114,22 @@ static void under(void) {
     *(volatile char *)1549148330 = 1;
 }
 
-/* Runs the instruction whose first tryte is t and whose others are 0. The
-   strings of a program are in its text segment, which can be executed
-   (ADR-0027). */
-static void execute(const char *t) {
-    /* The word is at 0, 4 and 8, one of which is a multiple of 3. */
-    while ((__tword)t % 3 != 0)
-        t = t + 4;
-    void (*f)(void) = (void (*)(void))(__tword)t;
+/* Runs the instruction whose first tryte is t and whose others are 0, from a
+   page of its own: no other page can be both written and executed. */
+static void execute(int t) {
+    __tryte *at = mmap(NULL, 2187, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    *at = (__tryte)t;
+    mprotect(at, 2187, PROT_READ | PROT_EXEC);
+    void (*f)(void) = (void (*)(void))at;
     f();
 }
 
 static void breakpoint(void) {
-    execute("\365\0\0\0\365\0\0\0\365\0\0");
+    execute(245);
 }
 
 static void illegal(void) {
-    execute("\0\0\0\0\0\0\0\0\0\0");
+    execute(0);
 }
 
 static void touch(void) {

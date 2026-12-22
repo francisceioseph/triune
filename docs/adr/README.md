@@ -92,3 +92,4 @@ Rules:
 | [0080](0080-pages-when-touched.md) | Give memory when it is touched, copy it when it is written, and promise it before | Proposed |
 | [0081](0081-growing-stack.md) | Let the stack grow, and give signal handlers a stack of their own | Proposed |
 | [0082](0082-mapped-memory-and-spawn.md) | Map files and shared memory, and start programs without copying the process | Proposed |
+| [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Proposed |

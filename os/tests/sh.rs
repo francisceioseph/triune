@@ -14,8 +14,9 @@ use tvm::platform::System;
 /// No script here needs more instructions than this.
 const LIMIT: u64 = 400_000_000;
 
-/// RAM for the tests: 3¹⁴ trytes, 2187 pages.
-const RAM: usize = 4_782_969;
+/// RAM for the tests: 2 × 3¹⁴ trytes, 4374 pages. A script whose calls fill the
+/// stack needs about 2200 (`deep`, below).
+const RAM: usize = 9_565_938;
 
 /// The programs that the scripts use.
 const PROGRAMS: [&str; 13] = [
@@ -30,6 +31,7 @@ fn boot(files: &[(&str, &str)], input: &str) -> (Stop, String) {
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.mkdir("/tmp").unwrap();
+    tos::add_libraries(&mut fs).unwrap();
     for name in PROGRAMS {
         let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
         fs.add_file(&format!("/bin/{name}"), &exec.to_octets())

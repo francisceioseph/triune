@@ -61,7 +61,7 @@ A Unix-like system ([os/README.md](../../os/README.md)), whose interface is norm
 - **C library**, in Tri-C: the POSIX interfaces that [os/posix.md](../../os/posix.md) lists, with the environment, `<time.h>` and `<signal.h>`.
 - **Userland**, in TObjC over the system layer `System`: the shell, with variables, globbing and control flow ([os/sh.md](../../os/sh.md)), and some thirty utilities.
 
-Each program carries only the code it reaches: the linker drops unreachable sections, and TObjC classes keep only the methods whose selectors the program names.
+The libraries are shared: `/lib` holds `libc`, `libtobjc` and `libkit`, each at an address of its own, and every process that uses one uses the same pages ([ADR-0083](../adr/0083-shared-libraries.md)). Of its own code a program carries only what it reaches: the linker drops unreachable sections, and TObjC classes keep only the methods whose selectors are named.
 
 ## Design principles
 

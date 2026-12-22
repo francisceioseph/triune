@@ -25,7 +25,8 @@ typedef __tryte tryte;
 #define NREGION 48                /* regions of an address space */
 #define NOBJECT 81                /* programs with pages in memory, and mappings that
                                      processes share */
-#define EXEC_HEADER 48            /* octets of an executable's header (spec §12.6) */
+#define EXEC_HEADER 168           /* octets of an executable's header (spec §12.6) */
+#define SEGMENTS 3                /* of an executable: text, constants and data */
 #define NBUF 32                   /* blocks in the cache */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
@@ -197,7 +198,7 @@ word space_sync(struct space *s, word start, word end);
 void space_forget(struct object *o, word first);
 
 /* object.c */
-struct object *object_program(struct inode *ip, word text, word data);
+struct object *object_program(struct inode *ip, const word size[SEGMENTS]);
 struct object *object_file(struct inode *ip, word end);
 struct object *object_memory(word n);
 void object_hold(struct object *o);

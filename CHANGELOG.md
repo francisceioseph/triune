@@ -153,6 +153,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M23a: memory is given when it is touched (ADR-0080, proposed). `fork` shares every page and copies those that are written; a program is read from the disk as it runs, and its pages are shared and kept after it ends. `fork`, `brk` and `execve` promise the memory first, so they fail with `ENOMEM` and no program does later. A program that runs cannot be opened for writing: `ETXTBSY`. `sysinfo` and `getrusage` give the memory and the page faults.
 - M23b: the stack grows to 243 pages, where it had 8, and a page under it is never mapped; `sigaltstack` gives handlers with `SA_ONSTACK` another stack, so that a program can catch a stack that overflows (ADR-0081, proposed).
 - M23c: `mmap`, `munmap`, `mprotect` and `msync`, for files and for memory that processes share, with pages that can be written or executed but not both; and `posix_spawn`, whose child borrows its parent's memory, which `sh` and the kit now use to run programs (ADR-0082, proposed). The heap ends below `0h3400000`.
+- M23d: shared libraries, `libc`, `libtobjc` and `libkit`, at fixed addresses in `/lib` (ADR-0083, proposed). Executables have version 2 (spec §12.6): constants on pages of their own, which cannot be executed, and a list of libraries with a stamp each. `tld --library` makes one, and `tld --uses` links with it. `/bin` with `/lib` goes from 4 567 930 octets to 1 374 672. A disk of an earlier build must be built again.
 - ADR-0058 accepted as proposed.
 
 ### Changed

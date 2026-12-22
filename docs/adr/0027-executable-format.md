@@ -1,6 +1,6 @@
 # ADR-0027: Store programs for Triune OS as binary executables of tryte pairs, with text and data on separate pages
 
-- **Status:** Accepted
+- **Status:** Accepted; [ADR-0083](0083-shared-libraries.md) changes the format: version 2, with constants on pages of their own and shared libraries
 - **Date:** 2026-12-09
 - **Affects:** spec chapter 12, TLD, `tisa`, Triune OS
 

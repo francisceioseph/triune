@@ -21,7 +21,7 @@ struct object {
     word inum;
     word holds;                   /* the regions that use it, and the call that runs */
     word used;                    /* a program: when it was last let go of */
-    word text, data;              /* a program: the trytes of its segments */
+    word size[SEGMENTS];          /* a program: the trytes of its segments */
     word pages;
     word writable;                /* a file: some mapping may write to it */
     word dirty;                   /* a file: some mapping did */
@@ -174,17 +174,20 @@ void object_put(struct object *o) {
 
 /* The object of the executable ip, whose segments have these sizes, held for
    the caller. Returns NULL without memory. */
-struct object *object_program(struct inode *ip, word text, word data) {
+struct object *object_program(struct inode *ip, const word size[SEGMENTS]) {
     struct object *o = program_of(ip->inum);
     if (o != NULL) {
         o->holds++;
     } else {
-        o = object_new(PROGRAM, (text + PAGE - 1) / PAGE + (data + PAGE - 1) / PAGE);
+        word pages = 0;
+        for (word i = 0; i < SEGMENTS; i++)
+            pages = pages + (size[i] + PAGE - 1) / PAGE;
+        o = object_new(PROGRAM, pages);
         if (o == NULL)
             return NULL;
         o->inum = ip->inum;
-        o->text = text;
-        o->data = data;
+        for (word i = 0; i < SEGMENTS; i++)
+            o->size[i] = size[i];
     }
     if (o->ip == NULL)
         o->ip = idup(ip);
@@ -256,20 +259,18 @@ static word load(struct inode *ip, tryte *dst, word off, word n) {
     return 0;
 }
 
-/* Page k of a program: those of the text come first, then those of the
-   data. */
+/* Page k of a program: those of its segments follow one another, and so do
+   their trytes in the file. */
 static word load_program(struct object *o, word k, word page) {
-    word texts = (o->text + PAGE - 1) / PAGE;
-    word at = k * PAGE;           /* in the segment */
-    word size = o->text;
-    word off = EXEC_HEADER + 2 * at;
-    if (k >= texts) {
-        at = (k - texts) * PAGE;
-        size = o->data;
-        off = EXEC_HEADER + 2 * (o->text + at);
+    word off = EXEC_HEADER;
+    word i = 0;
+    while (k * PAGE >= o->size[i]) {
+        k = k - (o->size[i] + PAGE - 1) / PAGE;
+        off = off + 2 * o->size[i];
+        i++;
     }
-    word n = size - at < PAGE ? size - at : PAGE;
-    return load(o->ip, (tryte *)page, off, n);
+    word n = o->size[i] - k * PAGE;
+    return load(o->ip, (tryte *)page, off + 2 * k * PAGE, n < PAGE ? n : PAGE);
 }
 
 /* The octets of the file in its page k: none past its end. */

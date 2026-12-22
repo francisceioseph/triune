@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack) and [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -14,13 +14,27 @@ tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 
 `execve` rejects an executable whose text starts below `0h3000000`, or whose data and bss end above `0h3400000`.
 
+### Shared libraries
+
+A program may use up to four shared libraries ([spec §12.6](../spec/12-objects-and-linking.md#shared-libraries)). The library `NAME` is the file `/lib/NAME`, linked between `0h3400000` and `0h3700000`:
+
+| File | Base | Holds |
+|------|------|-------|
+| `/lib/libc` | `0h3400000` (= 1219657095) | the C library |
+| `/lib/libtobjc` | `0h3500000` (= 1234006002) | the runtime of Triune Objective-C, the Foundation and `System` |
+| `/lib/libkit` | `0h3600000` (= 1248354909) | the other library modules |
+
+`execve` maps them with the program. It fails with `ENOEXEC`, and the console says why, if one is not there, is no library, or has not the stamp that the program names. Each process has its own copy of a library's data. A file that is a library or a program in use cannot be written: `ETXTBSY`.
+
 ### Address space
 
 | Addresses | Contents | Access in U |
 |-----------|----------|-------------|
 | below `0h3000000` | the kernel, RAM and devices | none |
 | `0h3000000` (= 1162261467) … | the text segment | read, execute |
+| from the constants base | the constants | read |
 | from the data base, below `0h3400000` (= 1219657095) | the data segment, its bss, then the heap that `brk` grows | read, write |
+| `0h3400000` … 1 262 703 815 | the shared libraries, each with its text, constants and data | as theirs |
 | `0h3700000` (= 1262703816) … 1 549 148 327 | what `mmap` gives | as asked |
 | 1 549 148 328 … 1 549 150 514 | a page that is never mapped | none |
 | 1 549 150 515 … 1 549 681 955 | the stack: at most 243 pages of 2187 trytes, from the top down | read, write |

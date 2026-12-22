@@ -23,6 +23,7 @@ fn disk(programs: &[&str], files: &[(&str, &str)]) -> Disk {
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.mkdir("/tmp").unwrap();
+    tos::add_libraries(&mut fs).unwrap();
     for name in ["init", "sh"].iter().chain(programs) {
         let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
         fs.add_file(&format!("/bin/{name}"), &exec.to_octets())

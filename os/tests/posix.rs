@@ -122,6 +122,9 @@ fn disk_of(program: &tisa::exec::Executable) -> Fs {
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
+    if !program.uses.is_empty() {
+        tos::add_libraries(&mut fs).unwrap();
+    }
     fs
 }
 
@@ -343,6 +346,85 @@ fn writes_lose_nothing() {
     );
 }
 
+/// `execve` maps the shared libraries that a program names, and refuses it if
+/// one is not there or is another version (ADR-0083).
+#[test]
+fn programs_use_the_libraries_they_were_linked_with() {
+    use tisa::exec::Uses;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/linked.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_of(&program);
+    tos::add_libraries(&mut fs).unwrap();
+    let good = tos::program("echo").unwrap();
+    let mut add = |name: &str, change: &dyn Fn(&mut tisa::exec::Executable)| {
+        let mut exec = good.clone();
+        change(&mut exec);
+        fs.add_file(&format!("/bin/{name}"), &exec.to_octets())
+            .unwrap();
+    };
+    let one = tisa::Word::new(1).unwrap();
+    add("good", &|_| {});
+    add("stale", &|e| e.uses[0].stamp = one);
+    add("alone", &|e| {
+        e.uses.push(Uses {
+            name: "libnone".into(),
+            stamp: one,
+        });
+    });
+    // A program is no library.
+    fs.add_file("/lib/libwrong", &program.to_octets()).unwrap();
+    let mut wrong = good.clone();
+    wrong.uses.push(Uses {
+        name: "libwrong".into(),
+        stamp: one,
+    });
+    fs.add_file("/bin/program", &wrong.to_octets()).unwrap();
+    // Version 1: octets 6 … 11 hold the second word.
+    let mut old = good.to_octets();
+    old[6] = 1;
+    fs.add_file("/bin/old", &old).unwrap();
+    fs.add_file("/bin/cat", &tos::program("cat").unwrap().to_octets())
+        .unwrap();
+    let (stop, output) = run_on(fs.image().unwrap(), 0, b"", |system, _| {
+        system.run(Some(LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let kernel = |what: &str| format!("[kernel] {what}\n");
+    let (told, fault) = output.split_once("[kernel] pid ").expect("a fault");
+    assert!(fault.contains("instruction-page-fault"), "{fault}");
+    assert!(
+        fault.ends_with("\nconstants executed: signal 11\n"),
+        "{fault}"
+    );
+    assert_eq!(
+        told,
+        [
+            "hello\nhello\nstatus 0, spawned: ok\n".to_owned(),
+            kernel("/bin/stale was made for another /lib/libc"),
+            "/bin/stale: Exec format error\n".to_owned(),
+            kernel("/bin/stale was made for another /lib/libc"),
+            "status 1, spawned: Exec format error\n".to_owned(),
+            kernel("/bin/alone needs /lib/libnone, which is not there"),
+            "/bin/alone: Exec format error\n".to_owned(),
+            kernel("/bin/alone needs /lib/libnone, which is not there"),
+            "status 1, spawned: Exec format error\n".to_owned(),
+            kernel("/bin/program was made for another /lib/libwrong"),
+            "/bin/program: Exec format error\n".to_owned(),
+            kernel("/bin/program was made for another /lib/libwrong"),
+            "status 1, spawned: Exec format error\n\
+             /lib/libc: Exec format error\n\
+             status 1, spawned: Exec format error\n\
+             /bin/old: Exec format error\n\
+             status 1, spawned: Exec format error\n\
+             ready\n\
+             in use: Text file busy\n\
+             after: opened\n"
+                .to_owned(),
+        ]
+        .concat()
+    );
+}
+
 /// What programs wrote, without what the kernel says when it ends one, which
 /// may come in the middle of a line; and how often it did.
 fn without_kernel(output: &str) -> (String, usize) {
@@ -408,7 +490,8 @@ fn memory_is_given_when_touched() {
         )
         .unwrap();
     }
-    let bad = tos::program("echo").unwrap().to_octets();
+    tos::add_libraries(&mut fs).unwrap();
+    let bad = tos::program("ls").unwrap().to_octets();
     fs.add_file("/bin/bad", &bad).unwrap();
     let mut image = fs.image().unwrap();
     // Its second block, which its first page needs, cannot be read.
@@ -456,6 +539,7 @@ fn memory_is_mapped() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/mmap.c");
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let mut fs = disk_of(&program);
+    tos::add_libraries(&mut fs).unwrap();
     fs.add_file("/bin/echo", &tos::program("echo").unwrap().to_octets())
         .unwrap();
     let (stop, output, disk) = run_keeping(fs.image().unwrap(), 0, b"", |system, _| {

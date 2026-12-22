@@ -83,6 +83,23 @@ int execv(const char *path, char *const argv[]) {
     return execve(path, argv, environ);
 }
 
+/* Whether the file at path is a program that cannot run here, as one that was
+   linked with other libraries (ADR-0083): it starts with octets that no text
+   has. */
+static int is_binary(const char *path) {
+    char start[4];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, start, sizeof start);
+    close(fd);
+    for (ssize_t i = 0; i < n; i++) {
+        if (start[i] == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Runs the file at path. One that is no program is a script, which the
    shell runs with the same arguments (ADR-0071), put in args, which has room
    for two more than argv. */
@@ -90,6 +107,10 @@ static int run_file(const char *path, char *const argv[], char *const envp[], ch
     execve(path, argv, envp);
     if (errno != ENOEXEC || args == NULL)
         return -1;
+    if (is_binary(path)) {
+        errno = ENOEXEC;
+        return -1;
+    }
     args[0] = "sh";
     args[1] = (char *)path;
     int k = 2;

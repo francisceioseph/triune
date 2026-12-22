@@ -126,15 +126,14 @@ fn draw_disk(dir: &Path) -> Result<Vec<u8>, Vec<String>> {
         tos::program("init")?,
         tos::objc_program(&dir.join("draw.to"))?,
     );
-    let image = || -> Result<Vec<u8>, FsError> {
-        let mut fs = Fs::new(1000, 100);
-        fs.add_device("/dev/console", 1)?;
-        fs.add_device("/dev/screen", 2)?;
-        fs.add_file("/bin/init", &init.to_octets())?;
-        fs.add_file("/bin/sh", &draw.to_octets())?;
-        fs.image()
-    };
-    image().map_err(|e| vec![e.to_string()])
+    let err = |e: FsError| vec![e.to_string()];
+    let mut fs = Fs::new(1000, 100);
+    fs.add_device("/dev/console", 1).map_err(err)?;
+    fs.add_device("/dev/screen", 2).map_err(err)?;
+    fs.add_file("/bin/init", &init.to_octets()).map_err(err)?;
+    fs.add_file("/bin/sh", &draw.to_octets()).map_err(err)?;
+    tos::add_libraries(&mut fs)?;
+    fs.image().map_err(err)
 }
 
 /// The workloads whose names are in `names`, or all of them.

@@ -471,7 +471,7 @@ A program MUST NOT:
 
 ## 9. Compiling a program
 
-`tobjc` compiles a module to Tri-C. A program's modules, `libtobjc` and the **program module** that the driver generates are linked with the C library into a Triune OS executable ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors)).
+`tobjc` compiles a module to Tri-C. A program's module and the **program module** that the driver generates are linked with the shared libraries into a Triune OS executable ([ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md#selectors), [ADR-0083](../docs/adr/0083-shared-libraries.md)).
 
 The `tos` crate builds every `os/user/bin/NAME.to` as the program `/bin/NAME`.
 

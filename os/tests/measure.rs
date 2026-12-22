@@ -109,11 +109,19 @@ fn instructions() {
 #[test]
 #[ignore = "a tool: prints the sizes of programs"]
 fn sizes() {
-    for name in tos::program_names().unwrap() {
+    let libraries = tos::libraries().unwrap();
+    let libraries = libraries
+        .into_iter()
+        .map(|l| (l.library.stub.name, l.library.file));
+    let programs = tos::program_names().unwrap().into_iter().map(|name| {
         let exec = tos::program(&name).unwrap();
+        (name, exec)
+    });
+    for (name, exec) in libraries.chain(programs) {
         eprintln!(
-            "{name}: text {}, data {}, bss {}",
+            "{name}: text {}, constants {}, data {}, bss {}",
             exec.text.len(),
+            exec.rodata.len(),
             exec.data.len(),
             exec.bss_size
         );
@@ -142,6 +150,7 @@ fn profile() {
             )
         })
         .collect();
+    let libraries = tos::libraries().unwrap();
     let input = "ls -l /bin > /tmp/l\nsort /tmp/l > /tmp/s\nls /bin | wc -l\n\n\n\nexit\n";
     let mut system = System::boot(
         Config { ram_size: RAM },
@@ -169,6 +178,13 @@ fn profile() {
             tos::symbol_at(&kernel_symbols, pc)
                 .unwrap_or("?")
                 .to_owned()
+        } else if let Some(l) = libraries
+            .iter()
+            .rev()
+            .find(|l| i128::from(l.library.file.text_base) <= pc)
+        {
+            let symbol = tos::symbol_at(&l.symbols, pc).unwrap_or("?");
+            format!("{}: {symbol}", l.library.stub.name)
         } else {
             let word = hart.fetch(system.board()).ok().map(|(w, _)| w);
             let agrees = |i: usize| {

@@ -129,67 +129,94 @@ The relocation's field is at *P* = 19 722 + 15 = 19 737 and its target is *S* = 
 
 ## 12.6 Executables
 
-A **TRIUNE executable** is a program for Triune OS. A linker writes one instead of an image when asked; the kernel loads it from a file.
+A **TRIUNE executable** is a program for Triune OS, or a **shared library** that programs use. A linker writes one instead of an image when asked; the kernel loads it from a file.
 
 ### Format
 
-The file is a sequence of octets, read as trytes. Each tryte is a **tryte pair**: 2 octets, a little-endian two's-complement integer in −9 841 … 9 841, as in disk images ([§9.8](09-platform.md#disk-images)). The file holds a header of 8 words (24 trytes, 48 octets), then the trytes of the text segment, then those of the data segment. Each word is 3 trytes, least significant first ([§3.2](03-memory-model.md#32-multi-tryte-values)).
+The file is a sequence of octets, read as trytes. Each tryte is a **tryte pair**: 2 octets, a little-endian two's-complement integer in −9 841 … 9 841, as in disk images ([§9.8](09-platform.md#disk-images)). The file holds a header of 28 words (84 trytes, 168 octets), then the trytes of the text, of the constants and of the data. Each word is 3 trytes, least significant first ([§3.2](03-memory-model.md#32-multi-tryte-values)).
 
 | Word | Field | Value |
 |-----:|-------|-------|
 | 0 | `magic` | the trytes 84, 88, 69, which are `T`, `X` and `E` in ASCII: the word `0h3M037033` (= 26733745929) |
-| 1 | `version` | 1 |
-| 2 | `entry` | the initial `pc` |
-| 3 | `text_base` | the address of the text segment |
-| 4 | `text_size` | its size in trytes |
-| 5 | `data_base` | the address of the data segment |
-| 6 | `data_size` | the size in trytes of its initialized part |
-| 7 | `bss_size` | the number of zero trytes that follow it |
+| 1 | `version` | 2 |
+| 2 | `stamp` | 0 for a program; for a library, its **stamp**, below |
+| 3 | `entry` | the initial `pc` of a program; 0 for a library |
+| 4 | `text_base` | the address of the text segment |
+| 5 | `text_size` | its size in trytes |
+| 6 | `rodata_base` | the address of the constants |
+| 7 | `rodata_size` | their size in trytes |
+| 8 | `data_base` | the address of the data segment |
+| 9 | `data_size` | the size in trytes of its initialized part |
+| 10 | `bss_size` | the number of zero trytes that follow it |
+| 11 | `uses` | how many libraries it uses, 0 … 4 |
+| 12 … 27 | `library` | 4 words for each of them, then zeros |
 
-- The **text segment** holds `.text` and `.rodata`. A loader MUST map it readable and executable, and not writable ([§8.7](08-virtual-memory.md#87-permissions)).
+- The **text segment** holds `.text`. A loader MUST map it readable and executable, and not writable ([§8.7](08-virtual-memory.md#87-permissions)).
+- The **constants** are `.rodata`. A loader MUST map them readable, and neither writable nor executable.
 - The **data segment** holds `.data`, then `bss_size` zero trytes for `.bss`. A loader MUST map it readable and writable, and not executable.
 
 A reader MUST reject a file if:
 
 - it is shorter than the header, or `magic` or `version` differs;
-- its length is not exactly 48 + 2 × (`text_size` + `data_size`) octets;
+- its length is not exactly 168 + 2 × (`text_size` + `rodata_size` + `data_size`) octets;
 - an octet pair is not in −9 841 … 9 841;
 - a size is negative, or `text_size` is 0;
-- `text_base` or `data_base` is not a multiple of 2187, the size of a page ([§8.2](08-virtual-memory.md#82-pages));
+- `text_base`, `rodata_base` or `data_base` is not a multiple of 2187, the size of a page ([§8.2](08-virtual-memory.md#82-pages));
 - `text_base` is less than 2187;
-- `data_base` is less than `text_base` + `text_size`;
+- `rodata_base` is less than `text_base` + `text_size`, or `data_base` less than `rodata_base` + `rodata_size`;
 - `data_base` + `data_size` + `bss_size` − 1 is not a valid virtual address ([§8.3](08-virtual-memory.md#83-virtual-addresses));
-- `entry` is not a multiple of 3, or not in `text_base` … `text_base` + `text_size` − 1.
+- it is a program, and `entry` is not a multiple of 3, or not in `text_base` … `text_base` + `text_size` − 1;
+- it is a library, and `entry` is not 0;
+- `uses` is not in 0 … 4.
 
-> **Rationale.** Page 0 is never part of a program, so a null pointer faults. Text and data never share a page, so each page has one set of permissions.
+> **Rationale.** Page 0 is never part of a program, so a null pointer faults. The segments never share a page, so each page has one set of permissions.
+
+### Shared libraries
+
+A shared library is linked at fixed addresses, and a program that uses it is linked with those addresses. Nothing is changed when they are loaded.
+
+Each library that an executable uses takes 4 words of its header. The first three hold the library's name: one character in each tryte, then zeros up to 9 trytes. A name has 1 … 9 characters, each in 33 … 126 and none of them `/` (47). The fourth word is the stamp that the library MUST have, and is not 0.
+
+The **stamp** of a library is a number made from what its file holds. Let *t*₀, *t*₁, … be the trytes of the file, with the three of the field `stamp` taken as 0. Start with *s* = 0 and, for each tryte in order, let *s* be the word that is equal to 1 000 001 *s* + *t* modulo 3²⁷. The stamp is the last *s*, or 1 if that is 0.
+
+A loader MUST NOT run a program unless every library in its header is there, has that stamp in its header, and does not overlap the program or another library. It MAY trust the stamp in the library's header without computing it.
+
+A program's header MUST list every library that it uses, and every one that those use. The stamp of a library covers the stamps in its own header, so a loader need only look at the program's.
+
+> **Rationale.** An address in a program is right only for the very library it was linked with, so the check is for that library and not for a version that a person writes down. As 1 000 001 is not a multiple of 3, two files that differ in one tryte have different stamps ([ADR-0083](../docs/adr/0083-shared-libraries.md)).
 
 ### Linking an executable
 
 The layout of §12.4 applies, with two changes:
 
 - The origin MUST be a multiple of 2187. The default, `0h1000` (= 19683), is page 9.
-- After `.rodata`, the linker moves to the first multiple of 2187 at or after its end, the **data base**. `.data` and `.bss` are then placed as §12.4 says, from there.
+- After `.text`, and again after `.rodata`, the linker moves to the first multiple of 2187 at or after the end of the segment: the **constants base** and the **data base**. `.rodata`, `.data` and `.bss` are then placed as §12.4 says, from there.
 
 The segments are:
 
 | Segment | From | To |
 |---------|------|----|
-| text | the origin | the end of `.rodata`, or of `.text` if there is no `.rodata` |
+| text | the origin | the end of `.text` |
+| constants | the constants base | the end of `.rodata`, or the constants base if there is none |
 | data, initialized part | the data base | the end of `.data`, or the data base if there is none |
 | data, zeros (`bss_size`) | the end of the initialized part | the end of `.bss`, or of the initialized part if there is none |
 
 Gaps that alignment leaves inside a segment are written as zeros.
+
+**With libraries.** A program may be linked with shared libraries. An `extern` symbol that no object defines is then the global symbol of that name in a library. If an object and a library both define it, the program uses the object's, and the library goes on using its own. Two of the libraries MUST NOT define the same symbol.
+
+**Linking a library.** No object may have an entry point, and no global symbol may be one of a library that it uses. No section is left out, and every global symbol can be used by programs.
 
 **Example.** A program of 30 trytes of `.text`, 10 of `.rodata`, 6 of `.data` and 100 of `.bss`, with every alignment 3, is linked at the default origin.
 
 | Section | Start | End |
 |---------|------:|----:|
 | `.text` | 19 683 | 19 713 |
-| `.rodata` | 19 728, the first multiple of 24 at or after 19 713 | 19 738 |
-| `.data` | 21 888, the first multiple of 24 at or after the data base 21 870 (page 10) | 21 894 |
-| `.bss` | 21 912 | 22 012 |
+| `.rodata` | 21 888, the first multiple of 24 at or after the constants base 21 870 (page 10) | 21 898 |
+| `.data` | 24 072, the first multiple of 24 at or after the data base 24 057 (page 11) | 24 078 |
+| `.bss` | 24 096 | 24 196 |
 
-The header holds `text_base` 19 683, `text_size` 55, `data_base` 21 870, `data_size` 24 and `bss_size` 118.
+The header holds `text_base` 19 683, `text_size` 30, `rodata_base` 21 870, `rodata_size` 28, `data_base` 24 057, `data_size` 21 and `bss_size` 118. The file has 326 octets.
 
 ## 12.7 Open questions
 

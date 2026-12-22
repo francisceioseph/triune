@@ -58,6 +58,7 @@ fn disk_with(programs: &[(&str, &str)], files: &[(&str, &str)]) -> SharedDisk {
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.mkdir("/tmp").unwrap();
+    tos::add_libraries(&mut fs).unwrap();
     for (path, name) in programs {
         let exec = tos::program(name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
         fs.add_file(path, &exec.to_octets()).unwrap();
@@ -264,7 +265,7 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ ls -a /tmp\n.\n..\n.b\na\n\
          / $ ls -l /tmp /dev\n-   1       27 1970-01-01 a\nc   1        0 1970-01-01 console\n\
          / $ ls -al /tmp/a\n-   1       27 1970-01-01 /tmp/a\n\
-         / $ ls /\nbin\ndev\ntmp\n\
+         / $ ls /\nbin\ndev\nlib\ntmp\n\
          / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\
          / $ ls -z\nls: unknown option -z\n\
          / $ wc /tmp/nothing /tmp/a\n\
@@ -1489,6 +1490,7 @@ fn files_browses_opens_renames_and_deletes() {
          dev\n\
          g\n\
          home\n\
+         lib\n\
          tmp\n\
          / $ files /bin\n\
          / $ exit"

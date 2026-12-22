@@ -1,6 +1,6 @@
 # ADR-0040: Give each function its own section, let the linker drop unreachable sections, and leave out methods no selector reaches
 
-- **Status:** Accepted
+- **Status:** Accepted; since [ADR-0083](0083-shared-libraries.md) a shared library holds every method, and this applies to the programs
 - **Date:** 2026-12-10
 - **Affects:** spec chapters [10](../../spec/10-assembly-language.md) and [12](../../spec/12-objects-and-linking.md), `tas`, `tld`, `tricc`, `tobjc`, `os/` (`tos`)
 

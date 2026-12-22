@@ -1,13 +1,24 @@
 /* exec.c: loading a TRIUNE executable (spec §12.6, ADR-0028).
 
-   The file is a sequence of tryte pairs: a header of 8 words, then the
-   text and data segments. exec reads the header and builds a new address
-   space, with a region for each segment and a stack under STACK_TOP that
-   holds the arguments and grows when it is touched. The segments are read when the program touches them
+   The file is a sequence of tryte pairs: a header of 28 words, then the
+   text, the constants and the data. exec reads the header and builds a new
+   address space, with a region for each segment and a stack under STACK_TOP
+   that holds the arguments and grows when it is touched. The shared libraries
+   that the header names are mapped the same way, each at the addresses in its
+   own header (ADR-0083). The segments are read when the program touches them
    (space.c). */
 #include "kernel.h"
 
-#define HEADER_OCTETS EXEC_HEADER
+/* The words of the header. */
+#define HEADER_WORDS 28
+#define H_VERSION 1
+#define H_STAMP 2
+#define H_ENTRY 3
+#define H_SEGMENT 4               /* the address and the size of each */
+#define H_BSS 10
+#define H_USES 11
+#define H_LIBRARY 12              /* three words of name, and a stamp, for each */
+#define MAX_USES 4
 #define POINTERS 30               /* of argv and envp, written at a time */
 
 /* The tryte held by two octets, little-endian two's complement; or 10000,
@@ -56,6 +67,120 @@ static word push_args(struct space *space, const char *strs, word used, word arg
     return sp;
 }
 
+/* Reads the header of the executable ip into h. Returns 0, or −errno: also
+   if it breaks a rule of spec §12.6 that a program and a library share, or
+   its segments lie outside low … high. */
+static word read_header(struct inode *ip, word h[HEADER_WORDS], word low, word high) {
+    if (ip->type != T_FILE)
+        return -EACCES;
+    tryte octets[EXEC_HEADER];
+    word got = readi(ip, 0, (word)octets, 0, EXEC_HEADER);
+    if (got < 0)
+        return got;
+    if (got != EXEC_HEADER)
+        return -ENOEXEC;
+    for (word i = 0; i < HEADER_WORDS; i++) {
+        word t[3];
+        for (word j = 0; j < 3; j++) {
+            t[j] = pair(octets[6 * i + 2 * j], octets[6 * i + 2 * j + 1]);
+            if (t[j] == 10000)
+                return -ENOEXEC;
+        }
+        if (i == 0 && (t[0] != 84 || t[1] != 88 || t[2] != 69))
+            return -ENOEXEC;
+        h[i] = t[0] + 19683 * (t[1] + 19683 * t[2]);
+    }
+    word trytes = 0;
+    word at = low;
+    for (word i = 0; i < SEGMENTS; i++) {
+        word base = h[H_SEGMENT + 2 * i], size = h[H_SEGMENT + 2 * i + 1];
+        if (base % PAGE != 0 || base < at || base > high || size < 0 || size > high - base)
+            return -ENOEXEC;
+        at = base + size;
+        trytes = trytes + size;
+    }
+    if (h[H_VERSION] != 2 || h[H_SEGMENT + 1] == 0 || h[H_BSS] < 0 || h[H_BSS] > high - at
+        || h[H_USES] < 0 || h[H_USES] > MAX_USES || ip->size != EXEC_HEADER + 2 * trytes)
+        return -ENOEXEC;
+    return 0;
+}
+
+/* Maps the segments of the executable ip, whose header is h. Returns 0, or
+   −errno. */
+static word map_segments(struct space *space, struct inode *ip, const word h[HEADER_WORDS]) {
+    if (file_writing(ip) || object_writing(ip))
+        return -ETXTBSY;
+    word size[SEGMENTS];
+    for (word i = 0; i < SEGMENTS; i++)
+        size[i] = h[H_SEGMENT + 2 * i + 1];
+    struct object *object = object_program(ip, size);
+    if (object == NULL)
+        return -ENOMEM;
+    word err = 0;
+    word first = 0;
+    word end = 0;                 /* of the data, and of its last page */
+    for (word i = 0; i < SEGMENTS && err == 0; i++) {
+        word base = h[H_SEGMENT + 2 * i];
+        word pages = (size[i] + PAGE - 1) / PAGE;
+        struct region r = region_of_zeros(base, base + pages * PAGE);
+        r.flags = i == 0 ? PTE_TEXT : i == 1 ? PTE_READ : PTE_DATA;
+        r.object = object;
+        r.first = first;
+        first = first + pages;
+        end = base + size[i];
+        err = space_add(space, &r);
+    }
+    end = end + h[H_BSS];
+    struct region rest = region_of_zeros((end - h[H_BSS] + PAGE - 1) / PAGE * PAGE,
+                                         (end + PAGE - 1) / PAGE * PAGE);
+    if (err == 0 && rest.end > rest.start)
+        err = space_add(space, &rest);
+    object_put(object);           /* its regions hold it */
+    return err;
+}
+
+static void explain(const char *path, const char *why, const char *file, const char *end) {
+    kputs("[kernel] ");
+    kputs(path);
+    kputs(why);
+    kputs(file);
+    kputs(end);
+}
+
+/* Maps the library that the four words at u name, for the program at path.
+   Returns 0, or −errno: −ENOEXEC, which the console explains, if the library
+   is not there or is not the one the program was linked with. */
+static word map_library(struct space *space, const word *u, const char *path) {
+    char file[15] = "/lib/";
+    for (word i = 0; i < 9; i++) {
+        /* The digits of a word in base 19 683, all of them characters. */
+        word v = u[i / 3];
+        for (word j = 0; j < i % 3; j++)
+            v = v / 19683;
+        v = v % 19683;
+        if (v < 0 || v > 126 || v == '/')
+            return -ENOEXEC;
+        file[5 + i] = (char)v;
+    }
+    file[14] = 0;
+    word err = 0;
+    struct inode *ip = namei(file, &err);
+    if (ip == NULL) {
+        explain(path, " needs ", file, ", which is not there\n");
+        return err == -EIO ? err : -ENOEXEC;
+    }
+    word h[HEADER_WORDS];
+    err = read_header(ip, h, BRK_TOP, MMAP_LOW);
+    if (err == -ENOEXEC || (err == 0 && (h[H_STAMP] == 0 || h[H_STAMP] != u[3]))) {
+        explain(path, " was made for another ", file, "\n");
+        err = -ENOEXEC;
+    }
+    if (err == 0)
+        err = map_segments(space, ip, h);
+    iput(ip);
+    return err;
+}
+
 /* Replaces the current process's program with the executable at path,
    passing it the argc arguments and then the envc variables that strs
    holds, one string after another, used octets in all. Returns argc, which
@@ -67,69 +192,33 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
     struct inode *ip = namei(path, &err);
     if (ip == NULL)
         return err;
-    if (ip->type != T_FILE) {
+    word h[HEADER_WORDS];
+    err = read_header(ip, h, USER_BASE, BRK_TOP);
+    word text = h[H_SEGMENT];
+    word entry = h[H_ENTRY];
+    if (err == 0 && (h[H_STAMP] != 0 || entry % 3 != 0 || entry < text
+                     || entry >= text + h[H_SEGMENT + 1]))
+        err = -ENOEXEC;
+    if (err != 0) {
         iput(ip);
-        return -EACCES;
+        return err;
     }
-    tryte h[HEADER_OCTETS];
-    word t[24];
-    word got = readi(ip, 0, (word)h, 0, HEADER_OCTETS);
-    if (got < 0) {
-        iput(ip);
-        return got;
-    }
-    word bad = (word)(got != HEADER_OCTETS);
-    for (word i = 0; i < 24 && !bad; i++) {
-        t[i] = pair(h[2 * i], h[2 * i + 1]);
-        bad = (word)(t[i] == 10000);
-    }
-    if (bad || t[0] != 84 || t[1] != 88 || t[2] != 69) {
-        iput(ip);
-        return -ENOEXEC;
-    }
-    word hw[8];
-    for (word j = 0; j < 8; j++)
-        hw[j] = t[3 * j] + 19683 * (t[3 * j + 1] + 19683 * t[3 * j + 2]);
-    word entry = hw[2], tbase = hw[3], tsize = hw[4];
-    word dbase = hw[5], dsize = hw[6], bss = hw[7];
-    word end = dbase + dsize + bss;
-    if (hw[1] != 1 || tsize <= 0 || dsize < 0 || bss < 0
-        || ip->size != HEADER_OCTETS + 2 * (tsize + dsize)
-        || tbase % PAGE != 0 || dbase % PAGE != 0 || tbase < USER_BASE
-        || dbase < tbase + tsize || end > BRK_TOP
-        || entry % 3 != 0 || entry < tbase || entry >= tbase + tsize) {
-        iput(ip);
-        return -ENOEXEC;
-    }
-    if (file_writing(ip) || object_writing(ip)) {
-        iput(ip);
-        return -ETXTBSY;
-    }
-    word sp = 0;
-    err = -ENOMEM;
     struct space *space = space_new();
-    struct object *object = space != NULL ? object_program(ip, tsize, dsize) : NULL;
-    if (object != NULL) {
-        word pages = (tsize + PAGE - 1) / PAGE;
-        struct region text = region_of_zeros(tbase, tbase + pages * PAGE);
-        text.flags = PTE_TEXT;
-        text.object = object;
-        struct region data = region_of_zeros(dbase, dbase + (dsize + PAGE - 1) / PAGE * PAGE);
-        data.object = object;
-        data.first = pages;
-        struct region rest = region_of_zeros(data.end, (end + PAGE - 1) / PAGE * PAGE);
+    err = space != NULL ? map_segments(space, ip, h) : -ENOMEM;
+    iput(ip);
+    for (word i = 0; i < h[H_USES] && err == 0; i++)
+        err = map_library(space, &h[H_LIBRARY + 4 * i], path);
+    word sp = 0;
+    if (err == 0) {
+        space->heap_base = h[H_SEGMENT + 4] + h[H_SEGMENT + 5] + h[H_BSS];
+        space->brk = space->heap_base;
         struct region stack = region_of_zeros(STACK_TOP - PAGE, STACK_TOP);
-        space->heap_base = end;
-        space->brk = end;
-        if (space_add(space, &text) == 0 && space_add(space, &data) == 0
-            && (rest.end <= rest.start || space_add(space, &rest) == 0)
-            && space_add(space, &stack) == 0) {
+        err = space_add(space, &stack);
+        if (err == 0) {
             sp = push_args(space, strs, used, argc, envc);
             err = sp == 0 ? -E2BIG : 0;
         }
-        object_put(object);       /* its regions hold it */
     }
-    iput(ip);
     if (err != 0) {
         if (space != NULL)
             space_put(space);

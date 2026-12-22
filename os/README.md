@@ -98,9 +98,10 @@ Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
 `tos` ([src/lib.rs](src/lib.rs)) compiles the C files with `tricc`, assembles the TAS files and links them with `tld`:
 
 - the kernel at `0h2000` (= 39366), `start.s` first and `end.s` last, so that `kernel_end` marks the first free page;
-- each program as an executable at `0h3000000`, with `crt0.s`, the system call stub `sys.s`, the C library and `tricc`'s runtime, collecting the sections it cannot reach ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)): a program carries only the functions and data it uses.
+- the shared libraries `libc`, `libtobjc` and `libkit`, whole, at `0h3400000`, `0h3500000` and `0h3600000` ([ADR-0083](../docs/adr/0083-shared-libraries.md));
+- each program as an executable at `0h3000000`, with `crt0.s` or, in TObjC, `start.s`, and the libraries it uses, collecting the sections it cannot reach ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)). `init`, `true` and `false` use no library and carry what they need.
 
-`tos::mkfs::Fs` builds file systems, and `tos::mkfs::check` tells what is wrong with one; `tos::system_disk` builds the system disk with every program in `/bin`. `tos::kernel_with_symbols` and `tos::program_symbols` give the labels of the kernel and of a program. Three tools in `os/tests/measure.rs`, ignored by default, use them: `instructions` counts those of a few shell sessions, `profile` shows where a session spends its time, in the kernel and in each program, and `sizes` lists what `sh` and `ls` are made of:
+`tos::mkfs::Fs` builds file systems, and `tos::mkfs::check` tells what is wrong with one; `tos::system_disk` builds the system disk with every program in `/bin` and the libraries in `/lib`. `tos::kernel_with_symbols` and `tos::program_symbols` give the labels of the kernel and of a program. Three tools in `os/tests/measure.rs`, ignored by default, use them: `instructions` counts those of a few shell sessions, `profile` shows where a session spends its time, in the kernel and in each program, and `sizes` lists what `sh` and `ls` are made of:
 
 ```bash
 cargo test --release -p tos --test measure -- --ignored --nocapture --test-threads=1

@@ -61,6 +61,9 @@ fn boot_until(program: &tisa::exec::Executable, input: &[u8], limit: u64) -> (St
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
+    if !program.uses.is_empty() {
+        tos::add_libraries(&mut fs).unwrap();
+    }
     let disk = Cursor::new(fs.image().unwrap());
 
     let firmware = tos::firmware().unwrap();

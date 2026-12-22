@@ -15,11 +15,10 @@ char **environ;
 static int owned;
 static size_t room;
 
-int main(int argc, char **argv, char **envp);
-
-/* Called by _start with the registers the kernel set: runs main and
-   exits with its result. */
-_Noreturn void __start(int argc, char **argv, char **envp) {
+/* Called by _start with the registers the kernel set, and the program's
+   main, which it runs: exits with its result. */
+_Noreturn void __start(int argc, char **argv, char **envp,
+                       int (*main)(int argc, char **argv, char **envp)) {
     environ = envp;
     exit(main(argc, argv, envp));
 }

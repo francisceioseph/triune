@@ -326,10 +326,10 @@ No program can stop the machine or lose data without an error. It comes first be
 - [x] `fork` shares pages and copies them when written; pages of a program are read from the disk when touched
 - [x] A stack that grows, with a page under it that is never mapped; `sigaltstack`, so that a program can catch a stack that overflows
 - [x] `mmap`, `munmap` and `mprotect`, for files and for memory shared between processes; `posix_spawn`
-- [ ] Shared libraries for the C library, the Foundation and the kit
-- [ ] Constants in pages that cannot be executed ([ADR-0027](../adr/0027-executable-format.md) left this for later)
+- [x] Shared libraries for the C library, the Foundation and the kit
+- [x] Constants in pages that cannot be executed ([ADR-0027](../adr/0027-executable-format.md) left this for later)
 
-*Open:* how a library is found and bound, and whether its addresses are fixed when the system is built, which is simpler and keeps runs exact, or chosen when it is loaded.
+*Decided:* a library has fixed addresses, and a program names the very one it was linked with ([ADR-0083](../adr/0083-shared-libraries.md)).
 
 **Demo:** `fork` in a program with a large heap copies only the pages that change, and the programs of `/bin` take less than half of the disk they take today.
 
