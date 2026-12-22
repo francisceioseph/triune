@@ -148,6 +148,16 @@ public class TOFile {
         return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_APPEND);
     }
 
+    // Opens path for reading and writing: creates it if it is missing.
+    public class func updating(_ path: TOString) throws -> TOFile {
+        return try TOFile.open(path, flags: O_RDWR | O_CREAT);
+    }
+
+    // Opens path for writing, unless there is already such a file.
+    public class func creating(_ path: TOString) throws -> TOFile {
+        return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_EXCL);
+    }
+
     class func open(_ path: TOString, flags: int) throws -> TOFile {
         return try TOFile.open(path, flags: flags, mode: 0666);
     }
@@ -454,6 +464,12 @@ public class TOFile {
     public class func exists(_ path: TOString) -> bool {
         struct stat st;
         return lstat(path.cString(), &st) == 0;
+    }
+
+    // Whether this process may run the file at path, or look things up in the
+    // folder there.
+    public class func canRun(_ path: TOString) -> bool {
+        return access(path.cString(), X_OK) == 0;
     }
 
     // Makes the file at path size octets long, cutting it or adding zeros.
@@ -849,6 +865,17 @@ public class TOPath {
     }
 }
 
+// The signals that catchSignal caught: signal n is bit n − 1.
+private volatile long caught = 0;
+
+private func onCaught(_ s: int) {
+    caught = caught | (1l << (s - 1));
+}
+
+// Only so that the end of a child ends a wait for signals.
+private func onChild(_ s: int) {
+}
+
 // The running program.
 public class TOProcess {
     // The arguments main receives, as strings; the first is the program's
@@ -859,6 +886,11 @@ public class TOProcess {
             out.add(TOString(cString: argv[i]));
         }
         return out;
+    }
+
+    // The process that started this one.
+    public class func parent() -> int {
+        return getppid();
     }
 
     // The process's id.
@@ -1107,6 +1139,93 @@ public class TOProcess {
             signal(SIGTTIN, SIG_IGN);
             signal(SIGTTOU, SIG_IGN);
         }
+    }
+
+    // The number of the signal that s names, with SIG or without, or whose
+    // number it is; 0 for EXIT, and −1 if there is none.
+    public class func signal(named s: TOString) -> int {
+        int n = 0;
+        const char *name = s.cString();
+        if (s.hasPrefix("SIG")) {
+            name = name + 3;
+        }
+        return str2sig(name, &n) < 0 ? -1 : n;
+    }
+
+    // The name of the signal n, without SIG, or nil.
+    public class func name(ofSignal n: int) -> TOString? {
+        char name[8];
+        if (sig2str(n, name) < 0) {
+            return nil;
+        }
+        return TOString(cString: name);
+    }
+
+    // What the signal n does to this process from now on: what it does by
+    // default, nothing, or, if it is caught, a bit of caughtSignals.
+    public class func setDefault(signal n: int) {
+        signal(n, SIG_DFL);
+    }
+
+    public class func ignore(signal n: int) {
+        signal(n, SIG_IGN);
+    }
+
+    public class func catchSignal(_ n: int) {
+        signal(n, onCaught);
+    }
+
+    // The signals caught since the last call: signal n is bit n − 1.
+    public class func caughtSignals() -> long {
+        if (caught == 0) {
+            return 0;
+        }
+        sigset_t all;
+        sigset_t before;
+        sigfillset(&all);
+        sigprocmask(SIG_BLOCK, &all, &before);
+        long got = caught;
+        caught = 0;
+        sigprocmask(SIG_SETMASK, &before, NULL);
+        return got;
+    }
+
+    // Waits as waitAnyOrStopped does; nil also when a signal is caught, and
+    // then hasCaught is true.
+    public class func waitAnyOrCaught() -> TOProcessStatus? {
+        sigset_t all;
+        sigset_t before;
+        sigfillset(&all);
+        sigprocmask(SIG_BLOCK, &all, &before);
+        // A signal that is ignored would not end the wait.
+        struct sigaction act;
+        struct sigaction old;
+        memset(&act, 0, sizeof(act));
+        act.sa_handler = onChild;
+        sigaction(SIGCHLD, NULL, &old);
+        if (old.sa_handler != onCaught) {
+            sigaction(SIGCHLD, &act, NULL);
+        }
+        int status = 0;
+        int got = 0;
+        for (;;) {
+            got = waitpid(-1, &status, WNOHANG | WUNTRACED);
+            if (got != 0 || caught != 0) {
+                break;
+            }
+            sigsuspend(&before);
+        }
+        sigaction(SIGCHLD, &old, NULL);
+        sigprocmask(SIG_SETMASK, &before, NULL);
+        if (got <= 0) {
+            return nil;
+        }
+        return TOProcessStatus(identifier: got, status: status);
+    }
+
+    // Whether there are signals for caughtSignals.
+    public class func hasCaught() -> bool {
+        return caught != 0;
     }
 
     // The system's names, as uname gives them: the system, the node, the

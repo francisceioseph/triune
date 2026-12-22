@@ -1,6 +1,8 @@
 /* signal.c: signals and process groups (ADR-0045), and sessions (ADR-0088). */
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -146,6 +148,36 @@ int sigismember(const sigset_t *set, int sig) {
     if (!valid(sig))
         return -1;
     return (int)((*set >> (sig - 1)) & 1);
+}
+
+static const char *const names[] = {"EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS",
+                                    "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM",
+                                    "TERM", "", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+                                    "URG", "", "", "", "", "WINCH"};
+
+int sig2str(int sig, char *name) {
+    if (sig < 0 || sig > SIGWINCH || names[sig][0] == 0)
+        return -1;
+    strcpy(name, names[sig]);
+    return 0;
+}
+
+int str2sig(const char *name, int *sig) {
+    if (*name >= '0' && *name <= '9') {
+        char *end;
+        long n = strtol(name, &end, 10);
+        if (*end != 0 || n >= NSIG)
+            return -1;
+        *sig = (int)n;
+        return 0;
+    }
+    for (int i = 0; i <= SIGWINCH; i++) {
+        if (names[i][0] != 0 && strcmp(names[i], name) == 0) {
+            *sig = i;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int setpgid(pid_t pid, pid_t pgid) {

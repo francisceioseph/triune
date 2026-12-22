@@ -1,0 +1,39 @@
+1 [x y] [x] [] [x] [a b]
+2 [] [x] [] [x]
+3 [new] [new] [full] [full]
+2:x|y|
+1:x y||
+2:x y|z|
+1:x y||
+2:a|b|
+1:a b||
+1:a b||
+1:it's||
+0:||
+1:||
+0:||
+1:||
+1:b||
+4:one|two words|
+4:one|two words|
+3:ten|five|one0
+lengths 3 0 4 3 1
+libx.so.1 /usr/local/lib usr/local/lib/libx.so.1 /usr/local/lib/libx /usr/local/lib/libx.so /usr/local/lib/libx.so.1 /usr/local/lib/libx.so.1 
+b*c b*c a*b a b*c
+*c a*
+inner two 3 old
+deep . abc
+a}b a  b $X "q" #
+{x} 555
+in a document 6 3
+one   two
+2
+2
+5 lines
+one
+18
+0
+/home/me /home/me/x ~ ~nobody-like/x a~ ~ ~/x
+/home/me/a:/home/me:b~
+/home/me/z x=~
+status 0

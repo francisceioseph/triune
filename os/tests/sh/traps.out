@@ -1,0 +1,36 @@
+usr1 0
+after
+usr1 0
+two
+trap -- 'echo end $?' EXIT
+trap -- 'echo two' HUP
+trap -- 'echo usr1 $?' USR1
+trap -- 'echo two' USR2
+ignored
+so is it here
+138
+trap -- 'echo end $?' EXIT
+trap -- 'echo usr1 $?' USR1
+inside
+inner end
+3
+no trap of the parent
+in out
+from f
+1
+7
+got it
+1 1
+143
+bye
+4
+5
+last
+1
+last 0
+1
+last
+2
+wrong
+end 6
+status 6

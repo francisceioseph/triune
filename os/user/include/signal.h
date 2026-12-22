@@ -90,6 +90,11 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old);
 sighandler_t signal(int sig, sighandler_t handler);
 int sigprocmask(int how, const sigset_t *set, sigset_t *old);
 int sigsuspend(const sigset_t *set);
+/* The name of a signal without SIG, and the signal that a name or a number
+   means: 0, or -1 if there is none. */
+#define SIG2STR_MAX 8
+int sig2str(int sig, char *name);
+int str2sig(const char *name, int *sig);
 int sigpending(sigset_t *set);
 int siginterrupt(int sig, int flag);
 int sigemptyset(sigset_t *set);

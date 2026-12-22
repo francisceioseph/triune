@@ -1,0 +1,37 @@
+yes a [[:alpha:]]
+no 1 [[:alpha:]]
+yes 1 [![:alpha:]x]
+no x [![:alpha:]]
+yes _ [[:alnum:]_]
+yes   [[:space:]]
+yes A [[:upper:]]*
+yes ab. *[[:punct:]]
+yes f [[:xdigit:]]
+yes ] []]
+yes ] []a]
+yes a []a]
+yes b [!]a]
+yes - [a-]
+yes b [a-c]
+no b [!a-c]
+yes [ [
+yes [a [a
+no a] [a
+yes a] a]
+yes abcabc *c
+no abcab *c
+yes aXbXc a*b*c
+yes  *
+no  ?
+yes a/b a*b
+yes a/b a?b
+yes * \*
+no a \*
+yes \ \\
+yes a\z a\\z
+out
+in
+out
+in
+a1 b1 b1 a1 b1 .h1 c-1 [z [z
+status 0

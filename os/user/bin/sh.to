@@ -1,4 +1,4 @@
-// sh: the shell of Triune OS (ADR-0039, ADR-0043, ADR-0071).
+// sh: the shell of Triune OS (ADR-0039, ADR-0043, ADR-0071, ADR-0091).
 //
 // It reads commands from standard input, from a file or from its
 // arguments, and runs them. The language is a part of POSIX's, described in
@@ -14,10 +14,11 @@
 //   case/in/esac are commands, and so are { ... } and ( ... ), the second
 //   in a child; redirections may follow them;
 // - NAME() and one of those commands define a function;
-// - words are expanded: variables, $1, $@ and the like, the output of
-//   $(commands) and the value of $((arithmetic)), outside quotes and in "...", but not in '...'; then the results outside quotes are split
-//   at blanks, and words with *, ? or [...] outside quotes become the
-//   names that match them.
+// - words are expanded: ~, variables, $1, $@ and the like, ${NAME:-word} and
+//   its relatives, the output of $(commands) and the value of
+//   $((arithmetic)), outside quotes and in "...", but not in '...'; then the
+//   results outside quotes are split at the octets of IFS, and words with *, ?
+//   or [...] outside quotes become the names that match them.
 //
 // When it reads from a terminal, a command that is not complete at the end
 // of a line continues on the next, after the prompt "> ". At the end of
@@ -25,6 +26,9 @@
 module Shell;
 
 cimport "errno.h";
+cimport "fnmatch.h";
+cimport "stdlib.h";
+cimport "string.h";
 import System;
 import TUI;
 
@@ -49,12 +53,15 @@ private int caseEndToken = 14;
 private int hereToken = 15;
 private int copyInToken = 16;
 private int copyOutToken = 17;
+private int clobberToken = 18;
+private int updateToken = 19;
 
-// What a part of a word is: text, commands whose output it stands for, or
-// arithmetic.
+// What a part of a word is: text, commands whose output it stands for,
+// arithmetic, or a parameter in braces.
 private int textPart = 0;
 private int commandPart = 1;
 private int arithmeticPart = 2;
+private int parameterPart = 3;
 
 // How a text with $ in it ends: at a '"', at the '))' of arithmetic, or where
 // the text of a here-document does.
@@ -89,6 +96,13 @@ private int breaking = 1;
 private int continuing = 2;
 private int returning = 3;
 
+// The options of set: their letters, in the order of their bits, and their
+// names. The last has no letter.
+private int optionCount = 8;
+private const char *optionLetters = c"aCefnuxp";
+private const char *optionNames[8] = {c"allexport", c"noclobber", c"errexit", c"noglob", c"noexec",
+    c"nounset", c"xtrace", c"pipefail"};
+
 // The least room, in octets, that the stack must keep when a function is
 // called or a command is read inside another: what the shell needs below
 // that point to expand words and start programs.
@@ -106,6 +120,11 @@ class Job {
     // status is the job's.
     readonly TOArray<TONumber> running;
     int last;
+    // Every process, in order; and the status of the last of them that failed,
+    // with its place, or 0.
+    private TOArray<TONumber> order;
+    readonly int failure;
+    private int failurePlace;
     TOProcessStatus? ended;
     // Whether a signal ended a process of it.
     bool killed;
@@ -121,6 +140,7 @@ class Job {
         _number = n;
         _command = c;
         _running = TOArray();
+        order = TOArray();
         _told = true;
     }
 
@@ -130,6 +150,7 @@ class Job {
             _group = pid;
         }
         _running.add(#(pid));
+        order.add(#(pid));
         _last = pid;
     }
 
@@ -151,6 +172,13 @@ class Job {
                 }
                 if (st.identifier == _last) {
                     _ended = st;
+                }
+                int failed = st.signal != 0 ? 128 + st.signal : st.exitStatus;
+                for (int k = failurePlace; failed != 0 && k < order.count(); k++) {
+                    if (order.at(k).longValue == st.identifier) {
+                        _failure = failed;
+                        failurePlace = k;
+                    }
                 }
                 if (_running.count() == 0) {
                     _stop = 0;
@@ -189,12 +217,42 @@ class Job {
     }
 }
 
+// What a variable was before something changed it for a while.
+class Saved {
+    readonly TOString name;
+    readonly TOString? value;
+    readonly long flags;
+
+    init(_ n: TOString, _ v: TOString?, _ f: long) {
+        super.init();
+        _name = n;
+        _value = v;
+        _flags = f;
+    }
+}
+
 // The state of the shell: its variables, which of them are exported, and
 // the values of $?, $$ and $!.
 class Shell {
     private TOArray<TOString> names;
     private TOArray<TOString> values;
-    private TOArray<TONumber> exported;
+    // For each, 1 if it is exported and 2 if it may not change.
+    private TOArray<TONumber> flags;
+    // The value of IFS, whose octets separate fields.
+    readonly TOString separators;
+    // The options that are on: a bit for each.
+    private int options;
+    // How many conditions there are around the command, whose failure does not
+    // end the shell under set -e.
+    int tested;
+    // What local has changed in the function being run, or nil outside one.
+    TOArray<Saved>? locals;
+    // Where getopts is inside a word of several options, or 0.
+    int optionPlace;
+    // The commands of trap, by the number of their signal, 0 for the end of
+    // the shell; and whether there are any.
+    private TOArray<TOString> traps;
+    private TOArray<TONumber> trapped;
     // The shell's process group, which holds the terminal between jobs.
     int group;
     // Whether this process manages groups and the terminal: the shell
@@ -237,36 +295,142 @@ class Shell {
     // children close.
     TOArray<TOFile> kept;
 
-    init(interactive yes: bool) {
+    init() {
         super.init();
         names = TOArray();
         values = TOArray();
-        exported = TOArray();
+        flags = TOArray();
+        traps = TOArray();
+        trapped = TOArray();
+        _separators = " \t\n";
         functions = TOArray();
         bodies = TOArray();
         _kept = TOArray();
         _jobs = TOArray();
         _arguments = TOArray();
         _name = "sh";
-        _interactive = yes;
         _identifier = TOProcess.identifier();
         _terminal = TOTerminal.standardInput();
-        if (yes) {
-            TOProcess.setGroup(of: 0, to: 0);
-            TOProcess.setForeground(TOProcess.group());
-            TOProcess.setInterruptible(false);
-            _terminal.save();
-        }
         _group = TOProcess.group();
-        _jobControl = yes && TOProcess.foreground() == _group;
         TOArray<TOString> env = TOProcess.variables();
         for (int i = 0; i < env.count(); i++) {
             TOString v = env.at(i);
             TOString name = v.components(separatedBy: "=").at(0);
             names.add(name);
             values.add(v.substring(from: name.length() + 1));
-            exported.add(#(1));
+            flags.add(#(1));
         }
+        self.set("IFS", to: _separators);
+        self.set("PPID", to: #(TOProcess.parent()).description());
+        self.set("OPTIND", to: "1");
+    }
+
+    // Makes the shell one that a user types at.
+    func interact() {
+        _interactive = true;
+        TOProcess.setGroup(of: 0, to: 0);
+        TOProcess.setForeground(TOProcess.group());
+        TOProcess.setInterruptible(false);
+        _terminal.save();
+        _group = TOProcess.group();
+        _jobControl = TOProcess.foreground() == _group;
+    }
+
+    // Whether the option with this letter is on.
+    func has(_ letter: int) -> bool {
+        return options != 0 && (options & (1 << optionIndex(letter))) != 0;
+    }
+
+    func setOption(_ index: int, to yes: bool) {
+        options = yes ? options | (1 << index) : options & ~(1 << index);
+    }
+
+    // The letters of the options that are on: $-.
+    private func letters() -> TOString {
+        TOString out = _interactive ? "i" : "";
+        for (int i = 0; i + 1 < optionCount; i++) {
+            if ((options & (1 << i)) != 0) {
+                out = out.appending(TOString(cString: optionLetters).substring(from: i, to: i + 1));
+            }
+        }
+        return out;
+    }
+
+    // What is to be done at the signal n, 0 for the end of the shell; nil for
+    // what happens by default, and "" for nothing.
+    func trap(_ n: int) -> TOString? {
+        for (int i = 0; i < trapped.count(); i++) {
+            if (trapped.at(i).longValue == n) {
+                return traps.at(i);
+            }
+        }
+        return nil;
+    }
+
+    func setTrap(_ n: int, to text: TOString?) {
+        for (int i = 0; i < trapped.count(); i++) {
+            if (trapped.at(i).longValue == n) {
+                trapped.remove(at: i);
+                traps.remove(at: i);
+                break;
+            }
+        }
+        if (text != nil) {
+            trapped.add(#(n));
+            traps.add(text ?? "");
+        }
+        if (n == 0) {
+            return;
+        }
+        if (text == nil) {
+            // An interactive shell ignores the signals of the terminal.
+            if (_interactive && (n == 2 || n == 3 || (n >= 20 && n <= 22))) {
+                TOProcess.ignore(signal: n);
+            } else {
+                TOProcess.setDefault(signal: n);
+            }
+        } else if (text?.length() == 0) {
+            TOProcess.ignore(signal: n);
+        } else {
+            TOProcess.catchSignal(n);
+        }
+    }
+
+    // In a child: only what is ignored stays so.
+    func dropTraps() {
+        TOArray<TOString> texts = traps;
+        TOArray<TONumber> numbers = trapped;
+        traps = TOArray();
+        trapped = TOArray();
+        for (int i = 0; i < numbers.count(); i++) {
+            int n = (int)numbers.at(i).longValue;
+            bool ignored = texts.at(i).length() == 0;
+            if (n != 0 && ignored) {
+                TOProcess.ignore(signal: n);
+            } else if (n != 0) {
+                TOProcess.setDefault(signal: n);
+            }
+            if (ignored) {
+                traps.add("");
+                trapped.add(#(n));
+            }
+        }
+    }
+
+    func hasTraps() -> bool {
+        return trapped.count() > 0;
+    }
+
+    // The commands that set the traps again.
+    func listTraps() -> TOString {
+        TOString out = "";
+        for (int n = 0; n < 32; n++) {
+            guard let text = self.trap(n) else {
+                continue;
+            }
+            out = out.appending("trap -- \(quoted(text)) \(TOProcess.name(ofSignal: n) ?? #(n).description())\n");
+        }
+        return out;
     }
 
     // A new job of the command being run, without processes yet.
@@ -384,9 +548,20 @@ class Shell {
         }
         int i = self.find(name);
         if (i < 0) {
-            return nil;
+            return name.isEqual("LINENO") ? #(_line).description() : nil;
         }
         return values.at(i);
+    }
+
+    // The same for an expansion: "" if it is not set, which is an error with
+    // set -u.
+    func look(_ name: TOString) -> TOString {
+        TOString? v = self.value(name);
+        int c = name.octet(at: 0);
+        if (v == nil && c != '@' && c != '*' && self.has('u')) {
+            refuse(self, "\(name): not set");
+        }
+        return v ?? "";
     }
 
     // The value of the parameter name, which begins with c, not a letter.
@@ -397,6 +572,9 @@ class Shell {
         if (c == '$') {
             return #(_identifier).description();
         }
+        if (c == '-') {
+            return self.letters();
+        }
         if (c == '!') {
             return _background == 0 ? "" : #(_background).description();
         }
@@ -404,7 +582,8 @@ class Shell {
             return #(_arguments.count()).description();
         }
         if (c == '@' || c == '*') {
-            return _arguments.joined(separator: " ");
+            TOString between = c == '@' || _separators.length() == 0 ? " " : _separators.substring(from: 0, to: 1);
+            return _arguments.joined(separator: c == '*' && _separators.length() == 0 ? "" : between);
         }
         long n = name.longValue();
         if (n == 0) {
@@ -449,32 +628,53 @@ class Shell {
         return _script ? "\(_name): \(_line)" : "sh";
     }
 
-    // Sets the variable name, and the environment if it is exported.
+    // Sets the variable name, and the environment if it is exported. One that
+    // may not change is an error, which ends a script.
     func set(_ name: TOString, to value: TOString) {
         int i = self.find(name);
         if (i < 0) {
+            i = names.count();
             names.add(name);
             values.add(value);
-            exported.add(#(0));
+            flags.add(#(0));
+        } else if ((flags.at(i).longValue & 2) != 0) {
+            refuse(self, "\(name): is read only");
             return;
+        } else {
+            values = replaced(values, i, value);
         }
-        values = replaced(values, i, value);
-        if (exported.at(i).longValue != 0) {
+        self.changed(name, value);
+        if (self.has('a')) {
+            self.mark(name, 1);
+        } else if (flags.at(i).longValue != 0) {
             try? TOProcess.setVariable(name, to: value);
         }
     }
 
-    // Exports the variable name, which the programs the shell runs see.
-    func export(_ name: TOString) {
+    // Takes in the variables that the shell itself looks at.
+    private func changed(_ name: TOString, _ value: TOString) {
+        int c = name.octet(at: 0);
+        if (c == 'I' && name.isEqual("IFS")) {
+            _separators = value;
+        } else if (c == 'O' && name.isEqual("OPTIND")) {
+            _optionPlace = 0;
+        }
+    }
+
+    // Gives the variable name a flag: 1 exports it, so that the programs that
+    // the shell runs see it, and 2 keeps it as it is.
+    func mark(_ name: TOString, _ flag: long) {
         int i = self.find(name);
         if (i < 0) {
+            i = names.count();
             names.add(name);
             values.add("");
-            exported.add(#(1));
-            return;
+            flags.add(#(0));
         }
-        exported = replaced(exported, i, #(1));
-        try? TOProcess.setVariable(name, to: values.at(i));
+        flags = replaced(flags, i, #(flags.at(i).longValue | flag));
+        if (flag == 1) {
+            try? TOProcess.setVariable(name, to: values.at(i));
+        }
     }
 
     // Removes the variable name.
@@ -483,21 +683,126 @@ class Shell {
         if (i < 0) {
             return;
         }
+        if ((flags.at(i).longValue & 2) != 0) {
+            refuse(self, "\(name): is read only");
+            return;
+        }
         names = removed(names, i);
         values = removed(values, i);
-        exported = removed(exported, i);
+        flags = removed(flags, i);
+        self.changed(name, name.isEqual("IFS") ? " \t\n" : "");
         try? TOProcess.unsetVariable(name);
     }
 
-    // The exported variables, as "export NAME=value" lines.
-    func exports() -> TOString {
-        TOString out = "";
-        for (int i = 0; i < names.count(); i++) {
-            if (exported.at(i).longValue != 0) {
-                out = out.appending("export \(names.at(i))=\(values.at(i))\n");
+    // The variable name as it is, for restore.
+    func save(_ name: TOString) -> Saved {
+        int i = self.find(name);
+        if (i < 0) {
+            return Saved(name, nil, 0);
+        }
+        return Saved(name, values.at(i), flags.at(i).longValue);
+    }
+
+    // Brings variables back, the last saved first.
+    func restore(_ all: TOArray<Saved>) {
+        for (int k = all.count() - 1; k >= 0; k--) {
+            Saved old = all.at(k);
+            int i = self.find(old.name);
+            if (i >= 0) {
+                flags = replaced(flags, i, #(0));
+            }
+            self.unset(old.name);
+            guard let value = old.value else {
+                continue;
+            }
+            names.add(old.name);
+            values.add(value);
+            flags.add(#(old.flags));
+            self.changed(old.name, value);
+            if ((old.flags & 1) != 0) {
+                try? TOProcess.setVariable(old.name, to: value);
             }
         }
-        return out;
+    }
+
+    // The variables with flag, or all of them if it is 0, as lines that begin
+    // with before and that the shell can read again, in order.
+    func listing(_ flag: long, _ before: TOString) -> TOString {
+        TOArray<TOString> lines = TOArray();
+        for (int i = 0; i < names.count(); i++) {
+            if (flag == 0 || (flags.at(i).longValue & flag) != 0) {
+                lines.add("\(before)\(names.at(i))=\(quoted(values.at(i)))\n");
+            }
+        }
+        return lines.sorted().joined(separator: "");
+    }
+}
+
+// The bit of the option with this letter; that of none is optionCount.
+func optionIndex(_ letter: int) -> int {
+    int i = 0;
+    while (i < optionCount && optionLetters[i] != letter) {
+        i++;
+    }
+    return i;
+}
+
+// s in quotes, for the shell to read again.
+func quoted(_ s: TOString) -> TOString {
+    return "'".appending(s.components(separatedBy: "'").joined(separator: "'\"'\"'")).appending("'");
+}
+
+// Says that an expansion or an assignment is wrong. That ends a script, and
+// keeps a command typed at a terminal from running.
+func refuse(_ sh: Shell, _ what: TOString) {
+    say("\(sh.place()): \(what)\n");
+    if (!sh.interactive) {
+        quit(sh, 2);
+    }
+    sh.failed = true;
+}
+
+// Ends the shell, or the child of it that this is, after what trap says to do
+// then.
+func quit(_ sh: Shell, _ status: int) {
+    TOString? last = sh.trap(0);
+    if (last != nil) {
+        sh.setTrap(0, to: nil);
+        sh.status = status;
+        sh.leaving = 0;
+        sh.tested = 0;
+        runText(sh, last ?? "");
+    }
+    TOProcess.exit(status);
+}
+
+// The status of a command that has run: one that fails ends the shell under
+// set -e, unless it is a condition.
+func checked(_ sh: Shell, _ status: int) -> int {
+    if (status != 0 && sh.tested == 0 && sh.leaving == 0 && sh.has('e')) {
+        quit(sh, status);
+    }
+    return status;
+}
+
+// Runs the commands of trap for the signals that have come.
+func runTraps(_ sh: Shell, _ all: long) {
+    for (int n = 1; n < 32; n++) {
+        if (((all >> (n - 1)) & 1) == 0) {
+            continue;
+        }
+        guard let text = sh.trap(n) else {
+            continue;
+        }
+        int status = sh.status;
+        int line = sh.line;
+        int left = runText(sh, text);
+        if (sh.leaving != 0) {
+            sh.status = left;
+            return;
+        }
+        sh.status = status;
+        sh.line = line;
     }
 }
 
@@ -586,6 +891,9 @@ func enter(_ sh: Shell, _ leader: int, _ foreground: bool) {
     }
     sh.jobControl = false;
     TOProcess.setInterruptible(true);
+    if (sh.hasTraps()) {
+        sh.dropTraps();
+    }
     for (int i = 0; i < sh.kept.count(); i++) {
         sh.kept.at(i).close();
     }
@@ -629,7 +937,8 @@ func finish(_ sh: Shell, _ job: Job) -> int {
     guard let ended = job.ended else {
         return 1;
     }
-    return report(ended);
+    int status = report(ended);
+    return status == 0 && sh.has('p') ? job.failure : status;
 }
 
 // Takes the terminal back after a foreground job. If a signal killed
@@ -714,7 +1023,7 @@ class Word {
 }
 
 // A field being built by expansion: its text, the same text as a pattern
-// whose quoted *, ?, [ and \ have a backslash before them, and whether it
+// whose quoted octets that mean something there have a backslash before them, and whether it
 // has a *, ? or [ outside quotes.
 class Field {
     TOString text;
@@ -744,7 +1053,7 @@ class Field {
         int from = 0;
         int i = 0;
         for (; p[i] != 0; i++) {
-            if (p[i] == '*' || p[i] == '?' || p[i] == '[' || p[i] == '\\') {
+            if (strchr(c"*?[]\\!^-", p[i]) != NULL) {
                 _pattern = _pattern.appending(s.substring(from: from, to: i)).appending("\\");
                 from = i;
             }
@@ -763,10 +1072,16 @@ class Expander {
     private Shell sh;
     private TOArray<TOString> out;
     private Field field;
+    // The octets that separate fields.
+    private const char *separators;
+    // Whether blanks have just ended a field, so that another separator after
+    // them ends none.
+    private bool blank;
 
     init(shell: Shell) {
         super.init();
         sh = shell;
+        separators = sh.separators.cString();
         out = TOArray();
         field = Field();
     }
@@ -776,7 +1091,7 @@ class Expander {
         if (!field.started) {
             return;
         }
-        if (field.glob) {
+        if (field.glob && !sh.has('f')) {
             TOArray<TOString> names = glob(field.pattern);
             if (names.count() > 0) {
                 for (int i = 0; i < names.count(); i++) {
@@ -790,23 +1105,85 @@ class Expander {
         field = Field();
     }
 
-    // Adds the value of an expansion outside quotes: split at blanks.
+    // Whether c separates fields.
+    private func separates(_ c: int) -> bool {
+        return strchr(separators, c) != NULL;
+    }
+
+    // Adds the value of an expansion outside quotes, split at the octets of
+    // IFS: a run of blanks among them is one separator, as is another octet
+    // with the blanks around it.
     func split(_ v: TOString) {
+        const char *p = v.cString();
         int i = 0;
-        int n = v.length();
-        while (i < n) {
-            if (isBlank(v.octet(at: i))) {
-                self.end();
-                while (i < n && isBlank(v.octet(at: i))) {
-                    i++;
+        while (p[i] != 0) {
+            if (self.separates(p[i])) {
+                if (isBlank(p[i])) {
+                    blank = blank || field.started;
+                    self.end();
+                } else if (blank) {
+                    blank = false;
+                } else {
+                    // Even if there is nothing before it.
+                    field.started = true;
+                    self.end();
                 }
+                i++;
                 continue;
             }
             int from = i;
-            while (i < n && !isBlank(v.octet(at: i))) {
+            while (p[i] != 0 && !self.separates(p[i])) {
                 i++;
             }
+            blank = false;
             field.add(v.substring(from: from, to: i), quoted: false);
+        }
+    }
+
+    // Adds what a parameter in braces stands for.
+    private func parameter(_ p: Part) {
+        guard let inner = p.inner else {
+            return;
+        }
+        Parameter x = (Parameter)inner;
+        if (x.operation == 0 && x.name.octet(at: 0) == '@') {
+            self.arguments(p.quote);
+            return;
+        }
+        guard let v = x.value(sh) else {
+            if (p.quote != 0) {
+                field.started = true;
+            }
+            Word w = withHome(sh, x.word, false);
+            for (int i = 0; i < w.parts.count(); i++) {
+                Part piece = w.parts.at(i);
+                if (piece.kind == textPart && piece.quote == 0) {
+                    self.text(piece.text, true);
+                } else {
+                    self.part(piece);
+                }
+            }
+            return;
+        }
+        if (p.quote == 0) {
+            self.split(v);
+        } else {
+            field.add(v, quoted: true);
+        }
+    }
+
+    // Adds the arguments, each a field, the first joined to what is before
+    // them and the last to what is after.
+    private func arguments(_ quote: int) {
+        for (int k = 0; k < sh.arguments.count(); k++) {
+            if (k > 0) {
+                self.end();
+            }
+            if (quote == 0) {
+                self.split(sh.arguments.at(k));
+            } else {
+                field.add(sh.arguments.at(k), quoted: true);
+            }
         }
     }
 
@@ -815,6 +1192,10 @@ class Expander {
         TOString text = p.text;
         if (p.quote == 1) {
             field.add(text, quoted: true);
+            return;
+        }
+        if (p.kind == parameterPart) {
+            self.parameter(p);
             return;
         }
         if (p.kind != textPart) {
@@ -830,6 +1211,12 @@ class Expander {
             self.quoted(text);
             return;
         }
+        self.text(text, false);
+    }
+
+    // Adds text outside quotes, with its parameters expanded; with splits, the
+    // text itself is split too, as that of ${NAME:-text} is.
+    private func text(_ text: TOString, _ splits: bool) {
         int i = 0;
         int n = text.length();
         while (i < n) {
@@ -837,7 +1224,9 @@ class Expander {
             while (i < n && text.octet(at: i) != '$') {
                 i++;
             }
-            if (i > from) {
+            if (i > from && splits) {
+                self.split(text.substring(from: from, to: i));
+            } else if (i > from) {
                 field.add(text.substring(from: from, to: i), quoted: false);
             }
             if (i == n) {
@@ -851,14 +1240,9 @@ class Expander {
             }
             TOString name = parameterName(text, i, end);
             if (name.octet(at: 0) == '@' || name.octet(at: 0) == '*') {
-                for (int k = 0; k < sh.arguments.count(); k++) {
-                    if (k > 0) {
-                        self.end();
-                    }
-                    self.split(sh.arguments.at(k));
-                }
+                self.arguments(0);
             } else {
-                self.split(sh.value(name) ?? "");
+                self.split(sh.look(name));
             }
             i = end;
         }
@@ -882,12 +1266,7 @@ class Expander {
             if (at > from) {
                 field.add(expanded(sh, text.substring(from: from, to: at)), quoted: true);
             }
-            for (int k = 0; k < sh.arguments.count(); k++) {
-                if (k > 0) {
-                    self.end();
-                }
-                field.add(sh.arguments.at(k), quoted: true);
-            }
+            self.arguments(2);
             at = end;
             from = end;
         }
@@ -897,11 +1276,13 @@ class Expander {
     }
 
     // Adds the fields of w.
-    func word(_ w: Word) {
+    func word(_ word: Word) {
+        Word w = withHome(sh, word, false);
         for (int i = 0; i < w.parts.count(); i++) {
             self.part(w.parts.at(i));
         }
         self.end();
+        blank = false;
     }
 
     func fields() -> TOArray<TOString> {
@@ -917,23 +1298,8 @@ func parameterEnd(_ text: TOString, _ i: int) -> int {
         return i + 1;
     }
     int c = text.octet(at: i + 1);
-    if (c == '?' || c == '$' || c == '!' || c == '#' || c == '@' || c == '*' || (c >= '0' && c <= '9')) {
+    if (isSpecialOctet(c) || (c >= '0' && c <= '9')) {
         return i + 2;
-    }
-    if (c == '{') {
-        int k = i + 2;
-        while (k < n && text.octet(at: k) != '}') {
-            k++;
-        }
-        if (k == n) {
-            return i + 1;
-        }
-        TOString name = text.substring(from: i + 2, to: k);
-        if (isName(name) || isNumber(name)
-            || (name.length() == 1 && "?$!#@*".contains(name))) {
-            return k + 1;
-        }
-        return i + 1;
     }
     int k = i + 1;
     while (k < n && isNameOctet(text.octet(at: k), k > i + 1)) {
@@ -944,9 +1310,6 @@ func parameterEnd(_ text: TOString, _ i: int) -> int {
 
 // The name of the parameter from i to end of text.
 func parameterName(_ text: TOString, _ i: int, _ end: int) -> TOString {
-    if (text.octet(at: i + 1) == '{') {
-        return text.substring(from: i + 2, to: end - 1);
-    }
     return text.substring(from: i + 1, to: end);
 }
 
@@ -971,11 +1334,143 @@ func expanded(_ sh: Shell, _ text: TOString) -> TOString {
             i++;
             continue;
         }
-        TOString? v = sh.value(parameterName(text, i, end));
-        out = out.appending(v ?? "");
+        out = out.appending(sh.look(parameterName(text, i, end)));
         i = end;
     }
     return out;
+}
+
+// Whether c is the name of a special parameter.
+func isSpecialOctet(_ c: int) -> bool {
+    return c == '?' || c == '$' || c == '!' || c == '#' || c == '@' || c == '*' || c == '-';
+}
+
+// w with the home of a user in the place of a ~ or a ~NAME that begins it, or
+// with colons, for the value of an assignment, that follows a ':'. The user
+// has to be there, and the name to end at a '/' or with the word.
+func withHome(_ sh: Shell, _ w: Word, _ colons: bool) -> Word {
+    if (w.parts.count() == 0 || (!colons && !w.parts.at(0).text.hasPrefix("~"))) {
+        return w;
+    }
+    Word out = Word();
+    for (int i = 0; i < w.parts.count(); i++) {
+        Part p = w.parts.at(i);
+        if (p.kind != textPart || p.quote != 0 || !p.text.contains("~") || (i > 0 && !colons)) {
+            out.parts.add(p);
+            continue;
+        }
+        const char *t = p.text.cString();
+        int from = 0;
+        for (int k = 0; t[k] != 0; k++) {
+            if (t[k] != '~' || !(k == 0 ? i == 0 : colons && t[k - 1] == ':')) {
+                continue;
+            }
+            int end = k + 1;
+            while (t[end] != 0 && t[end] != '/' && !(colons && t[end] == ':')) {
+                end++;
+            }
+            if (t[end] == 0 && i + 1 < w.parts.count()) {
+                continue;
+            }
+            TOString user = p.text.substring(from: k + 1, to: end);
+            TOString? home = user.length() == 0 ? sh.value("HOME") : TOUser.named(user)?.home;
+            guard let place = home else {
+                continue;
+            }
+            out.parts.add(Part(text: p.text.substring(from: from, to: k), quote: 0));
+            out.parts.add(Part(text: place, quote: 1));
+            from = end;
+            k = end - 1;
+        }
+        out.parts.add(Part(text: p.text.substring(from: from), quote: 0));
+    }
+    return out;
+}
+
+// A parameter in braces: ${#NAME}, or ${NAME} with an operation, such as :-,
+// and a word.
+class Parameter {
+    readonly TOString name;
+    // 0, 'n' for the length, or one of - = ? + # and %; whether it is written
+    // after a ':', or twice.
+    readonly int operation;
+    readonly bool more;
+    readonly Word word;
+
+    init(_ n: TOString, _ o: int, _ m: bool, _ w: Word) {
+        super.init();
+        _name = n;
+        _operation = o;
+        _more = m;
+        _word = w;
+    }
+
+    // What it stands for, or nil if that is its word.
+    func value(_ sh: Shell) -> TOString? {
+        int c = _name.octet(at: 0);
+        bool all = c == '@' || c == '*';
+        if (_operation == 'n') {
+            return #(all ? sh.arguments.count() : sh.look(_name).length()).description();
+        }
+        if (_operation == 0 || _operation == '#' || _operation == '%') {
+            TOString v = sh.look(_name);
+            return _operation == 0 ? v : self.without(v, expandPattern(sh, _word));
+        }
+        TOString? v = sh.value(_name);
+        bool missing = v == nil || (all && sh.arguments.count() == 0) || (_more && v?.length() == 0);
+        if (_operation == '+') {
+            return missing ? "" : nil;
+        }
+        if (!missing) {
+            return v;
+        }
+        if (_operation == '-') {
+            return nil;
+        }
+        TOString text = expandOne(sh, _word);
+        if (_operation == '?') {
+            TOString what = text.length() > 0 ? text : _more ? "not set, or empty" : "not set";
+            refuse(sh, "\(_name): \(what)");
+        } else if (!isName(_name)) {
+            refuse(sh, "\(_name): cannot be set so");
+        } else {
+            sh.set(_name, to: text);
+        }
+        return text;
+    }
+
+    // v without the shortest part, or with more the longest, that matches the
+    // pattern, at its start for # and at its end for %.
+    private func without(_ v: TOString, _ pattern: TOString) -> TOString {
+        int n = v.length();
+        const char *p = pattern.cString();
+        char *text = strdup(v.cString());
+        if (!text) {
+            abort();
+        }
+        bool front = _operation == '#';
+        int found = -1;
+        for (int k = 0; k <= n && found < 0; k++) {
+            // How much is taken: from little to much, or the other way.
+            int size = _more ? n - k : k;
+            char *at = front ? text : text + n - size;
+            char kept = text[size];
+            if (front) {
+                text[size] = 0;
+            }
+            if (fnmatch(p, at, 0) == 0) {
+                found = size;
+            }
+            if (front) {
+                text[size] = kept;
+            }
+        }
+        free(text);
+        if (found <= 0) {
+            return v;
+        }
+        return front ? v.substring(from: found) : v.substring(from: 0, to: n - found);
+    }
 }
 
 // The fields of the words.
@@ -1000,6 +1495,13 @@ func computed(_ sh: Shell, _ p: Part) -> TOString {
 
 // What p stands for, without splitting.
 func value(_ sh: Shell, _ p: Part) -> TOString {
+    if (p.kind == parameterPart) {
+        guard let inner = p.inner else {
+            return "";
+        }
+        Parameter x = (Parameter)inner;
+        return x.value(sh) ?? expandOne(sh, x.word);
+    }
     if (p.kind != textPart) {
         return computed(sh, p);
     }
@@ -1008,7 +1510,8 @@ func value(_ sh: Shell, _ p: Part) -> TOString {
 
 // A word expanded into one string, without splitting or globbing: a
 // value of an assignment or the file of a redirection.
-func expandOne(_ sh: Shell, _ w: Word) -> TOString {
+func expandOne(_ sh: Shell, _ word: Word) -> TOString {
+    Word w = withHome(sh, word, false);
     TOString out = "";
     for (int i = 0; i < w.parts.count(); i++) {
         Part p = w.parts.at(i);
@@ -1019,7 +1522,8 @@ func expandOne(_ sh: Shell, _ w: Word) -> TOString {
 
 // A word expanded into a pattern for match, without splitting: what is
 // quoted stands for itself.
-func expandPattern(_ sh: Shell, _ w: Word) -> TOString {
+func expandPattern(_ sh: Shell, _ word: Word) -> TOString {
+    Word w = withHome(sh, word, false);
     Field f = Field();
     for (int i = 0; i < w.parts.count(); i++) {
         Part p = w.parts.at(i);
@@ -1081,6 +1585,27 @@ class Calculation {
     // a ? b : c, or a. Without live the value does not count, so that what it
     // divides by may be 0.
     func choice(_ live: bool) -> long {
+        self.blanks();
+        int name = at;
+        while (isNameOctet(p[at], at > name)) {
+            at++;
+        }
+        int end = at;
+        self.blanks();
+        int k = end > name ? self.assigns() : -2;
+        if (k == -2) {
+            at = name;
+        } else {
+            TOString s = text.substring(from: name, to: end);
+            long v = self.choice(live);
+            if (k >= 0) {
+                v = self.apply(k, self.variable(s), v, live);
+            }
+            if (live && _problem == nil) {
+                sh.set(s, to: #(v).description());
+            }
+            return v;
+        }
         long c = self.binary(1, live);
         if (p[at] != '?') {
             return c;
@@ -1093,6 +1618,30 @@ class Calculation {
         at++;
         long no = self.choice(live && c == 0);
         return c != 0 ? yes : no;
+    }
+
+    // Takes the =, or the operator and =, that is next: −1 or which operator it
+    // is, or −2 for none.
+    private func assigns() -> int {
+        if (p[at] == '=' && p[at + 1] != '=') {
+            at++;
+            return -1;
+        }
+        for (int k = 6; k < 18; k++) {
+            int n = operators[k][1] != 0 ? 2 : 1;
+            if (operators[k][1] != '=' && k != 11 && k != 12 && strncmp(p + at, operators[k], n) == 0
+                && p[at + n] == '=') {
+                at += n + 1;
+                return k;
+            }
+        }
+        return -2;
+    }
+
+    // The value of the variable name, 0 if it has none.
+    private func variable(_ name: TOString) -> long {
+        TOString v = sh.look(name);
+        return v.length() == 0 ? 0 : self.number(v);
     }
 
     // Operators that bind at least as tightly as least.
@@ -1164,14 +1713,7 @@ class Calculation {
                 return self.fail("a number expected");
             }
             TOString word = text.substring(from: from, to: at);
-            if (c < '0' || c > '9') {
-                TOString name = word;
-                word = sh.value(name) ?? "";
-                if (word.length() == 0) {
-                    word = "0";
-                }
-            }
-            v = self.number(word);
+            v = c < '0' || c > '9' ? self.variable(word) : self.number(word);
         }
         self.blanks();
         return v;
@@ -1216,81 +1758,16 @@ func calculated(_ sh: Shell, _ text: TOString) -> TOString {
     guard let problem = c.problem else {
         return #(v).description();
     }
-    say("\(sh.place()): arithmetic: \(problem)\n");
-    if (!sh.interactive) {
-        TOProcess.exit(2);
-    }
-    sh.failed = true;
+    refuse(sh, "arithmetic: \(problem)");
     return "0";
 }
 
 // ---- Globbing ----
 
-// Whether pattern p from i matches s from j: * any string, ? any octet,
-// [...] one of a class, [!...] one outside it, \c the octet c.
-func match(_ p: TOString, _ i: int, _ s: TOString, _ j: int) -> bool {
-    int n = p.length();
-    while (i < n) {
-        int c = p.octet(at: i);
-        if (c == '*') {
-            for (int k = j; k <= s.length(); k++) {
-                if (match(p, i + 1, s, k)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (j >= s.length()) {
-            return false;
-        }
-        int d = s.octet(at: j);
-        if (c == '?') {
-            i++;
-            j++;
-            continue;
-        }
-        if (c == '[') {
-            int k = i + 1;
-            bool negate = k < n && p.octet(at: k) == '!';
-            if (negate) {
-                k++;
-            }
-            int close = k + 1;
-            while (close < n && p.octet(at: close) != ']') {
-                close++;
-            }
-            if (k < n && close < n) {
-                bool found = false;
-                for (int m = k; m < close; m++) {
-                    int lo = p.octet(at: m);
-                    int hi = lo;
-                    if (m + 2 < close && p.octet(at: m + 1) == '-') {
-                        hi = p.octet(at: m + 2);
-                        m += 2;
-                    }
-                    if (d >= lo && d <= hi) {
-                        found = true;
-                    }
-                }
-                if (found == negate) {
-                    return false;
-                }
-                i = close + 1;
-                j++;
-                continue;
-            }
-        }
-        if (c == '\\' && i + 1 < n) {
-            i++;
-            c = p.octet(at: i);
-        }
-        if (c != d) {
-            return false;
-        }
-        i++;
-        j++;
-    }
-    return j == s.length();
+// Whether pattern p matches s: * any string, ? any octet, [...] one of a
+// class, [!...] one outside it, \c the octet c.
+func match(_ p: TOString, _ s: TOString) -> bool {
+    return fnmatch(p.cString(), s.cString(), 0) == 0;
 }
 
 // Whether p has a *, ? or [ without a backslash before it.
@@ -1347,7 +1824,7 @@ func globIn(_ prefix: TOString, _ elems: TOArray<TOString>, _ i: int, _ out: TOA
         if (name.isEqual(".") || name.isEqual("..") || (name.hasPrefix(".") && !dots)) {
             continue;
         }
-        if (!match(elem, 0, name, 0)) {
+        if (!match(elem, name)) {
             continue;
         }
         TOString path = prefix.appending(name);
@@ -1407,7 +1884,7 @@ class Node {
 
     // Runs the command in a child, which then ends.
     func spawn(_ sh: Shell) {
-        TOProcess.exit(self.run(sh));
+        quit(sh, self.run(sh));
     }
 
     // Starts the command in the background, and says its process id to who
@@ -1531,7 +2008,7 @@ class Kept {
             return;
         }
         int n = sh.kept.count();
-        TOFile f = n < 6 ? try TOFile.duplicate(of: d, as: 15 - n) : try TOFile.duplicate(of: d);
+        TOFile f = n < 22 ? try TOFile.duplicate(of: d, as: 31 - n) : try TOFile.duplicate(of: d);
         files.add(f);
         places.add(#(d));
         sh.kept.add(f);
@@ -1574,6 +2051,14 @@ func document(_ sh: Shell, _ text: TOString) throws -> TOFile {
     return f;
 }
 
+// Whether path is a device, which writing does not empty.
+func isDevice(_ path: TOString) -> bool {
+    guard let st = try? TOFileStatus.of(path) else {
+        return false;
+    }
+    return st.isDevice;
+}
+
 // Applies redirections to this process, keeping in k, if there is one, what
 // they replace. Says what is wrong, and returns whether all is well.
 func redirect(_ sh: Shell, _ all: TOArray<Redirection>, _ k: Kept?) -> bool {
@@ -1593,7 +2078,11 @@ func redirect(_ sh: Shell, _ all: TOArray<Redirection>, _ k: Kept?) -> bool {
                 f = try TOFile.reading(what);
             } else if (r.kind == appendToken) {
                 f = try TOFile.appending(what);
-            } else if (r.kind == outToken) {
+            } else if (r.kind == updateToken) {
+                f = try TOFile.updating(what);
+            } else if (r.kind == outToken && sh.has('C') && !isDevice(what)) {
+                f = try TOFile.creating(what);
+            } else if (r.kind == outToken || r.kind == clobberToken) {
                 f = try TOFile.writing(what);
             } else if (r.kind == hereToken) {
                 f = try document(sh, what);
@@ -1630,56 +2119,71 @@ class Simple : Node {
         _line = line;
     }
 
+    // The value of an assignment, shown with set -x.
+    private func valueOf(_ sh: Shell, _ a: Assignment) -> TOString {
+        TOString v = expandOne(sh, withHome(sh, a.value, true));
+        if (sh.has('x')) {
+            say("\(tracing(sh))\(a.name)=\(v)\n");
+        }
+        return v;
+    }
+
     // Sets the variables of the assignments in the shell.
     func assign(_ sh: Shell) {
-        for (int i = 0; i < _assignments.count(); i++) {
+        for (int i = 0; i < _assignments.count() && !sh.failed; i++) {
             Assignment a = _assignments.at(i);
-            sh.set(a.name, to: expandOne(sh, a.value));
+            TOString v = self.valueOf(sh, a);
+            if (!sh.failed) {
+                sh.set(a.name, to: v);
+            }
         }
     }
 
     // Runs, in this process, a function, a built-in, or nothing but the
-    // redirections and the assignments.
-    func perform(_ sh: Shell, _ fields: TOArray<TOString>, _ function: id?) -> int {
-        guard let body = function else {
+    // redirections and the assignments. These last as long as a function or a
+    // built-in that is not special, or that 'command' runs, and is not plain.
+    func perform(_ sh: Shell, _ fields: TOArray<TOString>, _ function: id?, _ plain: bool) -> int {
+        if (plain && function == nil && (fields.count() == 0 || isSpecial(fields.at(0)))) {
             self.assign(sh);
             if (sh.failed) {
                 return 2;
             }
             return fields.count() == 0 ? sh.substituted : builtin(sh, fields);
         }
-        if (!hasRoom()) {
-            say("\(sh.place()): \(fields.at(0)): too many calls inside each other\n");
-            TOProcess.exit(2);
-        }
-        // Its assignments last as long as the call.
-        TOArray<TOString> before = TOArray();
-        TOArray<TONumber> set = TOArray();
+        TOArray<Saved> before = TOArray();
         for (int i = 0; i < _assignments.count(); i++) {
-            TOString? old = sh.value(_assignments.at(i).name);
-            before.add(old ?? "");
-            set.add(#(old == nil ? 0 : 1));
+            before.add(sh.save(_assignments.at(i).name));
         }
         self.assign(sh);
-        TOArray<TOString> arguments = sh.arguments;
-        int loops = sh.loops;
-        TOArray<TOString> mine = TOArray();
-        for (int i = 1; i < fields.count(); i++) {
-            mine.add(fields.at(i));
+        int status = 2;
+        if (!sh.failed) {
+            status = function == nil ? builtin(sh, fields) : self.call(sh, fields, function);
         }
-        sh.arguments = mine;
+        sh.restore(before);
+        return status;
+    }
+
+    // Runs a function.
+    private func call(_ sh: Shell, _ fields: TOArray<TOString>, _ function: id?) -> int {
+        guard let body = function else {
+            return 0;
+        }
+        if (!hasRoom()) {
+            say("\(sh.place()): \(fields.at(0)): too many calls inside each other\n");
+            quit(sh, 2);
+        }
+        TOArray<TOString> arguments = sh.arguments;
+        TOArray<Saved>? locals = sh.locals;
+        int loops = sh.loops;
+        sh.arguments = from(fields, 1);
+        sh.locals = TOArray();
         sh.loops = 0;
         int status = ((Node)body).run(sh);
         sh.leaving = 0;
         sh.loops = loops;
         sh.arguments = arguments;
-        for (int i = _assignments.count() - 1; i >= 0; i--) {
-            if (set.at(i).longValue != 0) {
-                sh.set(_assignments.at(i).name, to: before.at(i));
-            } else {
-                sh.unset(_assignments.at(i).name);
-            }
-        }
+        sh.restore(sh.locals ?? TOArray());
+        sh.locals = locals;
         return status;
     }
 
@@ -1688,12 +2192,16 @@ class Simple : Node {
         sh.substituted = 0;
         sh.failed = false;
         TOArray<TOString> fields = expandAll(sh, _words);
-        if (sh.failed) {
-            return 2;
-        }
+        return checked(sh, sh.failed ? 2 : self.launch(sh, fields));
+    }
+
+    // Runs the command whose words are all, already expanded.
+    private func launch(_ sh: Shell, _ all: TOArray<TOString>) -> int {
+        trace(sh, all);
+        TOArray<TOString> fields = uncommanded(all);
         id? function = nil;
         if (fields.count() > 0 && !isSpecial(fields.at(0))) {
-            function = sh.function(fields.at(0));
+            function = fields == all ? sh.function(fields.at(0)) : nil;
             if (function == nil && !isBuiltin(fields.at(0))) {
                 return self.start(sh, fields);
             }
@@ -1701,10 +2209,10 @@ class Simple : Node {
             return self.become(sh, fields);
         }
         if (_redirections.count() == 0) {
-            return self.perform(sh, fields, function);
+            return self.perform(sh, fields, function, fields == all);
         }
         Kept k = Kept();
-        int status = redirect(sh, _redirections, k) ? self.perform(sh, fields, function) : 2;
+        int status = redirect(sh, _redirections, k) ? self.perform(sh, fields, function, fields == all) : 2;
         k.restore(sh);
         return status;
     }
@@ -1720,7 +2228,7 @@ class Simple : Node {
             return 0;
         }
         if (!sh.interactive) {
-            TOProcess.exit(2);
+            quit(sh, 2);
         }
         return 2;
     }
@@ -1734,7 +2242,7 @@ class Simple : Node {
         int pid = 0;
         // Most commands need no copy of the shell: the others change what the
         // child has first.
-        if (_assignments.count() == 0 && _redirections.count() == 0 && sh.kept.count() == 0) {
+        if (_assignments.count() == 0 && _redirections.count() == 0 && sh.kept.count() == 0 && !sh.hasTraps()) {
             do {
                 pid = try TOProcess.spawn(fields, inGroup: sh.jobControl ? 0 : -1, foreground: sh.jobControl);
             } catch let e {
@@ -1768,18 +2276,20 @@ class Simple : Node {
         sh.line = _line;
         sh.substituted = 0;
         sh.failed = false;
-        TOArray<TOString> fields = expandAll(sh, _words);
+        TOArray<TOString> all = expandAll(sh, _words);
         if (sh.failed) {
-            TOProcess.exit(2);
+            quit(sh, 2);
         }
+        trace(sh, all);
+        TOArray<TOString> fields = uncommanded(all);
         id? function = nil;
         if (fields.count() > 0 && !isSpecial(fields.at(0))) {
-            function = sh.function(fields.at(0));
+            function = fields == all ? sh.function(fields.at(0)) : nil;
             if (function == nil && !isBuiltin(fields.at(0))) {
                 self.execute(sh, fields);
             }
         }
-        TOProcess.exit(redirect(sh, _redirections, nil) ? self.perform(sh, fields, function) : 2);
+        quit(sh, redirect(sh, _redirections, nil) ? self.perform(sh, fields, function, fields == all) : 2);
     }
 
     // In a child: the assignments, into the environment, the redirections,
@@ -1787,17 +2297,44 @@ class Simple : Node {
     func execute(_ sh: Shell, _ fields: TOArray<TOString>) {
         for (int i = 0; i < _assignments.count(); i++) {
             Assignment a = _assignments.at(i);
-            try? TOProcess.setVariable(a.name, to: expandOne(sh, a.value));
+            try? TOProcess.setVariable(a.name, to: self.valueOf(sh, a));
         }
-        if (!redirect(sh, _redirections, nil)) {
-            TOProcess.exit(2);
+        if (sh.failed || !redirect(sh, _redirections, nil)) {
+            quit(sh, 2);
         }
         do {
             try TOProcess.execute(fields);
         } catch let e {
-            TOProcess.exit(cannotRun(sh, fields, e));
+            quit(sh, cannotRun(sh, fields, e));
         }
     }
+}
+
+// What begins a line of set -x.
+func tracing(_ sh: Shell) -> TOString {
+    return sh.value("PS4") ?? "+ ";
+}
+
+// Shows a command before it runs, with set -x.
+func trace(_ sh: Shell, _ fields: TOArray<TOString>) {
+    if (fields.count() > 0 && sh.has('x')) {
+        say("\(tracing(sh))\(fields.joined(separator: " "))\n");
+    }
+}
+
+// The command in fields without 'command', which keeps functions out of the
+// way, or fields itself.
+func uncommanded(_ fields: TOArray<TOString>) -> TOArray<TOString> {
+    int n = 0;
+    while (n + 1 < fields.count() && fields.at(n).isEqual("command")) {
+        n++;
+        if (fields.at(n).isEqual("-p") || fields.at(n).isEqual("--")) {
+            n++;
+        } else if (fields.at(n).hasPrefix("-")) {
+            return fields;
+        }
+    }
+    return n == 0 || n >= fields.count() ? fields : from(fields, n);
 }
 
 // Says why the program fields.at(0) cannot run, and returns the status that
@@ -1827,9 +2364,11 @@ func isSpecial(_ name: TOString) -> bool {
         case '.': return name.length() == 1;
         case 'b': return name.isEqual("break");
         case 'c': return name.isEqual("continue");
-        case 'e': return name.isEqual("exit") || name.isEqual("export") || name.isEqual("exec");
-        case 'r': return name.isEqual("return");
+        case 'e':
+            return name.isEqual("exit") || name.isEqual("export") || name.isEqual("exec") || name.isEqual("eval");
+        case 'r': return name.isEqual("return") || name.isEqual("readonly");
         case 's': return name.isEqual("shift") || name.isEqual("set");
+        case 't': return name.isEqual("trap");
         case 'u': return name.isEqual("unset");
     }
     return false;
@@ -1838,7 +2377,8 @@ func isSpecial(_ name: TOString) -> bool {
 // Whether name is another built-in.
 func isBuiltin(_ name: TOString) -> bool {
     return name.isEqual("cd") || name.isEqual("wait") || name.isEqual("read") || name.isEqual("umask")
-        || name.isEqual("jobs") || name.isEqual("fg") || name.isEqual("bg");
+        || name.isEqual("jobs") || name.isEqual("fg") || name.isEqual("bg") || name.isEqual("local")
+        || name.isEqual("getopts") || name.isEqual("command") || name.isEqual("type");
 }
 
 // The words of kill with the group of each job named %N in the place of its
@@ -1859,10 +2399,21 @@ func groupsOf(_ sh: Shell, _ words: TOArray<TOString>) -> TOArray<TOString> {
     return out;
 }
 
+// Takes in what has happened to the jobs, without waiting.
+func noteChanges(_ sh: Shell) {
+    for (;;) {
+        guard let st = TOProcess.change() else {
+            return;
+        }
+        sh.note(st);
+    }
+}
+
 // jobs, fg and bg: shows the jobs, or continues one in the foreground or in the
 // background.
 func manage(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
     TOString name = fields.at(0);
+    noteChanges(sh);
     if (name.isEqual("jobs")) {
         sh.tellJobs(true);
         return 0;
@@ -1892,9 +2443,27 @@ func manage(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
     return front ? finish(sh, job) : 0;
 }
 
+// Waits for a child to end or to stop, or, if there are traps, for a signal.
+func waitForChange(_ sh: Shell) -> TOProcessStatus? {
+    return sh.hasTraps() ? TOProcess.waitAnyOrCaught() : TOProcess.waitAnyOrStopped();
+}
+
+// The first of the signals that ended a wait; runs what trap says for them.
+func nextCaught(_ sh: Shell) -> int {
+    long all = TOProcess.caughtSignals();
+    int n = 1;
+    while (n < 32 && ((all >> (n - 1)) & 1) == 0) {
+        n++;
+    }
+    runTraps(sh, all);
+    return n;
+}
+
 // wait [JOB | PROCESS]...: waits for all jobs that run, or for those, and gives
 // the status of the last one named. It does not wait for one that is stopped.
 func waitJobs(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    // One that was stopped may have gone on, or ended, since.
+    noteChanges(sh);
     if (fields.count() == 1) {
         for (;;) {
             bool runs = false;
@@ -1904,7 +2473,10 @@ func waitJobs(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
             if (!runs) {
                 break;
             }
-            guard let st = TOProcess.waitAnyOrStopped() else {
+            guard let st = waitForChange(sh) else {
+                if (sh.hasTraps() && TOProcess.hasCaught()) {
+                    return 128 + nextCaught(sh);
+                }
                 break;
             }
             sh.note(st);
@@ -1928,7 +2500,10 @@ func waitJobs(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
             continue;
         }
         while (!job.isDone() && job.stop == 0) {
-            guard let st = TOProcess.waitAnyOrStopped() else {
+            guard let st = waitForChange(sh) else {
+                if (sh.hasTraps() && TOProcess.hasCaught()) {
+                    return 128 + nextCaught(sh);
+                }
                 break;
             }
             sh.note(st);
@@ -1988,6 +2563,11 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
     }
     if (name.isEqual("cd")) {
         TOString dir = fields.count() > 1 ? fields.at(1) : (sh.value("HOME") ?? "/");
+        bool back = dir.isEqual("-");
+        if (back) {
+            dir = sh.value("OLDPWD") ?? ".";
+        }
+        TOString? before = try? TOPath.current();
         do {
             try TOPath.setCurrent(dir);
         } catch let e {
@@ -1995,7 +2575,11 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
             return 1;
         }
         TOString? cwd = try? TOPath.current();
+        sh.set("OLDPWD", to: before ?? "/");
         sh.set("PWD", to: cwd ?? dir);
+        if (back) {
+            try? TOFile.standardOutput().write("\(cwd ?? dir)\n");
+        }
         return 0;
     }
     if (name.isEqual("umask")) {
@@ -2010,7 +2594,7 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
             sh.warned = true;
             return 1;
         }
-        TOProcess.exit(fields.count() > 1 ? (int)fields.at(1).longValue() : sh.status);
+        quit(sh, fields.count() > 1 ? (int)fields.at(1).longValue() : sh.status);
     }
     if (name.isEqual("return")) {
         int n = count(sh, fields, sh.status);
@@ -2041,12 +2625,36 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         return 0;
     }
     if (name.isEqual("set")) {
-        if (fields.count() < 2 || !fields.at(1).isEqual("--")) {
-            say("\(sh.place()): set: only 'set -- ARG...' is known\n");
+        if (fields.count() == 1) {
+            try? TOFile.standardOutput().write(sh.listing(0, ""));
+            return 0;
+        }
+        int n = setOptions(sh, fields, 1, nil);
+        if (n < 0) {
             return 2;
         }
-        sh.arguments = from(fields, 2);
+        if (n < fields.count() || fields.at(n - 1).isEqual("--")) {
+            sh.arguments = from(fields, n);
+        }
         return 0;
+    }
+    if (name.isEqual("eval")) {
+        int line = sh.line;
+        int status = runText(sh, from(fields, 1).joined(separator: " "));
+        sh.line = line;
+        return status;
+    }
+    if (name.isEqual("trap")) {
+        return setTraps(sh, fields);
+    }
+    if (name.isEqual("getopts")) {
+        return nextOption(sh, fields);
+    }
+    if (name.isEqual("command") || name.isEqual("type")) {
+        return find(sh, fields);
+    }
+    if (name.isEqual("local")) {
+        return makeLocal(sh, fields);
     }
     if (name.isEqual("exec")) {
         return 0;
@@ -2066,9 +2674,15 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
     }
     int status = 0;
     int first = 1;
-    bool functions = name.isEqual("unset") && fields.count() > 1 && fields.at(1).isEqual("-f");
-    if (functions) {
+    bool removes = name.isEqual("unset");
+    bool functions = removes && fields.count() > 1 && fields.at(1).isEqual("-f");
+    if (functions || (removes && fields.count() > 1 && fields.at(1).isEqual("-v"))) {
         first = 2;
+    }
+    long flag = name.isEqual("export") ? 1 : 2;
+    if (!removes && (fields.count() == 1 || (fields.count() == 2 && fields.at(1).isEqual("-p")))) {
+        try? TOFile.standardOutput().write(sh.listing(flag, "\(name) "));
+        return 0;
     }
     for (int i = first; i < fields.count(); i++) {
         TOString arg = fields.at(i);
@@ -2078,23 +2692,331 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
             status = 1;
         } else if (functions) {
             sh.forget(var);
-        } else if (name.isEqual("unset")) {
+        } else if (removes) {
             sh.unset(var);
         } else {
             if (var.length() < arg.length()) {
                 sh.set(var, to: arg.substring(from: var.length() + 1));
             }
-            sh.export(var);
+            sh.mark(var, flag);
         }
-    }
-    if (name.isEqual("export") && fields.count() == 1) {
-        try? TOFile.standardOutput().write(sh.exports());
+        if (sh.failed) {
+            return 2;
+        }
     }
     return status;
 }
 
-// The built-in read [-r] NAME...: a line of standard input, split at blanks
-// into the variables, the last of which takes what is left. Without -r a
+// Takes the options in words from the one at i on, for set and for the shell
+// itself, which gives where else to put letters that set does not know.
+// Returns where the words after them begin, or −1 with a message.
+func setOptions(_ sh: Shell, _ words: TOArray<TOString>, _ first: int, _ others: Letters?) -> int {
+    int i = first;
+    for (; i < words.count(); i++) {
+        TOString w = words.at(i);
+        bool yes = w.hasPrefix("-");
+        if (w.isEqual("--")) {
+            return i + 1;
+        }
+        if (w.length() < 2 || (!yes && !w.hasPrefix("+"))) {
+            break;
+        }
+        for (int k = 1; k < w.length(); k++) {
+            int c = w.octet(at: k);
+            int index = c == 'p' ? optionCount : optionIndex(c);
+            if (c == 'o') {
+                if (i + 1 == words.count()) {
+                    listOptions(sh, yes);
+                    continue;
+                }
+                i++;
+                index = 0;
+                while (index < optionCount && !words.at(i).isEqual(TOString(cString: optionNames[index]))) {
+                    index++;
+                }
+            } else if (index == optionCount && others != nil && strchr(c"cis", c) != NULL) {
+                others?.add(c);
+                continue;
+            }
+            if (index == optionCount) {
+                say("\(sh.place()): \(words.at(i)): there is no such option\n");
+                return -1;
+            }
+            sh.setOption(index, to: yes);
+        }
+    }
+    return i;
+}
+
+// The letters c, i and s among the options of the shell.
+class Letters {
+    private TOString letters;
+
+    init() {
+        super.init();
+        letters = "";
+    }
+
+    func add(_ c: int) {
+        char s[2];
+        s[0] = (char)c;
+        s[1] = 0;
+        letters = letters.appending(TOString(cString: s));
+    }
+
+    func has(_ s: TOString) -> bool {
+        return letters.contains(s);
+    }
+}
+
+// set -o, a table of the options, and set +o, the commands that set them.
+func listOptions(_ sh: Shell, _ table: bool) {
+    for (int i = 0; i < optionCount; i++) {
+        TOString name = TOString(cString: optionNames[i]);
+        bool on = sh.has(optionLetters[i]);
+        TOString line = table ? "\(name.padded(toWidth: 16))\(on ? "on" : "off")\n" : "set \(on ? "-" : "+")o \(name)\n";
+        try? TOFile.standardOutput().write(line);
+    }
+}
+
+// trap [COMMANDS | -] SIGNAL..., or alone, a list of the traps.
+func setTraps(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    int first = fields.count() > 1 && fields.at(1).isEqual("--") ? 2 : 1;
+    if (first == fields.count()) {
+        try? TOFile.standardOutput().write(sh.listTraps());
+        return 0;
+    }
+    TOString? text = fields.at(first);
+    // Without commands, the signals are to do what they do by default.
+    if (first + 1 == fields.count() || isNumber(fields.at(first))) {
+        text = nil;
+    } else {
+        text = fields.at(first).isEqual("-") ? nil : fields.at(first);
+        first++;
+    }
+    int status = 0;
+    for (int i = first; i < fields.count(); i++) {
+        int n = TOProcess.signal(named: fields.at(i));
+        if (n < 0 || n == 9 || n == 19) {
+            say("\(sh.place()): trap: \(fields.at(i)): not a signal to trap\n");
+            status = 1;
+        } else {
+            sh.setTrap(n, to: text);
+        }
+    }
+    return status;
+}
+
+// getopts LETTERS NAME [ARG...]: the next option of the arguments.
+func nextOption(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    if (fields.count() < 3 || !isName(fields.at(2))) {
+        say("\(sh.place()): getopts: the letters and a name are missing\n");
+        return 2;
+    }
+    TOString letters = fields.at(1);
+    TOString name = fields.at(2);
+    bool silent = letters.hasPrefix(":");
+    TOArray<TOString> args = fields.count() > 3 ? from(fields, 3) : sh.arguments;
+    TOString next = sh.value("OPTIND") ?? "1";
+    int i = isNumber(next) && next.longValue() > 0 ? (int)next.longValue() - 1 : 0;
+    int k = sh.optionPlace;
+    TOString word = i < args.count() ? args.at(i) : "";
+    if (k == 0 || k >= word.length()) {
+        k = 1;
+        if (word.length() < 2 || !word.hasPrefix("-") || word.isEqual("--")) {
+            sh.set("OPTIND", to: #(word.isEqual("--") ? i + 2 : i + 1).description());
+            sh.unset("OPTARG");
+            sh.set(name, to: "?");
+            return 1;
+        }
+    }
+    TOString letter = word.substring(from: k, to: k + 1);
+    k++;
+    if (k == word.length()) {
+        k = 0;
+        i++;
+    }
+    int place = 0;
+    while (place < letters.length() && (letters.octet(at: place) != letter.octet(at: 0) || letter.isEqual(":"))) {
+        place++;
+    }
+    TOString found = letter;
+    TOString? argument = nil;
+    if (place == letters.length()) {
+        found = "?";
+        argument = silent ? letter : nil;
+        if (!silent) {
+            say("\(sh.name): -\(letter): there is no such option\n");
+        }
+    } else if (place + 1 < letters.length() && letters.octet(at: place + 1) == ':') {
+        if (k == 0 && i >= args.count()) {
+            found = silent ? ":" : "?";
+            argument = silent ? letter : nil;
+            if (!silent) {
+                say("\(sh.name): -\(letter): its argument is missing\n");
+            }
+        } else {
+            argument = k == 0 ? args.at(i) : word.substring(from: k);
+            i++;
+            k = 0;
+        }
+    }
+    sh.set("OPTIND", to: #(i + 1).description());
+    sh.optionPlace = k;
+    if (argument == nil) {
+        sh.unset("OPTARG");
+    } else {
+        sh.set("OPTARG", to: argument ?? "");
+    }
+    sh.set(name, to: found);
+    return 0;
+}
+
+// command -v NAME..., command -V and type: what a command of that name is.
+func find(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    bool tells = fields.at(0).isEqual("type");
+    int first = 1;
+    if (!tells) {
+        if (fields.count() == 1) {
+            return 0;
+        }
+        tells = fields.at(1).isEqual("-V");
+        if (!tells && !fields.at(1).isEqual("-v")) {
+            say("\(sh.place()): command: \(fields.at(1)): there is no such option\n");
+            return 2;
+        }
+        first = 2;
+    }
+    int status = 0;
+    for (int i = first; i < fields.count(); i++) {
+        TOString name = fields.at(i);
+        Word w = Word();
+        w.parts.add(Part(text: name, quote: 0));
+        TOString what = "";
+        TOString brief = name;
+        if (name.length() > 0 && keyword(w) != 0) {
+            what = "a word of the shell";
+        } else if (isSpecial(name)) {
+            what = "a special built-in of the shell";
+        } else if (sh.function(name) != nil) {
+            what = "a function";
+        } else if (isBuiltin(name)) {
+            what = "a built-in of the shell";
+        } else {
+            brief = program(sh, name);
+            what = brief;
+        }
+        if (what.length() == 0) {
+            status = 127;
+            if (tells) {
+                say("\(sh.place()): \(name): not found\n");
+            }
+            continue;
+        }
+        try? TOFile.standardOutput().write(tells ? "\(name) is \(what)\n" : "\(brief)\n");
+    }
+    return status;
+}
+
+// Where the program name is, or "" if there is none that can run.
+func program(_ sh: Shell, _ name: TOString) -> TOString {
+    TOArray<TOString> places = name.contains("/") ? [""] : (sh.value("PATH") ?? "/bin").components(separatedBy: ":");
+    for (int i = 0; i < places.count() && name.length() > 0; i++) {
+        TOString p = places.at(i).length() == 0 ? name : TOPath.joining(places.at(i), name);
+        guard let st = try? TOFileStatus.of(p) else {
+            continue;
+        }
+        if (!st.isDirectory && TOFile.canRun(p)) {
+            return p;
+        }
+    }
+    return "";
+}
+
+// local NAME[=value]...: variables that are as before after the function.
+func makeLocal(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    guard let locals = sh.locals else {
+        say("\(sh.place()): local: not in a function\n");
+        return 2;
+    }
+    for (int i = 1; i < fields.count(); i++) {
+        TOString arg = fields.at(i);
+        TOString name = arg.components(separatedBy: "=").at(0);
+        if (!isName(name)) {
+            say("\(sh.place()): local: \(arg): not a name\n");
+            return 2;
+        }
+        locals.add(sh.save(name));
+        if (name.length() < arg.length()) {
+            sh.set(name, to: arg.substring(from: name.length() + 1));
+        }
+        if (sh.failed) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+// The fields of a line, for read: separated by the octets of IFS that no
+// backslash quoted.
+class Splitter {
+    private TOString text;
+    // A 1 for each octet that is quoted.
+    private TOString quoted;
+    private const char *separators;
+    private int at;
+
+    init(_ t: TOString, _ q: TOString, _ ifs: TOString) {
+        super.init();
+        text = t;
+        quoted = q;
+        separators = ifs.cString();
+        self.blanks();
+    }
+
+    private func separates(_ i: int) -> bool {
+        return i < text.length() && quoted.octet(at: i) != '1' && strchr(separators, text.octet(at: i)) != NULL;
+    }
+
+    private func blanks() {
+        while (self.separates(at) && isBlank(text.octet(at: at))) {
+            at++;
+        }
+    }
+
+    // The next field; takes the separator after it.
+    func next() -> TOString {
+        int from = at;
+        while (at < text.length() && !self.separates(at)) {
+            at++;
+        }
+        TOString field = text.substring(from: from, to: at);
+        self.blanks();
+        if (self.separates(at)) {
+            at++;
+            self.blanks();
+        }
+        return field;
+    }
+
+    // All that is left without the blanks at its end; one field without the
+    // separator after it.
+    func rest() -> TOString {
+        int from = at;
+        TOString one = self.next();
+        if (at == text.length()) {
+            return one;
+        }
+        int end = text.length();
+        while (self.separates(end - 1) && isBlank(text.octet(at: end - 1))) {
+            end--;
+        }
+        return text.substring(from: from, to: end);
+    }
+}
+
+// The built-in read [-r] NAME...: a line of standard input, split at the octets
+// of IFS into the variables, the last of which takes what is left. Without -r a
 // backslash quotes the octet after it, and joins two lines. The status is 1 at
 // the end of the input.
 func readFields(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
@@ -2153,24 +3075,12 @@ func readFields(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         }
         quoted = quoted.appending("".padded(toWidth: text.length() - quoted.length()));
     }
-    int n = text.length();
-    int at = 0;
+    Splitter s = Splitter(text, quoted, sh.separators);
     for (int i = first; i < fields.count(); i++) {
-        while (at < n && isBlank(text.octet(at: at)) && quoted.octet(at: at) != '1') {
-            at++;
+        sh.set(fields.at(i), to: i + 1 < fields.count() ? s.next() : s.rest());
+        if (sh.failed) {
+            return 2;
         }
-        int from = at;
-        if (i + 1 < fields.count()) {
-            while (at < n && (!isBlank(text.octet(at: at)) || quoted.octet(at: at) == '1')) {
-                at++;
-            }
-        } else {
-            at = n;
-            while (at > from && isBlank(text.octet(at: at - 1)) && quoted.octet(at: at - 1) != '1') {
-                at--;
-            }
-        }
-        sh.set(fields.at(i), to: text.substring(from: from, to: at));
     }
     return ended ? 1 : 0;
 }
@@ -2197,14 +3107,16 @@ class Redirected : Node {
 
     func run(_ sh: Shell) -> int {
         Kept k = Kept();
-        int status = redirect(sh, redirections, k) ? inner.run(sh) : 2;
+        sh.failed = false;
+        bool ready = redirect(sh, redirections, k);
+        int status = ready ? inner.run(sh) : 2;
         k.restore(sh);
-        return status;
+        return ready ? status : checked(sh, 2);
     }
 
     func spawn(_ sh: Shell) {
         if (!redirect(sh, redirections, nil)) {
-            TOProcess.exit(2);
+            quit(sh, 2);
         }
         inner.spawn(sh);
     }
@@ -2220,7 +3132,7 @@ class Subshell : Node {
     }
 
     func run(_ sh: Shell) -> int {
-        return inner.runInChild(sh);
+        return checked(sh, inner.runInChild(sh));
     }
 
     func spawn(_ sh: Shell) {
@@ -2297,12 +3209,16 @@ class Pipeline : Node {
 
     func run(_ sh: Shell) -> int {
         int status = 0;
+        if (_bang) {
+            sh.tested = sh.tested + 1;
+        }
         if (_commands.count() == 1) {
             status = _commands.at(0).run(sh);
         } else {
-            status = self.join(sh, false);
+            status = checked(sh, self.join(sh, false));
         }
         if (_bang) {
+            sh.tested = sh.tested - 1;
             return status == 0 ? 1 : 0;
         }
         return status;
@@ -2368,6 +3284,15 @@ class Pipeline : Node {
     }
 }
 
+// Runs a command whose failure is an answer, and does not end the shell under
+// set -e.
+func runTested(_ sh: Shell, _ n: Node) -> int {
+    sh.tested = sh.tested + 1;
+    int status = n.run(sh);
+    sh.tested = sh.tested - 1;
+    return status;
+}
+
 // Pipelines joined by && and ||.
 class AndOr : Node {
     readonly TOArray<Node> pipelines;
@@ -2381,12 +3306,13 @@ class AndOr : Node {
     }
 
     func run(_ sh: Shell) -> int {
-        int status = _pipelines.at(0).run(sh);
+        int status = runTested(sh, _pipelines.at(0));
         sh.status = status;
         for (int i = 1; i < _pipelines.count() && sh.leaving == 0; i++) {
             bool isAnd = _ands.at(i - 1).longValue != 0;
             if ((status == 0) == isAnd) {
-                status = _pipelines.at(i).run(sh);
+                bool last = i + 1 == _pipelines.count();
+                status = last ? _pipelines.at(i).run(sh) : runTested(sh, _pipelines.at(i));
                 sh.status = status;
             }
         }
@@ -2428,6 +3354,10 @@ class List : Node {
                 status = _items.at(i).run(sh);
             }
             sh.status = status;
+            if (sh.leaving == 0 && TOProcess.hasCaught()) {
+                runTraps(sh, TOProcess.caughtSignals());
+                status = sh.status;
+            }
             if (sh.leaving != 0) {
                 break;
             }
@@ -2450,7 +3380,7 @@ class If : Node {
 
     func run(_ sh: Shell) -> int {
         for (int i = 0; i < _conditions.count(); i++) {
-            int status = _conditions.at(i).run(sh);
+            int status = runTested(sh, _conditions.at(i));
             if (sh.leaving != 0) {
                 return status;
             }
@@ -2500,7 +3430,7 @@ class While : Node {
         int status = 0;
         sh.loops = sh.loops + 1;
         for (;;) {
-            int c = _condition.run(sh);
+            int c = runTested(sh, _condition);
             if (sh.leaving != 0) {
                 if (leaves(sh)) {
                     status = sh.leaving == returning ? c : 0;
@@ -2535,11 +3465,19 @@ class For : Node {
     }
 
     func run(_ sh: Shell) -> int {
+        sh.failed = false;
         TOArray<TOString> fields = expandAll(sh, _words);
+        if (sh.failed) {
+            return 2;
+        }
         int status = 0;
         sh.loops = sh.loops + 1;
         for (int i = 0; i < fields.count(); i++) {
             sh.set(_name, to: fields.at(i));
+            if (sh.failed) {
+                status = 2;
+                break;
+            }
             status = _body.run(sh);
             if (leaves(sh)) {
                 break;
@@ -2565,11 +3503,15 @@ class Case : Node {
     }
 
     func run(_ sh: Shell) -> int {
+        sh.failed = false;
         TOString text = expandOne(sh, word);
+        if (sh.failed) {
+            return 2;
+        }
         for (int i = 0; i < _bodies.count(); i++) {
             TOArray<Word> these = _patterns.at(i);
             for (int k = 0; k < these.count(); k++) {
-                if (match(expandPattern(sh, these.at(k)), 0, text, 0)) {
+                if (match(expandPattern(sh, these.at(k)), text)) {
                     sh.status = 0;
                     return _bodies.at(i).run(sh);
                 }
@@ -2761,8 +3703,18 @@ class Lexer {
             self.add(c == '<' ? copyInToken : copyOutToken);
             return;
         }
+        if (c == '<' && d == '>') {
+            at++;
+            self.add(updateToken);
+            return;
+        }
         if (c == '<') {
             self.add(inToken);
+            return;
+        }
+        if (c == '>' && d == '|') {
+            at++;
+            self.add(clobberToken);
             return;
         }
         if (c == '>' && d == '>') {
@@ -2779,24 +3731,11 @@ class Lexer {
         while (!endsWord(octets[at])) {
             int q = octets[at];
             if (q == '\'') {
-                at++;
-                int from = at;
-                while (octets[at] != 0 && octets[at] != '\'') {
-                    if (octets[at] == '\n') {
-                        _line++;
-                    }
-                    at++;
-                }
-                w.parts.add(Part(text: text.substring(from: from, to: at), quote: 1));
-                if (octets[at] == 0) {
-                    _open = true;
-                } else {
-                    at++;
-                }
+                self.literally(w);
             } else if (q == '"') {
                 at++;
                 self.quoted(w, untilQuote);
-            } else if (q == '`' || (q == '$' && octets[at + 1] == '(')) {
+            } else if (q == '`' || (q == '$' && (octets[at + 1] == '(' || octets[at + 1] == '{'))) {
                 self.substitution(w, 0);
             } else if (q == '\\') {
                 if (octets[at + 1] == '\n') {
@@ -2815,7 +3754,7 @@ class Lexer {
                 for (;;) {
                     int e = octets[at];
                     if (endsWord(e) || e == '\'' || e == '"' || e == '\\' || e == '`'
-                        || (e == '$' && octets[at + 1] == '(')) {
+                        || (e == '$' && (octets[at + 1] == '(' || octets[at + 1] == '{'))) {
                         break;
                     }
                     at++;
@@ -2841,7 +3780,8 @@ class Lexer {
                 || (mode == untilParentheses && c == ')' && depth == 0);
             bool escape = c == '\\'
                 && (d == '\\' || d == '$' || d == '`' || d == '\n' || (d == '"' && mode == untilQuote));
-            if (ends || escape || c == '`' || (c == '$' && d == '(')) {
+            bool stands = c == '`' || (c == '$' && (d == '(' || d == '{'));
+            if (ends || escape || stands) {
                 w.parts.add(Part(text: text.substring(from: from, to: at), quote: 2));
             }
             if (ends) {
@@ -2870,7 +3810,7 @@ class Lexer {
                 from = at;
                 continue;
             }
-            if (c == '`' || (c == '$' && d == '(')) {
+            if (stands) {
                 self.substitution(w, 2);
                 from = at;
                 continue;
@@ -2879,10 +3819,131 @@ class Lexer {
         }
     }
 
-    // Reads a $(...), a $((...)) or a `...`, which is next, into w.
+    // Reads the ${...} that is next into w.
+    private func parameter(_ w: Word, _ quote: int) {
+        at += 2;
+        int from = at;
+        // ${#NAME}, and not ${#}, ${#-word} and the like.
+        int c = octets[at + 1];
+        bool length = octets[at] == '#' && c != '}'
+            && (isNameOctet(c, true) || (isSpecialOctet(c) && octets[at + 2] == '}'));
+        if (length) {
+            at++;
+            from++;
+        }
+        c = octets[at];
+        if (isNameOctet(c, false)) {
+            while (isNameOctet(octets[at], true)) {
+                at++;
+            }
+        } else if (c >= '0' && c <= '9') {
+            while (octets[at] >= '0' && octets[at] <= '9') {
+                at++;
+            }
+        } else if (isSpecialOctet(c)) {
+            at++;
+        }
+        TOString name = text.substring(from: from, to: at);
+        int operation = length ? 'n' : 0;
+        bool more = false;
+        c = octets[at];
+        if (!length && c != '}' && name.length() > 0) {
+            more = c == ':';
+            if (more) {
+                at++;
+                c = octets[at];
+            }
+            if (c == '-' || c == '=' || c == '?' || c == '+' || (!more && (c == '%' || c == '#'))) {
+                operation = c;
+                at++;
+                if ((c == '%' || c == '#') && octets[at] == c) {
+                    more = true;
+                    at++;
+                }
+            }
+        }
+        Word inner = Word();
+        if (operation != 0 && operation != 'n') {
+            self.braced(inner, quote == 2 && operation != '%' && operation != '#');
+        }
+        if (octets[at] == '}' && name.length() > 0) {
+            at++;
+            w.parts.add(Part(Parameter(name, operation, more, inner), kind: parameterPart, quote: quote));
+            return;
+        }
+        if (octets[at] == 0) {
+            _open = true;
+        } else if (_problem == nil) {
+            _problem = "syntax error: a parameter expected in '${'";
+        }
+        at = text.length();
+    }
+
+    // Reads the word inside a ${...} up to its '}', which stays. In a "..." only
+    // what is special there is.
+    private func braced(_ w: Word, _ inQuotes: bool) {
+        int quote = inQuotes ? 2 : 0;
+        while (octets[at] != 0 && octets[at] != '}') {
+            int c = octets[at];
+            int d = octets[at + 1];
+            if (c == '\'' && !inQuotes) {
+                self.literally(w);
+            } else if (c == '"') {
+                at++;
+                self.quoted(w, untilQuote);
+            } else if (c == '`' || (c == '$' && (d == '(' || d == '{'))) {
+                self.substitution(w, quote);
+            } else if (c == '\\' && d == '\n') {
+                at += 2;
+                _line++;
+            } else if (c == '\\' && d != 0 && (!inQuotes || strchr(c"$`\"\\}", d) != NULL)) {
+                w.parts.add(Part(text: text.substring(from: at + 1, to: at + 2), quote: 1));
+                at += 2;
+            } else {
+                int from = at;
+                do {
+                    if (octets[at] == '\n') {
+                        _line++;
+                    }
+                    at++;
+                } while (octets[at] != 0 && strchr(inQuotes ? c"}\"`\\$" : c"}'\"`\\$", octets[at]) == NULL);
+                // A $ that names a parameter goes with its name.
+                while (octets[at] == '$' && octets[at + 1] != '(' && octets[at + 1] != '{') {
+                    do {
+                        at++;
+                    } while (octets[at] != 0 && strchr(c"}'\"`\\$", octets[at]) == NULL);
+                }
+                w.parts.add(Part(text: text.substring(from: from, to: at), quote: quote));
+            }
+        }
+    }
+
+    // Reads a '...', which is next, into w.
+    private func literally(_ w: Word) {
+        at++;
+        int from = at;
+        while (octets[at] != 0 && octets[at] != '\'') {
+            if (octets[at] == '\n') {
+                _line++;
+            }
+            at++;
+        }
+        w.parts.add(Part(text: text.substring(from: from, to: at), quote: 1));
+        if (octets[at] == 0) {
+            _open = true;
+        } else {
+            at++;
+        }
+    }
+
+    // Reads a $(...), a $((...)), a ${...} or a `...`, which is next, into w.
     private func substitution(_ w: Word, _ quote: int) {
         if (octets[at] == '`') {
             self.backquoted(w, quote);
+            return;
+        }
+        if (octets[at + 1] == '{') {
+            self.parameter(w, quote);
             return;
         }
         if (octets[at + 2] == '(') {
@@ -3200,7 +4261,7 @@ class Parser {
         int k = tokens.kind;
         int d = tokens.descriptor;
         if (d < 0) {
-            d = k == inToken || k == hereToken || k == copyInToken ? 0 : 1;
+            d = k == inToken || k == hereToken || k == copyInToken || k == updateToken ? 0 : 1;
         }
         tokens.next();
         if (tokens.kind != wordToken) {
@@ -3515,12 +4576,15 @@ func runText(_ sh: Shell, _ text: TOString) -> int {
         if (parser.failed()) {
             complain(sh, parser.line(), parser.what() ?? "syntax error: unexpected end of the text");
             if (!sh.interactive) {
-                TOProcess.exit(2);
+                quit(sh, 2);
             }
             return 2;
         }
         guard let commands = next else {
             return status;
+        }
+        if (sh.has('n') && !sh.interactive) {
+            continue;
         }
         status = commands.run(sh);
         sh.status = status;
@@ -3852,28 +4916,42 @@ class LineEditor {
     }
 }
 
-// Runs the script args.at(0), or with -c the text args.at(1), with the
-// arguments after it.
-func runScript(_ args: TOArray<TOString>) -> int {
-    Shell sh = Shell(interactive: false);
+// The prompt that the variable name holds, with its parameters expanded, or
+// what the shell shows otherwise.
+func promptOf(_ sh: Shell, _ name: TOString, _ otherwise: TOString) -> TOString {
+    guard let text = sh.value(name) else {
+        return otherwise;
+    }
+    Word w = Word();
+    Lexer l = Lexer(text, from: 0, line: 1);
+    l.quoted(w, untilEnd);
+    if (l.problem != nil) {
+        return text;
+    }
+    int status = sh.status;
+    TOString out = expandOne(sh, w);
+    sh.status = status;
+    return out;
+}
+
+// Runs a script: the text args.at(first), if commands, or the file of that
+// name, with the arguments after it.
+func runScript(_ sh: Shell, _ args: TOArray<TOString>, _ first: int, _ commands: bool) -> int {
     sh.script = true;
     TOString text = "";
-    if (args.at(0).isEqual("-c")) {
-        if (args.count() < 2) {
+    if (commands) {
+        if (args.count() == first) {
             say("sh: -c: the commands are missing\n");
             return 2;
         }
-        text = args.at(1);
-        if (args.count() > 2) {
-            sh.name = args.at(2);
-            sh.arguments = from(args, 3);
+        text = args.at(first);
+        if (args.count() > first + 1) {
+            sh.name = args.at(first + 1);
+            sh.arguments = from(args, first + 2);
         }
-    } else if (args.at(0).hasPrefix("-")) {
-        say("usage: sh [FILE [ARG...] | -c COMMANDS [NAME [ARG...]]]\n");
-        return 2;
     } else {
-        sh.name = args.at(0);
-        sh.arguments = from(args, 1);
+        sh.name = args.at(first);
+        sh.arguments = from(args, first + 1);
         do {
             text = try contents(sh.name);
         } catch let e as TOSystemError {
@@ -3898,19 +4976,39 @@ func next(_ sh: Shell, _ editor: LineEditor, _ prompt: TOString) -> TOString? {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = from(TOProcess.arguments(argc: argc, argv: argv), 1);
-    if (args.count() > 0) {
-        return runScript(args);
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    Shell sh = Shell();
+    Letters letters = Letters();
+    int first = setOptions(sh, args, 1, letters);
+    if (first < 0) {
+        say("usage: sh [-aCefnux] [-o OPTION] [FILE [ARG...] | -c COMMANDS [NAME [ARG...]] | -s [ARG...]]\n");
+        return 2;
     }
-    Shell sh = Shell(interactive: TOTerminal.standardInput().isTerminal());
+    if (letters.has("s")) {
+        sh.arguments = from(args, first);
+    } else if (first < args.count() || letters.has("c")) {
+        quit(sh, runScript(sh, args, first, letters.has("c")));
+    }
+    if (TOTerminal.standardInput().isTerminal()) {
+        sh.interact();
+    }
+    quit(sh, converse(sh));
+    return 0;
+}
+
+// Reads commands from standard input and runs them, up to its end.
+func converse(_ sh: Shell) -> int {
     TOFile input = TOFile.standardInput();
     TOFile out = TOFile.standardOutput();
     LineEditor editor = LineEditor(input: input, output: out);
     for (;;) {
+        if (TOProcess.hasCaught()) {
+            runTraps(sh, TOProcess.caughtSignals());
+        }
         TOString prompt = "";
         if (sh.interactive) {
             TOString? cwd = try? TOPath.current();
-            prompt = "\(cwd ?? "?") $ ";
+            prompt = promptOf(sh, "PS1", "\(cwd ?? "?") $ ");
             try? out.write(prompt);
             out.flush();
         }
@@ -3940,11 +5038,13 @@ func main(argc: int, argv: char **) -> int {
                 sh.status = 2;
                 break;
             }
+            TOString second = "";
             if (sh.interactive) {
-                try? out.write("> ");
+                second = promptOf(sh, "PS2", "> ");
+                try? out.write(second);
                 out.flush();
             }
-            guard let more = next(sh, editor, "> ") else {
+            guard let more = next(sh, editor, second) else {
                 say("sh: syntax error: unexpected end of input\n");
                 if (sh.interactive) {
                     try? out.write("\n");
@@ -3957,12 +5057,7 @@ func main(argc: int, argv: char **) -> int {
             return sh.status;
         }
         sh.leaving = 0;
-        for (;;) {
-            guard let st = TOProcess.change() else {
-                break;
-            }
-            sh.note(st);
-        }
+        noteChanges(sh);
         if (sh.interactive) {
             sh.tellJobs(false);
         }

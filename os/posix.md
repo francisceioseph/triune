@@ -40,16 +40,18 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
 | `<time.h>` | `time`, `clock_gettime`, `nanosleep`, `gmtime`, `gmtime_r`, `timegm`, `strftime` (`%a %b %d %e %H %M %S %Y %y %m %j %s %F %T %D %Z %n %t %%`) |
 | `<sys/time.h>` | `gettimeofday`, which takes no time zone |
-| `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `siginterrupt`, `sigprocmask`, `sigpending`, `sigaltstack`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |
+| `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `siginterrupt`, `sigprocmask`, `sigpending`, `sigaltstack`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember`, `sig2str`, `str2sig` |
+| `<fnmatch.h>` | `fnmatch` with `FNM_PATHNAME`, `FNM_PERIOD` and `FNM_NOESCAPE` |
+| `<poll.h>`, `<sys/select.h>`, `<pty.h>`, `<termios.h>`, `<spawn.h>`, `<sys/mman.h>` | the system interfaces above |
 | `<pwd.h>`, `<grp.h>` | `getpwnam`, `getpwuid`, `getpwent`, `getgrnam`, `getgrgid`, `getgrent` |
-| `<limits.h>` | the limits of the integer types, `NAME_MAX`, `PATH_MAX`, `SYMLOOP_MAX` |
+| `<limits.h>` | the limits of the integer types, `NAME_MAX`, `PATH_MAX`, `SYMLOOP_MAX`, `ARG_MAX`, `PIPE_BUF` and what `sysconf` gives |
 | `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
 
 ## Utilities
 
 | Utility | Options |
 |---------|---------|
-| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `until`, `case`, `{ }`, `( )`, functions, scripts in files, `$1` … `$@`, `$(…)`, `$((…))`, `<<`, `2>&1`, `cd`, `exec`, `exit`, `wait`, `export`, `unset`, `break`, `continue`, `read`, `return`, `set --`, `shift`, `umask`, `.`, `:`, `jobs`, `fg`, `bg` ([sh.md](sh.md)); no `${NAME:-word}`, `trap` or `set -e` |
+| `sh` | commands, `\|`, `<`, `>`, `>>`, `&`, `;`, `&&`, `\|\|`, `!`, quotes, variables, `$?`, `$$`, `$!`, splitting, globbing, `if`, `while`, `for`, `until`, `case`, `{ }`, `( )`, functions, scripts in files, `$1` … `$@`, `$(…)`, `$((…))`, `<<`, `2>&1`, `cd`, `exec`, `exit`, `wait`, `export`, `unset`, `break`, `continue`, `read`, `return`, `set --`, `shift`, `umask`, `.`, `:`, `jobs`, `fg`, `bg`, `${NAME:-word}` and its relatives, `~`, `IFS`, `trap`, `set -e` and other options, `eval`, `getopts`, `readonly`, `command`, `type` ([sh.md](sh.md)); no aliases, `fc`, `times` or `ulimit` |
 | `cat`, `chmod` (`-R`; octal and `u+x` forms), `chown` (`-R`, `USER:GROUP`), `cp` (`-r`; keeps modes), `date` (`-r SECONDS`, `+FORMAT`), `echo` (`-n`), `env` (`-i`, `NAME=value`, a command), `grep` (`-v`, `-c`; a fixed string), `head` (`-n`), `id` (`-u`, `-g`, `-n`), `kill` (`-N`, `-NAME`, `-s NAME`, `-l`, groups), `ln` (`-s`), `ls` (`-a`, `-l`, with the mode, the owner, the group and the day of the last change), `mkdir`, `mv`, `printf` (no floating point), `pwd`, `readlink`, `rm` (`-d`, `-r`), `sleep`, `sort` (`-r`, `-n`), `su` (`-c`; without passwords), `sync`, `tail` (`-n`), `tee` (`-a`), `test` and `[` (`-e -f -d -h -L -s -z -n`, `= != -eq -ne -lt -le -gt -ge`, `! -a -o ( )`), `touch`, `true`, `false`, `uname` (`-a`), `uniq` (`-c`), `wc` (`-l`, `-w`, `-c`), `yes` | as listed |
 
 ## Tests

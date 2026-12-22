@@ -19,9 +19,9 @@ const LIMIT: u64 = 400_000_000;
 const RAM: usize = 9_565_938;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 14] = [
+const PROGRAMS: [&str; 17] = [
     "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "env",
-    "printf", "wc",
+    "printf", "wc", "kill", "mkdir", "sleep",
 ];
 
 /// Boots with `files` on the disk, types `input` at the shell, and returns how
@@ -97,7 +97,7 @@ fn errors_name_the_script_and_the_line() {
         ("/w/octets", "echo a\n\0\n"),
     ];
     let input = "cd /w\nsh open\nsh wrong\nsh quote\nsh run\nsh name\nsh sums\nsh zero\nsh inner\nsh here\nsh deep\nsh octets\n\
-                 sh none\nsh -x\necho $?\nexit\n";
+                 sh none\nsh -z\necho $?\nexit\n";
     let (stop, output) = boot(&files, input);
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
@@ -133,8 +133,9 @@ fn errors_name_the_script_and_the_line() {
          sh: octets: not a script: it holds octets that are no text\n\
          /w $ sh none\n\
          sh: none: No such file or directory\n\
-         /w $ sh -x\n\
-         usage: sh [FILE [ARG...] | -c COMMANDS [NAME [ARG...]]]\n\
+         /w $ sh -z\n\
+         sh: -z: there is no such option\n\
+         usage: sh [-aCefnux] [-o OPTION] [FILE [ARG...] | -c COMMANDS [NAME [ARG...]] | -s [ARG...]]\n\
          /w $ echo $?\n2\n\
          /w $ exit\n"
     );
@@ -150,7 +151,9 @@ fn expansions_work_at_the_prompt() {
     let input = format!(
         "X=$(echo a\necho b)\necho $X $((1 +\n2))\necho $((1 / 0)) never\necho $?\n\
          cat <<END\nX is $X\nEND\ncat > /all <<'END'\n{long}END\ntest -s /all && echo \\\nkept\n\
-         ls /tmp\nread a b\none two three\necho \"$b\"\nexit 4\n"
+         ls /tmp\nread a b\none two three\necho \"$b\"\n\
+         set -u\necho $none\necho $?\nset +u\nPS1='[$?] '\nfalse\nPS2='$b '\necho 'x\ny'\n\
+         trap 'echo caught' INT\nkill -INT $$\nPS1='$ '\nunset PS1\ncd /tmp\ncd -\nexit 4\n"
     );
     let (stop, output) = boot(&[], &input);
     assert_eq!(stop, Stop::Exit(4), "{output}");
@@ -164,7 +167,11 @@ fn expansions_work_at_the_prompt() {
              / $ cat <<END\n> X is $X\n> END\nX is a\nb\n\
              / $ cat > /all <<'END'\n{typed}> END\n\
              / $ test -s /all && echo \\\n> kept\nkept\n\
-             / $ ls /tmp\n/ $ read a b\none two three\n/ $ echo \"$b\"\ntwo three\n/ $ exit 4\n"
+             / $ ls /tmp\n/ $ read a b\none two three\n/ $ echo \"$b\"\ntwo three\n\
+             / $ set -u\n/ $ echo $none\nsh: none: not set\n/ $ echo $?\n2\n/ $ set +u\n\
+             / $ PS1='[$?] '\n[0] false\n[1] PS2='$b '\n[0] echo 'x\ntwo three y'\nx\ny\n\
+             [0] trap 'echo caught' INT\n[0] kill -INT $$\ncaught\n\
+             [0] PS1='$ '\n$ unset PS1\n/ $ cd /tmp\n/tmp $ cd -\n/\n/ $ exit 4\n"
         )
     );
 }
@@ -224,4 +231,7 @@ macro_rules! scripts {
     };
 }
 
-scripts! { args arithmetic case descriptors dot functions groups here loops null printf substitution words }
+scripts! {
+    args arithmetic case descriptors dot fields functions getopts groups here loops mixed null options
+    parameters patterns printf substitution traps words
+}

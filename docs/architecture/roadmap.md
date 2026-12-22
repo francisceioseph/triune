@@ -351,7 +351,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 - [x] Sessions, job control (Ctrl-Z, `fg`, `bg`, `jobs`), `SA_RESTART` and `SA_SIGINFO` ([ADR-0088](../adr/0088-sessions-and-job-control.md))
 - [x] Pseudo-terminals, and **Terminal**, `sh` in a window of the Workspace ([ADR-0089](../adr/0089-pseudo-terminals-and-terminal.md))
 - [x] `fcntl`, `select`, `poll` on every kind of file, calls relative to a directory descriptor, `sysconf` ([ADR-0090](../adr/0090-descriptors.md))
-- [ ] The shell: `${NAME:-word}`, `IFS`, `trap`, `set -e`, `eval`, `local`, `getopts`
+- [x] The shell: `${NAME:-word}`, `IFS`, `trap`, `set -e`, `eval`, `local`, `getopts` ([ADR-0091](../adr/0091-the-shell-that-scripts-expect.md))
 - [ ] The utilities a Unix user misses first: `find`, `sed`, `cut`, `tr`, `xargs`, `ps`, `diff`, `tar`, `make`, `man`, and `grep` with regular expressions
 - [ ] `init` that starts services, takes in orphans and starts a session again, and a login
 

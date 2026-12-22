@@ -100,3 +100,4 @@ Rules:
 | [0088](0088-sessions-and-job-control.md) | Sessions, job control, and calls that start again | Proposed |
 | [0089](0089-pseudo-terminals-and-terminal.md) | Pseudo-terminals, and Terminal | Proposed |
 | [0090](0090-descriptors.md) | Descriptors: directories, calls that do not wait, and `select` | Proposed |
+| [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Proposed |

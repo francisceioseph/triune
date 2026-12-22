@@ -1,0 +1,41 @@
+4:/bin|/usr/bin||x|
+1:/bin:/usr/bin::x:||||
+1:a:b||||
+4::/bin|/usr/bin||x|
+one:two words::four one two words four
+2:  a b  |  c |||
+3:a|b|c||
+4:/bin|/usr/bin||x|
+2:|a|||
+2:x|a|||
+5:|a/bin|/usr/bin||x
+2:/bin:/usr/bin::x:|onetwo wordsfour|||
+onetwo wordsfour
+5:a|b|c||d
+one,two words,,four
+4:1|2|3|1,2|
+2:|2|||
+2: a  b |c|||
+2::|a|||
+one two words  four
+a|b c|d:e
+a|b c:d:e
+2:a:b||||
+[  two  blanks at each side  ]
+[a\zb \]
+[	tab]
+[ a][b: ]
+[a][b]
+[a][b:c:]
+[][a][]
+[a b]
+[a b][c]
+</bin>
+</usr/bin>
+<>
+<x>
+1 2
+3
+4
+1x2x3 1 2 3
+status 0
