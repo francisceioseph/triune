@@ -1,0 +1,17 @@
+init: /etc/inittab:6: a wrong line
+init: /etc/inittab:7: a line has four fields
+init: /etc/inittab:8: a wrong line
+first
+init: /bin/nothing: No such file or directory
+soon over
+/ $ sleep 4; ps -A -o pid,ppid,sid,tty,s,comm
+soon over
+?
+service
+orphan
+PID PPID SID TT      S COMMAND
+  1    0   1 ?       S init
+  8    1   8 console S sh
+ 16    1  16 ?       S sleep
+ 17    8   8 console R ps
+/ $ kill -9 $$

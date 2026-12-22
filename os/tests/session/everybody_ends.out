@@ -1,0 +1,16 @@
+/ $ sh -c 'trap "echo later" TERM; while :; do sleep 1; done' &
+[1] 3
+/ $ sleep 100 &
+[2] 4
+/ $ kill -STOP $!; sleep 1; ps -A -o s,comm
+S COMMAND
+S init
+S sh
+S sh
+T sleep
+S sleep
+R ps
+[2] stopped  sleep 100
+/ $ halt
+sh: process 10: killed by signal 15
+later

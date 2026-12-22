@@ -27,6 +27,7 @@
 #define SIGURG 23
 #define SIGWINCH 28
 #define NSIG 32
+typedef int sig_atomic_t;
 typedef unsigned long sigset_t;
 typedef void (*sighandler_t)(int);
 #define SIG_DFL ((sighandler_t)0)

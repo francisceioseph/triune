@@ -1,0 +1,4 @@
+# What the first process runs: TERMINAL::ACTION:PROGRAM [ARGUMENT...]
+# (man init). To be asked who you are after each session, write respawn in place
+# of last; su -c halt then stops the machine.
+console::last:/bin/login -a

@@ -727,7 +727,7 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
         let file = fs
             .add_file(&format!("/bin/{name}"), &exec.to_octets())
             .map_err(err)?;
-        if name == "su" {
+        if name == "su" || name == "passwd" {
             fs.set_mode(file, 0o4755);
         }
         if let Some(page) = manual_page(&name)? {
@@ -836,8 +836,12 @@ fn add_tree(fs: &mut mkfs::Fs, dir: &Path, prefix: &str) -> Result<(), Vec<Strin
             add_tree(fs, &path, &target)?;
         } else {
             let data = fs::read(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
-            fs.add_file(&target, &data)
+            let file = fs
+                .add_file(&target, &data)
                 .map_err(|e| vec![e.to_string()])?;
+            if target == "/etc/shadow" {
+                fs.set_mode(file, 0o600); // the passwords (ADR-0093)
+            }
         }
     }
     Ok(())

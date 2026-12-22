@@ -1,11 +1,14 @@
-/* accounts.c: <pwd.h> and <grp.h>. The users are the lines of /etc/passwd,
+/* accounts.c: <pwd.h> and <grp.h>, and getpass. The users are the lines of /etc/passwd,
    name:password:uid:gid:about:home:shell, and the groups those of /etc/group,
    name:password:gid:members. A line that is not so is passed over. */
+#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
+#include <unistd.h>
 
 #define FIELDS 7
 #define MEMBERS 32
@@ -99,6 +102,59 @@ struct passwd *getpwnam(const char *name) {
     }
     endpwent();
     return p;
+}
+
+/* As getpwnam, with what /etc/shadow has as the password if /etc/passwd says x;
+   "*", which nothing matches, if it cannot be found or read. */
+struct passwd *getpwnam_shadow(const char *name) {
+    static char line[512];
+    struct passwd *p = getpwnam(name);
+    if (p == NULL || strcmp(p->pw_passwd, "x") != 0)
+        return p;
+    p->pw_passwd = "*";
+    FILE *f = fopen("/etc/shadow", "r");
+    char *field[9];
+    while (f != NULL && fields_of(f, line, sizeof line, field, 9)) {
+        if (strcmp(field[0], name) == 0) {
+            p->pw_passwd = field[1];
+            break;
+        }
+    }
+    if (f != NULL)
+        fclose(f);
+    return p;
+}
+
+/* Asks for a password on the terminal, which does not show it. */
+char *getpass(const char *prompt) {
+    static char typed[257];
+    struct termios before, quiet;
+    int tty = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    int in = tty < 0 ? 0 : tty;
+    int out = tty < 0 ? 2 : tty;
+    int shows = tcgetattr(in, &before) == 0;
+    if (shows) {
+        quiet = before;
+        quiet.c_lflag &= ~(tcflag_t)(ECHO | ISIG);
+        quiet.c_lflag |= ICANON;
+        tcsetattr(in, TCSAFLUSH, &quiet);
+    }
+    write(out, prompt, strlen(prompt));
+    int n = 0;
+    char c = 0;
+    long got;
+    while ((got = read(in, &c, 1)) == 1 && c != '\n') {
+        if (n < 256)
+            typed[n++] = c;
+    }
+    typed[n] = 0;
+    if (shows) {
+        tcsetattr(in, TCSANOW, &before);
+        write(out, "\n", 1);
+    }
+    if (tty >= 0)
+        close(tty);
+    return got <= 0 && n == 0 ? NULL : typed;
 }
 
 struct passwd *getpwuid(uid_t uid) {

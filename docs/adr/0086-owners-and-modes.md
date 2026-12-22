@@ -52,6 +52,8 @@ With Linux's numbers: `fchmod` (52), `fchmodat` (53), `fchownat` (54), `fchown` 
 `su` runs a shell as another user. The second field of `/etc/passwd` is empty for both users: no password is asked. For a user with anything else in it, only `root` may use `su`.
 
 > **Note.** So the modes protect from mistakes, and not from a person at the keyboard, who can start the machine with any disk anyway. Passwords need a function that is slow to guess, and a secret file for what it gives. They can come later without changing anything here.
+>
+> They came with [ADR-0093](0093-init-sessions-and-passwords.md), which also moves the choice of the user from `init` to `login`.
 
 ## Alternatives considered
 

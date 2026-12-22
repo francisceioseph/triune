@@ -1,0 +1,27 @@
+login: 
+login: me
+Password: 
+Login incorrect
+login: nobody
+Password: 
+Login incorrect
+login: out
+Password: 
+Login incorrect
+login: ^C
+me
+Password: 
+Welcome.
+/home $ id
+uid=1000(me) gid=1000(1000)
+/home $ stty raw -echo; exit 3
+login: new
+Welcome.
+/none: No such file or directory
+/ $ id -un
+new
+/ $ exit
+login: root
+Password: 
+Welcome.
+/ $ halt

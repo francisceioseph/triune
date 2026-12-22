@@ -102,3 +102,4 @@ Rules:
 | [0090](0090-descriptors.md) | Descriptors: directories, calls that do not wait, and `select` | Proposed |
 | [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Proposed |
 | [0092](0092-utilities-regex-and-processes.md) | Utilities, regular expressions, and how ps learns of processes | Proposed |
+| [0093](0093-init-sessions-and-passwords.md) | init, sessions and passwords | Proposed |

@@ -74,7 +74,7 @@ func processes() throws -> TOArray<Process> {
         out.add(p);
     }
     f.close();
-    return out;
+    return out.sorted(by: { (a: Process, b: Process) -> trit in return a.number(0) <=> b.number(0); });
 }
 
 func twoDigits(_ n: long) -> TOString {

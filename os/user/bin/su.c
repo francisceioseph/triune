@@ -1,7 +1,12 @@
 /* su: runs a shell as another user, root if none is named, or with -c one
-   command. Its file has the set-user-ID bit. A user whose second field in
-   /etc/passwd is not empty can only be reached by root, since there are no
-   passwords (ADR-0086). */
+   command:
+
+       su [USER] [-c COMMAND]
+
+   It asks for the user's password, if there is one and it is not root who runs
+   su. Its file has the set-user-ID bit (ADR-0086, ADR-0093). */
+#include <crypt.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -21,6 +26,12 @@ static char *variable(char *to, size_t size, const char *name, const char *value
 }
 
 int main(int argc, char **argv) {
+    /* Whoever runs this may have closed the first descriptors: no file of ours
+       may take the place of the standard error. */
+    int fd;
+    while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd <= 2) {
+    }
+    close(fd);
     int i = 1;
     const char *name = "root";
     if (i < argc && argv[i][0] != '-')
@@ -34,14 +45,21 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: su [USER] [-c COMMAND]\n");
         return 2;
     }
-    struct passwd *p = getpwnam(name);
+    struct passwd *p = getpwnam_shadow(name);
     if (p == NULL) {
         fprintf(stderr, "su: %s: no such user\n", name);
         return 1;
     }
     if (getuid() != 0 && p->pw_passwd[0] != 0) {
-        fprintf(stderr, "su: %s: not without a password, and there are none\n", name);
-        return 1;
+        char *typed = getpass("Password: ");
+        int good = typed != NULL && crypt_checkpass(typed, p->pw_passwd) == 0;
+        if (typed != NULL)
+            memset(typed, 0, strlen(typed));
+        if (!good) {
+            sleep(1);
+            fprintf(stderr, "su: that is not the password\n");
+            return 1;
+        }
     }
     /* The group first: after setuid it could not change. */
     if (setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0) {

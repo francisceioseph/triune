@@ -464,4 +464,17 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 
 ## 7. The first process
 
-The kernel runs `/bin/init` as process 1, with no descriptors open. When process 1 ends, the machine stops ([spec §9.10](../spec/09-platform.md#services)) with its exit code, or 128 + the signal that ended it.
+The kernel runs `/bin/init` as process 1, with no descriptors open. When process 1 ends, the machine stops ([spec §9.10](../spec/09-platform.md#services)) with its exit code, or 128 + the signal that ended it. A process whose parent ends becomes a child of process 1.
+
+`/etc/inittab` says what `/bin/init` runs ([ADR-0093](../docs/adr/0093-init-sessions-and-passwords.md)), a line for each program: `TERMINAL::ACTION:PROGRAM [ARGUMENT...]`, with blanks between the arguments and no quotes. Lines that are empty or begin with `#` say nothing.
+
+| Action | Meaning |
+|--------|---------|
+| `sysinit` | runs before the lines that follow it, which wait for its end |
+| `once` | runs once |
+| `respawn` | runs again when it ends |
+| `last` | when it ends, the machine stops, with its exit code or 128 + the signal |
+
+Each program leads a session, whose terminal is `/dev/TERMINAL`; without one, it reads `/dev/null` and writes to the console. Without a line `respawn` or `last` there is one more, `console::last:/bin/sh`.
+
+`SIGTERM` to process 1 stops the machine with exit code 0. Before the machine stops, `init` sends `SIGTERM` and `SIGCONT` to every other process, and `SIGKILL` to those that remain after 2 seconds.

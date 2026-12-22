@@ -20,6 +20,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
 | [tests/sh.rs](tests/sh.rs), [tests/ports.rs](tests/ports.rs) | tests that compare the shell with `dash`, and the programs of `ports/` with the same on Linux |
 | [tests/utilities.rs](tests/utilities.rs) | scripts that use the utilities, whose output is that of the same script on the host with those of GNU |
+| [tests/session.rs](tests/session.rs) | `init`, `login`, `passwd` and `su`, with someone at the keyboard |
 | [tests/journal.rs](tests/journal.rs) | stops the machine after each write to the disk, and checks the file system each time |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
@@ -29,11 +30,11 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `printf`, `ps`, `pwd`, `readlink`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
+| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `printf`, `ps`, `pwd`, `readlink`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `TUI` and `Canvas` | the window of Paint alone on the screen: it draws pictures with the mouse, and `workspace` shows the same window among its others (milestones M14 and M20, [ADR-0075](../docs/adr/0075-pictures-in-windows.md)) |
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery`, `paint` and Terminal, which runs `sh` in a window ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)), a menu for the window in front, and windows that move and overlap (milestones M15 to M25, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
-| `su` | Tri-C | it runs as `root` for whoever starts it, so it holds as little as it can ([ADR-0086](../docs/adr/0086-owners-and-modes.md)) |
+| `su`, `passwd`, `login` | Tri-C | they run as `root` for others, so they hold as little as they can ([ADR-0086](../docs/adr/0086-owners-and-modes.md), [ADR-0093](../docs/adr/0093-init-sessions-and-passwords.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
@@ -73,7 +74,7 @@ cargo run --release -p tos
 cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim
 ```
 
-The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. The rest of the disk belongs to `root`: `su` starts a shell of `root`, and `su -c 'COMMAND'` runs one command. There are no passwords, so this keeps mistakes from the system, and not people.
+The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. The rest of the disk belongs to `root`: `su` starts a shell of `root`, and `su -c 'COMMAND'` runs one command. Neither has a password until `passwd` gives one, so this keeps mistakes from the system, and not people. `/etc/inittab` says what the first process runs: with `respawn` in place of `last` there, `login` asks who comes next when a session ends, and `su -c halt` stops the machine ([ADR-0093](../docs/adr/0093-init-sessions-and-passwords.md)).
 
 ## The kernel
 

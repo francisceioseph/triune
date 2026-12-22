@@ -635,8 +635,6 @@ public class TOUser {
     public readonly int group;
     public readonly TOString home;
     public readonly TOString shell;
-    // Whether the user has a password, or anything else in its place.
-    public readonly bool isLocked;
 
     init(entry p: const struct passwd *) {
         super.init();
@@ -645,7 +643,6 @@ public class TOUser {
         _group = (int)p->pw_gid;
         _home = TOString(cString: p->pw_dir);
         _shell = TOString(cString: p->pw_shell);
-        _isLocked = p->pw_passwd[0] != 0;
     }
 
     public class func named(_ name: TOString) -> TOUser? {

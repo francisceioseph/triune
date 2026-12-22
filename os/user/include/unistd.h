@@ -91,6 +91,8 @@ long pathconf(const char *path, int name);
 long fpathconf(int fd, int name);
 int isatty(int fd);
 char *ttyname(int fd);
+char *getpass(const char *prompt);
+char *crypt(const char *key, const char *setting);
 int sched_yield(void);
 unsigned int sleep(unsigned int seconds);
 unsigned int alarm(unsigned int seconds);

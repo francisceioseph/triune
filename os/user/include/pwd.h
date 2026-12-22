@@ -13,6 +13,7 @@ struct passwd {
 };
 struct passwd *getpwnam(const char *name);
 struct passwd *getpwuid(uid_t uid);
+struct passwd *getpwnam_shadow(const char *name);   /* of OpenBSD: with the password */
 struct passwd *getpwent(void);
 void setpwent(void);
 void endpwent(void);

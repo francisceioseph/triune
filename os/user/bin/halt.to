@@ -1,0 +1,22 @@
+// halt: stops the machine: every process is asked to end, and two seconds later
+// has to (ADR-0093). Only root may: su -c halt.
+module Halt;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    if (argc > 1) {
+        return usage("halt");
+    }
+    do {
+        // What init does with this signal is to stop.
+        try TOProcess.kill(1, signal: TOProcess.signal(named: "TERM"));
+        // Until it comes here.
+        for (;;) {
+            TODate.sleep(60);
+        }
+    } catch let e {
+        e.report(program: "halt");
+    }
+    return 1;
+}
