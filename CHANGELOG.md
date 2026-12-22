@@ -161,6 +161,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0087 (proposed): a disk that takes time (M24d). Spec §9.8 says that a command is ignored while a transfer goes on, and that a transfer keeps the block and the address it was given. `tvm --disk-latency` and `tos run --disk-latency`. The kernel sleeps until the disk's interrupt, and other programs run meanwhile.
 - ADR-0088 (proposed): sessions and job control (M25a). `setsid`, `getsid`, `rt_sigpending`, `WUNTRACED` and `WCONTINUED`; signals that stop and continue; `SA_RESTART`, `SA_SIGINFO`, `SA_NOCLDSTOP` and `SA_NOCLDWAIT`; `SIGTTIN`, `SIGTTOU` and `TOSTOP`. Ctrl-Z, `jobs`, `fg`, `bg`, `wait %N` and `kill %N` in the shell, whose messages about jobs have numbers. kilo runs unchanged.
 - ADR-0089 (proposed): pseudo-terminals and Terminal (M25b). `/dev/ptmx`, `/dev/pts/0` to `/dev/pts/7` and `/dev/tty`; `O_NOCTTY` and `O_CLOEXEC`; `POLLHUP`; `<pty.h>`, `ttyname`, `dup3`, `pipe2` and `posix_spawn_file_actions_addchdir`. The kit watches descriptors and draws cells, in Noto Sans Mono, and `workspace` has Terminal: a shell in a window.
+- ADR-0090 (proposed): descriptors (M25c). `fcntl`, `fchdir`, `faccessat2`, directory descriptors in every call that takes one, `O_NONBLOCK`, a mask in `ppoll`, writes to a pipe that are whole up to 512 octets, 32 descriptors for a process; `select`, `pselect`, `ppoll`, `sysconf`, `pathconf`, `futimens`, `fdopen`, `fdopendir`, `rewinddir` and the `…at` functions in the C library.
 - ADR-0058 accepted as proposed.
 
 ### Changed

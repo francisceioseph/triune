@@ -18,4 +18,15 @@
 #define NAME_MAX 255
 #define PATH_MAX 1024
 #define SYMLOOP_MAX 8
+#define ARG_MAX 8192
+#define PIPE_BUF 512
+#define MAX_CANON 512
+#define MAX_INPUT 512
+#define LINE_MAX 2048
+#define NGROUPS_MAX 0
+#define _POSIX_ARG_MAX 4096
+#define _POSIX_OPEN_MAX 20
+#define _POSIX_PIPE_BUF 512
+#define _POSIX_NAME_MAX 14
+#define _POSIX_PATH_MAX 256
 #endif

@@ -972,7 +972,7 @@ public class TOTerminalWindow : TOWindow {
     // Starts the program as the leader of a session on the slave's side.
     private func start(_ program: TOArray<TOString>, _ r: int, _ c: int) {
         reap(0);
-        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
         char *name = master < 0 ? NULL : ptsname(master);
         if (name == NULL) {
             self.tell("There is no terminal for it: \(TOString(cString: strerror(errno)))\r\n");
@@ -1034,7 +1034,7 @@ public class TOTerminalWindow : TOWindow {
         char buf[1024];
         ssize_t n = read(master, buf, sizeof buf);
         if (n <= 0) {
-            if (n < 0 && errno == EINTR) {
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
                 return;
             }
             self.close();
@@ -1063,16 +1063,14 @@ public class TOTerminalWindow : TOWindow {
     // stop the desktop.
     private func send() {
         while (waiting.length() > 0) {
-            struct pollfd p;
-            p.fd = master;
-            p.events = POLLOUT;
-            p.revents = 0;
-            if (poll(&p, 1, 0) <= 0 || (p.revents & POLLOUT) == 0) {
-                return;
-            }
             ssize_t n = write(master, waiting.cString(), (size_t)waiting.length());
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
             if (n <= 0) {
-                waiting = "";
+                if (n == 0 || errno != EAGAIN) {
+                    waiting = "";
+                }
                 return;
             }
             waiting = waiting.substring(from: (int)n);

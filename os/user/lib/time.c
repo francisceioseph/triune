@@ -36,6 +36,10 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     return ret(__syscall(101, (word)req, (word)rem, 0, 0, 0));
 }
 
+int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *time, const sigset_t *mask) {
+    return ret(__syscall(73, (word)fds, (word)n, (word)time, (word)mask, 8));
+}
+
 /* poll(fds, n, timeout): ppoll, with the timeout in milliseconds
    (ADR-0055). */
 int poll(struct pollfd *fds, nfds_t n, int timeout) {
@@ -46,7 +50,7 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
         ts.tv_nsec = (long)(timeout % 1000) * 1000000;
         t = &ts;
     }
-    return ret(__syscall(73, (word)fds, (word)n, (word)t, 0, 0));
+    return ppoll(fds, n, t, NULL);
 }
 
 time_t time(time_t *t) {

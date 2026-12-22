@@ -1,6 +1,6 @@
 /* sysfile.c: the system calls about files and directories. Paths are
-   relative to the working directory; a dirfd other than AT_FDCWD is
-   refused with EINVAL unless the path is absolute (os/interface.md). */
+   relative to the directory of a dirfd, or to the working directory if it is
+   AT_FDCWD (os/interface.md). */
 #include "kernel.h"
 
 #define AT_FDCWD -100
@@ -13,10 +13,19 @@
 #define O_EXCL 128
 #define O_TRUNC 512
 #define O_APPEND 1024
+#define O_NONBLOCK 2048           /* 04000 */
 #define O_DIRECTORY 65536
 #define O_NOFOLLOW 131072
 #define O_CLOEXEC 524288          /* 02000000 */
 #define AT_SYMLINK_FOLLOW 1024
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
+#define AT_EACCESS 512
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -28,9 +37,13 @@
 
 static char path[MAXPATH];
 static char path2[MAXPATH];   /* the second path of renameat and linkat */
+/* Where they start, or NULL for the working directory. The descriptor holds the
+   inode until the call ends. */
+static struct inode *base;
+static struct inode *base2;
 
 /* The file of descriptor arg n, or NULL. */
-static struct file *argfd(word n, word *pfd) {
+struct file *argfd(word n, word *pfd) {
     word fd = arg(n);
     if (fd < 0 || fd >= NOFILE)
         return NULL;
@@ -40,9 +53,10 @@ static struct file *argfd(word n, word *pfd) {
     return f;
 }
 
-static word fdalloc(struct file *f) {
+/* The lowest free descriptor from least on, for f. */
+static word fdalloc_from(struct file *f, word least) {
     struct proc *p = myproc();
-    for (word fd = 0; fd < NOFILE; fd++) {
+    for (word fd = least; fd < NOFILE; fd++) {
         if (p->ofile[fd] == NULL) {
             p->ofile[fd] = f;
             p->cloexec[fd] = 0;
@@ -50,6 +64,10 @@ static word fdalloc(struct file *f) {
         }
     }
     return -EMFILE;
+}
+
+static word fdalloc(struct file *f) {
+    return fdalloc_from(f, 0);
 }
 
 /* execve: closes the descriptors with O_CLOEXEC. */
@@ -62,28 +80,34 @@ void close_on_exec(struct proc *p) {
     }
 }
 
-/* Copies the path of arg n, checking the dirfd of arg d if d ≥ 0. */
-static word argpath(word d, word n) {
-    word r = fetchstr(arg(n), path, MAXPATH);
+/* Copies the path of arg n to buf, and sets *from to the directory of the
+   descriptor in arg d, or to NULL if there is none, or if the path does not
+   need it. */
+word path_at(word d, word n, char *buf, struct inode **from) {
+    *from = NULL;
+    word r = fetchstr(arg(n), buf, MAXPATH);
     if (r < 0)
         return r;
-    if (d >= 0 && arg(d) != AT_FDCWD && path[0] != '/')
-        return -EINVAL;
-    if (path[0] == 0)
+    if (buf[0] == 0)
         return -ENOENT;
+    if (d < 0 || arg(d) == AT_FDCWD || buf[0] == '/')
+        return 0;
+    struct file *f = argfd(d, NULL);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != FD_INODE || f->ip->type != T_DIR)
+        return -ENOTDIR;
+    *from = f->ip;
     return 0;
 }
 
-/* Copies the second path, of arg n, checking the dirfd of arg d. */
+static word argpath(word d, word n) {
+    return path_at(d, n, path, &base);
+}
+
+/* The second path of a call. */
 static word argpath2(word d, word n) {
-    word r = fetchstr(arg(n), path2, MAXPATH);
-    if (r < 0)
-        return r;
-    if (arg(d) != AT_FDCWD && path2[0] != '/')
-        return -EINVAL;
-    if (path2[0] == 0)
-        return -ENOENT;
-    return 0;
+    return path_at(d, n, path2, &base2);
 }
 
 word sys_read(void) {
@@ -139,19 +163,56 @@ word sys_dup3(void) {
     return to;
 }
 
+/* fcntl(fd, command, value). */
+word sys_fcntl(void) {
+    word fd;
+    struct file *f = argfd(0, &fd);
+    if (f == NULL)
+        return -EBADF;
+    struct proc *p = myproc();
+    word value = arg(2);
+    if (arg(1) == F_DUPFD || arg(1) == F_DUPFD_CLOEXEC) {
+        if (value < 0 || value >= NOFILE)
+            return -EINVAL;
+        word to = fdalloc_from(f, value);
+        if (to >= 0) {
+            filedup(f);
+            p->cloexec[to] = (char)(arg(1) == F_DUPFD_CLOEXEC);
+        }
+        return to;
+    }
+    if (arg(1) == F_GETFD)
+        return (word)p->cloexec[fd];
+    if (arg(1) == F_SETFD) {
+        p->cloexec[fd] = (char)((int)value & FD_CLOEXEC);
+        return 0;
+    }
+    if (arg(1) == F_GETFL) {
+        word mode = !f->writable ? 0 : f->readable ? (word)O_RDWR : (word)O_WRONLY;
+        return mode + f->append * O_APPEND + f->nonblock * O_NONBLOCK;
+    }
+    if (arg(1) == F_SETFL) {
+        /* The access and what open did stay. */
+        f->append = (word)(((int)value & O_APPEND) != 0);
+        f->nonblock = (word)(((int)value & O_NONBLOCK) != 0);
+        return 0;
+    }
+    return -EINVAL;
+}
+
 /* Whether name is "." or "..". */
 static word isdots(const char *name) {
     return (word)(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)));
 }
 
-/* A new inode named by path, with mode less the umask, or the existing file
+/* A new inode named by pth, from base, with mode less the umask, or the existing file
    when type is T_FILE; *made says which, if it is not NULL. With follow, the
    file is made where a symbolic link there points. Returns NULL and sets *err
    on failure. */
 static struct inode *create(const char *pth, word type, word mode, word excl, word follow,
                             word *made, word *err) {
     char name[DIRSIZ + 1];
-    struct inode *dp = nameiparent(pth, follow, name, err);
+    struct inode *dp = nameiparent(base, pth, follow, name, err);
     if (dp == NULL)
         return NULL;
     struct inode *ip = dirlookup(dp, name, NULL, err);
@@ -250,7 +311,7 @@ static word open_path(int flags, word perm) {
             return err;
     } else {
         word err;
-        ip = namei(path, (word)((flags & O_NOFOLLOW) == 0), &err);
+        ip = namei(base, path, (word)((flags & O_NOFOLLOW) == 0), &err);
         if (ip == NULL)
             return err;
     }
@@ -308,6 +369,7 @@ static word open_path(int flags, word perm) {
         itrunc(ip);
     }
     f->append = (word)((flags & O_APPEND) != 0);
+    f->nonblock = (word)((flags & O_NONBLOCK) != 0);
     myproc()->cloexec[fd] = (char)((flags & O_CLOEXEC) != 0);
     return fd;
 }
@@ -385,10 +447,12 @@ word sys_unlinkat(void) {
     word r = argpath(0, 1);
     if (r < 0)
         return r;
-    word rmdir = (word)(((int)arg(2) & AT_REMOVEDIR) != 0);
+    if (arg(2) != 0 && arg(2) != AT_REMOVEDIR)
+        return -EINVAL;
+    word rmdir = (word)(arg(2) != 0);
     char name[DIRSIZ + 1];
     word err = 0;
-    struct inode *dp = nameiparent(path, 0, name, &err);
+    struct inode *dp = nameiparent(base, path, 0, name, &err);
     if (dp == NULL)
         return err;
     if (isdots(name)) {
@@ -479,7 +543,7 @@ word sys_renameat(void) {
         return r;
     char oname[DIRSIZ + 1], nname[DIRSIZ + 1];
     word err = 0;
-    struct inode *odp = nameiparent(path, 0, oname, &err);
+    struct inode *odp = nameiparent(base, path, 0, oname, &err);
     if (odp == NULL)
         return err;
     word ooff;
@@ -490,7 +554,7 @@ word sys_renameat(void) {
         return err;
     }
     err = 0;
-    struct inode *ndp = nameiparent(path2, 0, nname, &err);
+    struct inode *ndp = nameiparent(base2, path2, 0, nname, &err);
     if (ndp != NULL) {
         if (isdots(nname))
             err = -EINVAL;
@@ -580,7 +644,7 @@ word sys_symlinkat(void) {
         /* No room for the target: the link goes again. */
         char name[DIRSIZ + 1];
         word off;
-        struct inode *dp = nameiparent(path, 0, name, &err);
+        struct inode *dp = nameiparent(base, path, 0, name, &err);
         struct inode *same = dp != NULL ? dirlookup(dp, name, &off, &err) : NULL;
         if (same != NULL) {
             dirremove(dp, off);
@@ -603,7 +667,7 @@ word sys_readlinkat(void) {
     if (arg(3) <= 0)
         return -EINVAL;
     word err;
-    struct inode *ip = namei(path, 0, &err);
+    struct inode *ip = namei(base, path, 0, &err);
     if (ip == NULL)
         return err;
     word n = ip->type == T_LINK ? readtarget(ip, path2) : -EINVAL;
@@ -629,7 +693,7 @@ word sys_linkat(void) {
     if (arg(4) != 0 && arg(4) != AT_SYMLINK_FOLLOW)
         return -EINVAL;
     word err = 0;
-    struct inode *ip = namei(path, (word)(arg(4) != 0), &err);
+    struct inode *ip = namei(base, path, (word)(arg(4) != 0), &err);
     if (ip == NULL)
         return err;
     if (ip->type == T_DIR) {
@@ -637,7 +701,7 @@ word sys_linkat(void) {
         return -EPERM;
     }
     char name[DIRSIZ + 1];
-    struct inode *dp = nameiparent(path2, 0, name, &err);
+    struct inode *dp = nameiparent(base2, path2, 0, name, &err);
     if (dp != NULL)
         err = addition(dp, name);
     if (err == 0)
@@ -653,22 +717,33 @@ word sys_linkat(void) {
     return err;
 }
 
-/* faccessat(dirfd, path, mode): whether the real user may use the file so,
-   which only a set-user-ID program tells from the effective one. */
-word sys_faccessat(void) {
+/* Whether the user and the group may use the file of path so. */
+static word access_as(word uid, word gid) {
     word r = argpath(0, 1);
     if (r < 0)
         return r;
     if (arg(2) < 0 || arg(2) > 7)
         return -EINVAL;
     word err;
-    struct inode *ip = namei(path, 1, &err);
+    struct inode *ip = namei(base, path, 1, &err);
     if (ip == NULL)
         return err;
-    struct proc *p = myproc();
-    err = allowed_to(ip, p->uid, p->gid, arg(2));
+    err = allowed_to(ip, uid, gid, arg(2));
     iput(ip);
     return err;
+}
+
+/* faccessat(dirfd, path, mode): as the real user, which only a set-user-ID
+   program tells from the effective one. */
+word sys_faccessat(void) {
+    return access_as(myproc()->uid, myproc()->gid);
+}
+
+/* faccessat2(dirfd, path, mode, flags): as the effective one with AT_EACCESS. */
+word sys_faccessat2(void) {
+    if (arg(3) == 0)
+        return sys_faccessat();
+    return arg(3) == AT_EACCESS ? access_as(myproc()->euid, myproc()->egid) : -EINVAL;
 }
 
 /* fchmodat(dirfd, path, mode) and fchmod(fd, mode). */
@@ -677,7 +752,7 @@ word sys_fchmodat(void) {
     if (r < 0)
         return r;
     word err;
-    struct inode *ip = namei(path, 1, &err);
+    struct inode *ip = namei(base, path, 1, &err);
     if (ip == NULL)
         return err;
     r = change_mode(ip, arg(2));
@@ -700,7 +775,7 @@ word sys_fchownat(void) {
     if (arg(4) != 0 && arg(4) != AT_SYMLINK_NOFOLLOW)
         return -EINVAL;
     word err;
-    struct inode *ip = namei(path, (word)(arg(4) == 0), &err);
+    struct inode *ip = namei(base, path, (word)(arg(4) == 0), &err);
     if (ip == NULL)
         return err;
     r = change_owner(ip, arg(2), arg(3));
@@ -726,15 +801,9 @@ word sys_ftruncate(void) {
     return itruncate(f->ip, arg(1));
 }
 
-word sys_chdir(void) {
-    word r = argpath(-1, 0);
-    if (r < 0)
-        return r;
-    word err;
-    struct inode *ip = namei(path, 1, &err);
-    if (ip == NULL)
-        return err;
-    err = ip->type == T_DIR ? allowed(ip, MAY_EXEC) : -ENOTDIR;
+/* Makes ip the working directory, and takes the caller's hold of it. */
+static word change_dir(struct inode *ip) {
+    word err = ip->type == T_DIR ? allowed(ip, MAY_EXEC) : -ENOTDIR;
     if (err < 0) {
         iput(ip);
         return err;
@@ -743,6 +812,22 @@ word sys_chdir(void) {
     iput(p->cwd);
     p->cwd = ip;
     return 0;
+}
+
+word sys_chdir(void) {
+    word r = argpath(-1, 0);
+    if (r < 0)
+        return r;
+    word err;
+    struct inode *ip = namei(base, path, 1, &err);
+    return ip == NULL ? err : change_dir(ip);
+}
+
+word sys_fchdir(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    return f->type != FD_INODE ? -ENOTDIR : change_dir(idup(f->ip));
 }
 
 /* The name of the entry of directory dp for inode inum, with a 0 after it.
@@ -815,7 +900,7 @@ static void put_octets(tryte *dst, word v, word n) {
 }
 
 word sys_pipe2(void) {
-    if (arg(1) != 0 && arg(1) != O_CLOEXEC)
+    if (arg(1) != 0 && arg(1) != O_CLOEXEC && arg(1) != O_NONBLOCK && arg(1) != O_CLOEXEC + O_NONBLOCK)
         return -EINVAL;
     struct file *f0;
     struct file *f1;
@@ -839,8 +924,10 @@ word sys_pipe2(void) {
             return -EMFILE;
         return -EFAULT;
     }
-    myproc()->cloexec[fd0] = (char)(arg(1) != 0);
-    myproc()->cloexec[fd1] = (char)(arg(1) != 0);
+    myproc()->cloexec[fd0] = (char)(arg(1) >= O_CLOEXEC);
+    myproc()->cloexec[fd1] = (char)(arg(1) >= O_CLOEXEC);
+    f0->nonblock = (word)(arg(1) % O_CLOEXEC != 0);
+    f1->nonblock = f0->nonblock;
     return 0;
 }
 
@@ -885,7 +972,7 @@ word sys_newfstatat(void) {
     if (arg(3) != 0 && arg(3) != AT_SYMLINK_NOFOLLOW)
         return -EINVAL;
     word err;
-    struct inode *ip = namei(path, (word)(arg(3) == 0), &err);
+    struct inode *ip = namei(base, path, (word)(arg(3) == 0), &err);
     if (ip == NULL)
         return err;
     r = copy_stat(ip, arg(2));

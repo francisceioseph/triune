@@ -14,6 +14,7 @@ struct file *filealloc(void) {
             f->writable = 0;
             f->off = 0;
             f->append = 0;
+            f->nonblock = 0;
             f->pipe = NULL;
             f->ip = NULL;
             f->tty = NULL;
@@ -58,12 +59,13 @@ word fileread(struct file *f, word dst, word n) {
     if (!f->readable)
         return -EBADF;
     if (f->type == FD_PIPE)
-        return piperead(f->pipe, dst, n);
+        return piperead(f->pipe, dst, n, f->nonblock);
     if (f->type == FD_DEVICE) {
         if (f->tty != NULL)
-            return f->master ? pty_read(f->tty, dst, n) : tty_read(f->tty, dst, n);
+            return f->master ? pty_read(f->tty, dst, n, f->nonblock)
+                             : tty_read(f->tty, dst, n, f->nonblock);
         if (f->ip->major == POINTER_MAJOR)
-            return pointerread(dst, n);
+            return pointerread(dst, n, f->nonblock);
         if (f->ip->major == NULL_MAJOR)
             return 0;
         return -EINVAL;
@@ -86,10 +88,11 @@ word filewrite(struct file *f, word src, word n) {
     if (!f->writable)
         return -EBADF;
     if (f->type == FD_PIPE)
-        return pipewrite(f->pipe, src, n);
+        return pipewrite(f->pipe, src, n, f->nonblock);
     if (f->type == FD_DEVICE) {
         if (f->tty != NULL)
-            return f->master ? pty_write(f->tty, src, n) : tty_write(f->tty, src, n);
+            return f->master ? pty_write(f->tty, src, n, f->nonblock)
+                             : tty_write(f->tty, src, n, f->nonblock);
         if (f->ip->major == SCREEN_MAJOR)
             return screenwrite(src, n);
         if (f->ip->major == NULL_MAJOR)

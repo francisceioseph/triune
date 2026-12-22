@@ -165,7 +165,7 @@ static word map_library(struct space *space, const word *u, const char *path) {
     }
     file[14] = 0;
     word err = 0;
-    struct inode *ip = namei(file, 1, &err);
+    struct inode *ip = namei(NULL, file, 1, &err);
     if (ip == NULL) {
         explain(path, " needs ", file, ", which is not there\n");
         return err == -EIO ? err : -ENOEXEC;
@@ -190,7 +190,7 @@ static word map_library(struct space *space, const word *u, const char *path) {
 word kexec(const char *path, const char *strs, word used, word argc, word envc) {
     struct proc *p = myproc();
     word err = 0;
-    struct inode *ip = namei(path, 1, &err);
+    struct inode *ip = namei(NULL, path, 1, &err);
     if (ip == NULL)
         return err;
     word h[HEADER_WORDS];

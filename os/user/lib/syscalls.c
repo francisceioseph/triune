@@ -49,7 +49,29 @@ int open(const char *path, int flags, ...) {
         mode = va_arg(ap, mode_t);
         va_end(ap);
     }
-    return (int)ret(__syscall(56, -100, (word)path, flags, mode, 0));
+    return openat(AT_FDCWD, path, flags, mode);
+}
+
+int openat(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return (int)ret(__syscall(56, dirfd, (word)path, flags, mode, 0));
+}
+
+int fcntl(int fd, int command, ...) {
+    int value = 0;
+    if (command != F_GETFD && command != F_GETFL) {
+        va_list ap;
+        va_start(ap, command);
+        value = va_arg(ap, int);
+        va_end(ap);
+    }
+    return (int)ret(__syscall(25, fd, command, value, 0, 0));
 }
 
 int creat(const char *path, mode_t mode) {
@@ -221,34 +243,58 @@ int chdir(const char *path) {
     return (int)ret(__syscall(49, (word)path, 0, 0, 0, 0));
 }
 
+int fchdir(int fd) {
+    return (int)ret(__syscall(50, fd, 0, 0, 0, 0));
+}
+
 char *getcwd(char *buf, size_t size) {
     if (ret(__syscall(17, (word)buf, (word)size, 0, 0, 0)) < 0)
         return NULL;
     return buf;
 }
 
+int mkdirat(int dirfd, const char *path, mode_t mode) {
+    return (int)ret(__syscall(34, dirfd, (word)path, mode, 0, 0));
+}
+
 int mkdir(const char *path, mode_t mode) {
-    return (int)ret(__syscall(34, -100, (word)path, mode, 0, 0));
+    return mkdirat(AT_FDCWD, path, mode);
+}
+
+int unlinkat(int dirfd, const char *path, int flags) {
+    return (int)ret(__syscall(35, dirfd, (word)path, flags, 0, 0));
 }
 
 int unlink(const char *path) {
-    return (int)ret(__syscall(35, -100, (word)path, 0, 0, 0));
+    return unlinkat(AT_FDCWD, path, 0);
 }
 
 int rmdir(const char *path) {
-    return (int)ret(__syscall(35, -100, (word)path, AT_REMOVEDIR, 0, 0));
+    return unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
+}
+
+int renameat(int olddir, const char *old, int newdir, const char *new) {
+    return (int)ret(__syscall(38, olddir, (word)old, newdir, (word)new, 0));
 }
 
 int rename(const char *old, const char *new) {
-    return (int)ret(__syscall(38, -100, (word)old, -100, (word)new, 0));
+    return renameat(AT_FDCWD, old, AT_FDCWD, new);
+}
+
+int linkat(int olddir, const char *old, int newdir, const char *new, int flags) {
+    return (int)ret(__syscall(37, olddir, (word)old, newdir, (word)new, flags));
 }
 
 int link(const char *old, const char *new) {
-    return (int)ret(__syscall(37, -100, (word)old, -100, (word)new, 0));
+    return linkat(AT_FDCWD, old, AT_FDCWD, new, 0);
+}
+
+int faccessat(int dirfd, const char *path, int mode, int flags) {
+    return (int)ret(__syscall(439, dirfd, (word)path, mode, flags, 0));
 }
 
 int access(const char *path, int mode) {
-    return (int)ret(__syscall(48, -100, (word)path, mode, 0, 0));
+    return faccessat(AT_FDCWD, path, mode, 0);
 }
 
 int ftruncate(int fd, off_t length) {
@@ -282,36 +328,61 @@ int fstat(int fd, struct stat *st) {
     return (int)ret(__syscall(80, fd, (word)st, 0, 0, 0));
 }
 
+int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    return (int)ret(__syscall(79, dirfd, (word)path, (word)st, flags, 0));
+}
+
 int stat(const char *path, struct stat *st) {
-    return (int)ret(__syscall(79, -100, (word)path, (word)st, 0, 0));
+    return fstatat(AT_FDCWD, path, st, 0);
 }
 
 int lstat(const char *path, struct stat *st) {
-    return (int)ret(__syscall(79, -100, (word)path, (word)st, 256, 0));
+    return fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
+}
+
+int symlinkat(const char *target, int dirfd, const char *path) {
+    return (int)ret(__syscall(36, (word)target, dirfd, (word)path, 0, 0));
 }
 
 int symlink(const char *target, const char *path) {
-    return (int)ret(__syscall(36, (word)target, -100, (word)path, 0, 0));
+    return symlinkat(target, AT_FDCWD, path);
+}
+
+ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t n) {
+    return (ssize_t)ret(__syscall(78, dirfd, (word)path, (word)buf, (word)n, 0));
 }
 
 ssize_t readlink(const char *path, char *buf, size_t n) {
-    return (ssize_t)ret(__syscall(78, -100, (word)path, (word)buf, (word)n, 0));
+    return readlinkat(AT_FDCWD, path, buf, n);
+}
+
+/* A symbolic link has no mode of its own to change. */
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+    if (flags != 0) {
+        errno = flags == AT_SYMLINK_NOFOLLOW ? ENOTSUP : EINVAL;
+        return -1;
+    }
+    return (int)ret(__syscall(53, dirfd, (word)path, mode, 0, 0));
 }
 
 int chmod(const char *path, mode_t mode) {
-    return (int)ret(__syscall(53, -100, (word)path, mode, 0, 0));
+    return fchmodat(AT_FDCWD, path, mode, 0);
 }
 
 int fchmod(int fd, mode_t mode) {
     return (int)ret(__syscall(52, fd, mode, 0, 0, 0));
 }
 
+int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags) {
+    return (int)ret(__syscall(54, dirfd, (word)path, uid, gid, flags));
+}
+
 int chown(const char *path, uid_t uid, gid_t gid) {
-    return (int)ret(__syscall(54, -100, (word)path, uid, gid, 0));
+    return fchownat(AT_FDCWD, path, uid, gid, 0);
 }
 
 int lchown(const char *path, uid_t uid, gid_t gid) {
-    return (int)ret(__syscall(54, -100, (word)path, uid, gid, AT_SYMLINK_NOFOLLOW));
+    return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW);
 }
 
 int fchown(int fd, uid_t uid, gid_t gid) {
@@ -415,6 +486,14 @@ int remove(const char *path) {
     return rmdir(path);
 }
 
+int futimens(int fd, const struct timespec *times) {
+    return (int)ret(__syscall(88, fd, 0, (word)times, 0, 0));
+}
+
 int utimensat(int dirfd, const char *path, const struct timespec *times, int flags) {
+    if (path == NULL) {
+        errno = EFAULT;           /* not futimens by mistake */
+        return -1;
+    }
     return (int)ret(__syscall(88, dirfd, (word)path, (word)times, flags, 0));
 }

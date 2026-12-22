@@ -56,10 +56,10 @@ static const char *const paths[] = {
 
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
-    17, 23, 24, 29, 34, 35, 36, 37, 38, 46, 48, 49, 52, 53, 54, 55, 56, 57, 59, 61, 62, 63,
+    17, 23, 24, 25, 29, 34, 35, 36, 37, 38, 46, 48, 49, 50, 52, 53, 54, 55, 56, 57, 59, 61, 62, 63,
     64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 136, 139, 143, 144,
     145, 146, 154, 155, 156, 157, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
-    220, 221, 222, 226, 227, 260,
+    220, 221, 222, 226, 227, 260, 439,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
 
@@ -106,6 +106,11 @@ static word descriptor(void) {
     return pick(10) == 0 ? odd_number() : pick(2) == 0 ? pick(16) : pick(7);
 }
 
+/* Where a path starts. */
+static word directory(void) {
+    return pick(3) == 0 ? descriptor() : -100;
+}
+
 static word path(void) {
     return pick(12) == 0 ? address() : (word)paths[pick(NPATHS)];
 }
@@ -148,7 +153,7 @@ static void handle(int s) {
    file keeps its size, so that a full disk does not matter. */
 static long tally(long more) {
     char text[10] = "";
-    close(15);                    /* so that there is one to open */
+    close(31);                    /* so that there is one to open */
     int fd = open("/tally", O_RDWR | O_CREAT, 0666);
     read(fd, text, 9);
     long n = atol(text) + more;
@@ -215,21 +220,31 @@ static void call(word depth) {
         b = pick(2) == 0 ? 0x5401 + pick(48) : pick(3) == 0 ? 0x80045430 : 0x7401 + pick(3);
         c = address();
         break;
+    case 25:
+        a = descriptor();
+        b = pick(9) == 0 ? 1030 : pick(6);
+        c = b == 4 ? pick(2) * 1024 + pick(2) * 2048 : small();
+        break;
+    case 50:
+        a = descriptor();
+        break;
     case 34:
     case 35:
     case 48:
-        a = -100;
+    case 439:
+        a = directory();
         b = n == 35 ? path_to_lose() : path();
-        c = pick(2) * 512;
+        c = n == 35 ? pick(2) * 512 : pick(8);
+        d = pick(4) * 256;
         break;
     case 36:
         a = pick(2) == 0 ? path() : address();
-        b = -100;
+        b = directory();
         c = path();
         break;
     case 53:
     case 54:
-        a = -100;
+        a = directory();
         b = path_to_lose();
         c = n == 53 ? pick(4096) : owner();
         d = owner();
@@ -261,26 +276,26 @@ static void call(word depth) {
         break;
     case 78:
     case 79:
-        a = -100;
+        a = directory();
         b = path();
         c = address();
         d = n == 78 ? count() : pick(2) * 256;
         break;
     case 37:
     case 38:
-        a = -100;
+        a = directory();
         b = n == 38 ? path_to_lose() : path();
-        c = -100;
+        c = directory();
         d = n == 38 ? path_to_lose() : path();
         break;
     case 49:
         a = path();
         break;
     case 56:
-        a = -100;
+        a = directory();
         b = path();
         c = pick(3) + pick(2) * 64 + pick(2) * 512 + pick(2) * 1024 + (pick(9) == 0 ? 128 : 0)
-            + (pick(9) == 0 ? 131072 : 0) + pick(2) * 256 + close_on_exec();
+            + (pick(9) == 0 ? 131072 : 0) + pick(2) * 256 + pick(2) * 2048 + close_on_exec();
         d = pick(4096);
         break;
     case 59:
@@ -303,11 +318,12 @@ static void call(word depth) {
         a = address();
         b = pick(5);
         c = address();
-        d = pick(9) == 0;
+        d = pick(4) == 0 ? address() : 0;
+        e = pick(9) == 0 ? small() : 8;
         break;
     case 88:
-        a = -100;
-        b = path();
+        a = directory();
+        b = pick(5) == 0 ? 0 : path();
         c = address();
         break;
     case 101:

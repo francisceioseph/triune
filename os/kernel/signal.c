@@ -429,10 +429,7 @@ void signal_deliver(struct proc *p) {
         p->sigsuspended = 0;
         return;
     }
-    if (p->sigsuspended) {
-        p->sigblocked = p->sigsaved;
-        p->sigsuspended = 0;
-    }
+    signal_resume();
     if (p->again != 0) {
         rewind(p);
         p->again = 0;
@@ -542,18 +539,37 @@ word sys_rt_sigprocmask(void) {
     return 0;
 }
 
-/* rt_sigsuspend(set, size): blocks set until a signal acts, then returns
-   EINTR; the handler runs with the set, and the old one comes back. */
-word sys_rt_sigsuspend(void) {
+/* Blocks the set at user address addr, of size octets, until a signal acts or
+   signal_resume. Returns 0, or −errno. */
+word signal_suspend(word addr, word size) {
     struct proc *p = myproc();
-    if (arg(1) != 8)
+    if (size != 8)
         return -EINVAL;
     word set;
-    if (fetch_set(arg(0), &set) < 0)
+    if (fetch_set(addr, &set) < 0)
         return -EFAULT;
     p->sigsaved = p->sigblocked;
     p->sigsuspended = 1;
     p->sigblocked = without(without(set, SIGKILL), SIGSTOP);
+    return 0;
+}
+
+/* The set of before signal_suspend comes back. */
+void signal_resume(void) {
+    struct proc *p = myproc();
+    if (p->sigsuspended) {
+        p->sigblocked = p->sigsaved;
+        p->sigsuspended = 0;
+    }
+}
+
+/* rt_sigsuspend(set, size): blocks set until a signal acts, then returns
+   EINTR; the handler runs with the set, and the old one comes back. */
+word sys_rt_sigsuspend(void) {
+    word r = signal_suspend(arg(0), arg(1));
+    if (r < 0)
+        return r;
+    struct proc *p = myproc();
     while (!interrupted(p))
         sleep(&p->sigpending);
     return -ERESTARTNOHAND;

@@ -14,5 +14,8 @@ struct dirent {
 typedef struct DIR DIR;
 DIR *opendir(const char *path);
 struct dirent *readdir(DIR *d);
+DIR *fdopendir(int fd);
+void rewinddir(DIR *d);
+int dirfd(DIR *d);
 int closedir(DIR *d);
 #endif

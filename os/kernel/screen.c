@@ -415,11 +415,13 @@ word pointer_readable(void) {
 }
 
 /* read on /dev/pointer: whole events, at least one, waiting for one. */
-word pointerread(word dst, word n) {
+word pointerread(word dst, word n, word nonblock) {
     struct proc *p = myproc();
     if (n < 15)
         return -EINVAL;
     while (er == ew) {
+        if (nonblock)
+            return -EAGAIN;
         if (interrupted(p))
             return -ERESTART;
         sleep(&er);

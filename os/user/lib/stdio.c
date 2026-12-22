@@ -47,26 +47,57 @@ static void setup(void) {
     std_files[2].unbuffered = 1;
 }
 
-FILE *fopen(const char *path, const char *mode) {
-    int flags;
-    if (mode[0] == 'r')
-        flags = mode[1] == '+' ? O_RDWR : O_RDONLY;
-    else if (mode[0] == 'w')
-        flags = (mode[1] == '+' ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+/* The flags of open for the mode of fopen, or -1: r, w or a, then b, which
+   changes nothing, +, e, for O_CLOEXEC, and x, for O_EXCL. */
+static int mode_flags(const char *mode) {
+    int flags = 0;
+    int access = mode[0] == 'r' ? O_RDONLY : O_WRONLY;
+    if (mode[0] == 'w')
+        flags = O_CREAT | O_TRUNC;
     else if (mode[0] == 'a')
-        flags = (mode[1] == '+' ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
-    else {
+        flags = O_CREAT | O_APPEND;
+    else if (mode[0] != 'r') {
+        errno = EINVAL;
+        return -1;
+    }
+    for (int i = 1; mode[i] != 0; i++) {
+        if (mode[i] == '+')
+            access = O_RDWR;
+        else if (mode[i] == 'e')
+            flags |= O_CLOEXEC;
+        else if (mode[i] == 'x')
+            flags |= O_EXCL;
+    }
+    return flags | access;
+}
+
+FILE *fopen(const char *path, const char *mode) {
+    int flags = mode_flags(mode);
+    int fd = flags < 0 ? -1 : open(path, flags, 0666);
+    if (fd < 0)
+        return NULL;
+    FILE *f = fdopen(fd, mode);
+    if (f == NULL)
+        close(fd);
+    return f;
+}
+
+FILE *fdopen(int fd, const char *mode) {
+    int flags = mode_flags(mode);
+    int now = flags < 0 ? -1 : fcntl(fd, F_GETFL);
+    if (now < 0)
+        return NULL;
+    if ((now & O_ACCMODE) != O_RDWR && (now & O_ACCMODE) != (flags & O_ACCMODE)) {
         errno = EINVAL;
         return NULL;
     }
-    int fd = open(path, flags, 0666);
-    if (fd < 0)
-        return NULL;
+    if (flags & O_APPEND)
+        fcntl(fd, F_SETFL, now | O_APPEND);
+    if (flags & O_CLOEXEC)
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
     FILE *f = malloc(sizeof(FILE));
-    if (f == NULL) {
-        close(fd);
+    if (f == NULL)
         return NULL;
-    }
     f->fd = fd;
     f->unbuffered = 0;
     f->line = 0;

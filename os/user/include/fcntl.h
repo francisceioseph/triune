@@ -10,13 +10,26 @@
 #define O_NOCTTY 256
 #define O_TRUNC 512
 #define O_APPEND 1024
+#define O_NONBLOCK 2048
 #define O_DIRECTORY 65536
 #define O_NOFOLLOW 131072
 #define O_CLOEXEC 524288
+#define O_ACCMODE 3
 #define AT_FDCWD (-100)
 #define AT_REMOVEDIR 512
 #define AT_SYMLINK_NOFOLLOW 256
 #define AT_SYMLINK_FOLLOW 1024
+#define AT_EACCESS 512
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
 int open(const char *path, int flags, ...);
+int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
+/* The commands above; there are no locks. */
+int fcntl(int fd, int command, ...);
 #endif

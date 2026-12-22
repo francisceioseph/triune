@@ -14,8 +14,8 @@ typedef __tryte tryte;
 /* Sizes and limits. */
 #define PAGE 2187                 /* trytes in a page and in a block (spec §8.2) */
 #define NPROC 32                  /* processes */
-#define NOFILE 16                 /* open files per process */
-#define NFILE 64                  /* open files in the system */
+#define NOFILE 32                 /* open files per process */
+#define NFILE 128                 /* open files in the system */
 /* Inodes in memory: one for each open file, one for the working directory
    of each process, one for each object, and some for the call that runs.
    Calls about files sleep only for the disk, and no other goes on meanwhile
@@ -306,6 +306,8 @@ word signal_killed(struct proc *p);
 void signal_reset(struct proc *p);
 void signal_fork(struct proc *from, struct proc *to);
 void signal_exec(struct proc *p);
+word signal_suspend(word addr, word size);
+void signal_resume(void);
 word signal_waits(struct proc *p);
 void signal_deliver(struct proc *p);
 void signal_tick(void);
@@ -349,7 +351,7 @@ word screenwrite(word src, word n);
 word screenioctl(word request, word arg);
 void pointerintr(void);
 word pointer_readable(void);
-word pointerread(word dst, word n);
+word pointerread(word dst, word n, word nonblock);
 /* poll.c */
 void pollwake(void);
 /* console.c */
@@ -372,16 +374,17 @@ void tty_input(struct tty *t, word c);
 void tty_opened(struct tty *t, word noctty);
 void tty_close(struct tty *t, word master);
 word tty_readable(struct tty *t);
-word tty_read(struct tty *t, word dst, word n);
-word tty_write(struct tty *t, word src, word n);
+word tty_writable(struct tty *t);
+word tty_read(struct tty *t, word dst, word n, word nonblock);
+word tty_write(struct tty *t, word src, word n, word nonblock);
 word tty_ioctl(struct tty *t, word request, word arg);
 struct tty *pty_new(word *err);
 struct tty *pty_slave(word n, word *err);
 word pty_over(struct tty *t);
 word pty_readable(struct tty *t);
 word pty_writable(struct tty *t);
-word pty_read(struct tty *t, word dst, word n);
-word pty_write(struct tty *t, word src, word n);
+word pty_read(struct tty *t, word dst, word n, word nonblock);
+word pty_write(struct tty *t, word src, word n, word nonblock);
 word pty_ioctl(struct tty *t, word request, word arg);
 
 /* disk.c */
@@ -457,8 +460,8 @@ word writei(struct inode *ip, word user, word src, word off, word n);
 struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err);
 word dirent_at(struct inode *dp, word off, word sure, word *inum, char *name);
 #define AT_SYMLINK_NOFOLLOW 256
-struct inode *namei(const char *path, word follow, word *err);
-struct inode *nameiparent(const char *path, word follow, char *name, word *err);
+struct inode *namei(struct inode *from, const char *path, word follow, word *err);
+struct inode *nameiparent(struct inode *from, const char *path, word follow, char *name, word *err);
 
 /* cred.c */
 #define MAY_EXEC 1                /* go through, for a directory */
@@ -490,11 +493,14 @@ struct pipe;
 struct file {
     word type, ref, readable, writable, off;
     word append;                  /* O_APPEND: each write goes to the end */
+    word nonblock;                /* O_NONBLOCK: a call does not wait */
     struct pipe *pipe;
     struct inode *ip;
     struct tty *tty;              /* the terminal, or NULL; */
     word master;                  /* and whether it is the other side of it */
 };
+struct file *argfd(word n, word *pfd);
+word path_at(word d, word n, char *buf, struct inode **from);
 struct file *filealloc(void);
 struct file *filedup(struct file *f);
 void fileclose(struct file *f);
@@ -505,8 +511,10 @@ word filewrite(struct file *f, word src, word n);
 /* pipe.c */
 word pipealloc(struct file **f0, struct file **f1);
 void pipeclose(struct pipe *pi, word writable);
-word piperead(struct pipe *pi, word dst, word n);
-word pipewrite(struct pipe *pi, word src, word n);
+word piperead(struct pipe *pi, word dst, word n, word nonblock);
+word pipewrite(struct pipe *pi, word src, word n, word nonblock);
 word pipe_readable(struct pipe *pi);
+word pipe_writable(struct pipe *pi);
+word pipe_over(struct pipe *pi);
 
 #endif

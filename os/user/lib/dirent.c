@@ -1,8 +1,10 @@
 /* dirent.c: reading directories through getdents64 (os/interface.md). */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 long __getdents(int fd, void *buf, size_t n);
@@ -15,18 +17,42 @@ struct DIR {
 };
 
 DIR *opendir(const char *path) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
         return NULL;
-    DIR *d = malloc(sizeof(DIR));
-    if (d == NULL) {
+    DIR *d = fdopendir(fd);
+    if (d == NULL)
         close(fd);
+    return d;
+}
+
+/* From here on, fd is the stream's. */
+DIR *fdopendir(int fd) {
+    struct stat st;
+    if (fstat(fd, &st) < 0)
+        return NULL;
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
         return NULL;
     }
+    DIR *d = malloc(sizeof(DIR));
+    if (d == NULL)
+        return NULL;
     d->fd = fd;
     d->pos = 0;
     d->len = 0;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     return d;
+}
+
+void rewinddir(DIR *d) {
+    lseek(d->fd, 0, SEEK_SET);
+    d->pos = 0;
+    d->len = 0;
+}
+
+int dirfd(DIR *d) {
+    return d->fd;
 }
 
 /* Reads n octets at p as an unsigned little-endian number. */

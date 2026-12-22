@@ -75,26 +75,28 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 17 | `getcwd` | buffer, size | the length of the path with its 0, as it is now, also after a rename; `ERANGE` if it does not fit, `ENOENT` if the directory was removed |
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags is 0 or 524288 (`O_CLOEXEC`), else `EINVAL`; `EINVAL` if fd is `to` |
+| 25 | `fcntl` | fd, command, value | `F_DUPFD` (0) and `F_DUPFD_CLOEXEC` (1030) give the lowest free descriptor from value on, `EINVAL` for a value outside 0 … 31; `F_GETFD` (1) gives 1 (`FD_CLOEXEC`) if `execve` closes the descriptor, else 0, and `F_SETFD` (2) sets it; `F_GETFL` (3) gives the access, `O_APPEND` and `O_NONBLOCK` of the open file, and `F_SETFL` (4) sets the last two, for every descriptor of it; any other command is `EINVAL` |
 | 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on a terminal (§3): `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; the directory gets mode, without the bits of the `umask` |
-| 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
+| 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory; other flags are `EINVAL` |
 | 36 | `symlinkat` | target, newdirfd, new | 0; makes a symbolic link that holds the target, 1 … 1023 octets, which need not exist |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; a symbolic link gets the name itself, unless flags is 1024 (`AT_SYMLINK_FOLLOW`); other flags are `EINVAL` |
 | 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
 | 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
 | 48 | `faccessat` | dirfd, path, mode | 0 if the path exists and the *real* user may read (4), write (2) or run (1) it, a sum of these in mode, or 0; `EACCES`; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
+| 50 | `fchdir` | fd | 0; `ENOTDIR` for what is not a directory |
 | 52 | `fchmod` | fd, mode | 0; as `fchmodat` for an open file |
 | 53 | `fchmodat` | dirfd, path, mode | 0; sets the 12 bits of the mode (*Owners and modes*, §3), following links; `EPERM` for a file of another user |
 | 54 | `fchownat` | dirfd, path, uid, gid, flags | 0; sets the owner and the group, each unless it is −1, and takes the set-ID bits of a file away; only user 0 may, but an owner may give its file to its own effective group; else `EPERM`; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
 | 55 | `fchown` | fd, uid, gid | 0; as `fchownat` for an open file |
 | 56 | `openat` | dirfd, path, flags, mode | a descriptor; see §3; a file that it makes gets mode, without the bits of the `umask`; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
-| 59 | `pipe2` | address of two `int`, flags | 0; flags is 0 or 524288 (`O_CLOEXEC`), else `EINVAL` |
+| 59 | `pipe2` | address of two `int`, flags | 0; flags may hold `O_CLOEXEC` and `O_NONBLOCK` (§3); others are `EINVAL` |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
-| 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLHUP` (16), asked or not, for a master whose slaves have all closed, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
+| 73 | `ppoll` | fds, nfds, timeout, sigmask, size | how many of the `struct pollfd`s at fds (§5), at most 64, are ready: `POLLIN` (1) and `POLLRDNORM` (64) when a read would not wait, `POLLOUT` (4) and `POLLWRNORM` (256) when a write of one octet, or of 512 to a pipe, would not. Asked or not, `POLLHUP` (16) says that a pipe has no writer or a master no slave any more, `POLLERR` (8) that a pipe has no reader, and `POLLNVAL` (32) that the descriptor is not open. A negative one is passed over. It waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0. Unless it is 0, the set of signals at sigmask, whose size MUST be 8, is blocked meanwhile instead of the process's own |
 | 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 78 | `readlinkat` | dirfd, path, buffer, size | the octets of the target written, without a 0, cut at size; `EINVAL` for what is not a symbolic link |
 | 79 | `newfstatat` | dirfd, path, address, flags | 0; writes `struct stat` (§5); flags 256 (`AT_SYMLINK_NOFOLLOW`) gives the link itself; other flags are `EINVAL` |
@@ -102,7 +104,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 81 | `sync` | | 0, once the disk holds every change made before the call |
 | 82 | `fsync` | fd | 0, once the disk holds every change made before the call, what mappings wrote to the file included; `EINVAL` for a pipe or a device; `EIO` |
 | 83 | `fdatasync` | fd | as `fsync` |
-| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); the caller MUST own the file, else `EPERM`, or, for now only, be allowed to write to it, else `EACCES`; `UTIME_OMIT` (1 073 741 822) leaves it; path MUST NOT be 0; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
+| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); the caller MUST own the file, else `EPERM`, or, for now only, be allowed to write to it, else `EACCES`; `UTIME_OMIT` (1 073 741 822) leaves it; a path of 0 means the file of the descriptor; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
@@ -139,6 +141,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 226 | `mprotect` | address, length, protection | 0; `ENOMEM` if some page is not there, `EACCES` to write to a shared file that was not open for writing |
 | 227 | `msync` | address, length, flags | 0, once the shared files in the range are on the disk; `EINVAL` if a page of one holds a tryte outside 0 … 255; `MS_ASYNC` (1), `MS_INVALIDATE` (2) and `MS_SYNC` (4) do the same, and 1 and 4 together are `EINVAL` |
 | 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, 0 one of the caller's group, −*g* one of group *g*; options add 1 (`WNOHANG`), which returns 0 if there is no news, 2 (`WUNTRACED`) and 8 (`WCONTINUED`), which tell once of a child that stopped or went on; rusage MUST be 0 |
+| 439 | `faccessat2` | dirfd, path, mode, flags | as `faccessat`; with flags 512 (`AT_EACCESS`), for the *effective* user; other flags are `EINVAL` |
 
 Any other number returns `ENOSYS`.
 
@@ -191,7 +194,7 @@ If the process has a handler for it and does not block it, the handler runs; whe
 
 ## 3. Files
 
-Paths are octet strings of at most 1023 octets, and names have at most 255; a longer path or name is `ENAMETOOLONG`. An element that something follows, a `/` included, MUST name a directory, else `ENOTDIR`; one that does not exist is `ENOENT`. Nothing can be made in a directory that was removed: `ENOENT`. A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
+Paths are octet strings of at most 1023 octets, and names have at most 255; a longer path or name is `ENAMETOOLONG`. An element that something follows, a `/` included, MUST name a directory, else `ENOTDIR`; one that does not exist is `ENOENT`. Nothing can be made in a directory that was removed: `ENOENT`. A path that does not begin with `/` is relative to the working directory. A call that has a dirfd looks from its directory instead, unless it is −100 (`AT_FDCWD`): `EBADF` if it is not open, `ENOTDIR` if it is no directory. An absolute path does not look at it.
 
 `openat` takes these flags, as Linux defines them:
 
@@ -203,6 +206,7 @@ Paths are octet strings of at most 1023 octets, and names have at most 255; a lo
 | `O_NOCTTY` | 256 | a terminal does not become that of the caller's session |
 | `O_TRUNC` | 512 | empty a file opened for writing |
 | `O_APPEND` | 1024 | each `write` goes to the end of the file, wherever the offset is, and leaves the offset after it |
+| `O_NONBLOCK` | 2048 | on a pipe, a terminal, a master or `/dev/pointer`, a `read` or `write` that would wait gives `EAGAIN`, or what it has moved; it belongs to the open file, as `O_APPEND` does |
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
 | `O_NOFOLLOW` | 131072 | fail with `ELOOP` if the last element is a symbolic link |
 | `O_CLOEXEC` | 524288 | `execve` closes the descriptor |
@@ -316,7 +320,7 @@ A **pseudo-terminal** (ADR-0089) has two sides. The **slave** is a terminal as t
 - `TIOCGPTN` (0x80045430) on the master writes the number *n* of the slave, an `int`. The slave is `/dev/pts/`*n*, the device with major number 7 and minor number *n*. Opening it is `EIO` without a master, and `EACCES` unless the effective user is 0 or the one that opened the master.
 - `TIOCGWINSZ`, `TIOCSWINSZ` and `TCGETS` … `TCSETSF` work on both sides, and `TIOCGPGRP` on the master of any session. A slave starts with 24 rows and 80 columns.
 - With `OPOST` and `ONLCR`, a new line that the slave writes is read as a carriage return and a new line.
-- A slave holds 512 octets typed and 1024 shown. A write waits while they are full, and `ppoll` says of the master when it would. What is echoed while there is no room is lost.
+- A slave holds 512 octets typed and 1024 shown. A write waits while they are full, but an octet that sends a signal always goes in. What is echoed while there is no room is lost.
 - A read of the master waits for something shown, and gives `EIO` once every slave that was open has closed and nothing is left.
 - When the last descriptor of the master closes, the leader of the session gets `SIGHUP`, and the foreground group `SIGHUP`, then `SIGCONT`. From then on, reading the slave gives 0, and writing to it is `EIO`.
 
@@ -357,7 +361,7 @@ A `read` of `/dev/pointer` waits for an event, then gives as many whole events a
 
 ### Pipes
 
-A pipe holds 2100 octets. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
+A pipe holds 2100 octets. A write of at most 512 (`PIPE_BUF`) waits until it fits whole, so those of several writers do not mix. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
 
 ## 4. Errors
 
@@ -431,8 +435,8 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | Limit | Value |
 |-------|------:|
 | processes | 32 |
-| open descriptors per process | 16 |
-| open files in the system | 64 |
+| open descriptors per process | 32 |
+| open files in the system | 128 |
 | pseudo-terminals | 8 |
 | octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
 | octets in a path, and in a symbolic link | 1 023 |

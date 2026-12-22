@@ -37,7 +37,7 @@ int main(void) {
     pipe(ready);
     for (int c = 0; c < CHILDREN; c++) {
         if (fork() == 0) {
-            /* Of the 16 descriptors, 1, 2 and the pipe's end stay open. */
+            /* Of the descriptors, 1, 2 and the pipe's end stay open. */
             close(ready[0]);
             close(0);
             int n = 0;

@@ -862,9 +862,10 @@ static word expand(struct inode *ip, const char *rest, word slash) {
 /* Walks path. With parent, stops one element early and puts the last
    element in name. A symbolic link in the last element is followed if follow
    is 1 or a '/' comes after it. Returns NULL, with −errno in *err, if it
-   cannot. */
-static struct inode *namex(const char *path, word parent, word follow, char *name, word *err) {
-    struct inode *ip = *path == '/' ? iget(ROOTINO) : idup(myproc()->cwd);
+   cannot. A path without a '/' first starts at from, or, if that is NULL, at
+   the working directory. */
+static struct inode *namex(struct inode *from, const char *path, word parent, word follow, char *name, word *err) {
+    struct inode *ip = *path == '/' ? iget(ROOTINO) : idup(from != NULL ? from : myproc()->cwd);
     *err = ilock(ip);
     word n = strlen_k(path);
     if (n >= MAXPATH)
@@ -930,11 +931,11 @@ static struct inode *namex(const char *path, word parent, word follow, char *nam
     return ip;
 }
 
-struct inode *namei(const char *path, word follow, word *err) {
+struct inode *namei(struct inode *from, const char *path, word follow, word *err) {
     char name[DIRSIZ + 1];
-    return namex(path, 0, follow, name, err);
+    return namex(from, path, 0, follow, name, err);
 }
 
-struct inode *nameiparent(const char *path, word follow, char *name, word *err) {
-    return namex(path, 1, follow, name, err);
+struct inode *nameiparent(struct inode *from, const char *path, word follow, char *name, word *err) {
+    return namex(from, path, 1, follow, name, err);
 }

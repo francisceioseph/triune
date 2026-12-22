@@ -1,0 +1,83 @@
+/* conf.c: sysconf and pathconf, the limits of os/interface.md §6 for programs
+   that ask when they run (ADR-0090). */
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/sysinfo.h>
+#include <unistd.h>
+
+long sysconf(int name) {
+    struct sysinfo s;
+    switch (name) {
+    case _SC_ARG_MAX: return ARG_MAX;
+    case _SC_CHILD_MAX: return 31;
+    case _SC_CLK_TCK: return 100;
+    case _SC_NGROUPS_MAX: return NGROUPS_MAX;
+    case _SC_OPEN_MAX: return 32;
+    case _SC_STREAM_MAX: return 32;
+    case _SC_TZNAME_MAX: return 6;
+    case _SC_JOB_CONTROL:
+    case _SC_SAVED_IDS:
+    case _SC_SHELL: return 1;
+    case _SC_VERSION:
+    case _SC_FSYNC:
+    case _SC_MAPPED_FILES:
+    case _SC_MEMORY_PROTECTION:
+    case _SC_MONOTONIC_CLOCK:
+    case _SC_SPAWN: return _POSIX_VERSION;
+    case _SC_PAGESIZE: return getpagesize();
+    case _SC_LINE_MAX: return LINE_MAX;
+    case _SC_HOST_NAME_MAX: return 64;
+    case _SC_LOGIN_NAME_MAX: return 32;
+    case _SC_TTY_NAME_MAX: return 32;
+    case _SC_SYMLOOP_MAX: return SYMLOOP_MAX;
+    case _SC_GETPW_R_SIZE_MAX:
+    case _SC_GETGR_R_SIZE_MAX: return 256;
+    case _SC_NPROCESSORS_CONF:
+    case _SC_NPROCESSORS_ONLN: return 1;
+    case _SC_PHYS_PAGES:
+    case _SC_AVPHYS_PAGES:
+        sysinfo(&s);
+        return (long)(name == _SC_PHYS_PAGES ? s.totalram : s.freeram + s.bufferram);
+    case _SC_REGEXP:
+    case _SC_THREADS:
+    case _SC_REALTIME_SIGNALS:
+    case _SC_SEMAPHORES:
+    case _SC_2_VERSION: return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+/* Every file system is the same, so the file only has to be there. */
+static long limit(int name) {
+    switch (name) {
+    case _PC_LINK_MAX: return INT_MAX;
+    case _PC_MAX_CANON: return MAX_CANON;
+    case _PC_MAX_INPUT: return MAX_INPUT;
+    case _PC_NAME_MAX: return NAME_MAX;
+    case _PC_PATH_MAX: return PATH_MAX;
+    case _PC_PIPE_BUF: return PIPE_BUF;
+    case _PC_CHOWN_RESTRICTED:
+    case _PC_NO_TRUNC:
+    case _PC_2_SYMLINKS: return 1;
+    case _PC_VDISABLE: return _POSIX_VDISABLE;
+    case _PC_FILESIZEBITS: return 32;
+    case _PC_SYMLINK_MAX: return PATH_MAX - 1;
+    case _PC_SYNC_IO: return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+long pathconf(const char *path, int name) {
+    struct stat st;
+    return stat(path, &st) < 0 ? -1 : limit(name);
+}
+
+long fpathconf(int fd, int name) {
+    struct stat st;
+    return fstat(fd, &st) < 0 ? -1 : limit(name);
+}

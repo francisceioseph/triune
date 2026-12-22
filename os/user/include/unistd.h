@@ -26,21 +26,28 @@ _Noreturn void _exit(int status);
 pid_t getpid(void);
 pid_t getppid(void);
 int chdir(const char *path);
+int fchdir(int fd);
 char *getcwd(char *buf, size_t size);
 int unlink(const char *path);
+int unlinkat(int dirfd, const char *path, int flags);
 int rmdir(const char *path);
 int link(const char *old, const char *new);
+int linkat(int olddir, const char *old, int newdir, const char *new, int flags);
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2
 #define R_OK 4
 int access(const char *path, int mode);
+int faccessat(int dirfd, const char *path, int mode, int flags);
 int ftruncate(int fd, off_t length);
 int symlink(const char *target, const char *path);
+int symlinkat(const char *target, int dirfd, const char *path);
 ssize_t readlink(const char *path, char *buf, size_t n);
+ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t n);
 int chown(const char *path, uid_t uid, gid_t gid);
 int lchown(const char *path, uid_t uid, gid_t gid);
 int fchown(int fd, uid_t uid, gid_t gid);
+int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags);
 uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
@@ -58,6 +65,27 @@ int truncate(const char *path, off_t length);
 void *sbrk(long inc);
 int brk(void *addr);
 int getpagesize(void);
+/* What the system has, or -1 for what it has not or has no limit of. */
+#define _POSIX_VERSION 200809l
+enum {
+    _SC_ARG_MAX, _SC_CHILD_MAX, _SC_CLK_TCK, _SC_NGROUPS_MAX, _SC_OPEN_MAX, _SC_STREAM_MAX,
+    _SC_TZNAME_MAX, _SC_JOB_CONTROL, _SC_SAVED_IDS, _SC_VERSION, _SC_PAGESIZE, _SC_FSYNC,
+    _SC_MAPPED_FILES, _SC_MEMORY_PROTECTION, _SC_MONOTONIC_CLOCK, _SC_SPAWN, _SC_SHELL,
+    _SC_REGEXP, _SC_THREADS, _SC_REALTIME_SIGNALS, _SC_SEMAPHORES, _SC_2_VERSION, _SC_LINE_MAX,
+    _SC_HOST_NAME_MAX, _SC_LOGIN_NAME_MAX, _SC_TTY_NAME_MAX, _SC_SYMLOOP_MAX,
+    _SC_GETPW_R_SIZE_MAX, _SC_GETGR_R_SIZE_MAX, _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN,
+    _SC_PHYS_PAGES, _SC_AVPHYS_PAGES
+};
+#define _SC_PAGE_SIZE _SC_PAGESIZE
+enum {
+    _PC_LINK_MAX, _PC_MAX_CANON, _PC_MAX_INPUT, _PC_NAME_MAX, _PC_PATH_MAX, _PC_PIPE_BUF,
+    _PC_CHOWN_RESTRICTED, _PC_NO_TRUNC, _PC_VDISABLE, _PC_FILESIZEBITS, _PC_SYMLINK_MAX,
+    _PC_2_SYMLINKS, _PC_SYNC_IO
+};
+#define _POSIX_VDISABLE 0
+long sysconf(int name);
+long pathconf(const char *path, int name);
+long fpathconf(int fd, int name);
 int isatty(int fd);
 char *ttyname(int fd);
 int sched_yield(void);

@@ -211,6 +211,11 @@ word tty_readable(struct tty *t) {
     return t->r != t->w || t->ended;
 }
 
+/* Whether a write to the slave would not wait. */
+word tty_writable(struct tty *t) {
+    return (word)(room(t) || t->masters == 0);
+}
+
 /* The signal that octet c sends, or 0. */
 static word key_signal(struct tty *t, word c) {
     if (!t->isig || c == 0)
@@ -383,7 +388,7 @@ static word vtime_ticks(struct tty *t) {
    - VMIN m, VTIME 0: waits for m octets, or n if fewer;
    - VMIN m, VTIME t: waits for one octet, then for m, or until t tenths
      pass with nothing new. */
-static word read_raw(struct tty *t, struct proc *p, word dst, word n) {
+static word read_raw(struct tty *t, struct proc *p, word dst, word n, word nonblock) {
     word vmin = t->cc[VMIN];
     word vtime = t->cc[VTIME];
     word need = vmin;
@@ -407,6 +412,8 @@ static word read_raw(struct tty *t, struct proc *p, word dst, word n) {
                     break;
                 return -ERESTART;
             }
+            if (nonblock)
+                return got > 0 ? got : -EAGAIN;
             echo_ahead(t);
             t->waiting = 1;
             sleep(&t->r);
@@ -426,13 +433,13 @@ static word read_raw(struct tty *t, struct proc *p, word dst, word n) {
 
 /* Reads at most n octets to user address dst: in canonical mode, up to
    the end of a line. Returns 0 at the end of input. */
-word tty_read(struct tty *t, word dst, word n) {
+word tty_read(struct tty *t, word dst, word n, word nonblock) {
     struct proc *p = myproc();
     word may = may_use(t, p, SIGTTIN);
     if (may < 0)
         return may;
     if (!t->canonical)
-        return read_raw(t, p, dst, n);
+        return read_raw(t, p, dst, n, nonblock);
     word want = n;
     echo_ahead(t);
     while (n > 0) {
@@ -441,6 +448,8 @@ word tty_read(struct tty *t, word dst, word n) {
                 return want - n;
             if (interrupted(p))
                 return want > n ? want - n : -ERESTART;
+            if (nonblock)
+                return want > n ? want - n : -EAGAIN;
             echo_ahead(t);
             t->waiting = 1;
             sleep(&t->r);
@@ -469,7 +478,7 @@ word tty_read(struct tty *t, word dst, word n) {
 /* Writes n octets from user address src. OPOST and ONLCR act for a
    pseudo-terminal only: the host's terminal starts a new line on a new line.
    A slave without a master gives EIO. */
-word tty_write(struct tty *t, word src, word n) {
+word tty_write(struct tty *t, word src, word n, word nonblock) {
     struct proc *p = myproc();
     word may = has(t->lflag, TOSTOP) ? may_use(t, p, SIGTTOU) : 0;
     if (may < 0)
@@ -490,6 +499,8 @@ word tty_write(struct tty *t, word src, word n) {
                     return done > 0 ? done : -EIO;
                 if (interrupted(p))
                     return done > 0 ? done : -ERESTART;
+                if (nonblock)
+                    return done > 0 ? done : -EAGAIN;
                 sleep(&t->ow);
             }
             put(t, (word)chunk[i]);
@@ -755,7 +766,7 @@ word pty_writable(struct tty *t) {
 
 /* Reads what the slave shows: what there is, at most n octets. EIO once every
    slave has closed, as in Linux. */
-word pty_read(struct tty *t, word dst, word n) {
+word pty_read(struct tty *t, word dst, word n, word nonblock) {
     struct proc *p = myproc();
     if (n == 0)
         return 0;
@@ -764,6 +775,8 @@ word pty_read(struct tty *t, word dst, word n) {
             return -EIO;
         if (interrupted(p))
             return -ERESTART;
+        if (nonblock)
+            return -EAGAIN;
         sleep(&t->or);
     }
     word done = 0;
@@ -780,27 +793,31 @@ word pty_read(struct tty *t, word dst, word n) {
         done = done + m;
     }
     wakeup(&t->ow);
+    pollwake();
     return done;
 }
 
 /* Types n octets: as many as there is room for, and waits only for the
-   first. */
-word pty_write(struct tty *t, word src, word n) {
+   first. One that sends a signal needs no room, or a program that reads nothing
+   could not be stopped. */
+word pty_write(struct tty *t, word src, word n, word nonblock) {
     struct proc *p = myproc();
     word done = 0;
     while (done < n) {
-        while (tty_full(t)) {
-            if (done > 0)
-                return done;
-            if (interrupted(p))
-                return -ERESTART;
-            sleep(&t->masters);
-        }
         tryte c;
         if (copyin(p->space, &c, src + done, 1) < 0)
             return done > 0 ? done : -EFAULT;
         if (c < 0 || c > 255)
             return done > 0 ? done : -EINVAL;
+        while (tty_full(t) && key_signal(t, (word)c) == 0) {
+            if (done > 0)
+                return done;
+            if (interrupted(p))
+                return -ERESTART;
+            if (nonblock)
+                return -EAGAIN;
+            sleep(&t->masters);
+        }
         tty_input(t, (word)c);
         done++;
     }

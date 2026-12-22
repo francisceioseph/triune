@@ -6,6 +6,9 @@
 word sys_getcwd(void);
 word sys_dup(void);
 word sys_dup3(void);
+word sys_fcntl(void);
+word sys_fchdir(void);
+word sys_faccessat2(void);
 word sys_mkdirat(void);
 word sys_unlinkat(void);
 word sys_chdir(void);
@@ -114,6 +117,7 @@ void syscall(void) {
     case 17: r = sys_getcwd(); break;
     case 23: r = sys_dup(); break;
     case 24: r = sys_dup3(); break;
+    case 25: r = sys_fcntl(); break;
     case 29: r = sys_ioctl(); break;
     case 34: r = changing(sys_mkdirat); break;
     case 35: r = changing(sys_unlinkat); break;
@@ -123,6 +127,7 @@ void syscall(void) {
     case 46: r = changing(sys_ftruncate); break;
     case 48: r = sys_faccessat(); break;
     case 49: r = sys_chdir(); break;
+    case 50: r = sys_fchdir(); break;
     case 52: r = changing(sys_fchmod); break;
     case 53: r = changing(sys_fchmodat); break;
     case 54: r = changing(sys_fchownat); break;
@@ -178,6 +183,7 @@ void syscall(void) {
     case 226: r = sys_mprotect(); break;
     case 227: r = sys_msync(); break;
     case 260: r = sys_wait4(); break;
+    case 439: r = sys_faccessat2(); break;
     case 136: r = sys_rt_sigpending(); break;
     case 156: r = sys_getsid(); break;
     case 157: r = sys_setsid(); break;

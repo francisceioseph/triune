@@ -148,16 +148,21 @@ static word fetch_time(word addr, word *sec) {
 }
 
 /* utimensat(dirfd, path, times, flags): sets a file's times of last access,
-   times[0], and of last change, times[1]; to now if times is NULL. */
+   times[0], and of last change, times[1]; to now if times is NULL. Without a
+   path the file is that of the descriptor. */
 word sys_utimensat(void) {
     static char path[MAXPATH];
-    if (arg(1) == 0)
-        return -EINVAL;
-    word err = fetchstr(arg(1), path, MAXPATH);
+    struct inode *base = NULL;
+    struct file *f = arg(1) == 0 ? argfd(0, NULL) : NULL;
+    word err = 0;
+    if (arg(1) != 0)
+        err = path_at(0, 1, path, &base);
+    else if (f == NULL)
+        err = -EBADF;
+    else if (f->ip == NULL)
+        err = -EINVAL;            /* a pipe has no times */
     if (err < 0)
         return err;
-    if (arg(0) != -100 && path[0] != '/')
-        return -EINVAL;
     if (arg(3) != 0 && arg(3) != AT_SYMLINK_NOFOLLOW)
         return -EINVAL;
     word asec = now_seconds();
@@ -174,7 +179,7 @@ word sys_utimensat(void) {
         omit_a = (word)(omit_a == 1);
         omit_m = (word)(omit_m == 1);
     }
-    struct inode *ip = namei(path, (word)(arg(3) == 0), &err);
+    struct inode *ip = f != NULL ? idup(f->ip) : namei(base, path, (word)(arg(3) == 0), &err);
     if (ip == NULL)
         return err;
     if (omit_a && omit_m) {
