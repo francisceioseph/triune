@@ -57,6 +57,8 @@ The map is symmetric. **Negating the class digit turns a register form into its 
 | `7` | Extension "B", octet loads | `S` (−7) | Extension "B", octet stores |
 | `8` | Atomic loads | `R` (−8) | Atomic stores |
 | `9` | System | `Q` (−9) | *reserved* |
+| `A` | Extension "F", computation | `P` (−10) | *reserved* |
+| `B` | Extension "F", loads | `N` (−11) | Extension "F", stores |
 
 Within a class, the operation digit is chosen so that related instructions share it (`ADD`/`ADDI` both use operation `1`; `LW`/`SW` both use `3`, the access size in trytes).
 
@@ -85,7 +87,7 @@ Within a class, the operation digit is chosen so that related instructions share
 | `ECALL` | `0h91` (= 244) | R | | | | |
 | `EBREAK` | `0h92` (= 245) | R | | | | |
 
-The atomic accesses of class `8` and `R` (`LR.W`, `SC.W`) are defined in [§8.11](08-virtual-memory.md#811-atomic-access). The privileged instructions of class `9` are defined in [§7.8](07-privileged.md#78-instructions) (`CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET`, `WFI`) and [§8.10](08-virtual-memory.md#810-sfencevma) (`SFENCE.VMA`). Every opcode not listed in these places is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
+The atomic accesses of class `8` and `R` (`LR.W`, `SC.W`) are defined in [§8.11](08-virtual-memory.md#811-atomic-access). The privileged instructions of class `9` are defined in [§7.8](07-privileged.md#78-instructions) (`CSRRW`, `CSRRS`, `CSRRC`, `SRET`, `MRET`, `WFI`) and [§8.10](08-virtual-memory.md#810-sfencevma) (`SFENCE.VMA`). Those of extension "F" are in [§13.5](13-ternary-reals.md#135-computation) and [§13.6](13-ternary-reals.md#136-loads-and-stores). Every opcode not listed in these places is unassigned. Opcode `0h00` is permanently illegal, so that executing zeroed memory traps ([§4.6](04-instruction-encoding.md#46-reserved-encodings)).
 
 ## 5.3 Integer arithmetic
 

@@ -48,5 +48,5 @@ pub mod ternary;
 pub use codec::DecodeError;
 pub use instruction::Instruction;
 pub use opcode::Opcode;
-pub use reg::Reg;
+pub use reg::{FReg, Reg};
 pub use ternary::{Trit, Tryte, Word};

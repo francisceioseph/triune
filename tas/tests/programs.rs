@@ -151,3 +151,37 @@ fn image_text_parses_back() {
         program.image()
     );
 }
+
+/// Extension "F" (spec chapter 13): the words of §13.9, the names of registers, which
+/// are no words of the language elsewhere, and the numbers of the directives.
+#[test]
+fn real_numbers_assemble() {
+    let text = "_start: FMV f1, f0\n FLD f2, 0(a0)\n FADD.D f1, f1, f2\n";
+    assert_eq!(words(text), ["0h1A1", "0h52B6", "0h211A1"]);
+    let labels = "f1: .word 0\n_start: LA a0, f1\n FLD F1, %lo(9)(a0)\n FSW g13, (a0)\n";
+    assert_eq!(words(labels).len(), 4);
+    let trytes = |text: &str| -> Vec<_> {
+        let program = assemble(&format!(".entry 0h1000\n{text}")).expect("assembles");
+        program.items.into_iter().flat_map(|i| i.trytes).collect()
+    };
+    let same = |a: &str, b: &str| assert_eq!(trytes(a), trytes(b), "{a}");
+    same("_start: .tfloat 1", "_start: .word 0h7S0000000");
+    same(
+        "_start: .tfloat -inf, nan",
+        "_start: .word -0hDDLLLLLLL, 0hDDDDDDDDD",
+    );
+    same(
+        "_start: .tdouble 0t1.T, 2.5e-1",
+        "_start: .tdouble 0t0.1T0p1, 0.25",
+    );
+    for wrong in [
+        "_start: .word 0.5",
+        "_start: .tfloat f1",
+        "_start: FADD f1, f1, f1",
+        "_start: FADD.D f1, a0, f1",
+        "_start: FMV f14, f0",
+        "_start: .tdouble 1.5x",
+    ] {
+        assert!(tas::assemble(wrong).is_err(), "{wrong}");
+    }
+}

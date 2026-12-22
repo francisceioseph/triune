@@ -7,17 +7,18 @@
 
 use core::fmt;
 
-use tisa::instruction::{Access, CsrOp, DivOp, RegOp, UpperOp, Width};
+use tisa::instruction::{Access, CsrOp, DivOp, RealOp, RegOp, UpperOp, Width};
 use tisa::paging::{self, AccessKind, Context, PAGE_SIZE};
 use tisa::privileged::{self, Csr, Interrupt, Mode, status};
+use tisa::real::{self, F54, Format};
 use tisa::semantics;
 use tisa::ternary::pow3;
-use tisa::{Instruction, Reg, Trit, Word};
+use tisa::{FReg, Instruction, Reg, Trit, Word};
 
 use crate::access;
 use crate::block::{self, Block, Blocks, Kind, Op};
 use crate::bus::Bus;
-use crate::csr::Csrs;
+use crate::csr::{Csrs, Reals};
 use crate::trap::{Cause, Forbidden, Trap};
 
 /// The 27 general-purpose registers (spec §2.1). Writes to `r0` are discarded.
@@ -90,6 +91,27 @@ impl fmt::Debug for Registers {
     }
 }
 
+/// The 27 registers of real numbers (spec §13.4). Writes to `f0` are discarded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RealRegisters([F54; FReg::COUNT]);
+
+impl RealRegisters {
+    /// Reads register `r`.
+    #[must_use]
+    #[inline]
+    pub const fn get(&self, r: FReg) -> F54 {
+        self.0[r.index()]
+    }
+
+    /// Writes register `r`; a write to `f0` is discarded.
+    #[inline]
+    pub const fn set(&mut self, r: FReg, value: F54) {
+        if r.field() != 0 {
+            self.0[r.index()] = value;
+        }
+    }
+}
+
 /// A direct-mapped cache of decoded instruction words. Decoding is a pure
 /// function of the word, so the cache never changes what a hart does; it
 /// only saves time. Two caches always compare equal.
@@ -138,6 +160,8 @@ impl core::fmt::Debug for DecodeCache {
 pub struct Hart {
     /// The general-purpose registers.
     pub regs: Registers,
+    /// The registers of real numbers.
+    pub reals: RealRegisters,
     pc: Word,
     mode: Mode,
     /// The control and status registers.
@@ -160,6 +184,7 @@ impl Hart {
         assert!(pc.is_aligned(), "pc must be a multiple of 3");
         Self {
             regs: Registers::new(),
+            reals: RealRegisters::default(),
             pc,
             mode: Mode::Machine,
             csrs: Csrs::new(),
@@ -389,6 +414,17 @@ impl Hart {
                 Kind::Sw => store!(store, Access::Word),
                 Kind::St => store!(store, Access::Tryte),
                 Kind::Store(op) => store!(store_any, op.access()),
+                Kind::Real => {
+                    let inst = block.reals[imm as usize];
+                    if self.real(ram, inst).is_err() {
+                        return self.leave(at(i), i);
+                    }
+                    if ram.take_code_written() {
+                        self.pc = at(i + 1);
+                        return (i as u32 + 1, true);
+                    }
+                    continue;
+                }
                 Kind::Upper(op) => {
                     let offset = i64::from(imm) * 19_683;
                     let base = match op {
@@ -661,11 +697,106 @@ impl Hart {
         }
     }
 
+    /// An instruction of extension "F" (spec chapter 13), all but the step of `pc`.
+    #[inline(never)]
+    fn real(&mut self, bus: &mut impl Bus, inst: Instruction) -> Result<(), Cause> {
+        if self.csrs.reals() == Reals::Off {
+            return Err(Cause::Forbidden(Forbidden::Reals(inst.opcode())));
+        }
+        let x = |r: FReg| self.reals.get(r);
+        let (fd, value) = match inst {
+            Instruction::Real {
+                op,
+                format,
+                fd,
+                fs1,
+                fs2,
+            } => {
+                let f = match op {
+                    RealOp::Fadd => real::add,
+                    RealOp::Fsub => real::sub,
+                    RealOp::Fmul => real::mul,
+                    RealOp::Fdiv => real::div,
+                };
+                (fd, f(x(fs1), x(fs2), format))
+            }
+            Instruction::Fma {
+                format,
+                fd,
+                fs1,
+                fs2,
+                fs3,
+            } => (fd, real::fma(x(fs1), x(fs2), x(fs3), format)),
+            Instruction::Fsqrt { format, fd, fs1 } => (fd, real::sqrt(x(fs1), format)),
+            Instruction::Wtof { format, fd, rs1 } => {
+                (fd, real::from_word(self.regs.get(rs1), format))
+            }
+            Instruction::Fcmp { rd, fs1, fs2 } => {
+                self.regs.set(rd, real::compare(x(fs1), x(fs2)));
+                return Ok(());
+            }
+            Instruction::Ftow { mode, rd, fs1 } => {
+                self.regs.set(rd, real::to_word(x(fs1), mode));
+                return Ok(());
+            }
+            Instruction::LoadReal {
+                format,
+                fd,
+                rs1,
+                imm,
+            } => {
+                let ea = self.regs.get(rs1).wrapping_add(imm.into());
+                let value = match format {
+                    Format::F27 => F54::from_f27(access::load(bus, &self.mmu(), Access::Word, ea)?),
+                    Format::F54 => {
+                        let [low, high] =
+                            access::check_double(bus, &self.mmu(), ea, AccessKind::Load)?;
+                        let read = |pa| access::read_checked(bus, pa);
+                        F54::from_words(read(high), read(low))
+                    }
+                };
+                (fd, value)
+            }
+            Instruction::StoreReal {
+                format,
+                fs2,
+                rs1,
+                imm,
+            } => {
+                let ea = self.regs.get(rs1).wrapping_add(imm.into());
+                let value = x(fs2);
+                match format {
+                    Format::F27 => {
+                        let word = value.to_f27();
+                        let written = access::store(bus, &self.mmu(), Access::Word, ea, word)?;
+                        self.stored(written);
+                    }
+                    Format::F54 => {
+                        let to = access::check_double(bus, &self.mmu(), ea, AccessKind::Store)?;
+                        let (high, low) = value.to_words();
+                        for (pa, word) in to.into_iter().zip([low, high]) {
+                            access::write_checked(bus, pa, word);
+                            self.stored(access::Span::word(pa));
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            _ => unreachable!("only extension \"F\" has real numbers"),
+        };
+        if fd != FReg::ZERO {
+            self.reals.set(fd, value);
+            self.csrs.reals_changed();
+        }
+        Ok(())
+    }
+
     /// Executes a decoded instruction at the current `pc`.
     ///
     /// # Errors
     ///
     /// Returns the exception the instruction raised, having changed nothing.
+    #[expect(clippy::too_many_lines, reason = "one arm for each instruction")]
     pub fn execute(&mut self, bus: &mut impl Bus, inst: Instruction) -> Result<(), Cause> {
         let x = |r: Reg| self.regs.get(r);
         let next = self.pc.wrapping_add(3);
@@ -752,6 +883,18 @@ impl Hart {
             Instruction::Csr { op, rd, csr, rs1 } => {
                 let writes = op == CsrOp::Csrrw || rs1 != Reg::ZERO;
                 (rd, self.csr_access(op, csr, x(rs1), writes)?)
+            }
+            Instruction::Real { .. }
+            | Instruction::Fma { .. }
+            | Instruction::Fsqrt { .. }
+            | Instruction::Fcmp { .. }
+            | Instruction::Ftow { .. }
+            | Instruction::Wtof { .. }
+            | Instruction::LoadReal { .. }
+            | Instruction::StoreReal { .. } => {
+                self.real(bus, inst)?;
+                self.pc = next;
+                return Ok(());
             }
             Instruction::Ecall => return Err(Cause::EnvironmentCall),
             Instruction::Ebreak => return Err(Cause::Breakpoint),

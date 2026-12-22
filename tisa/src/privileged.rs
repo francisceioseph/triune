@@ -187,8 +187,11 @@ pub mod status {
     pub const SUM: u32 = 8;
     /// `MXR`: loads may read execute-only pages (spec §8.7).
     pub const MXR: u32 = 9;
+    /// `FS`: 0 if the registers of real numbers are off, T if they are on, 1 if one
+    /// was written since (spec §13.7).
+    pub const FS: u32 = 10;
     /// The trits that `sstatus` shows.
-    pub const SSTATUS: [u32; 5] = [SIE, SPIE, SPP, SUM, MXR];
+    pub const SSTATUS: [u32; 6] = [SIE, SPIE, SPP, SUM, MXR, FS];
 }
 
 /// Exception codes for `xcause` (spec §7.4).
@@ -311,6 +314,7 @@ fn fields(csr: Csr) -> Option<Vec<(u32, Legal)>> {
             (status::MPP, Any),
             (status::SUM, Flag),
             (status::MXR, Flag),
+            (status::FS, Any),
         ],
         Csr::Sstatus => vec![
             (status::SIE, Flag),
@@ -318,6 +322,7 @@ fn fields(csr: Csr) -> Option<Vec<(u32, Legal)>> {
             (status::SPP, UserOrSupervisor),
             (status::SUM, Flag),
             (status::MXR, Flag),
+            (status::FS, Any),
         ],
         Csr::Medeleg => (1..=cause::LAST as u32)
             .filter(|&k| i64::from(k) != cause::ENVIRONMENT_CALL_FROM_M)
@@ -438,8 +443,8 @@ mod tests {
         let s = legalize(Csr::Mstatus, all_neg);
         assert_eq!(s.trit(status::SPP), Trit::Neg);
         assert_eq!(s.trit(status::MPP), Trit::Neg);
-        // 0tTT000000 (= −2916): MPP and SPP are T, the rest 0.
-        assert_eq!(s, w(-2916));
+        // 0tT00TT000000 (= −61965): FS, MPP and SPP are T, the rest 0.
+        assert_eq!(s, w(-61965));
         // SPP = 1 is not a mode S can return to: it stores 0.
         assert_eq!(legalize(Csr::Mstatus, w(729)), Word::ZERO);
         // mtvec keeps its address and a mode 1; mode T stores 0.

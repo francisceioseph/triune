@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use tisa::image::Image;
 use tisa::instruction::DivMode;
-use tisa::{Instruction, Opcode, Reg, Word};
+use tisa::{FReg, Instruction, Opcode, Reg, Word};
 use tref::machine::{Exception, Machine as Model};
 use tvm::env::{Environment, MinimalEnv};
 use tvm::machine::{Config, Machine, RAM_BASE, Stop};
@@ -130,6 +130,9 @@ fn run(source: &str) -> Result<Outcome, String> {
             return Err(format!("after pc {pc}: the next pc differs"));
         }
         if let Some(r) = Reg::all().find(|&r| tvm.hart().regs.get(r) != model.reg(r)) {
+            return Err(format!("after pc {pc}: register {r} differs"));
+        }
+        if let Some(r) = FReg::all().find(|&r| tvm.hart().reals.get(r) != model.real(r)) {
             return Err(format!("after pc {pc}: register {r} differs"));
         }
     }

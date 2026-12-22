@@ -2,7 +2,7 @@
 
 **Status:** Draft
 
-This chapter describes the architectural state visible to unprivileged software. Privileged state (modes, control and status registers, traps) is described in [chapter 7](07-privileged.md), and page tables in chapter 8.
+This chapter describes the architectural state visible to unprivileged software. Privileged state (modes, control and status registers, traps) is described in [chapter 7](07-privileged.md), and page tables in chapter 8. Extension "F" adds registers of real numbers ([§13.4](13-ternary-reals.md#134-registers)).
 
 ## 2.1 General-purpose registers
 

@@ -26,7 +26,8 @@ use std::path::Path;
 
 use tisa::image::Image;
 use tisa::instruction::{
-    CsrOp, DivMode, DivOp, Imm, Imm15, ImmOp, LoadOp, Offset, RegOp, StoreOp, UpperOp, Width,
+    CsrOp, DivMode, DivOp, Imm, Imm15, ImmOp, LoadOp, Offset, RealOp, RegOp, StoreOp, UpperOp,
+    Width,
 };
 use tisa::notation::Hept;
 use tisa::object::{
@@ -34,8 +35,9 @@ use tisa::object::{
     SymbolValue, Target,
 };
 use tisa::privileged::Csr;
+use tisa::real::{self, F54, Format};
 use tisa::ternary::{split, wrap};
-use tisa::{Instruction, Reg, Tryte, Word};
+use tisa::{FReg, Instruction, Reg, Tryte, Word};
 
 use crate::source::{self, Reader, SourceLine};
 use crate::syntax::{Expr, Operand, Statement, parse_line};
@@ -122,6 +124,18 @@ enum Proto {
     Store {
         op: StoreOp,
         rs2: Reg,
+        rs1: Reg,
+        offset: Val,
+    },
+    LoadReal {
+        format: Format,
+        fd: FReg,
+        rs1: Reg,
+        offset: Val,
+    },
+    StoreReal {
+        format: Format,
+        fs2: FReg,
         rs1: Reg,
         offset: Val,
     },
@@ -231,10 +245,31 @@ fn arith(op: char, a: i128, b: i128) -> Result<i128, String> {
     r.ok_or_else(|| "the value is too large".to_owned())
 }
 
+/// What is wrong with a real number where an integer goes.
+fn not_an_integer(text: &str) -> String {
+    format!("{text} is not an integer; only .tfloat and .tdouble take it")
+}
+
+/// The value of an operand of `.tfloat` or `.tdouble` (spec §10.7).
+fn real_value(e: &Expr, format: Format) -> Result<F54, String> {
+    match e {
+        Expr::Real(text) => Ok(real::parse(text, format).expect("checked when it was read")),
+        Expr::Number(n) => {
+            let v = real::parse(&n.unsigned_abs().to_string(), format).expect("digits");
+            Ok(if *n < 0 { -v } else { v })
+        }
+        Expr::Neg(x) => Ok(-real_value(x, format)?),
+        Expr::Symbol(name) if name == "inf" => Ok(F54::INFINITY),
+        Expr::Symbol(name) if name == "nan" => Ok(F54::NAN),
+        _ => Err("expected a number, inf or nan".to_owned()),
+    }
+}
+
 /// Evaluates an absolute expression whose constants are already defined.
 fn konst(e: &Expr, symbols: &HashMap<String, Sym>) -> Result<i128, String> {
     match e {
         Expr::Number(n) => Ok(*n),
+        Expr::Real(text) => Err(not_an_integer(text)),
         Expr::Symbol(name) => match symbols.get(name) {
             Some(Sym::Const(v)) => Ok(*v),
             _ => Err(format!(
@@ -289,6 +324,16 @@ impl Ops<'_> {
             Operand::Reg(r) => Ok(*r),
             _ => Err(self.wrong(i, "a register")),
         }
+    }
+
+    /// A register of real numbers. Its name is no word of the language elsewhere, so
+    /// that a label can be `f1` (spec §10.5).
+    fn freg(&self, i: usize) -> Result<FReg, String> {
+        match &self.operands[i] {
+            Operand::Value(Expr::Symbol(name)) => name.to_ascii_lowercase().parse().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| self.wrong(i, "a register of real numbers"))
     }
 
     fn value(&self, i: usize) -> Result<Expr, String> {
@@ -364,11 +409,11 @@ fn find<T: Copy>(all: &[T], name: &str, mnemonic: impl Fn(T) -> &'static str) ->
     all.iter().copied().find(|&op| mnemonic(op) == name)
 }
 
-/// The pseudo-instructions of §5.11, §6.12, §7.8 and §10.6.
-const PSEUDO: [&str; 30] = [
+/// The pseudo-instructions of §5.11, §6.12, §7.8, §10.6 and §13.8.
+const PSEUDO: [&str; 33] = [
     "NOP", "MV", "NEG", "SIGN", "SHL", "SHR", "BSHL", "BSHR", "BNOT", "ZEXT8", "SEXT8", "ZEXT16",
     "SEXT16", "ZEXT32", "SEXT32", "J", "CALL", "RET", "BEQ", "BNE", "BLT", "BLE", "BGT", "BGE",
-    "LI", "LA", "CSRR", "CSRW", "CSRS", "CSRC",
+    "LI", "LA", "CSRR", "CSRW", "CSRS", "CSRC", "FMV", "FNEG", "FCUT",
 ];
 
 /// Whether `name` (upper case) is a mnemonic or a pseudo-instruction, which
@@ -377,6 +422,8 @@ pub(crate) fn is_mnemonic(name: &str) -> bool {
     let base = name
         .strip_suffix(".N")
         .or_else(|| name.strip_suffix(".F"))
+        .or_else(|| name.strip_suffix(".D"))
+        .or_else(|| name.strip_suffix(".W"))
         .unwrap_or(name);
     tisa::Opcode::ALL
         .iter()
@@ -386,6 +433,131 @@ pub(crate) fn is_mnemonic(name: &str) -> bool {
             name,
             "WRAPU" | "WRAPS" | "BMULU" | "BMULS" | "BMULH" | "ECALL" | "EBREAK"
         )
+}
+
+/// The instructions of extension "F" (spec chapter 13): `None` if `name` is none.
+fn expand_real(name: &str, o: &Ops<'_>) -> Result<Option<Proto>, String> {
+    if let Some(base) = name.strip_suffix(".D") {
+        expand_formatted(base, Format::F54, o)
+    } else if let Some(base) = name.strip_suffix(".W") {
+        expand_formatted(base, Format::F27, o)
+    } else {
+        expand_other_real(name, o)
+    }
+}
+
+/// Those whose name ends with the format of the result.
+fn expand_formatted(base: &str, format: Format, o: &Ops<'_>) -> Result<Option<Proto>, String> {
+    let instruction = if let Some(op) = find(RealOp::ALL, base, |op| op.opcode().mnemonic()) {
+        o.arity("fd, fs1, fs2")?;
+        Instruction::Real {
+            op,
+            format,
+            fd: o.freg(0)?,
+            fs1: o.freg(1)?,
+            fs2: o.freg(2)?,
+        }
+    } else {
+        match base {
+            "FMA" => {
+                o.arity("fd, fs1, fs2, fs3")?;
+                Instruction::Fma {
+                    format,
+                    fd: o.freg(0)?,
+                    fs1: o.freg(1)?,
+                    fs2: o.freg(2)?,
+                    fs3: o.freg(3)?,
+                }
+            }
+            "FSQRT" => {
+                o.arity("fd, fs1")?;
+                Instruction::Fsqrt {
+                    format,
+                    fd: o.freg(0)?,
+                    fs1: o.freg(1)?,
+                }
+            }
+            "WTOF" => {
+                o.arity("fd, rs1")?;
+                Instruction::Wtof {
+                    format,
+                    fd: o.freg(0)?,
+                    rs1: o.reg(1)?,
+                }
+            }
+            _ => return Ok(None),
+        }
+    };
+    Ok(Some(Proto::Ready(instruction)))
+}
+
+/// Those with one form, loads and stores, and the pseudo-instructions of §13.8.
+fn expand_other_real(name: &str, o: &Ops<'_>) -> Result<Option<Proto>, String> {
+    let ready = |i| Ok(Some(Proto::Ready(i)));
+    let size = if name.ends_with('D') {
+        Format::F54
+    } else {
+        Format::F27
+    };
+    match name {
+        "FCMP" => {
+            o.arity("rd, fs1, fs2")?;
+            ready(Instruction::Fcmp {
+                rd: o.reg(0)?,
+                fs1: o.freg(1)?,
+                fs2: o.freg(2)?,
+            })
+        }
+        "FTOW" | "FTOW.N" | "FTOW.F" => {
+            o.arity("rd, fs1")?;
+            ready(Instruction::Ftow {
+                mode: match name {
+                    "FTOW" => DivMode::Truncate,
+                    "FTOW.N" => DivMode::Nearest,
+                    _ => DivMode::Floor,
+                },
+                rd: o.reg(0)?,
+                fs1: o.freg(1)?,
+            })
+        }
+        "FLW" | "FLD" => {
+            o.arity("fd, imm(rs1)")?;
+            let (offset, rs1) = o.memory(1)?;
+            Ok(Some(Proto::LoadReal {
+                format: size,
+                fd: o.freg(0)?,
+                rs1,
+                offset,
+            }))
+        }
+        "FSW" | "FSD" => {
+            o.arity("fs2, imm(rs1)")?;
+            let (offset, rs1) = o.memory(1)?;
+            Ok(Some(Proto::StoreReal {
+                format: size,
+                fs2: o.freg(0)?,
+                rs1,
+                offset,
+            }))
+        }
+        "FMV" | "FNEG" | "FCUT" => {
+            o.arity("fd, fs")?;
+            let (fd, fs) = (o.freg(0)?, o.freg(1)?);
+            let (op, format, fs1, fs2) = match name {
+                "FMV" => (RealOp::Fadd, Format::F54, fs, FReg::ZERO),
+                "FNEG" => (RealOp::Fsub, Format::F54, FReg::ZERO, fs),
+                _ => (RealOp::Fadd, Format::F27, fs, FReg::ZERO),
+            };
+            ready(Instruction::Real {
+                op,
+                format,
+                fd,
+                fs1,
+                fs2,
+            })
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Expands one instruction or pseudo-instruction at offset `pc` of its
@@ -504,6 +676,10 @@ fn expand(stmt: &Statement, pc: i128, konst: Konst<'_>) -> Result<Vec<Proto>, St
                 })]);
             }
         }
+    }
+
+    if let Some(proto) = expand_real(name, &o)? {
+        return Ok(vec![proto]);
     }
 
     Ok(match name {
@@ -948,6 +1124,26 @@ impl Pass1 {
                 let n = values.len() * unit.size();
                 self.emit(at, Content::Values(unit, values), n);
             }
+            ".TFLOAT" | ".TDOUBLE" => {
+                self.no_bss("data")?;
+                let format = if name == ".TFLOAT" {
+                    Format::F27
+                } else {
+                    Format::F54
+                };
+                let mut trytes = Vec::new();
+                for e in values(&o)? {
+                    let v = real_value(&e, format)?;
+                    if format == Format::F27 {
+                        trytes.extend(v.to_f27().to_trytes());
+                    } else {
+                        let (high, low) = v.to_words();
+                        trytes.extend(low.to_trytes().into_iter().chain(high.to_trytes()));
+                    }
+                }
+                let n = trytes.len();
+                self.emit(at, Content::Trytes(trytes), n);
+            }
             ".ASCII" | ".ASCIZ" => {
                 self.no_bss("data")?;
                 if o.operands.is_empty() {
@@ -995,6 +1191,7 @@ impl Pass2<'_> {
     fn eval(&self, expr: &Expr) -> Result<Value, String> {
         Ok(match expr {
             Expr::Number(n) => Value::Abs(*n),
+            Expr::Real(text) => return Err(not_an_integer(text)),
             Expr::Symbol(name) => match self.symbols.get(name) {
                 Some(Sym::Label(s, offset)) => Value::Rel(Target::Section(s.clone()), *offset),
                 Some(Sym::Const(v)) => Value::Abs(*v),
@@ -1149,6 +1346,28 @@ fn resolve(proto: &Proto, pc: i128, p2: &Pass2<'_>) -> Result<(Instruction, Vec<
         } => Instruction::Store {
             op: *op,
             rs2: *rs2,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(offset, 15)?), "offset")?,
+        },
+        Proto::LoadReal {
+            format,
+            fd,
+            rs1,
+            offset,
+        } => Instruction::LoadReal {
+            format: *format,
+            fd: *fd,
+            rs1: *rs1,
+            imm: fit::<15>(take(p2.val(offset, 15)?), "offset")?,
+        },
+        Proto::StoreReal {
+            format,
+            fs2,
+            rs1,
+            offset,
+        } => Instruction::StoreReal {
+            format: *format,
+            fs2: *fs2,
             rs1: *rs1,
             imm: fit::<15>(take(p2.val(offset, 15)?), "offset")?,
         },

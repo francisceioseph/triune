@@ -9,7 +9,8 @@ use core::fmt;
 
 use crate::opcode::Opcode;
 use crate::privileged::Csr;
-use crate::reg::Reg;
+use crate::real::Format;
+use crate::reg::{FReg, Reg};
 use crate::ternary::{Word, max_value};
 
 /// A balanced immediate of `TRITS` trits.
@@ -243,6 +244,11 @@ op_enum! {
 op_enum! {
     /// Control and status register accesses (spec §7.8).
     CsrOp { Csrrw, Csrrs, Csrrc }
+}
+
+op_enum! {
+    /// Operations on two real numbers (spec §13.5).
+    RealOp { Fadd, Fsub, Fmul, Fdiv }
 }
 
 impl ImmOp {
@@ -505,6 +511,90 @@ pub enum Instruction {
         /// The address whose page is covered, or `r0` for every address.
         rs1: Reg,
     },
+    /// `op.D` / `op.W fd, fs1, fs2` (spec §13.5).
+    Real {
+        /// The operation.
+        op: RealOp,
+        /// The format of the result.
+        format: Format,
+        /// Destination.
+        fd: FReg,
+        /// First source.
+        fs1: FReg,
+        /// Second source.
+        fs2: FReg,
+    },
+    /// `FMA fd, fs1, fs2, fs3`: fs1 × fs2 + fs3, cut once.
+    Fma {
+        /// The format of the result.
+        format: Format,
+        /// Destination.
+        fd: FReg,
+        /// First factor.
+        fs1: FReg,
+        /// Second factor.
+        fs2: FReg,
+        /// What is added.
+        fs3: FReg,
+    },
+    /// `FSQRT fd, fs1`.
+    Fsqrt {
+        /// The format of the result.
+        format: Format,
+        /// Destination.
+        fd: FReg,
+        /// Source.
+        fs1: FReg,
+    },
+    /// `FCMP rd, fs1, fs2`.
+    Fcmp {
+        /// Receives −1, 0, 1 or 2.
+        rd: Reg,
+        /// Left operand.
+        fs1: FReg,
+        /// Right operand.
+        fs2: FReg,
+    },
+    /// `FTOW rd, fs1`, `FTOW.N` and `FTOW.F`.
+    Ftow {
+        /// Rounding mode.
+        mode: DivMode,
+        /// Destination.
+        rd: Reg,
+        /// Source.
+        fs1: FReg,
+    },
+    /// `WTOF fd, rs1`.
+    Wtof {
+        /// The format of the result.
+        format: Format,
+        /// Destination.
+        fd: FReg,
+        /// Source.
+        rs1: Reg,
+    },
+    /// `FLW` and `FLD fd, imm15(rs1)` (spec §13.6).
+    LoadReal {
+        /// What is in memory.
+        format: Format,
+        /// Destination.
+        fd: FReg,
+        /// Base address.
+        rs1: Reg,
+        /// Offset.
+        imm: Imm15,
+    },
+    /// `FSW` and `FSD fs2, imm15(rs1)`.
+    StoreReal {
+        /// What goes to memory.
+        format: Format,
+        /// Value to store (slot A).
+        fs2: FReg,
+        /// Base address (slot B).
+        rs1: Reg,
+        /// Offset.
+        imm: Imm15,
+    },
     /// `ECALL`.
     Ecall,
     /// `EBREAK`.
@@ -538,6 +628,20 @@ impl Instruction {
             Self::LrW { .. } => Opcode::LrW,
             Self::ScW { .. } => Opcode::ScW,
             Self::SfenceVma { .. } => Opcode::SfenceVma,
+            Self::Real { op, .. } => op.opcode(),
+            Self::Fma { .. } => Opcode::Fma,
+            Self::Fsqrt { .. } => Opcode::Fsqrt,
+            Self::Fcmp { .. } => Opcode::Fcmp,
+            Self::Ftow { .. } => Opcode::Ftow,
+            Self::Wtof { .. } => Opcode::Wtof,
+            Self::LoadReal { format, .. } => match format {
+                Format::F27 => Opcode::Flw,
+                Format::F54 => Opcode::Fld,
+            },
+            Self::StoreReal { format, .. } => match format {
+                Format::F27 => Opcode::Fsw,
+                Format::F54 => Opcode::Fsd,
+            },
             Self::Ecall => Opcode::Ecall,
             Self::Ebreak => Opcode::Ebreak,
             Self::Sret => Opcode::Sret,
@@ -603,6 +707,34 @@ impl fmt::Display for Instruction {
             Self::LrW { rd, rs1 } => write!(f, "{mn} {rd}, ({rs1})"),
             Self::ScW { rd, rs1, rs2 } => write!(f, "{mn} {rd}, {rs2}, ({rs1})"),
             Self::SfenceVma { rs1 } => write!(f, "{mn} {rs1}"),
+            Self::Real {
+                format,
+                fd,
+                fs1,
+                fs2,
+                ..
+            } => {
+                write!(f, "{mn}{} {fd}, {fs1}, {fs2}", format.suffix())
+            }
+            Self::Fma {
+                format,
+                fd,
+                fs1,
+                fs2,
+                fs3,
+            } => {
+                write!(f, "{mn}{} {fd}, {fs1}, {fs2}, {fs3}", format.suffix())
+            }
+            Self::Fsqrt { format, fd, fs1 } => {
+                write!(f, "{mn}{} {fd}, {fs1}", format.suffix())
+            }
+            Self::Fcmp { rd, fs1, fs2 } => write!(f, "{mn} {rd}, {fs1}, {fs2}"),
+            Self::Ftow { mode, rd, fs1 } => write!(f, "{mn}{} {rd}, {fs1}", mode.suffix()),
+            Self::Wtof { format, fd, rs1 } => {
+                write!(f, "{mn}{} {fd}, {rs1}", format.suffix())
+            }
+            Self::LoadReal { fd, rs1, imm, .. } => write!(f, "{mn} {fd}, {imm}({rs1})"),
+            Self::StoreReal { fs2, rs1, imm, .. } => write!(f, "{mn} {fs2}, {imm}({rs1})"),
             Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => f.write_str(mn),
         }
     }

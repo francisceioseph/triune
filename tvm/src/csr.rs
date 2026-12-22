@@ -76,6 +76,21 @@ pub struct Csrs {
     /// What address translation takes from `satp` and `mstatus`, kept in
     /// step with them: the hart needs it for every access to memory.
     translation: Translation,
+    /// `FS` of `mstatus`, kept in step with it: every instruction of extension "F"
+    /// looks at it.
+    reals: Reals,
+}
+
+/// What `FS` says of the registers of real numbers (spec §13.7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reals {
+    /// 0: they are off.
+    #[default]
+    Off,
+    /// T: on, and as they were when `FS` was written.
+    Unchanged,
+    /// 1: on, and one was written since.
+    Changed,
 }
 
 /// The fields of `satp` and `mstatus` that translation depends on.
@@ -180,6 +195,27 @@ impl Csrs {
             sum: ctx.sum,
             mxr: ctx.mxr,
         };
+        self.reals = match self.mstatus.trit(status::FS) {
+            Trit::Zero => Reals::Off,
+            Trit::Neg => Reals::Unchanged,
+            Trit::Pos => Reals::Changed,
+        };
+    }
+
+    /// What `FS` says.
+    #[must_use]
+    #[inline]
+    pub const fn reals(&self) -> Reals {
+        self.reals
+    }
+
+    /// Notes in `FS` that a register of real numbers was written.
+    #[inline]
+    pub(crate) fn reals_changed(&mut self) {
+        if self.reals != Reals::Changed {
+            self.set_status(status::FS, Trit::Pos);
+            self.reals = Reals::Changed;
+        }
     }
 
     /// What address translation depends on in `mode` (spec §8.1).
@@ -292,7 +328,7 @@ impl Csrs {
     }
 
     /// Changes one trit of `mstatus`, as a trap or an `xRET` does: never
-    /// `SUM` or `MXR`, which `translation` copies.
+    /// `SUM` or `MXR`, which `translation` copies, nor `FS` alone.
     pub(crate) fn set_status(&mut self, trit: u32, value: Trit) {
         let mut trits = self.mstatus.to_trits();
         trits[trit as usize] = value;

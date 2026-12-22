@@ -46,12 +46,12 @@ _start:
         LI      a1, 9
         CALL    check                   ; 9
         ; Field rules: a value a field cannot hold stores 0, and trits
-        ; outside every field read 0. Every trit T: only SPP and MPP keep
-        ; T, giving 0tTT000000 (= −2916).
+        ; outside every field read 0. Every trit T: only SPP, MPP and FS keep
+        ; T, giving 0tT00TT000000 (= −61965).
         LI      t0, -3812798742493
         CSRW    mstatus, t0
         CSRR    a0, mstatus
-        LI      a1, -2916
+        LI      a1, -61965
         CALL    check                   ; 10
         ; SPP = 1 (= 729) is not a mode S can return to.
         LI      t0, 729

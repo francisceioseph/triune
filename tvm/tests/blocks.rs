@@ -12,12 +12,13 @@ use std::fmt::Write as _;
 use std::io::Cursor;
 
 use tisa::instruction::{
-    CsrOp, DivMode, DivOp, Imm, ImmOp, LoadOp, RegOp, StoreOp, UpperOp, Width,
+    CsrOp, DivMode, DivOp, Imm, ImmOp, LoadOp, RealOp, RegOp, StoreOp, UpperOp, Width,
 };
 use tisa::notation::Hept;
 use tisa::privileged::Csr;
+use tisa::real::Format;
 use tisa::ternary::split;
-use tisa::{Instruction, Reg, Word};
+use tisa::{FReg, Instruction, Reg, Word};
 use tvm::bus::Bus;
 use tvm::device::{BLOCK_OCTETS, Disk};
 use tvm::image::Image;
@@ -116,7 +117,8 @@ fn instruction(rng: &mut Rng) -> Instruction {
         rng.within(60)
     });
     let width = Width::from_code(rng.pick(&[8, -8, 16, -16, 32, -32, 1, -1, 13])).expect("valid");
-    match rng.below(32) {
+    match rng.below(37) {
+        32.. => real(rng, rd, rs1, pointer, near),
         0..=4 => Instruction::Reg {
             op: rng.pick(RegOp::ALL),
             rd,
@@ -212,6 +214,48 @@ fn instruction(rng: &mut Rng) -> Instruction {
             rs2: Reg::S0,
             rs1: Reg::GP,
             imm: imm(3 * rng.within(40)),
+        },
+    }
+}
+
+/// One of extension "F", with few registers, so that what one leaves the next has.
+fn real(rng: &mut Rng, rd: Reg, rs1: Reg, pointer: Reg, near: Imm<15>) -> Instruction {
+    let mut freg = || FReg::new(rng.within(3) as i8).expect("a field");
+    let (fd, fs1, fs2, fs3) = (freg(), freg(), freg(), freg());
+    let format = rng.pick(&[Format::F27, Format::F54]);
+    match rng.below(8) {
+        0 | 1 => Instruction::Real {
+            op: rng.pick(RealOp::ALL),
+            format,
+            fd,
+            fs1,
+            fs2,
+        },
+        2 => Instruction::Fma {
+            format,
+            fd,
+            fs1,
+            fs2,
+            fs3,
+        },
+        3 => Instruction::Fcmp { rd, fs1, fs2 },
+        4 => Instruction::Ftow {
+            mode: DivMode::Nearest,
+            rd,
+            fs1,
+        },
+        5 => Instruction::Wtof { format, fd, rs1 },
+        6 => Instruction::LoadReal {
+            format,
+            fd,
+            rs1: pointer,
+            imm: near,
+        },
+        _ => Instruction::StoreReal {
+            format,
+            fs2,
+            rs1: pointer,
+            imm: near,
         },
     }
 }
@@ -318,8 +362,10 @@ fn program(rng: &mut Rng) -> Image {
     if rng.below(4) > 0 {
         set(&mut code, Csr::Satp, 2_541_865_828_347);
     }
-    // MPP = the mode, MPIE = 1, so interrupts are on after MRET.
-    set(&mut code, Csr::Mstatus, mode * 2187 + 81);
+    // MPP = the mode, MPIE = 1, so interrupts are on after MRET. FS is off, on or
+    // changed; with it off every instruction of extension "F" is skipped.
+    let fs = rng.pick(&[-1, -1, 0, 1]) * 59_049;
+    set(&mut code, Csr::Mstatus, fs + mode * 2187 + 81);
     let after = code.len() + 2 + 1 + 2 * 11 + 1;
     let body = BASE + 3 * after as i64;
     set(&mut code, Csr::Mepc, body + 3 * rng.below(20) as i64);

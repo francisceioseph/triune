@@ -7,9 +7,13 @@
 //! unclear. Each trial is one instruction; the generator is seeded, so a
 //! failure is reproducible from the trial number it prints.
 
-use tisa::instruction::{DivMode, DivOp, Imm, ImmOp, LoadOp, Offset, RegOp, StoreOp, UpperOp};
+use tisa::instruction::{
+    DivMode, DivOp, Imm, ImmOp, LoadOp, Offset, RealOp, RegOp, StoreOp, UpperOp,
+};
+use tisa::privileged::{Csr, status};
+use tisa::real::{F54, Format};
 use tisa::ternary::{max_value, pow3};
-use tisa::{Instruction, Reg, Tryte, Word};
+use tisa::{FReg, Instruction, Reg, Tryte, Word};
 use tref::machine::Machine as Model;
 use tvm::bus::{Bus, Ram};
 use tvm::hart::Hart;
@@ -88,7 +92,69 @@ fn reg(rng: &mut Rng) -> Reg {
     Reg::new(rng.balanced(13) as i8).expect("a register field")
 }
 
-/// A random instruction of the base set (spec chapter 5).
+/// A real number: often of a size with the others, so that they meet.
+fn number(rng: &mut Rng) -> F54 {
+    let one = 4921 * pow3(45);
+    let high = |rng: &mut Rng, max| w(rng.balanced(max));
+    match rng.below(6) {
+        0 => F54::from_words(value(rng), value(rng)),
+        1 => rng.pick(&[F54::INFINITY, -F54::INFINITY, F54::NAN, F54::ZERO]),
+        2 => F54::from_f27(value(rng)),
+        _ => {
+            let near = one + rng.balanced(3) * pow3(45);
+            let v = F54::from_integer(near).expect("in range").to_words().0;
+            let v = v.wrapping_add(rng.balanced(max_value(20)) as i64);
+            let r = F54::from_words(v, high(rng, max_value(27)));
+            if rng.below(2) == 0 { r } else { -r }
+        }
+    }
+}
+
+/// A random instruction of extension "F" (spec chapter 13).
+fn real(rng: &mut Rng) -> Instruction {
+    let mut freg = || FReg::new(rng.balanced(13) as i8).expect("a register field");
+    let (fd, fs1, fs2, fs3) = (freg(), freg(), freg(), freg());
+    let (rd, rs1) = (reg(rng), reg(rng));
+    let format = rng.pick(&[Format::F27, Format::F54]);
+    match rng.below(10) {
+        0..=2 => Instruction::Real {
+            op: rng.pick(RealOp::ALL),
+            format,
+            fd,
+            fs1,
+            fs2,
+        },
+        3 => Instruction::Fma {
+            format,
+            fd,
+            fs1,
+            fs2,
+            fs3,
+        },
+        4 => Instruction::Fsqrt { format, fd, fs1 },
+        5 => Instruction::Fcmp { rd, fs1, fs2 },
+        6 => Instruction::Ftow {
+            mode: rng.pick(&[DivMode::Truncate, DivMode::Nearest, DivMode::Floor]),
+            rd,
+            fs1,
+        },
+        7 => Instruction::Wtof { format, fd, rs1 },
+        8 => Instruction::LoadReal {
+            format,
+            fd,
+            rs1,
+            imm: imm(rng),
+        },
+        _ => Instruction::StoreReal {
+            format,
+            fs2,
+            rs1,
+            imm: imm(rng),
+        },
+    }
+}
+
+/// A random instruction of the base set (spec chapter 5) or of extension "F".
 fn instruction(rng: &mut Rng) -> Instruction {
     let base = |op: tisa::Opcode| !op.is_extension_b();
     let reg_ops: Vec<RegOp> = RegOp::ALL
@@ -102,7 +168,8 @@ fn instruction(rng: &mut Rng) -> Instruction {
         .filter(|o| base(o.opcode()))
         .collect();
     let (rd, rs1, rs2) = (reg(rng), reg(rng), reg(rng));
-    match rng.below(10) {
+    match rng.below(14) {
+        10.. => real(rng),
         0 | 1 => Instruction::Reg {
             op: rng.pick(&reg_ops),
             rd,
@@ -206,6 +273,16 @@ fn trial(rng: &mut Rng, n: u64) {
         hart.regs.set(r, v);
         model.set_reg(r, v);
     }
+    for r in FReg::all() {
+        let v = number(rng);
+        hart.reals.set(r, v);
+        model.set_real(r, v);
+    }
+    // Rarely off, where every instruction of extension "F" is illegal.
+    let fs = rng.pick(&[0, 1, 1, 1, -1, -1, -1]);
+    hart.csrs.write(Csr::Mstatus, w(fs * pow3(status::FS)));
+    let fs = hart.csrs.read(Csr::Mstatus).trit(status::FS);
+    model.set_fs(fs);
 
     let tvm = hart.step(&mut ram).map_err(|t| t.cause.name());
     let reference = model.step().map_err(|e| e.name());
@@ -218,6 +295,11 @@ fn trial(rng: &mut Rng, n: u64) {
     for r in Reg::all() {
         assert_eq!(hart.regs.get(r), model.reg(r), "{context}: register {r}");
     }
+    for r in FReg::all() {
+        assert_eq!(hart.reals.get(r), model.real(r), "{context}: register {r}");
+    }
+    let fs = hart.csrs.read(Csr::Mstatus).trit(status::FS);
+    assert_eq!(fs, model.fs(), "{context}: FS");
     assert!(
         ram.as_slice().iter().copied().eq(model.memory()),
         "{context}: memory"

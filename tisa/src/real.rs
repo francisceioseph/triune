@@ -12,6 +12,10 @@
 // The names of the formulas: numbers a, b and c are m × 3ᵖ, n × 3ᑫ and o × 3ʳ.
 #![allow(clippy::many_single_char_names)]
 
+mod text;
+
+pub use text::parse;
+
 use core::cmp::Ordering;
 use core::fmt;
 use core::ops::Neg;
@@ -62,6 +66,24 @@ impl Format {
     #[must_use]
     pub const fn precision(self) -> u32 {
         self.fraction() + 1
+    }
+
+    /// The value of trit t18 of an instruction (spec §13.5).
+    #[must_use]
+    pub const fn trit(self) -> i8 {
+        match self {
+            Self::F27 => 1,
+            Self::F54 => 0,
+        }
+    }
+
+    /// The suffix of an instruction: `.W` or `.D`.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::F27 => ".W",
+            Self::F54 => ".D",
+        }
     }
 
     /// The least place: that of the lowest trit of the numbers next to 0.

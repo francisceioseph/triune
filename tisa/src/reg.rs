@@ -144,6 +144,67 @@ impl FromStr for Reg {
     }
 }
 
+/// A register of real numbers, by the value of its field (spec §13.4): `f0` is
+/// always 0, `f1` … `f13` are +1 … +13 and `g1` … `g13` are −1 … −13.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FReg(i8);
+
+impl FReg {
+    /// Number of registers of real numbers.
+    pub const COUNT: usize = 27;
+
+    /// `f0`, which is always 0.
+    pub const ZERO: Self = Self(0);
+
+    /// The register selected by `field`, if it is in −13 … +13.
+    #[must_use]
+    pub const fn new(field: i8) -> Option<Self> {
+        if field >= -13 && field <= 13 {
+            Some(Self(field))
+        } else {
+            None
+        }
+    }
+
+    /// The register's field value, in −13 … +13.
+    #[must_use]
+    pub const fn field(self) -> i8 {
+        self.0
+    }
+
+    /// A dense index in 0 … 26, for register files.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        (self.0 + 13) as usize
+    }
+
+    /// All 27 registers, from `g13` to `f13`.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (-13..=13).map(Self)
+    }
+}
+
+impl fmt::Display for FReg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 < 0 {
+            write!(f, "g{}", -self.0)
+        } else {
+            write!(f, "f{}", self.0)
+        }
+    }
+}
+
+/// Reads a name such as `f3` or `g13`.
+impl FromStr for FReg {
+    type Err = ParseRegError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::all()
+            .find(|r| r.to_string() == s)
+            .ok_or_else(|| ParseRegError(s.to_owned()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +224,11 @@ mod tests {
             assert_eq!(r.to_string().parse::<Reg>(), Ok(r));
             assert_eq!(format!("{r:#}").parse::<Reg>(), Ok(r));
         }
+        for r in FReg::all() {
+            assert_eq!(r.to_string().parse::<FReg>(), Ok(r));
+        }
+        assert!("g0".parse::<FReg>().is_err());
+        assert!("f14".parse::<FReg>().is_err());
         assert!("p14".parse::<Reg>().is_err());
         assert!("p05".parse::<Reg>().is_err());
         assert!("x1".parse::<Reg>().is_err());

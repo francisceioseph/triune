@@ -23,6 +23,7 @@ Each line holds at most one **statement**, optionally preceded by one or more la
 | Directive | `.` followed by a name, such as `.word` | insensitive |
 | Label | a letter or `_`, followed by letters, digits and `_` | **sensitive** |
 | Number | decimal digits, or a `0t` or `0h` literal ([§1.4](01-data-types.md#14-textual-notation)) | as in §1.4 |
+| Real number | decimal digits with a point, an exponent of 10 after `e`, or both; or a `0t` literal with a point, an exponent of 3 after `p`, or both | as in §1.4 |
 | Character | one character or escape between `'` and `'` | n/a |
 | String | text between `"` and `"` | n/a |
 | Operator | `+`, `-`, `*`, `/`, `%`, `(`, `)` | n/a |
@@ -93,7 +94,7 @@ If the offset does not fit the field (±121 for `B3`, ±193 710 244 for `JAL`), 
 
 ## 10.5 Instructions
 
-Every instruction of chapters 5 to 8 is written as its mnemonic followed by its operands:
+Every instruction of chapters 5 to 8 and 13 is written as its mnemonic followed by its operands:
 
 | Kind | Syntax | Examples |
 |------|--------|----------|
@@ -112,14 +113,17 @@ Every instruction of chapters 5 to 8 is written as its mnemonic followed by its 
 | CSR access | `CSRRW`, `CSRRS` or `CSRRC rd, csr, rs1` | `CSRRW sp, mscratch, sp` |
 | Atomic access | `LR.W rd, (rs1)`; `SC.W rd, rs2, (rs1)` | `SC.W t1, t0, (a0)` |
 | Fence | `SFENCE.VMA rs1` | `SFENCE.VMA zero` |
+| Real numbers | as in [§13.5](13-ternary-reals.md#135-computation) and [§13.6](13-ternary-reals.md#136-loads-and-stores) | `FADD.D f1, f1, g2`, `FLD f2, 0(a0)` |
 
 *n* is a width of 1 … 32 bits ([§6.3](06-binary-extension.md#63-conventions)).
 
 A *csr* operand is the name of a CSR from [§7.2](07-privileged.md#72-control-and-status-registers), in lower case (`mstatus`), or an absolute value: the CSR number. A CSR name is not a label and cannot be used in other expressions.
 
+A register of real numbers is `f0` … `f13` or `g1` … `g13`, in any case. These are names of registers only where an instruction takes one: elsewhere a label MAY be called `f1`.
+
 ## 10.6 Pseudo-instructions
 
-An assembler MUST accept the pseudo-instructions of [§5.11](05-base-instructions.md#511-pseudo-instructions-informative), [§6.12](06-binary-extension.md#612-pseudo-instructions-informative) and [§7.8](07-privileged.md#pseudo-instructions-informative), with their expansions, and the following two:
+An assembler MUST accept the pseudo-instructions of [§5.11](05-base-instructions.md#511-pseudo-instructions-informative), [§6.12](06-binary-extension.md#612-pseudo-instructions-informative), [§7.8](07-privileged.md#pseudo-instructions-informative) and [§13.8](13-ternary-reals.md#138-pseudo-instructions-informative), with their expansions, and the following two:
 
 | Pseudo-instruction | Expansion | Words |
 |--------------------|-----------|------:|
@@ -143,6 +147,8 @@ In `CALL L` and `J L`, *L* is a target (§10.4). In the branch pseudo-instructio
 | `.space` *n* | Emit *n* zero trytes; *n* is non-negative. |
 | `.tryte` *v*, … | Emit each value as one tryte, in ±9 841. |
 | `.word` *v*, … | Emit each value as one word, 3 trytes, least significant first ([§3.2](03-memory-model.md#32-multi-tryte-values)). |
+| `.tfloat` *r*, … | Emit each number as an `F27`, one word ([§13.1](13-ternary-reals.md#131-formats)). |
+| `.tdouble` *r*, … | Emit each number as an `F54`, two words, the low one first. |
 | `.octet` *v*, … | Emit each value as 1 octet ([§6.2](06-binary-extension.md#in-memory)). |
 | `.o16` *v*, … | Emit each value as 2 octets, least significant first. |
 | `.o32` *v*, … | Emit each value as 4 octets, least significant first. |
@@ -153,6 +159,8 @@ In `CALL L` and `J L`, *L* is a target (§10.4). In the branch pseudo-instructio
 | `.macro`, `.endm`, `.include` | See §10.8. |
 
 The operands of `.org`, `.align`, `.space` and `.equ`, the number of `LI` and the widths of chapter 6 MUST be absolute expressions whose constants are defined on earlier lines, so that the assembler knows them when it reads the line. Constants MUST NOT be defined twice or share a name with a label.
+
+An operand *r* is a number or a real number, `inf` or `nan`, with an optional sign. It is cut to the format ([§13.2](13-ternary-reals.md#132-results)) from its exact value.
 
 An octet directive of *n* bits accepts values in −2ⁿ⁻¹ … 2ⁿ − 1 and emits the value modulo 2ⁿ, as an octet store does ([§6.9](06-binary-extension.md#69-octet-loads-and-stores)). Directives that emit data have no alignment requirement. Of the data directives, only `.word`, `.o32` and `.o64` accept a relocatable value; the others need absolute ones.
 

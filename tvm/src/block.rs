@@ -68,6 +68,8 @@ pub enum Kind {
     Jal,
     /// `JALR`.
     Jalr,
+    /// An instruction of extension "F": number `imm` of the `reals` of the block.
+    Real,
     /// `B3`, with its three offsets, in instructions, in the octets of `imm`.
     B3,
 }
@@ -234,6 +236,14 @@ impl Op {
             Instruction::LrW { .. }
             | Instruction::ScW { .. }
             | Instruction::Csr { .. }
+            | Instruction::Real { .. }
+            | Instruction::Fma { .. }
+            | Instruction::Fsqrt { .. }
+            | Instruction::Fcmp { .. }
+            | Instruction::Ftow { .. }
+            | Instruction::Wtof { .. }
+            | Instruction::LoadReal { .. }
+            | Instruction::StoreReal { .. }
             | Instruction::Ecall
             | Instruction::Ebreak
             | Instruction::Mret
@@ -241,6 +251,22 @@ impl Op {
             | Instruction::Wfi
             | Instruction::SfenceVma { .. } => None,
         }
+    }
+
+    /// The form of `inst` in a block whose `reals` are so far these. One of extension
+    /// "F" goes there whole: its arithmetic costs far more than finding it.
+    fn in_block(inst: Instruction, reals: &mut Vec<Instruction>) -> Option<Self> {
+        if !inst.opcode().is_extension_f() {
+            return Self::new(inst);
+        }
+        reals.push(inst);
+        Some(Self {
+            kind: Kind::Real,
+            rd: DISCARD,
+            a: DISCARD,
+            b: DISCARD,
+            imm: reals.len() as i32 - 1,
+        })
     }
 
     /// Whether the instruction sets `pc`, and so ends a block.
@@ -257,6 +283,8 @@ pub struct Block {
     version: CodeVersion,
     /// Empty if the first instruction cannot be in a block.
     pub ops: Vec<Op>,
+    /// The instructions of extension "F" among them.
+    pub reals: Vec<Instruction>,
 }
 
 /// The blocks a hart has decoded: a direct-mapped table by physical
@@ -294,6 +322,7 @@ impl Blocks {
             granule: 0,
             version: CodeVersion::NONE,
             ops: Vec::new(),
+            reals: Vec::new(),
         };
         self.0 = vec![none; BLOCKS];
     }
@@ -306,13 +335,14 @@ fn build(slot: &mut Block, ram: &mut Ram, start: Word, granule: usize) {
     slot.granule = granule;
     slot.version = ram.watch_code(granule);
     slot.ops.clear();
+    slot.reals.clear();
     let left = GRANULE - (start.value() - ram.base().value()).rem_euclid(GRANULE);
     for i in 0..left / 3 {
         let op = ram
             .read_trytes(start.wrapping_add(3 * i))
             .ok()
             .and_then(|word| Instruction::decode(word).ok())
-            .and_then(Op::new);
+            .and_then(|inst| Op::in_block(inst, &mut slot.reals));
         let Some(op) = op else { break };
         slot.ops.push(op);
         if op.jumps() {

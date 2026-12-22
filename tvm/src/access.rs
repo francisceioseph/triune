@@ -202,6 +202,11 @@ pub struct Span {
 }
 
 impl Span {
+    /// The word at physical address `pa`.
+    pub(crate) const fn word(pa: Word) -> Self {
+        Self::one(pa, 3)
+    }
+
     /// `count` consecutive trytes from `first`.
     #[inline]
     const fn one(first: Word, count: u8) -> Self {
@@ -337,6 +342,33 @@ pub fn read_checked(bus: &impl Bus, pa: Word) -> Word {
 /// Panics if the word is not backed.
 pub fn write_checked(bus: &mut impl Bus, pa: Word, value: Word) {
     bus.write_word(pa, value).expect("checked by check_word");
+}
+
+/// Checks an access to the `F54` at virtual address `ea`, as [`check_word`] does,
+/// and returns the physical addresses of its words, which can lie on two pages.
+///
+/// # Errors
+///
+/// Returns the exception the access raises.
+pub fn check_double(
+    bus: &impl Bus,
+    ctx: &Mmu<'_>,
+    ea: Word,
+    kind: AccessKind,
+) -> Result<[Word; 2], Cause> {
+    if !ea.is_aligned() {
+        return Err(misaligned(kind, ea));
+    }
+    let above = ea.wrapping_add(3);
+    // Both translations come before any access fault (spec §8.9).
+    let low = translate(bus, ctx, ea, kind)?;
+    let high = translate(bus, ctx, above, kind)?;
+    for (va, pa) in [(ea, low), (above, high)] {
+        if !bus.is_word_backed(pa) {
+            return Err(word_fault(bus, va, pa, kind));
+        }
+    }
+    Ok([low, high])
 }
 
 /// Performs a load of kind `access` at effective address `ea`.

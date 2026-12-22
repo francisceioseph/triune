@@ -78,8 +78,9 @@ A CSR is a word made of **fields**. A field is either the whole word or one trit
 | t7 | `MPP` | T, 0, 1 | the mode before the last trap to M |
 | t8 | `SUM` | 0, 1 | S may access user pages ([§8.7](08-virtual-memory.md#87-permissions)) |
 | t9 | `MXR` | 0, 1 | loads may read execute-only pages ([§8.7](08-virtual-memory.md#87-permissions)) |
+| t10 | `FS` | T, 0, 1 | the registers of real numbers: on, off, changed ([§13.7](13-ternary-reals.md#137-state)); 0 without extension "F" |
 
-`sstatus` is a view of `mstatus` that holds only `SIE`, `SPIE`, `SPP`, `SUM` and `MXR`. Reading `sstatus` returns those fields of `mstatus`, and writing it writes only them.
+`sstatus` is a view of `mstatus` that holds only `SIE`, `SPIE`, `SPP`, `SUM`, `MXR` and `FS`. Reading `sstatus` returns those fields of `mstatus`, and writing it writes only them.
 
 ### mtvec and stvec
 

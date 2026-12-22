@@ -114,17 +114,19 @@ impl Real {
     /// The number that a register holds.
     #[must_use]
     pub fn from_register(r: F54) -> Self {
-        let (high, low) = r.to_words();
-        let v = Trits::from_word(low).concat(27, &Trits::from_word(high));
-        Self::decode(&v, Format::F54)
+        Self::decode(&trits(r), Format::F54)
+    }
+
+    /// The 54 trits of a register after an operation with a result in `format`.
+    #[must_use]
+    pub fn widened(&self, format: Format) -> Trits {
+        Self::decode(&self.encode(format), format).encode(Format::F54)
     }
 
     /// What a register holds after an operation with a result in `format`.
     #[must_use]
     pub fn to_register(&self, format: Format) -> F54 {
-        let v = Self::decode(&self.encode(format), format).encode(Format::F54);
-        let word = |t: Trits| t.to_word().expect("a word");
-        F54::from_words(word(v.high(27)), word(v.low(27)))
+        register(&self.widened(format))
     }
 
     /// The opposite.
@@ -276,6 +278,20 @@ impl Real {
         };
         bounded(&nearest.add(&Trits::new(vec![correct])))
     }
+}
+
+/// The 54 trits of a register.
+#[must_use]
+pub fn trits(r: F54) -> Trits {
+    let (high, low) = r.to_words();
+    Trits::from_word(low).concat(27, &Trits::from_word(high))
+}
+
+/// The register with these 54 trits.
+#[must_use]
+pub fn register(v: &Trits) -> F54 {
+    let word = |t: Trits| t.to_word().expect("a word");
+    F54::from_words(word(v.high(27)), word(v.low(27)))
 }
 
 /// The word nearest to `v`.

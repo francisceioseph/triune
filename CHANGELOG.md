@@ -176,6 +176,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0101 (accepted): programs are written in TObjC unless they are critical. The programs in C are a closed list, which a test compares with `os/user/bin/`.
 - ADR-0102, ADR-0103 and ADR-0104 (accepted, M32): real numbers in balanced ternary, in a word and in a doubleword; extension "F", with 27 registers and thirteen instructions; the types `__tfloat` and `__tdouble`. `scripts/ternary_float.py` checks what they say of the formats.
 - Spec chapter 13 draft: the formats `F27` and `F54`, results that are cut, ∞ and NaN. `tisa::real` computes with them, `tref::real` does it trit by trit, and a test compares both with exact fractions (M32a).
+- Spec §13.4 to §13.9: extension "F", with 27 registers of a doubleword, thirteen instructions and the field `FS` of `mstatus`. TVM executes it, in blocks too; `tref` models it; `tas` has its instructions, `FMV`, `FNEG`, `FCUT`, `.tfloat` and `.tdouble`; `conformance/real.s` and `conformance/privileged/real.s` test it (M32b).
 - `awk` in TObjC, in place of the one in Tri-C (ADR-0097), with a table of what both cost. TObjC has `TOString(octets:count:)`, `TOString(joining:with:)` and `remove(forKey:)` of `TODictionary`, which keeps the hashes of its keys.
 - ADR-0058 accepted as proposed.
 

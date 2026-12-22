@@ -8,14 +8,15 @@
 use core::fmt;
 
 use crate::instruction::{
-    CsrOp, DivMode, DivOp, Imm15, Imm18, ImmOp, Instruction, LoadOp, Offset, RegOp, StoreOp,
-    UpperOp, Width,
+    CsrOp, DivMode, DivOp, Imm15, Imm18, ImmOp, Instruction, LoadOp, Offset, RealOp, RegOp,
+    StoreOp, UpperOp, Width,
 };
 use crate::notation::Hept;
 use crate::opcode::{OP_TRITS, Opcode};
 use crate::privileged::Csr;
-use crate::reg::Reg;
-use crate::ternary::{Word, pow3, split};
+use crate::real::Format;
+use crate::reg::{FReg, Reg};
+use crate::ternary::{Word, pow3, split, split_64};
 
 /// A field of the instruction word, for error reporting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -122,6 +123,29 @@ impl Fields {
         Ok(())
     }
 
+    /// The format in t18 and the third source in t15–t17 (spec §13.5).
+    fn real(&self) -> Result<(Format, FReg), DecodeError> {
+        let (format, fs3) = split_64(self.fn_, 3);
+        let format = match format {
+            0 => Format::F54,
+            1 => Format::F27,
+            _ => return Err(DecodeError::ReservedFunction(self.fn_)),
+        };
+        Ok((format, FReg::new(fs3 as i8).expect("a 3-trit field")))
+    }
+
+    /// The format of an instruction with no third source.
+    fn format(&self) -> Result<Format, DecodeError> {
+        match self.real()? {
+            (format, FReg::ZERO) => Ok(format),
+            _ => Err(DecodeError::ReservedFunction(self.fn_)),
+        }
+    }
+
+    fn mode(&self) -> Result<DivMode, DecodeError> {
+        DivMode::from_trit(self.fn_).ok_or(DecodeError::ReservedFunction(self.fn_))
+    }
+
     fn width(&self) -> Result<Width, DecodeError> {
         Width::from_code(self.fn_).ok_or(DecodeError::ReservedFunction(self.fn_))
     }
@@ -146,6 +170,7 @@ impl Instruction {
         let f = Fields::of(word);
         let op = Opcode::from_value(f.op).ok_or(DecodeError::UnassignedOpcode(f.op))?;
         let (rd, rs1, rs2) = (f.a, f.b, f.c);
+        let [fd, fs1, fs2] = [rd, rs1, rs2].map(freg);
 
         if let Some(op) = RegOp::from_opcode(op) {
             f.require_zero(&[Field::Fn])?;
@@ -176,10 +201,9 @@ impl Instruction {
             });
         }
         if let Some(op) = DivOp::from_opcode(op) {
-            let mode = DivMode::from_trit(f.fn_).ok_or(DecodeError::ReservedFunction(f.fn_))?;
             return Ok(Self::Div {
                 op,
-                mode,
+                mode: f.mode()?,
                 rd,
                 rs1,
                 rs2,
@@ -196,7 +220,74 @@ impl Instruction {
                 imm: f.imm18(),
             });
         }
+        if let Some(op) = RealOp::from_opcode(op) {
+            return Ok(Self::Real {
+                op,
+                format: f.format()?,
+                fd,
+                fs1,
+                fs2,
+            });
+        }
         Ok(match op {
+            Opcode::Fma => {
+                let (format, fs3) = f.real()?;
+                Self::Fma {
+                    format,
+                    fd,
+                    fs1,
+                    fs2,
+                    fs3,
+                }
+            }
+            Opcode::Fsqrt => {
+                f.require_zero(&[Field::C])?;
+                Self::Fsqrt {
+                    format: f.format()?,
+                    fd,
+                    fs1,
+                }
+            }
+            Opcode::Fcmp => {
+                f.require_zero(&[Field::Fn])?;
+                Self::Fcmp { rd, fs1, fs2 }
+            }
+            Opcode::Ftow => {
+                f.require_zero(&[Field::C])?;
+                Self::Ftow {
+                    mode: f.mode()?,
+                    rd,
+                    fs1,
+                }
+            }
+            Opcode::Wtof => {
+                f.require_zero(&[Field::C])?;
+                Self::Wtof {
+                    format: f.format()?,
+                    fd,
+                    rs1,
+                }
+            }
+            Opcode::Flw | Opcode::Fld => Self::LoadReal {
+                format: if op == Opcode::Flw {
+                    Format::F27
+                } else {
+                    Format::F54
+                },
+                fd,
+                rs1,
+                imm: f.imm15(),
+            },
+            Opcode::Fsw | Opcode::Fsd => Self::StoreReal {
+                format: if op == Opcode::Fsw {
+                    Format::F27
+                } else {
+                    Format::F54
+                },
+                fs2: fd,
+                rs1,
+                imm: f.imm15(),
+            },
             Opcode::Wrap => {
                 f.require_zero(&[Field::C])?;
                 Self::Wrap {
@@ -318,11 +409,51 @@ impl Instruction {
                 Imm15::new(csr.number().into()).expect("a CSR number fits imm15"),
             ),
             Self::LrW { rd, rs1 } => r(op, rd, rs1, Reg::ZERO, 0),
+            Self::Real {
+                format,
+                fd,
+                fs1,
+                fs2,
+                ..
+            } => real(op, format, [fd, fs1, fs2, FReg::ZERO]),
+            Self::Fma {
+                format,
+                fd,
+                fs1,
+                fs2,
+                fs3,
+            } => real(op, format, [fd, fs1, fs2, fs3]),
+            Self::Fsqrt { format, fd, fs1 } => real(op, format, [fd, fs1, FReg::ZERO, FReg::ZERO]),
+            Self::Fcmp { rd, fs1, fs2 } => r(op, rd, slot(fs1), slot(fs2), 0),
+            Self::Ftow { mode, rd, fs1 } => r(op, rd, slot(fs1), Reg::ZERO, mode.trit().into()),
+            Self::Wtof { format, fd, rs1 } => {
+                r(op, slot(fd), rs1, Reg::ZERO, 27 * i64::from(format.trit()))
+            }
+            Self::LoadReal {
+                fd: a, rs1, imm, ..
+            }
+            | Self::StoreReal {
+                fs2: a, rs1, imm, ..
+            } => i(op, slot(a), rs1, imm),
             Self::SfenceVma { rs1 } => r(op, Reg::ZERO, rs1, Reg::ZERO, 0),
             Self::Ecall | Self::Ebreak | Self::Sret | Self::Mret | Self::Wfi => base(op, Reg::ZERO),
         };
         Word::new(v).expect("every instruction fits a word")
     }
+}
+
+/// The register of real numbers that a slot selects, and the other way about.
+fn freg(slot: Reg) -> FReg {
+    FReg::new(slot.field()).expect("as many of each kind")
+}
+
+fn slot(r: FReg) -> Reg {
+    Reg::new(r.field()).expect("as many of each kind")
+}
+
+fn real(op: Opcode, format: Format, [a, b, c, third]: [FReg; 4]) -> i128 {
+    let fn_ = i64::from(third.field()) + 27 * i64::from(format.trit());
+    r(op, slot(a), slot(b), slot(c), fn_)
 }
 
 fn base(op: Opcode, a: Reg) -> i128 {

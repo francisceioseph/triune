@@ -16,6 +16,8 @@ pub enum Forbidden {
     ReadOnly(Csr),
     /// The instruction needs a more privileged mode.
     Instruction(Opcode, Mode),
+    /// The instruction needs the registers of real numbers, which are off.
+    Reals(Opcode),
 }
 
 impl fmt::Display for Forbidden {
@@ -26,6 +28,7 @@ impl fmt::Display for Forbidden {
             Self::Instruction(op, mode) => {
                 write!(f, "{} is not allowed in mode {mode}", op.mnemonic())
             }
+            Self::Reals(op) => write!(f, "{} needs mstatus.FS on", op.mnemonic()),
         }
     }
 }

@@ -5,6 +5,7 @@
 
 use tisa::Reg;
 use tisa::notation::parse_int;
+use tisa::real::{self, Format};
 
 /// A token of a source line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +14,8 @@ enum Token {
     Ident(String),
     /// A number in any notation of §1.4.
     Number(i128),
+    /// A number with a point or an exponent, as written.
+    Real(String),
     /// The octets of a string literal.
     Str(Vec<u8>),
     /// `%hi` or `%lo`, lower-cased.
@@ -78,10 +81,13 @@ fn tokenize(line: &str) -> Result<Vec<Token>, String> {
                 tokens.push(Token::Op(c));
             }
             '0'..='9' => {
-                let text = take_while(&mut chars, |c| c.is_ascii_alphanumeric() || c == '_');
-                let value =
-                    parse_int(&text).map_err(|e| format!("invalid number {text:?}: {e}"))?;
-                tokens.push(Token::Number(value));
+                let text = number(&mut chars);
+                tokens.push(match parse_int(&text) {
+                    Ok(value) => Token::Number(value),
+                    // The precision is that of the directive (spec §10.7).
+                    Err(_) if real::parse(&text, Format::F54).is_some() => Token::Real(text),
+                    Err(e) => return Err(format!("invalid number {text:?}: {e}")),
+                });
             }
             c if is_ident_start(c) => {
                 tokens.push(Token::Ident(take_while(&mut chars, is_ident_char)));
@@ -90,6 +96,30 @@ fn tokenize(line: &str) -> Result<Vec<Token>, String> {
         }
     }
     Ok(tokens)
+}
+
+/// The text of a number, with a point and the sign of an exponent if it has them.
+fn number(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut text = take_while(chars, part);
+    if text.starts_with("0h") {
+        return text;
+    }
+    if chars.peek() == Some(&'.') {
+        chars.next();
+        text.push('.');
+        text += &take_while(chars, part);
+    }
+    let marks = if text.starts_with("0t") {
+        ['p', 'P']
+    } else {
+        ['e', 'E']
+    };
+    if text.ends_with(marks) && chars.peek().is_some_and(|&c| c == '+' || c == '-') {
+        text.extend(chars.next());
+        text += &take_while(chars, part);
+    }
+    text
 }
 
 fn take_while(
@@ -150,6 +180,8 @@ fn string(
 pub enum Expr {
     /// A number or a character literal.
     Number(i128),
+    /// A real number, as written: only for `.tfloat` and `.tdouble`.
+    Real(String),
     /// A label or a constant, by name.
     Symbol(String),
     /// `-e`.
@@ -263,6 +295,7 @@ impl Parser {
     fn primary(&mut self) -> Result<Expr, String> {
         match self.next() {
             Some(Token::Number(n)) => Ok(Expr::Number(n)),
+            Some(Token::Real(text)) => Ok(Expr::Real(text)),
             Some(Token::Ident(name)) => {
                 if register(&name).is_some() {
                     Err(format!("register {name} in an expression"))

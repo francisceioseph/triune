@@ -139,6 +139,21 @@ opcodes! {
     Wfi = 251 "0h98", "WFI", R;
     // Class 9: privileged (spec §8.10).
     SfenceVma = 252 "0h99", "SFENCE.VMA", R;
+    // Class A: extension "F" computation (spec §13.5).
+    Fadd = 271 "0hA1", "FADD", R;
+    Fsub = 272 "0hA2", "FSUB", R;
+    Fmul = 273 "0hA3", "FMUL", R;
+    Fma = 274 "0hA4", "FMA", R;
+    Fdiv = 275 "0hA5", "FDIV", R;
+    Fsqrt = 276 "0hA6", "FSQRT", R;
+    Fcmp = 277 "0hA7", "FCMP", R;
+    Ftow = 278 "0hA8", "FTOW", R;
+    Wtof = 279 "0hA9", "WTOF", R;
+    // Class B / N: extension "F" loads and stores (spec §13.6).
+    Flw = 300 "0hB3", "FLW", I;
+    Fld = 303 "0hB6", "FLD", I;
+    Fsw = -294 "0hN3", "FSW", S;
+    Fsd = -291 "0hN6", "FSD", S;
 }
 
 /// Number of trits in the `op` field.
@@ -202,6 +217,12 @@ impl Opcode {
     pub const fn is_extension_b(self) -> bool {
         matches!(self.class(), 6 | -6 | 7 | -7)
     }
+
+    /// Whether the opcode belongs to extension "F" (classes 10 and ±11).
+    #[must_use]
+    pub const fn is_extension_f(self) -> bool {
+        matches!(self.class(), 10 | 11 | -11)
+    }
 }
 
 #[cfg(test)]
@@ -238,5 +259,9 @@ mod tests {
         assert_eq!(Opcode::ScW.class(), -Opcode::LrW.class());
         assert!(Opcode::Lo32s.is_extension_b());
         assert!(!Opcode::Lw.is_extension_b());
+        assert_eq!(Opcode::Fsd.class(), -Opcode::Fld.class());
+        for op in [Opcode::Fadd, Opcode::Wtof, Opcode::Flw, Opcode::Fsw] {
+            assert!(op.is_extension_f() && !op.is_extension_b());
+        }
     }
 }
