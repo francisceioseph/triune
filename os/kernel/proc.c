@@ -166,8 +166,8 @@ void give_back(struct proc *p) {
 /* fork: a copy of the current process. Returns the child's pid to the
    parent; the child returns 0 from the same call.
    If borrow is 1 the child uses the memory of its parent itself, which
-   sleeps until the child ends or runs a program, or until SIGKILL (ADR-0082). The child starts
-   with sp at stack, if that is not 0. */
+   sleeps until the child ends or runs a program, or until SIGKILL (ADR-0082).
+   The child starts with sp at stack, if that is not 0. */
 word kfork(word borrow, word stack) {
     struct proc *p = myproc();
     struct proc *np = allocproc();

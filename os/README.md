@@ -50,7 +50,7 @@ cargo run --release -p tos -- run
 
 | Option | Does |
 |--------|------|
-| `--fresh` | builds a new `disk.img`; without it, the disk of the last run is kept, with what the system wrote, unless its file system is of an older format: then `tos run` warns and builds a new one |
+| `--fresh` | builds a new `disk.img`; without it, the disk of the last run is kept, with what the system wrote, unless its file system is of an older format: then `tos run` warns, keeps it as `disk.old1.img`, and builds a new one |
 | `--epoch SECONDS` | the clock's time at reset, in seconds since 1970; the host's time by default |
 | `--no-realtime` | let the clock count instructions, as the tests do; by default it follows the host's clock, so `sleep 1` lasts a second |
 | `--ram TRYTES` | the RAM size, a multiple of 19 683 |

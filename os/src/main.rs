@@ -144,9 +144,17 @@ fn build(out: &Path, fresh: bool, seconds: i64) -> Result<(Image, Image), Vec<St
         );
     }
     if !fresh && path.exists() && !current {
+        // It may hold the user's files, which an earlier version can read.
+        let kept = (1..1000)
+            .map(|n| out.join(format!("disk.old{n}.img")))
+            .find(|p| !p.exists())
+            .ok_or_else(|| vec![format!("{}: too many old disks", out.display())])?;
+        fs::rename(&path, &kept).map_err(io)?;
         eprintln!(
-            "tos: {} is not a disk of this version of Triune OS; building a new one",
-            path.display()
+            "tos: {} is not a disk of this version of Triune OS; building a new one, \
+             and keeping it as {}",
+            path.display(),
+            kept.display()
         );
     }
     if fresh || !current {

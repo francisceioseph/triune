@@ -62,6 +62,6 @@ POSIX has none. `ENOEXEC` says that the file cannot run here. But `execvp` gives
 - `/bin` and `/lib` take 1 374 672 octets: 476 670 and 898 002. `echo` goes from 34 980 to 1642, and `workspace` from 856 386 to 26 212.
 - Copying the largest program takes 74 % fewer instructions, and `ls /bin | wc -l` 22 % fewer. The first boot takes 7 % more: what the shell uses is spread over more pages of the kit.
 - A process that uses the kit promises memory for all of its data, some 30 pages, though it touches few.
-- A disk of an earlier build must be built again. Programs that a person compiled must be linked again when a library changes.
+- A disk of an earlier build holds programs of version 1, which no longer run. Its file system gets another magic, the trytes 84, 70, 51 (`TF3`, 19 759 822 833), so that the kernel refuses it at once; `tos run` builds a new one and keeps the old as `disk.old1.img`. Programs that a person compiled must be linked again when a library changes.
 - Code in constants can no longer run; `mmap` and `mprotect` give a page that can ([ADR-0082](0082-mapped-memory-and-spawn.md)).
 - `/lib` must hold only what the build put there. A program cannot write to a library that is in use: `ETXTBSY`.

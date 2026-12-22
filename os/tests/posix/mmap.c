@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -145,8 +146,12 @@ static void protection(void) {
     munmap(map, 3 * PAGE);
     void *m = mmap(NULL, 1000000000, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     printf("too much: %s, ", why(m == MAP_FAILED));
+    struct sysinfo was, is;
+    sysinfo(&was);
     m = mmap(NULL, 5000 * PAGE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    printf("more than there is: %s, ", why(m == MAP_FAILED));
+    sysinfo(&is);
+    printf("more than there is: %s, which keeps %ld pages, ", why(m == MAP_FAILED),
+           (long)(was.freeram - is.freeram));
     printf("munmap of half a page: %s\n", why(munmap(map + 100, PAGE) < 0));
 }
 

@@ -59,7 +59,7 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
     );
 
     // A disk of another format, as one from before ADR-0044, is built
-    // again, with a warning.
+    // again, with a warning, and kept.
     std::fs::write(dir.join("disk.img"), b"not a disk").expect("written");
     let old = tos_run(&[d], "echo new\n");
     assert_eq!(old.status.code(), Some(0), "{old:?}");
@@ -68,6 +68,8 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
         "{old:?}"
     );
     assert_eq!(session(&old), "/ $ echo new\nnew\n/ $ \n");
+    let kept = std::fs::read(dir.join("disk.old1.img")).expect("the old disk is kept");
+    assert_eq!(kept, b"not a disk");
 
     let bad = tos_run(&["--nope"], "");
     assert_eq!(bad.status.code(), Some(64));

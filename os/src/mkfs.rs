@@ -19,9 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Trytes in a block: one page.
 pub const BLOCK: usize = 2187;
-/// The superblock's `magic`: the trytes 84, 70, 50, `TF2` in ASCII, the
-/// second format, whose inodes have a time (ADR-0044).
-pub const MAGIC: i64 = 19_372_402_344;
+/// The superblock's `magic`: the trytes 84, 70, 51, `TF3` in ASCII, the
+/// format since ADR-0083: that of `TF2`, on disks whose programs use shared
+/// libraries.
+pub const MAGIC: i64 = 19_759_822_833;
 /// The root directory's inode.
 pub const ROOT: usize = 1;
 /// Inodes in a block.
@@ -586,13 +587,13 @@ mod tests {
         assert_eq!(blocks_of(&image[..SIZE_END - 1]), None);
         assert!(!holds_this_format(&image[..2 * BLOCK]));
         let mut old = image.clone();
-        old[2 * BLOCK + 4] = 49; // `TF1`: the format before ADR-0044
+        old[2 * BLOCK + 4] = 50; // `TF2`: the format before ADR-0083
         assert!(!holds_this_format(&old));
     }
 
     #[test]
-    fn the_magic_spells_tf2() {
-        assert_eq!(word_trytes(MAGIC), [84, 70, 50]);
+    fn the_magic_spells_tf3() {
+        assert_eq!(word_trytes(MAGIC), [84, 70, 51]);
     }
 
     #[test]

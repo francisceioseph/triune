@@ -86,7 +86,7 @@ static struct region *region_at(struct space *s, word va) {
 }
 
 /* Whether no region has an address in start … end − 1. */
-static word is_free(struct space *s, word start, word end) {
+word space_free(struct space *s, word start, word end) {
     word i = region_after(s, start);
     return i == s->regions || s->region[i].start >= end;
 }
@@ -128,9 +128,14 @@ word space_add(struct space *s, const struct region *given) {
         return 0;
     if (!r.shared && (r.object == NULL || r.flags == PTE_DATA))
         r.owned = 1;
-    if (s->regions == NREGION || tables(s, r.start, r.end) < 0
-        || (r.owned && kcommit(PAGES_IN(&r)) < 0))
+    /* The promise comes first: one that is refused must not leave tables. */
+    if (s->regions == NREGION || (r.owned && kcommit(PAGES_IN(&r)) < 0))
         return -ENOMEM;
+    if (tables(s, r.start, r.end) < 0) {
+        if (r.owned)
+            kuncommit(PAGES_IN(&r));
+        return -ENOMEM;
+    }
     if (r.object != NULL)
         object_hold(r.object);
     insert(s, region_after(s, r.start), &r);
@@ -307,13 +312,17 @@ word space_brk(struct space *s, word want) {
     word old = PAGE_UP(s->brk);
     word end = PAGE_UP(want);
     if (end > old) {
-        if (!is_free(s, old, end))
+        if (!space_free(s, old, end))
             return -ENOMEM;
         word i = region_after(s, old - 1);
         struct region *r = &s->region[i];
         if (i < s->regions && r->end == old && is_plain(r)) {
-            if (tables(s, old, end) < 0 || kcommit((end - old) / PAGE) < 0)
+            if (kcommit((end - old) / PAGE) < 0)
                 return -ENOMEM;
+            if (tables(s, old, end) < 0) {
+                kuncommit((end - old) / PAGE);
+                return -ENOMEM;
+            }
             r->end = end;
         } else {
             struct region more = region_of_zeros(old, end);

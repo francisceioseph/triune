@@ -128,13 +128,14 @@ static word map_segments(struct space *space, struct inode *ip, const word h[HEA
         r.first = first;
         first = first + pages;
         end = base + size[i];
-        err = space_add(space, &r);
+        /* A program may name a library twice, or two at the same addresses. */
+        err = space_free(space, r.start, r.end) ? space_add(space, &r) : -ENOEXEC;
     }
     end = end + h[H_BSS];
     struct region rest = region_of_zeros((end - h[H_BSS] + PAGE - 1) / PAGE * PAGE,
                                          (end + PAGE - 1) / PAGE * PAGE);
     if (err == 0 && rest.end > rest.start)
-        err = space_add(space, &rest);
+        err = space_free(space, rest.start, rest.end) ? space_add(space, &rest) : -ENOEXEC;
     object_put(object);           /* its regions hold it */
     return err;
 }
@@ -171,7 +172,7 @@ static word map_library(struct space *space, const word *u, const char *path) {
     }
     word h[HEADER_WORDS];
     err = read_header(ip, h, BRK_TOP, MMAP_LOW);
-    if (err == -ENOEXEC || (err == 0 && (h[H_STAMP] == 0 || h[H_STAMP] != u[3]))) {
+    if (err == -ENOEXEC || err == -EACCES || (err == 0 && (h[H_STAMP] == 0 || h[H_STAMP] != u[3]))) {
         explain(path, " was made for another ", file, "\n");
         err = -ENOEXEC;
     }

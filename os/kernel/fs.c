@@ -7,7 +7,7 @@
    octet in each tryte. */
 #include "kernel.h"
 
-#define FSMAGIC 19372402344       /* the trytes 84, 70, 50: "TF2" */
+#define FSMAGIC 19759822833       /* the trytes 84, 70, 51: "TF3" */
 #define IPB 38                    /* inodes per block: 38 × 57 trytes */
 #define INODE_TRYTES 57           /* 19 words */
 #define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */

@@ -34,6 +34,8 @@ int main(void) {
     run("/bin/stale");
     run("/bin/alone");
     run("/bin/program");
+    run("/bin/folder");
+    run("/bin/twice");
     run("/lib/libc");
     run("/bin/old");
 

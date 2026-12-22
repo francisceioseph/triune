@@ -187,6 +187,7 @@ struct space *space_new(void);
 struct space *space_fork(struct space *s);
 void space_put(struct space *s);
 struct region region_of_zeros(word start, word end);
+word space_free(struct space *s, word start, word end);
 word space_add(struct space *s, const struct region *r);
 word space_fault(struct space *s, word va, word access);
 word space_page(struct space *s, word va, word access);

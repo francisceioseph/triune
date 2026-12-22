@@ -379,6 +379,16 @@ fn programs_use_the_libraries_they_were_linked_with() {
         stamp: one,
     });
     fs.add_file("/bin/program", &wrong.to_octets()).unwrap();
+    fs.mkdir("/lib/libdir").unwrap();
+    let mut folder = good.clone();
+    folder.uses.push(Uses {
+        name: "libdir".into(),
+        stamp: one,
+    });
+    fs.add_file("/bin/folder", &folder.to_octets()).unwrap();
+    let mut twice = good.clone();
+    twice.uses.push(twice.uses[0].clone());
+    fs.add_file("/bin/twice", &twice.to_octets()).unwrap();
     // Version 1: octets 6 … 11 hold the second word.
     let mut old = good.to_octets();
     old[6] = 1;
@@ -411,7 +421,13 @@ fn programs_use_the_libraries_they_were_linked_with() {
             kernel("/bin/program was made for another /lib/libwrong"),
             "/bin/program: Exec format error\n".to_owned(),
             kernel("/bin/program was made for another /lib/libwrong"),
+            "status 1, spawned: Exec format error\n".to_owned(),
+            kernel("/bin/folder was made for another /lib/libdir"),
+            "/bin/folder: Exec format error\n".to_owned(),
+            kernel("/bin/folder was made for another /lib/libdir"),
             "status 1, spawned: Exec format error\n\
+             /bin/twice: Exec format error\n\
+             status 1, spawned: Exec format error\n\
              /lib/libc: Exec format error\n\
              status 1, spawned: Exec format error\n\
              /bin/old: Exec format error\n\
@@ -568,6 +584,7 @@ fn memory_is_mapped() {
             "write and execute: Operation not supported",
             "over a gap: Cannot allocate memory, filled: 1, ok",
             "too much: Cannot allocate memory, more than there is: Cannot allocate memory, \
+             which keeps 0 pages, \
              munmap of half a page: Invalid argument",
             "hello there",
             "spawned: 0, ended 0",
@@ -625,10 +642,15 @@ fn fuzz(calls: u64, seed: u64) {
     let (stop, output, disk) = run_keeping(fs.image().unwrap(), 0, b"", |system, _| {
         system.run(Some(limit))
     });
-    let end: Vec<&str> = output.lines().rev().take(20).collect();
+    let end: Vec<&str> = output
+        .lines()
+        .rev()
+        .filter(|l| l.contains("pages"))
+        .take(40)
+        .collect();
     assert_eq!(stop, Stop::Exit(0), "seed {seed}: {end:#?}");
     assert!(
-        output.ends_with(" stuck: still here\n"),
+        output.ends_with(" stuck, lost 0 pages and 0 promises: still here\n"),
         "seed {seed}: {end:#?}"
     );
     let wrong = tos::mkfs::check(&disk);
@@ -660,6 +682,22 @@ fn the_system_disk_has_room() {
         .filter(|b| b.iter().all(|&o| o == 0))
         .count();
     assert!(empty >= 4000, "{empty} free blocks");
+}
+
+/// The programs and the shared libraries take less than half of the 4 567 930
+/// octets that the programs took when each had its own copy (ADR-0083).
+#[test]
+fn the_libraries_make_the_programs_small() {
+    let of = |e: &tisa::exec::Executable| e.to_octets().len();
+    let libraries = tos::libraries().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut total: usize = libraries.iter().map(|l| of(&l.library.file)).sum();
+    for name in tos::program_names().unwrap() {
+        let exec = tos::program(&name).unwrap_or_else(|e| panic!("{name}: {}", e.join("\n")));
+        let alone = matches!(name.as_str(), "init" | "true" | "false");
+        assert_eq!(exec.uses.is_empty(), alone, "{name}");
+        total += of(&exec);
+    }
+    assert!(total < 2_283_965, "{total} octets");
 }
 
 /// On a full disk `mkdir` gives `ENOSPC`, and no inode, block or link is

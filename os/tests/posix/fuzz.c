@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -411,6 +412,63 @@ static void clear(void) {
         closedir(d);
 }
 
+/* The pages that nothing needs. */
+static long unused(void) {
+    struct sysinfo s;
+    sysinfo(&s);
+    return (long)(s.freeram + s.bufferram);
+}
+
+/* How many pages the heap could grow by, which is what is left to promise. */
+static long most(void) {
+    long n = 0;
+    while (sbrk(2187) != (void *)-1)
+        n++;
+    sbrk(-n * 2187);
+    return n;
+}
+
+/* Touches every page of this program, and writes to those of its data, whose
+   first tryte keeps its value: none is given or copied later. */
+static void touch_all(void) {
+    int fds[2];
+    pipe(fds);
+    char c;
+    long at = ((long)sbrk(0) - 1) / 2187 * 2187;
+    for (;; at -= 2187) {
+        write(fds[1], "x", 1);
+        __tryte was = *(volatile __tryte *)at;
+        if (read(fds[0], (char *)at, 1) != 1)
+            break;                /* a constant */
+        *(volatile __tryte *)at = was;
+    }
+    read(fds[0], &c, 1);
+    close(fds[0]);
+    close(fds[1]);
+    for (; at >= 1162261467; at -= 2187)
+        c = (char)*(volatile __tryte *)at;
+}
+
+/* Has this process and init use what they will later: the heap of clear's
+   opendir, and the pages that init reads when it waits for an orphan. */
+static void warm(void) {
+    DIR *open_ones[8];
+    for (int i = 0; i < 8; i++) {
+        open_ones[i] = opendir("/");
+        readdir(open_ones[i]);
+    }
+    for (int i = 0; i < 8; i++)
+        closedir(open_ones[i]);
+    for (int i = 0; i < 3; i++) {
+        if (fork() == 0) {
+            fork();
+            _exit(0);
+        }
+        wait(NULL);
+    }
+    sleep(1);
+}
+
 int main(void) {
     setpgid(0, 0);
     for (int s = 1; s < NSIG; s++)
@@ -420,6 +478,10 @@ int main(void) {
     tally(1);
     int i;
     int stuck = 0;
+    warm();
+    most();
+    touch_all();
+    long promised = most(), pages = unused();
     for (i = 0; tally(0) < CALLS && i < CALLS / 10; i++) {
         state = (SEED + i) * 1000003 % 2147483646 + 1;
         pid_t pid = fork();
@@ -451,6 +513,9 @@ int main(void) {
     lseek(fd, 0, SEEK_SET);
     read(fd, buf, 5);
     close(fd);
-    printf("%ld calls, of %d children, %d stuck: %s here\n", tally(0) - 1, i, stuck, buf);
+    pages -= unused();
+    promised -= most();
+    printf("%ld calls, of %d children, %d stuck, lost %ld pages and %ld promises: %s here\n",
+           tally(0) - 1, i, stuck, pages, promised, buf);
     return tally(0) < CALLS;
 }
