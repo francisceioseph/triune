@@ -11,6 +11,7 @@ module Icons;
 // for each icon.
 public int iconSide = 48;
 public int iconWords = 516;
+public int iconCount = 7;
 
 public int iconFiles = 0;
 public int iconEdit = 1;
@@ -23,6 +24,7 @@ public int iconTrits = 6;
 // A sign has one layer, in the color of the text beside it.
 public int signSide = 16;
 public int signWords = 20;
+public int signCount = 19;
 
 public int signClose = 0;
 public int signCheck = 1;
@@ -47,6 +49,7 @@ public int signText = 18;
 // A place is as a sign, larger: what the shelf of Files shows.
 public int placeSide = 32;
 public int placeWords = 76;
+public int placeCount = 4;
 
 public int placeHome = 0;
 public int placeFolder = 1;

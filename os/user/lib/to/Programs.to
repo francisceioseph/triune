@@ -1,0 +1,299 @@
+// Programs: a program with windows on the desktop, among those of others
+// (milestone M27, ADR-0099).
+module Programs;
+
+cimport "stdlib.h";
+import Canvas;
+import Link;
+import Menu;
+import Preferences;
+import System;
+import TUI;
+
+// Connects the program named name to the window server. If there is none, runs
+// arguments again under a server of their own, which then takes the place of this
+// process. Returns nil, after a message, if neither can be.
+public func connectProgram(_ name: TOString, _ arguments: TOArray<TOString>) -> TOLink? {
+    guard let path = TOProcess.variable(named: linkVariable) else {
+        TOArray<TOString> all = ["windows"];
+        for (int i = 0; i < arguments.count(); i++) {
+            all.add(arguments.at(i));
+        }
+        do {
+            try TOProcess.execute(all);
+        } catch let e {
+            e.report(program: name);
+        }
+        return nil;
+    }
+    guard let link = TOLink.connected(to: path) else {
+        try? TOFile.standardError().write("\(name): no window server answers\n");
+        return nil;
+    }
+    link.begin(linkHello);
+    link.add(linkVersion);
+    link.add(text: name);
+    link.end();
+    link.flush(waiting: true);
+    while (!link.next(waiting: true) && !link.ended) {
+    }
+    if (link.ended || link.words[0] != linkWelcome || link.count != 5) {
+        try? TOFile.standardError().write("\(name): the window server refused\n");
+        return nil;
+    }
+    return link;
+}
+
+// Whether the user chose the colors of the night. Without a file that says so,
+// it is day.
+public func wantsNight() -> bool {
+    TOArray<TOString> all = TOPreferences.values(of: "look");
+    return all.count() > 0 && all.at(0).isEqual("night");
+}
+
+// Whether what the mouse drags is a file, and no folder.
+public func isFile(_ d: TODrag) -> bool {
+    if (!d.text.hasPrefix("/")) {
+        return false;
+    }
+    TOFileStatus? s = try? TOFileStatus.of(d.text);
+    guard let there = s else {
+        return false;
+    }
+    return !there.isDirectory && !there.isDevice && !there.isSocket;
+}
+
+// A program that connectProgram() connected. Its menu shows while it is in front,
+// and has what the window with the keys can do. It ends with its last window.
+public class TOProgram : TOApplication {
+    public readonly TOString name;
+    public readonly TOLink link;
+    public readonly TOMenu menu;
+    // How many windows were opened: each a little off the one before.
+    private int opened;
+    // The window that the menu is for.
+    private weak TOWindow? shown;
+    private TOWindowCanvas canvas;
+
+    public init(name n: TOString, link l: TOLink) {
+        TOWindowCanvas c = TOWindowCanvas(link: l, rows: (int)l.words[1], columns: (int)l.words[2],
+                                          night: l.words[3] != 0);
+        super.init(context: c, keyboard: TOWindowKeyboard(link: l));
+        canvas = c;
+        _name = n;
+        _link = l;
+        opened = (int)l.words[4];
+        // Until the server says no: a new program comes to the front.
+        _menu = TOMenu(title: n, row: 8, column: 8, width: 128);
+        _menu.willOpen = { [weak self] () in
+            self?.fillMenu();
+        };
+        self.show(_menu);
+    }
+
+    // Shows a window, a little off the one opened before.
+    public func open(_ window: TOWindow) {
+        int off = 24 * (opened % 6);
+        opened++;
+        window.prepare();
+        window.closable = true;
+        // The Dock must not hide the box that closes it.
+        int right = self.screen.columns - 82 - window.width;
+        int left = 160 + off;
+        window.setFrame(row: 40 + off, column: left < right ? left : right, height: window.height,
+                        width: window.width);
+        self.show(window);
+    }
+
+    // Another program asks for a path, or for a new window if there is none.
+    public func open(path p: TOString?) {
+    }
+
+    // The look changed, or another program changed files.
+    public func filesChanged() {
+    }
+
+    // The programs that run are these now.
+    public func programsChanged(_ names: TOArray<TOString>) {
+    }
+
+    // The program named n, which was asked for path p, does not run.
+    public func programIsAbsent(_ n: TOString, path p: TOString) {
+    }
+
+    // The server passes what the mouse drags to the program under it.
+    public func dragBegan(_ d: TODrag) {
+        _link.begin(linkDrag);
+        _link.add(text: d.title);
+        _link.add(text: d.text);
+        _link.end();
+    }
+
+    public func dragGivenUp() {
+        _link.begin(linkGiveUp);
+        _link.end();
+    }
+
+    // Tells the other programs that files changed.
+    public func tellFilesChanged() {
+        _link.begin(linkChanged);
+        _link.end();
+    }
+
+    // Asks the program named n to open path p, or a new window if it is empty, and
+    // to come to the front.
+    public func ask(_ n: TOString, toOpen p: TOString) {
+        _link.begin(linkOpen);
+        _link.add(text: n);
+        _link.add(text: p);
+        _link.end();
+    }
+
+    public func isNight() -> bool {
+        return canvas.isNight();
+    }
+
+    public func setNight(_ yes: bool) {
+        _link.begin(linkSetNight);
+        _link.add(yes ? 1 : 0);
+        _link.end();
+    }
+
+    public func notice() {
+        const tword *w = _link.words;
+        tword kind = w[0];
+        if (kind == linkActive && _link.count == 2) {
+            self.inFront = w[1] != 0;
+            shown = nil;
+        } else if (kind == linkNight && _link.count == 2) {
+            canvas.setNight(w[1] != 0);
+        } else if (kind == linkOpened) {
+            TOString path = _link.text(at: 1) ?? "";
+            self.open(path: path.length() > 0 ? path : nil);
+        } else if (kind == linkQuit) {
+            self.stop();
+        } else if (kind == linkFiles) {
+            self.filesChanged();
+        } else if (kind == linkEnter) {
+            TOString title = _link.text(at: 1) ?? "";
+            self.visitorCame(TODrag(title: title,
+                                    text: _link.text(at: 1 + textWordsOf((tword)title.length())) ?? ""));
+        } else if (kind == linkLeft) {
+            self.visitorLeft();
+        } else if (kind == linkDrop && _link.count == 3) {
+            self.visitorDropped(row: (int)w[1], column: (int)w[2]);
+        } else if (kind == linkAbsent) {
+            TOString n = _link.text(at: 1) ?? "";
+            self.programIsAbsent(n, path: _link.text(at: 1 + textWordsOf((tword)n.length())) ?? "");
+        } else if (kind == linkPrograms && _link.count > 1) {
+            TOArray<TOString> names = TOArray();
+            tword at = 2;
+            for (tword i = 0; i < w[1]; i++) {
+                guard let one = _link.text(at: at) else {
+                    break;
+                }
+                names.add(one);
+                at = at + textWordsOf((tword)one.length());
+            }
+            self.programsChanged(names);
+        }
+    }
+
+    // The windows of the program, without its menu.
+    public func ownWindows() -> TOArray<TOWindow> {
+        TOArray<TOWindow> out = TOArray();
+        for (int i = 0; i < self.windows.count(); i++) {
+            TOWindow w = self.windows.at(i);
+            if (w != self.mainWindow && !w.floating && !w.popup) {
+                out.add(w);
+            }
+        }
+        return out;
+    }
+
+    // What the menu has after the items of the window with the keys, before and
+    // after that of the windows.
+    public func startItems() -> TOArray<TOMenuItem> {
+        return TOArray();
+    }
+
+    public func moreItems() -> TOArray<TOMenuItem> {
+        return [TOMenuItem(title: "Quit", key: keyAlt + 'q',
+                           action: { [weak self] (item: TOMenuItem) in
+            self?.stop();
+        })];
+    }
+
+    private func fillMenu() {
+        TOWindow? active = self.activeWindow();
+        shown = active;
+        bool none = active == self.mainWindow;
+        TOArray<TOMenuItem> list = TOArray();
+        TOArray<TOMenuItem> others = TOArray();
+        others.add(TOMenuItem(title: "Close", key: keyAlt + 'w', action: { [weak self] (item: TOMenuItem) in
+            self?.activeWindow()?.close();
+        }));
+        others.at(0).enabled = !none;
+        TOArray<TOWindow> mine = self.ownWindows();
+        for (int i = 0; i < mine.count(); i++) {
+            TOWindow w = mine.at(i);
+            TOMenuItem item = TOMenuItem(title: w.title, key: 0,
+                                         action: { [weak self, weak w] (item: TOMenuItem) in
+                guard let window = w else {
+                    return;
+                }
+                self?.show(window);
+            });
+            item.checked = w == active;
+            others.add(item);
+        }
+        if (!none) {
+            guard let w = active else {
+                return;
+            }
+            TOArray<TOMenuItem> items = w.menuItems();
+            for (int i = 0; i < items.count(); i++) {
+                list.add(items.at(i));
+            }
+        }
+        TOArray<TOMenuItem> starts = self.startItems();
+        for (int i = 0; i < starts.count(); i++) {
+            list.add(starts.at(i));
+        }
+        list.add(TOMenuItem(title: "Windows", items: others));
+        TOArray<TOMenuItem> more = self.moreItems();
+        for (int i = 0; i < more.count(); i++) {
+            list.add(more.at(i));
+        }
+        _menu.setItems(list);
+    }
+
+    // Whether the program goes on without windows.
+    public func staysOpen() -> bool {
+        return false;
+    }
+
+    public func draw() {
+        if (!self.staysOpen() && self.ownWindows().count() == 0) {
+            self.stop();
+            return;
+        }
+        if (self.activeWindow() != shown) {
+            self.fillMenu();
+        }
+        super.draw();
+    }
+
+    public func handle(key k: int) -> bool {
+        // The server is gone, and the windows with it.
+        if (k == keyEndOfInput) {
+            try? TOFile.standardError().write("\(_name): the window server is gone\n");
+            exit(1);
+        }
+        if (k == keyAlt + 'q') {
+            self.stop();
+            return true;
+        }
+        return false;
+    }
+}

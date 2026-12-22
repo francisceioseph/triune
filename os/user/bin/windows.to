@@ -1,0 +1,829 @@
+// windows: the window server (milestone M27, ADR-0099).
+//   windows program [argument ...]
+// It has the screen, the keys and the mouse, and gives them to the programs that
+// connect to the socket that TRIUNE_SCREEN names. It starts one program, and ends
+// when that one does, with its status. Each window is a list of records of its
+// program, and the picture is all of them, from the back to the front.
+module Main;
+
+cimport "errno.h";
+cimport "fcntl.h";
+cimport "signal.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/socket.h";
+cimport "sys/stat.h";
+cimport "sys/un.h";
+cimport "sys/wait.h";
+cimport "unistd.h";
+import Canvas;
+import Image;
+import Link;
+import Programs;
+import System;
+import TUI;
+
+// The most programs, which the descriptors of one poll limit, and the most windows
+// of one.
+private int mostPrograms = 12;
+private int mostWindows = 100;
+// The most words that may wait for a program that does not read them.
+private tword mostWaiting = 30000;
+// The most words of a message that goes on to another program.
+private tword mostPassed = 3000;
+// The most pixels in the pictures of one, and words in the lists of its windows.
+private tword mostPixels = 4782969;
+private tword mostWords = 531441;
+
+private volatile sig_atomic_t ended = 0;
+
+private func onEnd(_ s: int) {
+    ended = s;
+}
+
+// A window of a program.
+class Window {
+    unowned Program program;
+    int number;
+    int raised;
+    tword kind;
+    int row;
+    int column;
+    int height;
+    int width;
+    tword *records;
+    tword used;
+    // Those that the records show, which must not go before them.
+    TOArray<TOImage> pictures;
+    bool seen;
+
+    init(program p: Program, number n: int) {
+        super.init();
+        _program = p;
+        _number = n;
+        _raised = -1;
+        _records = NULL;
+        _used = 0;
+        _pictures = TOArray();
+    }
+
+    func dealloc() {
+        free(_records);
+    }
+
+    // What is over what, from the desk at 0.
+    func layer() -> int {
+        return _kind / frameDesk % 3 == 1 ? 0 : _kind % 9 == 0 ? 1 : _kind % 9 == framePopup ? 3 : 2;
+    }
+
+    func holds(row r: int, column c: int) -> bool {
+        return _kind < frameGhost && r >= _row && r < _row + _height && c >= _column
+               && c < _column + _width;
+    }
+}
+
+// A program that connected.
+class Program {
+    TOLink link;
+    TOString? name;
+    int process;
+    // Its windows, and the pictures in them with the numbers that it gave them.
+    TOArray<Window> windows;
+    TOArray<TOImage> pictures;
+    tword *numbers;
+    bool active;
+
+    init(link l: TOLink, process p: int) {
+        super.init();
+        _link = l;
+        _process = p;
+        _windows = TOArray();
+        _pictures = TOArray();
+        _numbers = (tword *)malloc((size_t)mostWindows * sizeof(tword));
+        _active = false;
+    }
+
+    func dealloc() {
+        free(_numbers);
+    }
+
+    func window(numbered n: int) -> Window? {
+        for (int i = 0; i < _windows.count(); i++) {
+            if (_windows.at(i).number == n) {
+                return _windows.at(i);
+            }
+        }
+        return nil;
+    }
+
+    func say(_ kind: tword) {
+        _link.begin(kind);
+        _link.end();
+    }
+
+    func say(_ kind: tword, _ value: tword) {
+        _link.begin(kind);
+        _link.add(value);
+        _link.end();
+    }
+}
+
+// Fills a rectangle of a picture with n runs of pixels, a row after the other.
+// Returns false if they are not as many as it has.
+private func fillRuns(_ image: TOImage, _ runs: const tword *, _ n: tword, _ top: tword,
+                      _ left: tword, _ height: tword, _ width: tword) -> bool {
+    tword y = 0;
+    tword x = 0;
+    for (tword i = 0; i < n; i++) {
+        // The color is what is nearest to 0 of what 19683 leaves.
+        tryte color = (tryte)runs[i];
+        tword length = (runs[i] - (tword)color) / 19683;
+        if (length < 1) {
+            return false;
+        }
+        while (length > 0) {
+            if (y == height) {
+                return false;
+            }
+            tword some = width - x < length ? width - x : length;
+            tryte *to = image.pixels + (top + y) * (tword)image.width + left + x;
+            tryte *end = to + some;
+            while (to < end) {
+                *to = color;
+                to++;
+            }
+            x = x + some;
+            length = length - some;
+            if (x == width) {
+                x = 0;
+                y++;
+            }
+        }
+    }
+    return y == height;
+}
+
+class Server {
+    private TOCanvas canvas;
+    private TOCanvasKeyboard keyboard;
+    private TOArray<Program> programs;
+    // Every window, the last in front.
+    private TOArray<Window> windows;
+    private Program? active;
+    // The one that a button went down on, until it goes up.
+    private Program? held;
+    // What it drags, if it does: the title and the text. And the other program that
+    // the mouse is over with it.
+    private TOArray<TOString>? dragged;
+    private weak Program? visited;
+    private int listener;
+    private int child;
+    private bool stale;
+    private bool began;
+    private int status;
+    // How many windows were opened, but for the menus.
+    private int opened;
+
+    init(canvas c: TOCanvas, listener fd: int, child pid: int) {
+        super.init();
+        canvas = c;
+        listener = fd;
+        child = pid;
+        keyboard = TOCanvasKeyboard();
+        programs = TOArray();
+        windows = TOArray();
+        stale = false;
+        began = false;
+        status = -1;
+        opened = 0;
+        keyboard.sources.add(TOSource(descriptor: fd, action: { [weak self] () in
+            self?.accept();
+        }));
+    }
+
+    // Programs come and go.
+
+    private func accept() {
+        int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+        if (fd < 0) {
+            return;
+        }
+        if (programs.count() == mostPrograms) {
+            close(fd);
+            return;
+        }
+        struct ucred who;
+        socklen_t n = sizeof(who);
+        memset(&who, 0, sizeof(who));
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n);
+        Program p = Program(link: TOLink(descriptor: fd), process: who.pid);
+        programs.add(p);
+        keyboard.sources.add(TOSource(descriptor: fd, action: { [weak self, weak p] () in
+            guard let from = p else {
+                return;
+            }
+            self?.hear(from);
+        }));
+    }
+
+    // Forgets a program that ended, or that makes no sense.
+    private func leave(_ p: Program) {
+        int i = programs.index(of: p);
+        if (i < 0) {
+            return;
+        }
+        programs.remove(at: i);
+        TOArray<TOSource> all = keyboard.sources;
+        for (int j = all.count() - 1; j >= 0; j--) {
+            if (all.at(j).descriptor == p.link.descriptor) {
+                all.remove(at: j);
+            }
+        }
+        for (int j = windows.count() - 1; j >= 0; j--) {
+            if (windows.at(j).program == p) {
+                windows.remove(at: j);
+            }
+        }
+        if (held == p) {
+            self.giveUp();
+            held = nil;
+        }
+        if (active == p) {
+            active = nil;
+        }
+        stale = true;
+        self.chooseActive();
+        self.tellPrograms();
+    }
+
+    // Tells every program which run.
+    private func tellPrograms() {
+        for (int i = 0; i < programs.count(); i++) {
+            TOLink link = programs.at(i).link;
+            link.begin(linkPrograms);
+            link.add((tword)programs.count());
+            for (int j = 0; j < programs.count(); j++) {
+                link.add(text: programs.at(j).name ?? "");
+            }
+            link.end();
+        }
+    }
+
+    // Sends what waits to each program, without waiting for any. One that let too
+    // much gather is not there.
+    private func flush() {
+        for (int i = programs.count() - 1; i >= 0; i--) {
+            Program p = programs.at(i);
+            if (!p.link.flush(waiting: false) || p.link.waiting() > mostWaiting) {
+                self.leave(p);
+                i = programs.count();
+            }
+        }
+    }
+
+    private func find(_ name: TOString) -> Program? {
+        for (int i = 0; i < programs.count(); i++) {
+            if ((programs.at(i).name ?? "").isEqual(name)) {
+                return programs.at(i);
+            }
+        }
+        return nil;
+    }
+
+    // What the programs say.
+
+    // A program that never stops talking has its turn, and then come the others.
+    private func hear(_ p: Program) {
+        for (int n = 0; (n < 50 || p.link.hasMore()) && p.link.next(waiting: false); n++) {
+            if (!self.obey(p)) {
+                self.leave(p);
+                return;
+            }
+        }
+        if (p.link.ended) {
+            self.leave(p);
+        }
+    }
+
+    // Does what the message of p asks. Returns false if it makes no sense.
+    private func obey(_ p: Program) -> bool {
+        TOLink link = p.link;
+        const tword *w = link.words;
+        tword kind = w[0];
+        if (kind == linkHello) {
+            guard let name = link.text(at: 2) else {
+                return false;
+            }
+            if (w[1] != linkVersion || p.name != nil || link.count > 40) {
+                return false;
+            }
+            p.name = name;
+            link.begin(linkWelcome);
+            link.add((tword)canvas.rows);
+            link.add((tword)canvas.columns);
+            link.add(canvas.isNight() ? 1 : 0);
+            link.add((tword)opened);
+            link.end();
+            self.tellPrograms();
+            return true;
+        }
+        if (p.name == nil) {
+            return false;
+        }
+        if (kind == linkFrame) {
+            return self.take(frame: w + 1, link.count - 1, of: p);
+        }
+        if (kind == linkPixels) {
+            return self.take(pixels: w + 1, link.count - 1, of: p);
+        }
+        if (kind == linkSetNight && link.count == 2) {
+            canvas.setNight(w[1] != 0);
+            for (int i = 0; i < programs.count(); i++) {
+                programs.at(i).say(linkNight, w[1]);
+            }
+            return true;
+        }
+        if (kind == linkQuitAll || kind == linkChanged) {
+            for (int i = 0; i < programs.count(); i++) {
+                if (programs.at(i) != p) {
+                    programs.at(i).say(kind == linkChanged ? linkFiles : linkQuit);
+                }
+            }
+            return true;
+        }
+        if (kind == linkGiveUp) {
+            if (held == p) {
+                self.giveUp();
+            }
+            return true;
+        }
+        if (link.count > mostPassed) {
+            return false;
+        }
+        if (kind == linkDrag) {
+            guard let title = link.text(at: 1) else {
+                return false;
+            }
+            guard let text = link.text(at: 1 + textWordsOf((tword)title.length())) else {
+                return false;
+            }
+            // If the button went up already, it has heard of that, or will.
+            if (held == p) {
+                self.giveUp();
+                dragged = [title, text];
+            }
+            return true;
+        }
+        if (kind == linkOpen || kind == linkRaise) {
+            guard let name = link.text(at: 1) else {
+                return false;
+            }
+            Program? there = self.find(name);
+            if (kind == linkRaise) {
+                self.raise(there);
+                return true;
+            }
+            guard let path = link.text(at: 1 + textWordsOf((tword)name.length())) else {
+                return false;
+            }
+            TOLink to = there?.link ?? link;
+            to.begin(there == nil ? linkAbsent : linkOpened);
+            if (there == nil) {
+                to.add(text: name);
+            }
+            to.add(text: path);
+            to.end();
+            self.raise(there);
+            return true;
+        }
+        return false;
+    }
+
+    // What changed in a picture of p, or a new one.
+    private func take(pixels w: const tword *, _ n: tword, of p: Program) -> bool {
+        if (n < 7) {
+            return false;
+        }
+        tword all = 0;
+        for (int i = 0; i < p.pictures.count(); i++) {
+            all = all + (tword)p.pictures.at(i).width * (tword)p.pictures.at(i).height;
+        }
+        tword width = w[1];
+        tword height = w[2];
+        if (width < 1 || height < 1 || width > 4000 || height > 4000 || w[3] < 0 || w[4] < 0
+            || w[5] < 1 || w[6] < 1 || w[5] > height || w[6] > width
+            || w[3] > height - w[5] || w[4] > width - w[6]
+            || n > 7 + (w[5] * w[6] + 2) / 3) {
+            return false;
+        }
+        TOImage? image = nil;
+        for (int i = 0; i < p.pictures.count(); i++) {
+            if (p.numbers[i] == w[0]) {
+                image = p.pictures.at(i);
+            }
+        }
+        if (image == nil) {
+            // One that is new comes whole.
+            if (p.pictures.count() == mostWindows || all + width * height > mostPixels || w[5] != height || w[6] != width) {
+                return false;
+            }
+            // Without memory for it, the program goes and not the server.
+            void *space = malloc((size_t)(width * height));
+            if (space == NULL) {
+                return false;
+            }
+            free(space);
+            p.numbers[p.pictures.count()] = w[0];
+            TOImage made = TOImage(width: (int)width, height: (int)height, color: 0);
+            p.pictures.add(made);
+            image = made;
+        }
+        guard let to = image else {
+            return false;
+        }
+        if ((tword)to.width != width || (tword)to.height != height) {
+            return false;
+        }
+        if (n < 7 + (w[5] * w[6] + 2) / 3) {
+            if (!fillRuns(to, w + 7, n - 7, w[3], w[4], w[5], w[6])) {
+                return false;
+            }
+        } else {
+            const tryte *from = (const tryte *)(w + 7);
+            for (tword y = 0; y < w[5]; y++) {
+                memcpy(to.pixels + (w[3] + y) * width + w[4], from, (size_t)w[6]);
+                from = from + w[6];
+            }
+        }
+        to.touch(x: (int)w[4], y: (int)w[3], width: (int)w[6], height: (int)w[5]);
+        return true;
+    }
+
+    // The windows of p, as they are now.
+    private func take(frame w: const tword *, _ n: tword, of p: Program) -> bool {
+        if (n < 2 || w[0] < 0 || w[0] > (tword)mostWindows || n < w[0] + 2) {
+            return false;
+        }
+        // The pictures that it shows no more.
+        for (int i = p.pictures.count() - 1; i >= 0; i--) {
+            bool used = false;
+            for (tword j = 1; j <= w[0]; j++) {
+                used = used || w[j] == p.numbers[i];
+            }
+            if (!used) {
+                p.pictures.remove(at: i);
+                for (int j = i; j < p.pictures.count(); j++) {
+                    p.numbers[j] = p.numbers[j + 1];
+                }
+            }
+        }
+        const tword *end = w + n;
+        w = w + w[0] + 1;
+        tword count = w[0];
+        w++;
+        if (count < 0 || count > (tword)mostWindows) {
+            return false;
+        }
+        for (int i = 0; i < p.windows.count(); i++) {
+            p.windows.at(i).seen = false;
+        }
+        tword all = 0;
+        for (; count > 0; count--) {
+            if (end - w < 8) {
+                return false;
+            }
+            tword words = w[7];
+            if (words < -1 || words > end - w - 8 || w[0] < 0 || w[0] > 1000000000
+                || w[1] < 0 || w[1] > 1000000000 || w[2] < 0 || w[2] >= 3 * frameGhost
+                || w[3] < -10000 || w[3] > 10000 || w[4] < -10000 || w[4] > 10000
+                || w[5] < 0 || w[5] > 10000 || w[6] < 0 || w[6] > 10000) {
+                return false;
+            }
+            Window? old = p.window(numbered: (int)w[0]);
+            Window x = old ?? Window(program: p, number: (int)w[0]);
+            if (old == nil) {
+                p.windows.add(x);
+            }
+            x.seen = true;
+            x.kind = w[2];
+            x.row = (int)w[3];
+            x.column = (int)w[4];
+            x.height = (int)w[5];
+            x.width = (int)w[6];
+            if (old == nil && x.layer() == 1) {
+                opened++;
+            }
+            if (x.raised != (int)w[1]) {
+                x.raised = (int)w[1];
+                self.raise(window: x);
+            }
+            w = w + 8;
+            all = all + (words >= 0 ? words : x.used);
+            if (all > mostWords) {
+                return false;
+            }
+            if (words >= 0) {
+                tword *room = (tword *)realloc(x.records, (size_t)(words + 1) * sizeof(tword));
+                if (room == NULL) {
+                    return false;
+                }
+                x.records = room;
+                memcpy(x.records, w, (size_t)words * sizeof(tword));
+                x.used = words;
+                w = w + words;
+                if (!self.check(x, p)) {
+                    return false;
+                }
+            }
+        }
+        for (int i = p.windows.count() - 1; i >= 0; i--) {
+            if (!p.windows.at(i).seen) {
+                windows.remove(at: windows.index(of: p.windows.at(i)));
+                p.windows.remove(at: i);
+            }
+        }
+        began = true;
+        stale = true;
+        self.chooseActive();
+        return w == end;
+    }
+
+    // Whether the records of a window can be drawn. The numbers of the pictures in
+    // them become those of the server's.
+    private func check(_ x: Window, _ p: Program) -> bool {
+        TOArray<TOImage> kept = TOArray();
+        for (int i = 0; i < p.pictures.count(); i++) {
+            kept.add(p.pictures.at(i));
+        }
+        x.pictures = kept;
+        return TOCanvas.check(records: x.records, count: x.used, height: x.height + 2 * windowMargin,
+                              width: x.width + 2 * windowMargin, pictures: p.pictures,
+                              numbers: p.numbers);
+    }
+
+    // What is in front.
+
+    // Puts a window over those of its layer.
+    private func raise(window w: Window) {
+        int i = windows.index(of: w);
+        if (i >= 0) {
+            windows.remove(at: i);
+        }
+        i = windows.count();
+        while (i > 0 && windows.at(i - 1).layer() > w.layer()) {
+            i--;
+        }
+        windows.insert(w, at: i);
+    }
+
+    // Brings the last window of a program to the front.
+    private func raise(_ p: Program?) {
+        guard let program = p else {
+            return;
+        }
+        for (int i = windows.count() - 1; i >= 0; i--) {
+            Window w = windows.at(i);
+            if (w.program == program && w.layer() == 1) {
+                self.raise(window: w);
+                break;
+            }
+        }
+        stale = true;
+        self.chooseActive();
+    }
+
+    // The program of the window in front, or of the desk, has the keys. It and the
+    // one that had them hear of it.
+    private func chooseActive() {
+        Program? now = nil;
+        for (int i = windows.count() - 1; i >= 0 && now == nil; i--) {
+            if (windows.at(i).layer() <= 1) {
+                now = windows.at(i).program;
+            }
+        }
+        if (now == active) {
+            return;
+        }
+        active?.say(linkActive, 0);
+        active = now;
+        now?.say(linkActive, 1);
+    }
+
+    private func isShown(_ w: Window) -> bool {
+        return w.program == active || w.layer() < 2 || w.kind / frameStays % 3 == 1;
+    }
+
+    private func draw() {
+        canvas.begin();
+        if (windows.count() == 0 || windows.at(0).layer() > 0) {
+            canvas.drawDesk(height: canvas.rows, width: canvas.columns);
+        }
+        for (int i = 0; i < windows.count(); i++) {
+            Window w = windows.at(i);
+            if (!self.isShown(w)) {
+                continue;
+            }
+            canvas.add(records: w.records, count: w.used, row: w.row - windowMargin,
+                       column: w.column - windowMargin);
+            for (int j = 0; j < w.pictures.count(); j++) {
+                canvas.add(image: w.pictures.at(j));
+            }
+        }
+        canvas.refresh();
+    }
+
+    // The keys and the mouse.
+
+    // The program that a press of a button, or the wheel, at row and column is for:
+    // that of a window that popped up, wherever it is, or of the window there.
+    private func program(row: int, column: int) -> Program? {
+        for (int i = windows.count() - 1; i >= 0 && windows.at(i).layer() == 3; i--) {
+            if (self.isShown(windows.at(i)) && windows.at(i).kind < frameGhost) {
+                return windows.at(i).program;
+            }
+        }
+        for (int i = windows.count() - 1; i >= 0; i--) {
+            if (self.isShown(windows.at(i)) && windows.at(i).holds(row: row, column: column)) {
+                return windows.at(i).program;
+            }
+        }
+        return nil;
+    }
+
+    // Nothing is dragged any more.
+    private func giveUp() {
+        visited?.say(linkLeft);
+        visited = nil;
+        dragged = nil;
+    }
+
+    // What the holder drags is where the mouse is, over there, or was let go.
+    private func carry(over there: Program?, up: bool) {
+        guard let what = dragged else {
+            return;
+        }
+        Program? other = there == held ? nil : there;
+        if (other != visited) {
+            visited?.say(linkLeft);
+            visited = other;
+            guard let link = other?.link else {
+                return;
+            }
+            link.begin(linkEnter);
+            link.add(text: what.at(0));
+            link.add(text: what.at(1));
+            link.end();
+        }
+        guard let link = other?.link else {
+            return;
+        }
+        link.begin(up ? linkDrop : linkOver);
+        link.add((tword)keyboard.mouseRow);
+        link.add((tword)keyboard.mouseColumn);
+        link.end();
+        if (up) {
+            // It was told of the end.
+            visited = nil;
+        }
+    }
+
+    private func send(mouse k: int) {
+        bool press = k == keyMouse && keyboard.mousePressed;
+        Program? there = self.program(row: keyboard.mouseRow, column: keyboard.mouseColumn);
+        Program? to = held;
+        if (press && to == nil || k == keyWheelUp || k == keyWheelDown) {
+            to = there;
+        }
+        if (press) {
+            held = to;
+        } else if (k == keyMouse) {
+            self.carry(over: there, up: true);
+            self.giveUp();
+            held = nil;
+        } else if (k == keyMouseDragged) {
+            self.carry(over: there, up: false);
+        }
+        guard let p = to else {
+            return;
+        }
+        p.link.begin(linkMouse);
+        p.link.add((tword)k);
+        p.link.add((tword)keyboard.mouseRow);
+        p.link.add((tword)keyboard.mouseColumn);
+        p.link.add((tword)keyboard.mouseButton);
+        p.link.add(press ? 1 : 0);
+        p.link.add(there == p ? 1 : 0);
+        p.link.end();
+    }
+
+    // Whether the first program ended; status says how.
+    private func isOver() -> bool {
+        int s = 0;
+        if (waitpid(child, &s, WNOHANG) != child) {
+            return false;
+        }
+        child = -1;
+        status = WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s);
+        return true;
+    }
+
+    // Until the first program ends. Returns its status.
+    func run() -> int {
+        while (ended == 0 && !self.isOver()) {
+            if (stale && began) {
+                self.draw();
+                stale = false;
+            }
+            self.flush();
+            // A child that ended is seen in half a second, if no connection says it.
+            int k = keyboard.next(timeout: 5);
+            if (k == keySource) {
+                guard let s = keyboard.source else {
+                    continue;
+                }
+                (s.action)();
+            } else if (k == keyMouse || k == keyMouseDragged || k == keyWheelUp || k == keyWheelDown) {
+                self.send(mouse: k);
+            } else if (k == keyEndOfInput) {
+                break;
+            } else if (k != keyNone) {
+                active?.say(linkKey, (tword)k);
+            }
+        }
+        canvas.end();
+        return status < 0 ? 128 + (int)ended : status;
+    }
+}
+
+// A socket that listens at path, for this user only.
+private func listening(_ folder: TOString) throws -> int {
+    TOString path = "\(folder)/socket";
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, path.cString(), sizeof(a.sun_path));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    mode_t old = umask(077);
+    int done = bind(fd, (const struct sockaddr *)&a, sizeof(a));
+    umask(old);
+    if (done < 0 || listen(fd, SOMAXCONN) < 0) {
+        throw TOSystemError(code: errno, name: path);
+    }
+    // One that gave up while it waited must not stop the server.
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    return fd;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    arguments.remove(at: 0);
+    if (arguments.count() == 0) {
+        return usage("windows program [argument ...]");
+    }
+    if (!TOTerminal.standardInput().isTerminal()) {
+        try? TOFile.standardError().write("windows: standard input is not a terminal\n");
+        return 1;
+    }
+    // Only for this user.
+    char room[24];
+    strcpy(room, c"/tmp/screen-XXXXXX");
+    if (mkdtemp(room) == NULL) {
+        try? TOFile.standardError().write("windows: no folder in /tmp: \(TOString(cString: strerror(errno)))\n");
+        return 1;
+    }
+    TOString folder = TOString(cString: room);
+    TOCanvas canvas = TOCanvas();
+    if (!canvas.isOpen()) {
+        rmdir(room);
+        canvas.end();
+        try? TOFile.standardError().write("windows: there is no /dev/screen\n");
+        return 1;
+    }
+    // Before the first program connects, so that it starts with the right colors.
+    canvas.setNight(wantsNight());
+    signal(SIGTERM, onEnd);
+    signal(SIGHUP, onEnd);
+    signal(SIGQUIT, onEnd);
+    siginterrupt(SIGTERM, 1);
+    siginterrupt(SIGHUP, 1);
+    siginterrupt(SIGQUIT, 1);
+    int status = 1;
+    do {
+        int listener = try listening(folder);
+        try TOProcess.setVariable(linkVariable, to: folder);
+        int child = try TOProcess.spawn(arguments, inGroup: -1);
+        status = Server(canvas: canvas, listener: listener, child: child).run();
+    } catch let e {
+        canvas.end();
+        e.report(program: "windows");
+    }
+    // With the socket and the pasteboard.
+    TOArray<TOString>? found = try? TODirectory.names(at: folder);
+    TOArray<TOString> names = found ?? TOArray();
+    for (int i = 0; i < names.count(); i++) {
+        TOString name = names.at(i);
+        unlink("\(folder)/\(name)".cString());
+    }
+    rmdir(room);
+    return status;
+}

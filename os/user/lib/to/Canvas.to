@@ -16,6 +16,7 @@ cimport "utf8.h";
 import Font;
 import Icons;
 import Image;
+import Link;
 import Pixels;
 import System;
 import TUI;
@@ -344,10 +345,77 @@ private func same(_ a: const tword *, _ b: const tword *, _ n: tword) -> bool {
     return true;
 }
 
+// Whether two records differ only in their places, as all those of a window that
+// moved do.
+private func isMoved(_ a: const tword *, _ b: const tword *) -> bool {
+    if (a[0] != b[0] || a[3] - a[1] != b[3] - b[1] || a[4] - a[2] != b[4] - b[2]) {
+        return false;
+    }
+    tword kind = a[0] % kinds;
+    if (kind == kindText) {
+        return same(a + 7, b + 7, a[0] / kinds - 7);
+    }
+    return a[5] == b[5] && a[6] == b[6] && (kind == kindFill || same(a + 11, b + 11, a[0] / kinds - 11));
+}
+
+// Whether the n places at r are ones that a window can have.
+private func inside(_ r: const tword *, _ n: int) -> bool {
+    for (int i = 0; i < n; i++) {
+        if (r[i] < -20000 || r[i] > 20000) {
+            return false;
+        }
+    }
+    return true;
+}
+
+private func isColor(_ c: tword) -> bool {
+    return c >= -9841 && c <= 9841;
+}
+
+private func isWeight(_ w: tword) -> bool {
+    return w >= 0 && w <= (tword)opaque;
+}
+
+private func isRadius(_ r: tword) -> bool {
+    return r >= 2 && r <= 13;
+}
+
+private func isFace(_ f: tword) -> bool {
+    return f == 0 || f == (tword)fontBold || f == (tword)fontDisplay || f == (tword)fontFixed
+           || f == (tword)(fontFixed + fontBold);
+}
+
+private func areOctets(_ s: const tryte *, _ n: tword) -> bool {
+    for (tword i = 0; i < n; i++) {
+        if (s[i] < 0 || s[i] > 255) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether two masks, side pixels a side, are among those of Icons. Every program
+// has them at the same address, that of the library (ADR-0083).
+private func isMask(_ at: tword, _ side: tword) -> bool {
+    if (side != (tword)iconSide && side != (tword)signSide && side != (tword)placeSide) {
+        return false;
+    }
+    tword trytes = 2 * 3 * ((side * side + 26) / 27);
+    return isAmong(at, trytes, (tword)iconMasks, (tword)(iconCount * iconWords))
+           || isAmong(at, trytes, (tword)signMasks, (tword)(signCount * signWords))
+           || isAmong(at, trytes, (tword)placeMasks, (tword)(placeCount * placeWords))
+           || isAmong(at, trytes, (tword)markMasks, (tword)markWords);
+}
+
+private func isAmong(_ at: tword, _ n: tword, _ start: tword, _ words: tword) -> bool {
+    // Not at + n, which wraps around for the largest numbers.
+    return at % 3 == 0 && at >= start && at <= start + 3 * words - n;
+}
+
 // A screen of pixels as a context.
 public class TOCanvas : TOContext {
-    public readonly TOPixels pixels;
-    private TOTerminal terminal;
+    public readonly TOPixels? pixels;
+    private TOTerminal? terminal;
     // What is drawn now, and what the screen shows: records, how many words
     // they take and how many there is room for.
     private tword *wanted;
@@ -384,6 +452,19 @@ public class TOCanvas : TOContext {
         super.init();
         _pixels = TOPixels();
         terminal = TOTerminal.standardInput();
+        self.start();
+        self.resume();
+    }
+
+    // One of so many rows and columns that writes lists down, for a subclass
+    // that does something with them.
+    init(rows r: int, columns c: int) {
+        super.init();
+        self.start();
+        self.setSize(rows: r, columns: c);
+    }
+
+    private func start() {
         room = 2048;
         shownRoom = 2048;
         listRoom = 4096;
@@ -397,7 +478,6 @@ public class TOCanvas : TOContext {
         cursorShown = false;
         images = TOArray();
         useLook(atNight);
-        self.resume();
     }
 
     func dealloc() {
@@ -408,27 +488,27 @@ public class TOCanvas : TOContext {
     }
 
     public func isOpen() -> bool {
-        return _pixels.isOpen();
+        return _pixels?.isOpen();
     }
 
     public func resume() {
-        try? terminal.makeRaw(signals: false);
-        _pixels.setArrow();
+        try? terminal?.makeRaw(signals: false);
+        _pixels?.setArrow();
         self.resize();
     }
 
     public func resize() {
-        self.setSize(rows: _pixels.height, columns: _pixels.width);
+        self.setSize(rows: _pixels?.height, columns: _pixels?.width);
         everything = true;
     }
 
     // Leaves the screen gray, and the terminal as it was.
     public func end() {
-        _pixels.hideCursor();
-        _pixels.fill(x: 0, y: 0, width: _pixels.width, height: _pixels.height, color: 0,
+        _pixels?.hideCursor();
+        _pixels?.fill(x: 0, y: 0, width: _pixels?.width, height: _pixels?.height, color: 0,
                      weight: opaque);
-        _pixels.flush();
-        terminal.restore();
+        _pixels?.flush();
+        terminal?.restore();
     }
 
     // Takes the colors of the night, or those of the day.
@@ -1398,6 +1478,13 @@ public class TOCanvas : TOContext {
                 b = b + b[0] / kinds;
                 continue;
             }
+            if (isMoved(a, b)) {
+                self.spoil(a);
+                self.spoil(b);
+                a = a + a[0] / kinds;
+                b = b + b[0] / kinds;
+                continue;
+            }
             // Look for each in the other list, the nearest first.
             tword *x = a + a[0] / kinds;
             tword *y = b + b[0] / kinds;
@@ -1543,8 +1630,32 @@ public class TOCanvas : TOContext {
         listUsed = listUsed + 19 + 2 * words;
     }
 
-    // Adds the pixels of the image record r inside the rectangle of the bands.
+    // Draws what the list holds, and starts it again.
+    private func flushList() {
+        if (listUsed > 0) {
+            _pixels?.draw(list: list, count: listUsed);
+        }
+        listUsed = 0;
+    }
+
+    // Adds the pixels of the image record r inside the rectangle of the bands. A
+    // large one goes in strips, each drawn before the next is added, so that the
+    // list does not grow to hold the whole picture again.
     private func draw(image r: const tword *) {
+        tword w = bandRight - bandLeft;
+        tword rows = 9841 / w + 1;
+        tword bottom = bandBottom;
+        while (bottom - bandTop > rows) {
+            bandBottom = bandTop + rows;
+            self.draw(strip: r);
+            self.flushList();
+            bandTop = bandBottom;
+        }
+        bandBottom = bottom;
+        self.draw(strip: r);
+    }
+
+    private func draw(strip r: const tword *) {
         tword w = bandRight - bandLeft;
         tword h = bandBottom - bandTop;
         tword words = (w * h + 2) / 3;
@@ -1756,17 +1867,132 @@ public class TOCanvas : TOContext {
         }
     }
 
-    public func refresh() {
-        if (cursorShown) {
-            tword *r = self.record((tword)fillWords);
-            r[0] = (tword)fillWords * kinds + kindFill;
-            r[1] = (tword)cursorRow;
-            r[2] = (tword)cursorColumn;
-            r[3] = (tword)cursorRow + (tword)self.lineHeight();
-            r[4] = (tword)cursorColumn + 1;
-            r[5] = ink;
-            r[6] = (tword)opaque;
+    // Writes the cursor down, if it shows.
+    private func recordCursor() {
+        if (!cursorShown) {
+            return;
         }
+        tword *r = self.record((tword)fillWords);
+        r[0] = (tword)fillWords * kinds + kindFill;
+        r[1] = (tword)cursorRow;
+        r[2] = (tword)cursorColumn;
+        r[3] = (tword)cursorRow + (tword)self.lineHeight();
+        r[4] = (tword)cursorColumn + 1;
+        r[5] = ink;
+        r[6] = (tword)opaque;
+        cursorShown = false;
+    }
+
+    // For the window server: the lists of other programs.
+
+    // Adds the n words of records at from, which check() passed, moved by row
+    // and column, but for what is not on the screen.
+    public func add(records from: const tword *, count n: tword, row: int, column: int) {
+        const tword *end = from + n;
+        tword down = (tword)row;
+        tword across = (tword)column;
+        while (from < end) {
+            tword words = from[0] / kinds;
+            tword kind = from[0] % kinds;
+            tword top = from[1] + down;
+            tword left = from[2] + across;
+            tword bottom = from[3] + down;
+            tword right = from[4] + across;
+            top = top > 0 ? top : 0;
+            left = left > 0 ? left : 0;
+            bottom = bottom < (tword)self.rows ? bottom : (tword)self.rows;
+            right = right < (tword)self.columns ? right : (tword)self.columns;
+            if (top < bottom && left < right) {
+                tword *r = self.record(words);
+                memcpy(r, from, (size_t)words * sizeof(tword));
+                r[1] = top;
+                r[2] = left;
+                r[3] = bottom;
+                r[4] = right;
+                int at = kind == kindText ? 5 : kind == kindMask ? 9 : 7;
+                if (kind != kindFill) {
+                    r[at] = r[at] + down;
+                    r[at + 1] = r[at + 1] + across;
+                }
+                if (kind == kindRound) {
+                    r[9] = r[9] + down;
+                    r[10] = r[10] + across;
+                }
+            }
+            from = from + words;
+        }
+    }
+
+    // A picture that the records added show.
+    public func add(image: TOImage) {
+        if (images.index(of: image) < 0) {
+            images.add(image);
+        }
+    }
+
+    // Starts the list again, with nothing in it.
+    public func begin() {
+        used = 0;
+        self.setSize(rows: self.rows, columns: self.columns);
+    }
+
+    // Whether n words from another program are records that can be drawn in a
+    // window of height and width: every number is one that the kit writes. A
+    // record is cut to the window, and one of a picture gets that of pictures
+    // which has its number in numbers.
+    public class func check(records r: tword *, count n: tword, height: int, width: int,
+                            pictures: TOArray<TOImage>, numbers: const tword *) -> bool {
+        while (n > 0) {
+            tword words = r[0] / kinds;
+            tword kind = r[0] % kinds;
+            if (words < (tword)fillWords || words > n || !inside(r + 1, 4)) {
+                return false;
+            }
+            bool right = false;
+            if (kind == kindFill) {
+                right = words == (tword)fillWords && isColor(r[5]) && isWeight(r[6]);
+            } else if (kind == kindRound) {
+                right = words == (tword)roundWords && isColor(r[5]) && isWeight(r[6])
+                        && inside(r + 7, 4) && isRadius(r[11]) && r[7] + 2 * r[11] <= r[9]
+                        && r[8] + 2 * r[11] <= r[10] && (r[12] == 0 || r[12] == 1);
+            } else if (kind == kindText) {
+                right = words >= (tword)textWords && r[12] > 0 && r[12] <= 3 * n
+                        && words == (tword)textWords + (r[12] + 2) / 3 && inside(r + 5, 2)
+                        && isColor(r[7]) && isColor(r[8]) && isColor(r[9]) && isColor(r[10])
+                        && isFace(r[11])
+                        && areOctets((const tryte *)(r + textWords), r[12]);
+            } else if (kind == kindMask) {
+                right = words == (tword)maskWords && isColor(r[5]) && isColor(r[6]) && isColor(r[7])
+                        && isColor(r[8]) && inside(r + 9, 2) && isMask(r[12], r[11]);
+            } else if (kind == kindImage && words == (tword)imageWords && inside(r + 7, 2)) {
+                for (int i = 0; i < pictures.count(); i++) {
+                    TOImage image = pictures.at(i);
+                    if (numbers[i] == r[6]) {
+                        r[5] = (tword)image.pixels;
+                        r[6] = (tword)image.serial;
+                        r[9] = (tword)image.width;
+                        r[10] = (tword)image.height;
+                        right = r[1] >= r[7] && r[2] >= r[8] && r[3] <= r[7] + r[10]
+                                && r[4] <= r[8] + r[9];
+                        break;
+                    }
+                }
+            }
+            if (!right) {
+                return false;
+            }
+            r[1] = r[1] > 0 ? r[1] : 0;
+            r[2] = r[2] > 0 ? r[2] : 0;
+            r[3] = r[3] < (tword)height ? r[3] : (tword)height;
+            r[4] = r[4] < (tword)width ? r[4] : (tword)width;
+            n = n - words;
+            r = r + words;
+        }
+        return true;
+    }
+
+    public func refresh() {
+        self.recordCursor();
         damaged = 0;
         if (everything) {
             tword all[5];
@@ -1784,9 +2010,7 @@ public class TOCanvas : TOContext {
         for (int i = 0; i < damaged; i++) {
             self.draw(in: damage + 4 * i);
         }
-        if (listUsed > 0) {
-            _pixels.draw(list: list, count: listUsed);
-        }
+        self.flushList();
         // What was wanted is what the screen shows.
         tword *t = shown;
         shown = wanted;
@@ -1804,6 +2028,352 @@ private func tenths() -> int {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
+}
+
+// How far around a window its shadow may be drawn.
+public int windowMargin = 24;
+
+// What kind of window one of linkFrame is, added together.
+public tword frameFloats = 1;
+public tword framePopup = 3;
+public tword frameDesk = 9;
+public tword frameStays = 27;
+public tword frameGhost = 81;       // the mouse goes through it
+
+// What the server has of a window.
+class Sheet {
+    int number;
+    tword *records;
+    tword used;
+    tword room;
+    // Its part of a frame: the seven words that say where it is, and whether its
+    // records are others than those that the server has.
+    tword *place;
+    bool changed;
+    bool seen;
+
+    init(number n: int) {
+        super.init();
+        _number = n;
+        _records = NULL;
+        _used = -1;
+        _room = 0;
+        _place = (tword *)calloc(7, sizeof(tword));
+        _changed = false;
+        _seen = false;
+    }
+
+    func dealloc() {
+        free(_records);
+        free(_place);
+    }
+}
+
+// Writes the rectangle of a picture as runs of pixels of one color, at most most
+// words of them, and returns how many they are, or 0 if that is not enough. What
+// one draws has long runs, and a new picture is one.
+private func runsOf(_ image: TOImage, _ top: int, _ left: int, _ height: int, _ width: int,
+                    _ out: tword *, _ most: tword) -> tword {
+    tword n = 0;
+    tword length = 0;
+    int color = 0;
+    for (int y = 0; y < height; y++) {
+        const tryte *p = image.pixels + (top + y) * image.width + left;
+        const tryte *end = p + width;
+        while (p < end) {
+            if (length == 0) {
+                color = (int)*p;
+            }
+            const tryte *start = p;
+            while (p < end && (int)*p == color) {
+                p++;
+            }
+            length = length + (tword)(p - start);
+            if (p < end) {
+                if (n == most) {
+                    return 0;
+                }
+                out[n] = 19683 * length + (tword)color;
+                n++;
+                length = 0;
+            }
+        }
+    }
+    if (n == most) {
+        return 0;
+    }
+    out[n] = 19683 * length + (tword)color;
+    return n + 1;
+}
+
+// The windows of a program of the window server (ADR-0099). Each is a list of
+// records of its own, from windowMargin above and to the left of it. The server
+// gets those that changed.
+public class TOWindowCanvas : TOCanvas {
+    private TOLink link;
+    private TOArray<Sheet> sheets;
+    // Those of the present drawing, the last in front.
+    private TOArray<Sheet> stack;
+    private bool different;
+    // The pictures that the server has.
+    private TOArray<TOImage> known;
+
+    public init(link l: TOLink, rows r: int, columns c: int, night: bool) {
+        super.init(rows: r, columns: c);
+        link = l;
+        sheets = TOArray();
+        stack = TOArray();
+        known = TOArray();
+        different = true;
+        useLook(night);
+    }
+
+    public func isOpen() -> bool {
+        return true;
+    }
+
+    public func resume() {
+    }
+
+    public func resize() {
+    }
+
+    public func end() {
+        link.flush(waiting: true);
+    }
+
+    public func drawsApart() -> bool {
+        return true;
+    }
+
+    // Only the windows are drawn.
+    public func clear() {
+        stack = TOArray();
+        for (int i = 0; i < sheets.count(); i++) {
+            sheets.at(i).seen = false;
+        }
+    }
+
+    // The sheet of a window, new or not.
+    private func sheet(of number: int) -> Sheet {
+        for (int i = 0; i < sheets.count(); i++) {
+            if (sheets.at(i).number == number) {
+                return sheets.at(i);
+            }
+        }
+        Sheet s = Sheet(number: number);
+        sheets.add(s);
+        return s;
+    }
+
+    public func begin(_ w: TOWindow) {
+        self.begin();
+        self.place(row: w.row - windowMargin, column: w.column - windowMargin,
+                   height: w.height + 2 * windowMargin, width: w.width + 2 * windowMargin);
+    }
+
+    public func end(_ w: TOWindow) {
+        self.recordCursor();
+        tword kind = (w.popup ? framePopup : w.floating ? frameFloats : 0)
+                     + (w.isDesk ? frameDesk : 0) + (w.stays ? frameStays : 0);
+        self.keep(self.sheet(of: w.number), kind, w.raised, w.row, w.column, w.height, w.width);
+    }
+
+    // Keeps what was written down as sheet s, if it is something else.
+    private func keep(_ s: Sheet, _ kind: tword, _ raised: int, _ row: int, _ column: int,
+                      _ height: int, _ width: int) {
+        tword p[7];
+        p[0] = (tword)s.number;
+        p[1] = (tword)raised;
+        p[2] = kind;
+        p[3] = (tword)row;
+        p[4] = (tword)column;
+        p[5] = (tword)height;
+        p[6] = (tword)width;
+        // One that has another place in the order says so too.
+        int at = stack.count();
+        if (!same(p, s.place, 7) || at >= sheets.count() || sheets.at(at) != s) {
+            memcpy(s.place, p, 7 * sizeof(tword));
+            different = true;
+        }
+        s.changed = used != s.used || !same(wanted, s.records, used);
+        s.seen = true;
+        if (s.changed) {
+            different = true;
+            tword *t = s.records;
+            tword n = s.room;
+            s.records = wanted;
+            s.room = room;
+            s.used = used;
+            wanted = t;
+            room = n;
+        }
+        used = 0;
+        stack.add(s);
+    }
+
+    public func drawDrag(_ title: TOString, row: int, column: int) {
+        self.begin();
+        self.place(row: row, column: column, height: 48, width: self.columns);
+        super.drawDrag(title, row: row, column: column);
+        self.keep(self.sheet(of: 0), framePopup + frameGhost, 0, row + windowMargin,
+                  column + windowMargin, 0, self.columns - 2 * windowMargin);
+    }
+
+    // Sends what changed in a picture, or all of one that the server does not
+    // have.
+    private func send(_ image: TOImage) {
+        bool old = known.index(of: image) >= 0;
+        int top = old ? image.changedTop : 0;
+        int left = old ? image.changedLeft : 0;
+        int height = (old ? image.changedBottom : image.height) - top;
+        int width = (old ? image.changedRight : image.width) - left;
+        image.clean();
+        if (height <= 0 || width <= 0) {
+            return;
+        }
+        link.begin(linkPixels);
+        link.add((tword)image.serial);
+        link.add((tword)image.width);
+        link.add((tword)image.height);
+        link.add((tword)top);
+        link.add((tword)left);
+        link.add((tword)height);
+        link.add((tword)width);
+        tword n = (tword)height * (tword)width;
+        tword room = (n + 2) / 3;
+        tword *to = link.space(for: room);
+        tword runs = runsOf(image, top, left, height, width, to, room - 1);
+        if (runs > 0) {
+            link.take(back: room - runs);
+        } else {
+            to[room - 1] = 0;
+            image.copy(x: left, y: top, width: width, height: height, into: (tryte *)to);
+        }
+        link.end();
+    }
+
+    public func refresh() {
+        for (int i = 0; i < images.count(); i++) {
+            self.send(images.at(i));
+        }
+        if (stack.count() != sheets.count()) {
+            different = true;
+        }
+        // A frame also tells the server which pictures are in use, and that what
+        // changed in them is all there.
+        if (different || link.waiting() > 0) {
+            link.begin(linkFrame);
+            link.add((tword)images.count());
+            for (int i = 0; i < images.count(); i++) {
+                link.add((tword)images.at(i).serial);
+            }
+            link.add((tword)stack.count());
+            for (int i = 0; i < stack.count(); i++) {
+                Sheet s = stack.at(i);
+                link.add(words: s.place, count: 7);
+                link.add(s.changed ? s.used : -1);
+                if (s.changed) {
+                    link.add(words: s.records, count: s.used);
+                }
+            }
+            link.end();
+        }
+        known = images;
+        images = TOArray();
+        sheets = stack;
+        stack = TOArray();
+        different = false;
+        link.flush(waiting: true);
+    }
+}
+
+// Keys and clicks from the window server.
+public class TOWindowKeyboard : TOKeyboard {
+    public readonly TOLink link;
+    // Whether the message that the link has was not used yet.
+    private bool held;
+
+    public init(link l: TOLink) {
+        super.init();
+        _link = l;
+        held = false;
+        self.slop = 3;
+    }
+
+    // The key that the message of the link is, keyNotice for one that is no key.
+    private func key() -> int {
+        const tword *w = _link.words;
+        if (w[0] == linkKey && _link.count == 2) {
+            return (int)w[1];
+        }
+        if (w[0] == linkOver && _link.count == 3) {
+            self.visitorRow = (int)w[1];
+            self.visitorColumn = (int)w[2];
+            return keyVisitor;
+        }
+        if (w[0] != linkMouse || _link.count != 7) {
+            return keyNotice;
+        }
+        int k = (int)w[1];
+        int row = (int)w[2];
+        int column = (int)w[3];
+        self.mouseHere = w[6] != 0;
+        if (k == keyMouse && w[5] != 0) {
+            self.noteDown(row: row, column: column, button: (int)w[4]);
+        } else if (k == keyMouse) {
+            self.noteUp(row: row, column: column, button: (int)w[4]);
+        } else {
+            self.noteMouse(row: row, column: column);
+        }
+        return k;
+    }
+
+    public func next(timeout limit: int) -> int {
+        int end = limit > 0 ? tenths() + limit : 0;
+        while (true) {
+            if (held || _link.next(waiting: false)) {
+                held = false;
+                int k = self.key();
+                // Moves that have come already count as one.
+                while (k == keyMouseDragged && _link.next(waiting: false)) {
+                    if (_link.words[0] != linkMouse || _link.words[1] != (tword)keyMouseDragged) {
+                        held = true;
+                        break;
+                    }
+                    self.key();
+                }
+                // So do the places of what another program drags.
+                while (k == keyVisitor && _link.next(waiting: false)) {
+                    if (_link.words[0] != linkOver) {
+                        held = true;
+                        break;
+                    }
+                    self.key();
+                }
+                return k;
+            }
+            if (_link.ended) {
+                return keyEndOfInput;
+            }
+            int left = limit > 0 ? end - tenths() : 0;
+            if (left < 0) {
+                return keyNone;
+            }
+            struct pollfd fds[16];
+            int n = self.sources.count();
+            fds[0].fd = _link.descriptor;
+            fds[0].events = POLLIN;
+            fds[0].revents = 0;
+            self.watch(into: fds + 1);
+            if (poll(fds, (nfds_t)(n + 1), limit > 0 ? left * 100 : -1) <= 0) {
+                return keyNone;
+            }
+            if (fds[0].revents == 0) {
+                return self.take(from: fds + 1) ? keySource : keyNone;
+            }
+        }
+    }
 }
 
 // Keys from the terminal, and the mouse from /dev/pointer, in pixels.

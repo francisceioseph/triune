@@ -242,29 +242,37 @@ public func readPicture(_ path: TOString) throws -> TOImage {
 // Writes image to path, through a file beside it that takes its name at the
 // end, so that a failure leaves what was there.
 public func writePicture(_ image: TOImage, _ path: TOString) throws {
-    int n = image.width * image.height;
-    char *out = (char *)malloc((size_t)(3 * n + 1));
+    // A few rows at a time: all of them would take three times the memory of the
+    // picture.
+    int rows = 3 * image.width < 8000 ? 8000 / (3 * image.width) : 1;
+    char *out = (char *)malloc((size_t)(3 * image.width * rows));
+    if (out == NULL) {
+        throw TOSystemError(code: ENOMEM, name: path);
+    }
     defer {
         free(out);
-    }
-    const tryte *from = image.pixels;
-    for (int i = 0; i < n; i++) {
-        tword v = (tword)from[i];
-        for (int k = 2; k >= 0; k--) {
-            tword low = v % 27;
-            if (low > 13) {
-                low = low - 27;
-            } else if (low < -13) {
-                low = low + 27;
-            }
-            out[3 * i + k] = (char)(low + 13);
-            v = (v - low) / 27;
-        }
     }
     TOString part = "\(path).part";
     TOFile f = try TOFile.writing(part);
     try f.write("P6\n\(image.width) \(image.height)\n26\n");
-    try f.write(octets: out, count: 3 * n);
+    for (int y = 0; y < image.height; y = y + rows) {
+        int n = image.width * (image.height - y < rows ? image.height - y : rows);
+        const tryte *from = image.pixels + y * image.width;
+        for (int i = 0; i < n; i++) {
+            tword v = (tword)from[i];
+            for (int k = 2; k >= 0; k--) {
+                tword low = v % 27;
+                if (low > 13) {
+                    low = low - 27;
+                } else if (low < -13) {
+                    low = low + 27;
+                }
+                out[3 * i + k] = (char)(low + 13);
+                v = (v - low) / 27;
+            }
+        }
+        try f.write(octets: out, count: 3 * n);
+    }
     f.close();
     try TOFile.rename(part, to: path);
 }

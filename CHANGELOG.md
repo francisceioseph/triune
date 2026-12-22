@@ -170,6 +170,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0096 (proposed): text is UTF-8 (M26c). The C library has `<wchar.h>`, `<wctype.h>`, `<locale.h>`, `<langinfo.h>` and `<utf8.h>`; `fnmatch`, regular expressions, `sh`, the utilities and the kit work by character; the terminals have `IUTF8`; the fonts have the Latin letters of Europe; the window of `tos run --display` sends the letters of AltGr and of dead keys. Tri-C has wide strings and characters, and `\u`.
 - ADR-0097 (proposed): `awk` (M26d), in C, with what POSIX says and some of what `gawk` adds; `popen` and `pclose` in the C library. In Tri-C the scope of a name begins before its initializer, as C11 §6.2.1 says, so `T *p = malloc(sizeof *p)` is accepted.
 - ADR-0098 (proposed): local sockets (M27a). `AF_UNIX` streams, made of two pipes, with descriptors that go through them, and a new type of file for their names; `<sys/socket.h>`, `<sys/un.h>` and `<sys/uio.h>`.
+- ADR-0099 (proposed): the window server (M27b, M27c). `windows` has the screen and joins the windows of many programs, which send it the lists that the kit draws; the programs of the Workspace are processes, in `/apps`. A class may name one that its module declares later in the types of its methods.
+- ADR-0100 (proposed): a pasteboard for all programs, in a file beside the socket of the window server, and dragging from one program to another (M27d).
 - ADR-0058 accepted as proposed.
 
 ### Changed

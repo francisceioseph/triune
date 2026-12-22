@@ -146,7 +146,7 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          /home/me $ ls /bin\n\
-         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\npaint\npasswd\nprintf\nps\npwd\nreadlink\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nworkspace\nxargs\nyes\nzforth\nzoo\n\
+         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\npaint\npasswd\nprintf\nps\npwd\nreadlink\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
          /home/me $ mkdir w\n\
          /home/me $ cd w\n\
          /home/me/w $ echo 'ternary is balanced' > notes.txt\n\

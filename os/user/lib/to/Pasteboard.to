@@ -1,0 +1,71 @@
+// Pasteboard: what Cut and Copy took last, for every program of the desktop
+// (milestone M27, ADR-0100). It is a file beside the socket of the window server.
+// Without a server, a program has one of its own.
+module Pasteboard;
+
+cimport "stdlib.h";
+cimport "unistd.h";
+import Link;
+import System;
+
+// What was taken without a server, or without room on the disk.
+private TOString? taken = nil;
+
+// The file, or nil without a server.
+private func place() -> TOString? {
+    guard let folder = TOProcess.variable(named: linkVariable) else {
+        return nil;
+    }
+    return "\(folder)/text";
+}
+
+// Whether there is something to paste.
+public func hasTakenText() -> bool {
+    guard let path = place() else {
+        return taken != nil;
+    }
+    return taken != nil || TOFile.exists(path);
+}
+
+private func read(_ path: TOString) throws -> TOString {
+    TOFile f = try TOFile.reading(path);
+    TOData all = TOData();
+    while (true) {
+        TOData some = try f.read(max: 4000);
+        if (some.count() == 0) {
+            f.close();
+            return all.string();
+        }
+        all.append(some);
+    }
+}
+
+// What was cut or copied last, in any window, or nil.
+public func takenText() -> TOString? {
+    guard let path = place() else {
+        return taken;
+    }
+    // If the file is there, it is newer than what had no room.
+    TOString? s = try? read(path);
+    return s ?? taken;
+}
+
+public func keepText(_ s: TOString) {
+    taken = s;
+    guard let path = place() else {
+        return;
+    }
+    // Whole or not at all: another program may read it at any time.
+    TOString fresh = "\(path).\(TOProcess.identifier())";
+    do {
+        TOFile f = try TOFile.writing(fresh);
+        try f.write(s);
+        f.close();
+        try TOFile.rename(fresh, to: path);
+        taken = nil;
+    } catch {
+        // This program still has it. The others have nothing, not something old.
+        unlink(fresh.cString());
+        unlink(path.cString());
+    }
+}

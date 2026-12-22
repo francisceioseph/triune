@@ -1,36 +1,28 @@
-// workspace: the desktop of Triune OS on the screen (milestone M17, ADR-0062).
+// workspace: the desktop of Triune OS on the screen (milestones M17 and M27,
+// ADR-0062, ADR-0099).
 //   workspace
-// The Dock at the right starts programs, as windows here. The menu at the left shows what the window that gets the keys
-// can do. A window's title drags it, and the box in its corner, or Alt W, closes
-// it. Log Out ends it: in a session that tos run --display started, the machine
-// stops (ADR-0067).
+// It shows folders, and the Dock at the right, which starts the programs of /apps.
+// Each is a process with its own windows and menu; windows(1) puts them all on the
+// screen. Log Out asks every program to end: in a session that tos run --display
+// started, the machine then stops (ADR-0067).
 module Main;
 
+cimport "stdlib.h";
 import Browser;
-import Calculator;
-import Canvas;
 import Dock;
-import Gallery;
 import Icons;
-import Menu;
 import Image;
+import Link;
+import Menu;
 import Paint;
 import Preferences;
+import Programs;
 import System;
 import TUI;
-import Terminal;
-import Trits;
-import Undo;
-import Editor;
 
-// Whether the user chose the colors of the night. Without a file that says so,
-// it is day.
-private func wantsNight() -> bool {
-    TOArray<TOString> all = TOPreferences.values(of: "look");
-    return all.count() > 0 && all.at(0).isEqual("night");
-}
+private TOString apps = "/apps";
 
-// Keeps the choice. Throws if it cannot be written.
+// Keeps the choice of the look. Throws if it cannot be written.
 private func keepNight(_ yes: bool) throws {
     try TOPreferences.keep([yes ? "night" : "day"], of: "look");
 }
@@ -42,87 +34,118 @@ class Backdrop : TOView {
     }
 }
 
-class Workspace : TOApplication {
-    private TOCanvas canvas;
-    private TOMenu menu;
+// Where name is in all, or -1.
+private func find(_ name: TOString, _ all: TOArray<TOString>) -> int {
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).isEqual(name)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The icon of a program of /apps, by its name.
+private func iconOf(_ name: TOString) -> int {
+    TOArray<TOString> known = ["Edit", "Calculator", "Trit Inspector", "Gallery", "Paint", "Terminal"];
+    int icons[7] = { iconEdit, iconCalculator, iconTrits, iconGallery, iconPaint, iconTerminal,
+                     iconGallery };
+    int i = find(name, known);
+    return icons[i < 0 ? 6 : i];
+}
+
+// A program that was started, until it connects, with what it is to open then.
+class Start {
+    TOString name;
+    int process;
+    TOArray<TOString> paths;
+
+    init(name n: TOString, process pid: int) {
+        super.init();
+        _name = n;
+        _process = pid;
+        _paths = TOArray();
+    }
+}
+
+class Workspace : TOProgram {
     private TODock dock;
     private TOArray<TODockItem> programs;
-    private TODockItem files;
-    private TODockItem editors;
-    private TOArray<TOBrowser> browsers;
-    // The window the menu is for.
-    private weak TOWindow? shown;
-    // How many windows were opened: each a little off the one before.
-    private int opened;
+    private TOArray<Start> starting;
+    // Whether the user wants to leave, once the other programs have.
+    private bool leaving;
+    private int running;
 
-    init(canvas c: TOCanvas) {
-        super.init(context: c, keyboard: TOCanvasKeyboard());
-        canvas = c;
-        c.setNight(wantsNight());
-        opened = 0;
-        browsers = TOArray();
-        Backdrop back = Backdrop(row: 0, column: 0, height: c.rows, width: c.columns);
-        back.autoresizingMask = resizeWidth + resizeHeight;
+    init(link l: TOLink) {
+        super.init(name: "Workspace", link: l);
+        leaving = false;
+        running = 1;
+        starting = TOArray();
+        self.mainWindow.isDesk = true;
+        Backdrop back = Backdrop(row: 0, column: 0, height: self.screen.rows,
+                                 width: self.screen.columns);
         self.add(back);
-        files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
-            self?.browse();
+        programs = TOArray();
+        TODockItem files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
+            self?.showFiles();
         });
-        editors = TODockItem(title: "Edit", icon: iconEdit, start: { [weak self] () in
-            self?.edit(nil);
-        });
-        TODockItem calculator = TODockItem(title: "Calculator", icon: iconCalculator,
-                                           start: { [weak self] () in
-            self?.calculate();
-        });
-        TODockItem trits = TODockItem(title: "Trit Inspector", icon: iconTrits,
-                                      start: { [weak self] () in
-            self?.inspect();
-        });
-        TODockItem gallery = TODockItem(title: "Gallery", icon: iconGallery,
-                                        start: { [weak self] () in
-            self?.showControls();
-        });
-        TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
-            self?.picture(nil);
-        });
-        TODockItem terminal = TODockItem(title: "Terminal", icon: iconTerminal, start: { [weak self] () in
-            self?.runShell();
-        });
-        programs = [files, editors, calculator, trits, gallery, paint, terminal];
+        programs.add(files);
+        TOArray<TOString> first = ["Edit", "Calculator", "Trit Inspector", "Gallery", "Paint", "Terminal"];
+        TOArray<TOString>? found = try? TODirectory.names(at: apps);
+        TOArray<TOString> there = found ?? TOArray();
+        for (int i = 0; i < first.count(); i++) {
+            if (find(first.at(i), there) >= 0) {
+                self.add(program: first.at(i));
+            }
+        }
+        there = there.sorted();
+        for (int i = 0; i < there.count(); i++) {
+            if (find(there.at(i), first) < 0 && !there.at(i).hasPrefix(".")) {
+                self.add(program: there.at(i));
+            }
+        }
         dock = TODock(items: programs);
         dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
             return self?.systemMenu() ?? TOArray();
         };
         self.show(dock);
-        menu = TOMenu(title: "Workspace", row: 8, column: 8, width: 128);
-        menu.willOpen = { [weak self] () in
-            self?.fillMenu();
-        };
-        self.show(menu);
-        self.browse();
+        self.open(path: nil);
+    }
+
+    private func add(program name: TOString) {
+        TODockItem item = TODockItem(title: name, icon: iconOf(name), start: { [weak self] () in
+            self?.launch(name, path: "");
+        });
+        if (name.isEqual("Edit") || name.isEqual("Paint")) {
+            item.dropped = { [weak self] (d: TODrag) in
+                if (isFile(d)) {
+                    self?.launch(name, path: d.text);
+                }
+            };
+        }
+        programs.add(item);
     }
 
     // Day, Night and Log Out.
     func systemMenu() -> TOArray<TOMenuItem> {
         TOMenuItem day = TOMenuItem(title: "Day", key: 0, action: { [weak self] (item: TOMenuItem) in
-            self?.setNight(false);
+            self?.choose(night: false);
         });
         TOMenuItem night = TOMenuItem(title: "Night", key: 0,
                                       action: { [weak self] (item: TOMenuItem) in
-            self?.setNight(true);
+            self?.choose(night: true);
         });
         TOMenuItem leave = TOMenuItem(title: "Log Out", key: 0,
                                       action: { [weak self] (item: TOMenuItem) in
-            self?.stop();
+            self?.logOut();
         });
-        day.checked = !canvas.isNight();
-        night.checked = canvas.isNight();
+        day.checked = !self.isNight();
+        night.checked = self.isNight();
         leave.startsGroup = true;
         return [day, night, leave];
     }
 
-    private func setNight(_ yes: bool) {
-        canvas.setNight(yes);
+    private func choose(night yes: bool) {
+        self.setNight(yes);
         do {
             try keepNight(yes);
         } catch let e {
@@ -132,206 +155,201 @@ class Workspace : TOApplication {
         }
     }
 
-    // Shows a window of program, a little off the one opened before.
-    private func open(_ window: TOWindow, of program: TODockItem) {
-        int off = 24 * (opened % 6);
-        opened++;
-        window.prepare();
-        window.closable = true;
-        // The Dock must not hide the box that closes it.
-        int right = dock.column - window.width - 8;
-        int left = 160 + off;
-        window.setFrame(row: 40 + off, column: left < right ? left : right, height: window.height,
-                        width: window.width);
-        program.windows.add(window);
-        self.show(window);
-    }
+    // Folders.
 
-    func browse() {
-        TOBrowser b = TOBrowser(folder: "/", row: 0, column: 0);
+    // Opens a window on a folder, or on the root.
+    func open(path p: TOString?) {
+        TOBrowser b = TOBrowser(folder: p ?? "/", row: 0, column: 0);
         // Pictures open in Paint, and the rest in Edit.
         b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
-            if (isPicture(name)) {
-                self?.picture(path);
-            } else {
-                self?.edit(path);
-            }
+            self?.launch(isPicture(name) ? "Paint" : "Edit", path: path);
         };
         b.filesChanged = { [weak self, weak b] () in
             self?.refresh(except: b);
+            self?.tellFilesChanged();
         };
-        browsers.add(b);
-        self.open(b, of: files);
+        self.open(b);
+        programs.at(0).running = true;
     }
 
-    // The other windows of folders read them again, after one changed them.
+    // The windows of folders read them again, after something changed them.
     private func refresh(except changed: TOBrowser?) {
-        for (int i = browsers.count() - 1; i >= 0; i--) {
-            TOBrowser b = browsers.at(i);
-            if (self.windows.index(of: b) < 0) {
-                browsers.remove(at: i);
-            } else if (b != changed) {
+        TOArray<TOWindow> all = self.ownWindows();
+        for (int i = 0; i < all.count(); i++) {
+            TOBrowser b = (TOBrowser)all.at(i);
+            if (b != changed) {
                 b.refresh();
             }
         }
     }
 
-    func calculate() {
-        self.open(TOCalculator(row: 0, column: 0), of: programs.at(2));
+    func filesChanged() {
+        self.refresh(except: nil);
     }
 
-    func inspect() {
-        self.open(TOTritInspector(row: 0, column: 0), of: programs.at(3));
-    }
-
-    // Shows a picture in Paint (ADR-0075, ADR-0076), in the window that has it
-    // if one does, or a new picture.
-    func picture(_ path: TOString?) {
-        TODockItem painters = programs.at(5);
-        for (int i = painters.windows.count() - 1; path != nil && i >= 0; i--) {
-            TOPaint there = (TOPaint)painters.windows.at(i);
-            if (self.windows.index(of: there) >= 0 && (there.path ?? "").isEqual(path ?? "")) {
-                self.show(there);
-                return;
-            }
-        }
-        TOPaint p = TOPaint(path: path, row: 0, column: 0);
-        p.saved = { [weak self] () in
-            self?.refresh(except: nil);
-        };
-        self.open(p, of: painters);
-    }
-
-    // A shell on a terminal of its own (ADR-0089).
-    func runShell() {
-        TOTerminalWindow t = TOTerminalWindow(program: ["/bin/sh"], rows: 24, columns: 80, row: 0, column: 0);
-        self.open(t, of: programs.at(6));
-        t.listen(in: self);
-    }
-
-    func showControls() {
-        self.open(TOGallery(row: 0, column: 0), of: programs.at(4));
-    }
-
-    // Shows a file in Edit, in the window that has it if one does, or a new text.
-    func edit(_ path: TOString?) {
-        for (int i = editors.windows.count() - 1; path != nil && i >= 0; i--) {
-            TOEditor there = (TOEditor)editors.windows.at(i);
-            if (self.windows.index(of: there) >= 0 && (there.path ?? "").isEqual(path ?? "")) {
-                self.show(there);
-                return;
-            }
-        }
-        TOEditor e = TOEditor(path: path, row: 0, column: 0);
-        e.saved = { [weak self] () in
-            self?.refresh(except: nil);
-        };
-        self.open(e, of: editors);
-    }
-
-    // The program that a window belongs to.
-    private func program(of w: TOWindow) -> TODockItem? {
-        for (int i = 0; i < programs.count(); i++) {
-            if (programs.at(i).windows.index(of: w) >= 0) {
-                return programs.at(i);
-            }
-        }
-        return nil;
-    }
-
-    // The menu: what the window that gets the keys can do, then what the
-    // Workspace can.
-    private func fillMenu() {
-        TOWindow? active = self.activeWindow();
-        shown = active;
-        bool none = active == self.mainWindow;
-        TOArray<TOMenuItem> list = TOArray();
-        TOArray<TOMenuItem> others = TOArray();
-        others.add(TOMenuItem(title: "Close", key: keyAlt + 'w', action: { [weak self] (item: TOMenuItem) in
-            self?.activeWindow()?.close();
-        }));
-        others.at(0).enabled = !none;
-        for (int i = 0; i < self.windows.count(); i++) {
-            TOWindow w = self.windows.at(i);
-            if (w == self.mainWindow || w.floating || w.popup) {
-                continue;
-            }
-            TOMenuItem item = TOMenuItem(title: w.title, key: 0,
-                                         action: { [weak self, weak w] (item: TOMenuItem) in
-                guard let window = w else {
-                    return;
-                }
-                self?.show(window);
-            });
-            item.checked = w == active;
-            others.add(item);
-        }
-        if (!none) {
-            guard let w = active else {
-                return;
-            }
-            menu.title = self.program(of: w)?.title ?? w.title;
-            TOArray<TOMenuItem> mine = w.menuItems();
-            for (int i = 0; i < mine.count(); i++) {
-                list.add(mine.at(i));
-            }
+    // Brings the last window of a folder to the front, or opens one.
+    private func showFiles() {
+        TOArray<TOWindow> all = self.ownWindows();
+        if (all.count() == 0) {
+            self.open(path: nil);
         } else {
-            menu.title = "Workspace";
+            self.show(all.at(all.count() - 1));
         }
+    }
+
+    // Programs.
+
+    // Has a program open path, or only come to the front if it is empty. It starts
+    // if it does not run.
+    private func launch(_ program: TOString, path: TOString) {
+        self.launch(program, path: path, fresh: false);
+    }
+
+    // The same, but with an empty path it opens a new window if fresh is true.
+    private func launch(_ program: TOString, path: TOString, fresh: bool) {
+        leaving = false;
+        self.reap();
+        for (int i = 0; i < starting.count(); i++) {
+            if (starting.at(i).name.isEqual(program)) {
+                if (path.length() > 0) {
+                    starting.at(i).paths.add(path);
+                }
+                return;
+            }
+        }
+        bool runs = false;
+        for (int i = 0; i < programs.count(); i++) {
+            runs = runs || programs.at(i).running && programs.at(i).title.isEqual(program);
+        }
+        if (runs && path.length() == 0 && !fresh) {
+            self.link.begin(linkRaise);
+            self.link.add(text: program);
+            self.link.end();
+        } else {
+            self.ask(program, toOpen: path);
+        }
+    }
+
+    func programIsAbsent(_ n: TOString, path p: TOString) {
+        TOArray<TOString> all = ["\(apps)/\(n)"];
+        if (p.length() > 0) {
+            all.add(p);
+        }
+        do {
+            int pid = try TOProcess.spawn(all, inGroup: -1);
+            starting.add(Start(name: n, process: pid));
+        } catch let e {
+            TOAlert why = TOAlert(title: "\(n) did not start", message: e.description(),
+                                  buttons: ["Go On"]);
+            self.runModal(why);
+        }
+    }
+
+    // Waits for the programs that ended. One that did before it connected starts
+    // again when it is asked for.
+    private func reap() {
+        while (true) {
+            guard let s = TOProcess.finished() else {
+                return;
+            }
+            for (int i = starting.count() - 1; i >= 0; i--) {
+                if (starting.at(i).process == s.identifier) {
+                    starting.remove(at: i);
+                }
+            }
+        }
+    }
+
+    func programsChanged(_ names: TOArray<TOString>) {
+        self.reap();
+        for (int i = 1; i < programs.count(); i++) {
+            programs.at(i).running = find(programs.at(i).title, names) >= 0;
+        }
+        for (int i = starting.count() - 1; i >= 0; i--) {
+            Start s = starting.at(i);
+            if (find(s.name, names) >= 0) {
+                starting.remove(at: i);
+                for (int j = 0; j < s.paths.count(); j++) {
+                    self.ask(s.name, toOpen: s.paths.at(j));
+                }
+            }
+        }
+        running = names.count();
+        if (leaving && running == 1) {
+            self.stop();
+        }
+    }
+
+    // Asks the programs to end, and ends after them.
+    private func logOut() {
+        if (running == 1) {
+            self.stop();
+            return;
+        }
+        leaving = true;
+        self.link.begin(linkQuitAll);
+        self.link.end();
+    }
+
+    // The menu.
+
+    func startItems() -> TOArray<TOMenuItem> {
         TOArray<TOMenuItem> starts = TOArray();
         for (int i = 0; i < programs.count(); i++) {
             TODockItem program = programs.at(i);
-            starts.add(TOMenuItem(title: program.title, key: 0, action: { (item: TOMenuItem) in
-                program.launch();
+            bool files = i == 0;
+            starts.add(TOMenuItem(title: program.title, key: 0,
+                                  action: { [weak self] (item: TOMenuItem) in
+                if (files) {
+                    self?.open(path: nil);
+                } else {
+                    self?.launch(program.title, path: "", fresh: true);
+                }
             }));
         }
-        list.add(TOMenuItem(title: "Open", items: starts));
-        list.add(TOMenuItem(title: "Windows", items: others));
-        list.add(TOMenuItem(title: "Log Out", key: 0, action: { [weak self] (item: TOMenuItem) in
-            self?.stop();
-        }));
-        menu.setItems(list);
+        return [TOMenuItem(title: "Open", items: starts)];
+    }
+
+    func moreItems() -> TOArray<TOMenuItem> {
+        return [TOMenuItem(title: "Log Out", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.logOut();
+        })];
+    }
+
+    func staysOpen() -> bool {
+        return true;
     }
 
     func draw() {
-        if (self.activeWindow() != shown) {
-            self.fillMenu();
-        }
+        programs.at(0).running = self.ownWindows().count() > 0;
         super.draw();
     }
 
-    // Only the menu and Ctrl-C leave: Alt Q closes the windows of the program in
-    // front.
+    // Only the menu and Ctrl-C leave: Alt Q closes the folders.
     func handle(key k: int) -> bool {
+        if (k == 3) {
+            self.logOut();
+            return true;
+        }
         if (k != keyAlt + 'q') {
             return super.handle(key: k);
         }
-        TOWindow? active = self.activeWindow();
-        for (int i = 0; i < programs.count(); i++) {
-            TOArray<TOWindow> all = programs.at(i).windows;
-            bool mine = false;
-            for (int j = 0; j < all.count(); j++) {
-                mine = mine || all.at(j) == active;
-            }
-            for (int j = all.count() - 1; mine && j >= 0; j--) {
-                all.at(j).close();
-            }
+        TOArray<TOWindow> all = self.ownWindows();
+        for (int i = all.count() - 1; i >= 0; i--) {
+            all.at(i).close();
         }
         return true;
     }
 }
 
-func main() -> int {
+func main(argc: int, argv: char **) -> int {
     if (!TOTerminal.standardInput().isTerminal()) {
         try? TOFile.standardError().write("workspace: standard input is not a terminal\n");
         return 1;
     }
-    TOCanvas canvas = TOCanvas();
-    if (!canvas.isOpen()) {
-        canvas.end();
-        try? TOFile.standardError().write("workspace: there is no /dev/screen\n");
+    guard let link = connectProgram("Workspace", TOProcess.arguments(argc: argc, argv: argv)) else {
         return 1;
     }
-    Workspace(canvas: canvas).run();
+    Workspace(link: link).run();
     return 0;
 }

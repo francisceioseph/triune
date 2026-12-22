@@ -374,12 +374,12 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 ### M27: A desktop of many programs
 
 - [x] Local sockets (`AF_UNIX`), and descriptors passed through them ([ADR-0098](../adr/0098-local-sockets.md))
-- [ ] A window server in its own process: it owns the screen and the pointer, keeps a buffer for each window, and joins them, painting only what changed
-- [ ] The kit talks to the server through a `TOContext`, as it does to the terminal and the screen today, so programs change little
-- [ ] The programs of the Workspace become processes. A program that ends or hangs takes only its own windows, and the Dock can start any program
-- [ ] A pasteboard shared by all programs, and dragging from one program to another
+- [x] A window server in its own process: it owns the screen and the pointer, keeps the list of what each window shows, and joins them, painting only what changed ([ADR-0099](../adr/0099-window-server.md))
+- [x] The kit talks to the server through a `TOContext`, as it does to the terminal and the screen today, so programs change little
+- [x] The programs of the Workspace become processes. A program that ends or hangs takes only its own windows, and the Dock can start any program
+- [x] A pasteboard shared by all programs, and dragging from one program to another ([ADR-0100](../adr/0100-pasteboard-and-dragging.md))
 
-*Open:* what crosses the socket. Lists of drawing commands, in the spirit of Display PostScript and of `/dev/screen` today, are small; pixels in shared memory are simpler to join. The recommendation is lists for the controls and shared memory for pictures.
+*Settled in ADR-0099:* what crosses the socket is the lists of the kit, in the spirit of Display PostScript, and pictures as copies of what changed in them.
 
 **Demo:** a program with a fault is ended while Paint draws beside it. Text copied in Edit is pasted in Terminal.
 

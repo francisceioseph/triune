@@ -278,6 +278,9 @@ pub struct Classes {
     /// The type parameters that a type may name here: those of the class
     /// whose fields or methods are being read (ADR-0035).
     pub scope: Vec<String>,
+    /// The classes of the module being read, which its fields and methods may
+    /// name before they are declared.
+    pub coming: Vec<String>,
 }
 
 impl Default for Classes {
@@ -342,6 +345,7 @@ impl Classes {
             list: vec![object, string],
             protocols: Vec::new(),
             scope: Vec::new(),
+            coming: Vec::new(),
         }
     }
 
@@ -583,6 +587,9 @@ impl Classes {
                 "Class" => Some(Type::Class),
                 n if self.get(n).is_some_and(|c| any || c.visible) => {
                     Some(Type::Obj(Some(n.to_owned()), self.arguments(ty, n, any)?))
+                }
+                n if self.get(n).is_none() && self.coming.iter().any(|c| c == n) => {
+                    Some(Type::Obj(Some(n.to_owned()), Vec::new()))
                 }
                 n if let Some(p) = self.protocol(n).filter(|p| any || p.visible) => {
                     Some(Type::Proto(p.name.clone()))

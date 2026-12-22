@@ -197,16 +197,19 @@ def module(drawings):
         "// the lines over what is behind it. They start at iconMasks, iconWords words\n"
         "// for each icon.\n"
         f"public int iconSide = {SIDES['icon']};\n"
-        f"public int iconWords = {size['icon']};\n\n"
+        f"public int iconWords = {size['icon']};\n"
+        f"public int iconCount = {len(names['icon'])};\n\n"
         + "".join(f"public int icon{n} = {i};\n" for i, n in enumerate(names["icon"]))
         + "\n// A sign has one layer, in the color of the text beside it.\n"
         f"public int signSide = {SIDES['sign']};\n"
-        f"public int signWords = {size['sign']};\n\n"
+        f"public int signWords = {size['sign']};\n"
+        f"public int signCount = {len(names['sign'])};\n\n"
         + "".join(f"public int sign{n} = {i};\n" for i, n in enumerate(names["sign"]))
         + "\n"
         + "// A place is as a sign, larger: what the shelf of Files shows.\n"
         f"public int placeSide = {SIDES['place']};\n"
-        f"public int placeWords = {size['place']};\n\n"
+        f"public int placeWords = {size['place']};\n"
+        f"public int placeCount = {len(names['place'])};\n\n"
         + "".join(f"public int place{n} = {i};\n" for i, n in enumerate(names["place"]))
         + "\n// The logo has three layers, the pieces for −1, 0 and +1.\n"
         f"public int markWords = {size['mark']};\n\n"

@@ -157,6 +157,7 @@ pub fn lower_keeping(
             c.protocols.insert(0, first);
         }
     }
+    classes.coming = class_names(&m);
     for item in &m.items {
         if let Item::Class(c) = item {
             let sup = add_class(&mut classes, &m.name, c, false)?;
@@ -283,6 +284,7 @@ fn import(m: &Module, interfaces: &[Module]) -> Result<Imported> {
         }
         // Every class first, so that any method's type can name any of
         // them.
+        classes.coming = class_names(im);
         for item in &im.items {
             if let Item::Class(c) = item {
                 let mut c = c.clone();
@@ -573,6 +575,17 @@ fn merge_extensions(m: &Module, classes: &Classes) -> Module {
         }
     }
     out
+}
+
+/// The names of the classes that `m` declares.
+fn class_names(m: &Module) -> Vec<String> {
+    m.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Class(c) => Some(c.name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Adds what the compiler knows of class `c` of `module` before its

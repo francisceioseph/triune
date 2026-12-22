@@ -1,0 +1,25 @@
+// Trit Inspector: the trits of a word, in a window (milestone M27, ADR-0099).
+module Main;
+
+import Link;
+import Programs;
+import System;
+import TUI;
+import Trits;
+
+class InspectorProgram : TOProgram {
+    func open(path p: TOString?) {
+        self.open(TOTritInspector(row: 0, column: 0));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Trit Inspector", arguments) else {
+        return 1;
+    }
+    InspectorProgram program = InspectorProgram(name: "Trit Inspector", link: link);
+    program.open(path: nil);
+    program.run();
+    return 0;
+}

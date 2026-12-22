@@ -8,23 +8,25 @@ import Menu;
 import System;
 import TUI;
 
-// A program in the Dock: its name, its icon, what starts it, and the windows
-// of it that are open.
+// A program in the Dock: its name, its icon, what a click on it does, and whether
+// it runs.
 public class TODockItem {
     public readonly TOString title;
     public readonly int icon;
     public readonly () -> void start;
-    public readonly TOArray<TOWindow> windows;
+    public bool running;
+    // What to do with something dropped on it, if it takes that.
+    public ((TODrag) -> void)? dropped;
 
     public init(title t: TOString, icon i: int, start s: () -> void) {
         super.init();
         _title = t;
         _icon = i;
         _start = s;
-        _windows = TOArray();
+        _running = false;
     }
 
-    // Starts the program, or opens one more window of it.
+    // Starts the program, or brings it to the front.
     public func launch() {
         () -> void begin = _start;
         begin();
@@ -36,36 +38,24 @@ private int tileSide = 64;
 private int tileStep = 65;
 
 // Tiles that float at the right edge. The first is the system's, and opens a
-// menu. A click on another brings the last window of its program to the front,
-// or starts the program if it has none.
+// menu. A click on another launches its program.
 public class TODock : TOWindow {
     private TOArray<TODockItem> items;
     // What the menu of the system holds, asked for when it opens.
     public (() -> TOArray<TOMenuItem>)? systemItems;
     private TOPopup? shown;
+    // The tile that takes what is over it, or -1.
+    private int target;
 
     public init(items list: TOArray<TODockItem>) {
         TOContext x = drawingContext();
         super.init(row: 8, column: x.columns - tileSide - 10,
                    height: (list.count() + 1) * tileStep + 1, width: tileSide + 2);
         self.floating = true;
+        self.stays = true;
         self.autoresizingMask = resizeMinColumn;
         items = list;
-    }
-
-    // Takes out of item the windows that were closed, and returns whether
-    // any is left.
-    private func isRunning(_ item: TODockItem) -> bool {
-        TOApplication? app = (TOApplication?)self.application;
-        guard let a = app else {
-            return false;
-        }
-        for (int i = item.windows.count() - 1; i >= 0; i--) {
-            if (a.windows.index(of: item.windows.at(i)) < 0) {
-                item.windows.remove(at: i);
-            }
-        }
-        return item.windows.count() > 0;
+        target = -1;
     }
 
     public func drawBehind(on screen: TOContext) {
@@ -75,11 +65,15 @@ public class TODock : TOWindow {
 
     public func draw(on screen: TOContext) {
         screen.drawDock(height: self.height, width: self.width);
+        if (target >= 0) {
+            screen.drawFocus(row: 1 + (target + 1) * tileStep, column: 1, height: tileSide,
+                             width: self.width - 2);
+        }
         screen.drawTile(icon: NULL, row: 1, height: tileSide, width: self.width, running: false);
         for (int i = 0; i < items.count(); i++) {
             TODockItem item = items.at(i);
             screen.drawTile(icon: iconMasks + item.icon * iconWords, row: 1 + (i + 1) * tileStep,
-                            height: tileSide, width: self.width, running: self.isRunning(item));
+                            height: tileSide, width: self.width, running: item.running);
         }
     }
 
@@ -138,23 +132,31 @@ public class TODock : TOWindow {
         if (i >= items.count()) {
             return true;
         }
-        TODockItem item = items.at(i);
-        TOApplication? app = (TOApplication?)self.application;
-        if (!self.isRunning(item)) {
-            item.launch();
-            return true;
-        }
-        // The one nearest the front.
-        guard let a = app else {
-            return true;
-        }
-        for (int j = a.windows.count() - 1; j >= 0; j--) {
-            if (item.windows.index(of: a.windows.at(j)) >= 0) {
-                a.show(a.windows.at(j));
-                return true;
-            }
-        }
+        items.at(i).launch();
         return true;
+    }
+
+    // What is dropped on a tile goes to its program.
+    public func accepts(_ drag: TODrag, row r: int, column c: int) -> bool {
+        int i = (r - 1) / tileStep - 1;
+        target = i >= 0 && i < items.count() && items.at(i).dropped != nil ? i : -1;
+        return target >= 0;
+    }
+
+    public func drop(_ drag: TODrag, row r: int, column c: int) {
+        int i = target;
+        target = -1;
+        if (i < 0) {
+            return;
+        }
+        guard let act = items.at(i).dropped else {
+            return;
+        }
+        act(drag);
+    }
+
+    public func dropEnded() {
+        target = -1;
     }
 
     // It stays where it is.

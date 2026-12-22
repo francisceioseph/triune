@@ -48,6 +48,10 @@ public int keyWheelDown = 2000015;
 public int keyMouseDragged = 2000016;
 // A descriptor that the keyboard watches can be read: its source says which.
 public int keySource = 2000017;
+// The window server says something to the program (ADR-0099).
+public int keyNotice = 2000018;
+// What another program drags moved over a window of this one.
+public int keyVisitor = 2000019;
 // Alt and another key: keyAlt plus that key, as keyAlt + 'c'. Alt is the key of
 // commands; letters alone are typed, or look for a name in a list.
 public int keyAlt = 3000000;
@@ -154,6 +158,32 @@ public class TOContext {
         clipLeft = 0;
         clipBottom = r;
         clipRight = c;
+    }
+
+    // Draws in a rectangle of h by w as if it were the part of the screen from
+    // row r and column c on, for a window that is drawn apart.
+    public func place(row r: int, column c: int, height h: int, width w: int) {
+        depth = 0;
+        _surface = 0;
+        originRow = -r;
+        originColumn = -c;
+        clipTop = 0;
+        clipLeft = 0;
+        clipBottom = h;
+        clipRight = w;
+    }
+
+    // Whether each window is drawn apart, for a window server that joins them
+    // with those of other programs (ADR-0099). Then the application calls
+    // begin(_:) and end(_:) around each.
+    public func drawsApart() -> bool {
+        return false;
+    }
+
+    public func begin(_ window: TOWindow) {
+    }
+
+    public func end(_ window: TOWindow) {
     }
 
     // The origin and the rectangle, for a context of another module: the
@@ -1174,6 +1204,11 @@ public class TOKeyboard {
     public readonly int mouseColumn;
     public readonly int mouseButton;
     public readonly bool mousePressed;
+    // Whether what is under the mouse is of this program, and not of another.
+    public bool mouseHere;
+    // Where the mouse is with what another program drags, after keyVisitor.
+    public int visitorRow;
+    public int visitorColumn;
     public readonly int clicks;
     private int pressedAt;    // when, in tenths of a second
     // How far from the first a second click may be.
@@ -1185,6 +1220,7 @@ public class TOKeyboard {
         waiting = -2;
         held = -1;
         _slop = 0;
+        _mouseHere = true;
         _sources = TOArray();
         turn = 0;
     }
@@ -1874,6 +1910,9 @@ private func use(_ list: TOArray<TOMenuItem>, _ k: int) -> bool {
     return false;
 }
 
+private int windowsMade = 0;
+private int timesRaised = 0;
+
 // A view on the screen that holds others in its contentView, with or
 // without a frame and a title, and that knows which of them gets the keys
 // first. Tab and Shift-Tab move that to the next and the previous view
@@ -1901,6 +1940,14 @@ public class TOWindow : TOView {
     // A window that floats is over the others, but under those that pop up,
     // and never gets the keys: a menu, or the Dock.
     public bool floating;
+    // One that floats and stays when its program is behind another: the Dock.
+    public bool stays;
+    // One that is behind those of every program: the desk.
+    public bool isDesk;
+    // The number of the window, which no other of the program has, and how many
+    // windows had come to the front when it did.
+    public readonly int number;
+    public readonly int raised;
     // Whether it is the window that gets the keys; the application says.
     public bool key;
     // Whether its frame has a box that closes it, where the context draws
@@ -1952,6 +1999,16 @@ public class TOWindow : TOView {
     // What a menu shows for the window while it gets the keys.
     public func menuItems() -> TOArray<TOMenuItem> {
         return TOArray();
+    }
+
+    // It comes to the front.
+    func noteRaised() {
+        if (_number == 0) {
+            windowsMade++;
+            _number = windowsMade;
+        }
+        timesRaised++;
+        _raised = timesRaised;
     }
 
     // Called before the window is shown, for one that makes its views then.
@@ -2928,6 +2985,8 @@ public class TOApplication : TOResponder {
     public int interval;
     private bool running;
     private bool stale;
+    // Whether the windows of the program are in front of those of the others.
+    public bool inFront;
     // The view a button went down on, until it goes up, and where that was.
     private TOView? grabbed;
     private int downRow;
@@ -2937,6 +2996,8 @@ public class TOApplication : TOResponder {
     private TODrag? drag;
     private bool asked;
     private TOView? over;
+    // What another program drags over the windows of this one.
+    private TODrag? visitor;
 
     // A program in the terminal.
     public init() {
@@ -2966,6 +3027,7 @@ public class TOApplication : TOResponder {
         _mainWindow.autoresizingMask = resizeWidth + resizeHeight;
         self.show(_mainWindow);
         _interval = 0;
+        _inFront = true;
         running = false;
         stale = true;
         resized = 0;
@@ -3014,6 +3076,7 @@ public class TOApplication : TOResponder {
         window.prepare();
         self.close(window);
         window.application = self;
+        window.noteRaised();
         int i = _windows.count();
         while (i > 0 && self.layer(_windows.at(i - 1)) > self.layer(window)) {
             i--;
@@ -3058,6 +3121,10 @@ public class TOApplication : TOResponder {
 
     // Called every interval tenths of a second while no key comes.
     public func tick() {
+    }
+
+    // The window server said something, which the keyboard has.
+    public func notice() {
     }
 
     // A key that no view of the key window handled. Alt Q and Ctrl-C quit by
@@ -3144,7 +3211,7 @@ public class TOApplication : TOResponder {
         }
         TOWindow w = _windows.at(i);
         if (k == keyMouse) {
-            if (i != _windows.count() - 1 && w != _mainWindow && !w.floating) {
+            if ((i != _windows.count() - 1 || !_inFront) && w != _mainWindow && !w.floating) {
                 self.show(w);
             }
             if (v.acceptsFirstResponder()) {
@@ -3188,6 +3255,9 @@ public class TOApplication : TOResponder {
             asked = true;
             drag = v.dragged(fromRow: downRow - v.rowOnScreen(),
                              column: downColumn - v.columnOnScreen());
+            if (drag != nil) {
+                self.dragBegan(drag ?? TODrag(title: "", text: ""));
+            }
         }
         if (drag != nil) {
             return self.carry(up: up);
@@ -3205,10 +3275,23 @@ public class TOApplication : TOResponder {
         guard let d = drag else {
             return false;
         }
-        int row = _keyboard.mouseRow;
-        int column = _keyboard.mouseColumn;
+        self.seek(d, row: _keyboard.mouseRow, column: _keyboard.mouseColumn, here: _keyboard.mouseHere);
+        if (up) {
+            TOView? taker = over;
+            over = nil;
+            // The server knows that the button is up.
+            drag = nil;
+            self.giveUp();
+            self.put(d, on: taker, row: _keyboard.mouseRow, column: _keyboard.mouseColumn);
+        }
+        return true;
+    }
+
+    // Finds the view at row and column that takes d. If the place is not of this
+    // program, there is none.
+    private func seek(_ d: TODrag, row: int, column: int, here: bool) {
         TOView? at = nil;
-        for (int i = _windows.count() - 1; i >= 0 && at == nil; i--) {
+        for (int i = _windows.count() - 1; here && i >= 0 && at == nil; i--) {
             at = _windows.at(i).hitTest(row: row, column: column);
         }
         over?.dropEnded();
@@ -3222,23 +3305,68 @@ public class TOApplication : TOResponder {
             }
             at = x.superview();
         }
-        if (up) {
-            TOView? taker = over;
-            over = nil;
-            self.giveUp();
-            guard let t = taker else {
-                return true;
-            }
-            t.drop(d, row: row - t.rowOnScreen(), column: column - t.columnOnScreen());
-            t.dropEnded();
+    }
+
+    private func put(_ d: TODrag, on taker: TOView?, row: int, column: int) {
+        guard let t = taker else {
+            return;
         }
-        return true;
+        t.drop(d, row: row - t.rowOnScreen(), column: column - t.columnOnScreen());
+        t.dropEnded();
+    }
+
+    // For a program whose windows are among those of others: the mouse drags
+    // something of this one, and does no more.
+    public func dragBegan(_ d: TODrag) {
+    }
+
+    public func dragGivenUp() {
+    }
+
+    // What another program drags came over a window of this one, is at row and
+    // column, left, or was dropped there.
+    public func visitorCame(_ d: TODrag) {
+        visitor = d;
+    }
+
+    public func visitorMoved(row: int, column: int) {
+        guard let d = visitor else {
+            return;
+        }
+        self.seek(d, row: row, column: column, here: true);
+    }
+
+    public func visitorLeft() {
+        over?.dropEnded();
+        over = nil;
+        visitor = nil;
+    }
+
+    public func visitorDropped(row: int, column: int) {
+        guard let d = visitor else {
+            return;
+        }
+        self.visitorMoved(row: row, column: column);
+        TOView? taker = over;
+        self.visitorLeft();
+        if (taker == nil) {
+            self.take(d);
+            return;
+        }
+        self.put(d, on: taker, row: row, column: column);
+    }
+
+    // Another program dropped d on a window of this one where no view wants it.
+    public func take(_ d: TODrag) {
     }
 
     // Drags nothing any more.
     private func giveUp() {
         over?.dropEnded();
         over = nil;
+        if (drag != nil) {
+            self.dragGivenUp();
+        }
         drag = nil;
         grabbed = nil;
         stale = true;
@@ -3250,9 +3378,18 @@ public class TOApplication : TOResponder {
         _screen.clear();
         _screen.hideCursor();
         TOWindow? active = self.activeWindow();
+        bool apart = _screen.drawsApart();
         for (int i = 0; i < _windows.count(); i++) {
             TOWindow w = _windows.at(i);
-            w.key = w.popup || w == active;
+            w.key = _inFront && (w.popup || w == active);
+            if (apart) {
+                if (w != _mainWindow || w.isDesk) {
+                    _screen.begin(w);
+                    w.display(on: _screen);
+                    _screen.end(w);
+                }
+                continue;
+            }
             if (w.modal) {
                 _screen.drawShade();
             }
@@ -3341,6 +3478,10 @@ public class TOApplication : TOResponder {
         if (stale) {
             self.draw();
             stale = false;
+            // A program whose last window is gone stops here.
+            if (!running) {
+                return;
+            }
         }
         int k = _keyboard.next(timeout: _interval);
         if (k == keyNone) {
@@ -3348,6 +3489,16 @@ public class TOApplication : TOResponder {
                 self.tick();
                 stale = true;
             }
+            return;
+        }
+        if (k == keyNotice) {
+            self.notice();
+            stale = true;
+            return;
+        }
+        if (k == keyVisitor) {
+            self.visitorMoved(row: _keyboard.visitorRow, column: _keyboard.visitorColumn);
+            stale = true;
             return;
         }
         if (k == keySource) {

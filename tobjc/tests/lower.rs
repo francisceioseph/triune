@@ -1726,3 +1726,33 @@ fn an_interface_holds_function_types() {
     let again = tobjc::parse::parse_interface(tokens, &["TOObject", "TOString"]).unwrap();
     assert_eq!(tobjc::interface::write(&again), toi);
 }
+
+/// A method and a field may name a class that comes later, and the C takes it as
+/// an object.
+#[test]
+fn a_class_is_named_before_it_is_declared() {
+    let out = c_of(
+        "module T;
+class A {
+    weak B? friend;
+    B other;
+    func meet(_ b: B) -> B? { friend = b; return b.greeted(); }
+}
+class B {
+    func greeted() -> B? { return self; }
+}
+func main() -> int {
+    A a = A();
+    a.other = B();
+    a.meet(a.other)?.greeted();
+    return 0;
+}
+",
+    );
+    assert!(
+        out.c
+            .contains("((id (*)(id, SEL, id))to_msgSend)(a, TO_sel_meet_"),
+        "{}",
+        out.c
+    );
+}

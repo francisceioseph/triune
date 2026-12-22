@@ -108,3 +108,5 @@ Rules:
 | [0096](0096-text-is-utf-8.md) | Text is UTF-8, from the console to the kit | Proposed |
 | [0097](0097-awk-in-c.md) | Write `awk` in C, as a walk over the tree of the program | Proposed |
 | [0098](0098-local-sockets.md) | Join programs with local sockets, two pipes to a connection | Proposed |
+| [0099](0099-window-server.md) | Give the screen to a window server, which joins the lists of its programs | Proposed |
+| [0100](0100-pasteboard-and-dragging.md) | Keep the pasteboard in a file, and pass what is dragged through the server | Proposed |

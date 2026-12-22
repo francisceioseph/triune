@@ -13,6 +13,7 @@ import TUI;
 class Show : TOApplication {
     private TOCanvas canvas;
     private TODockItem item;
+    private weak TOGallery? last;
 
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
@@ -47,7 +48,7 @@ class Show : TOApplication {
                        TOMenuItem(title: "Two", items: [self.opens("A much longer title")])]);
         self.show(menu);
         TODockItem files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
-            self?.add();
+            self?.launch();
         });
         item = files;
         self.show(TODock(items: [files, TODockItem(title: "Paint", icon: iconPaint,
@@ -61,11 +62,21 @@ class Show : TOApplication {
         });
     }
 
+    // The window that is there comes to the front, or a new one opens.
+    private func launch() {
+        guard let there = last else {
+            self.add();
+            return;
+        }
+        self.show(there);
+    }
+
     // One more window, under the menu and the Dock.
     private func add() {
         TOGallery g = TOGallery(row: 60, column: 560);
         g.closable = true;
-        item.windows.add(g);
+        item.running = true;
+        last = g;
         self.show(g);
     }
 

@@ -514,6 +514,29 @@ pub fn program_names() -> Result<Vec<String>, Vec<String>> {
     Ok(names)
 }
 
+/// The names of the programs of the desktop, in `os/user/apps` (ADR-0099).
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be read.
+pub fn app_names() -> Result<Vec<String>, Vec<String>> {
+    let mut names: Vec<String> = files(&os_dir().join("user/apps"), "to")?
+        .into_iter()
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Program `name` of the desktop, as an executable.
+///
+/// # Errors
+///
+/// As [`program`].
+pub fn app(name: &str) -> Result<Executable, Vec<String>> {
+    objc_program(&os_dir().join(format!("user/apps/{name}.to")))
+}
+
 /// The objects of a program and the shared libraries it uses.
 struct Parts {
     inputs: Vec<tld::Input>,
@@ -737,7 +760,20 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
                 .map_err(err)?;
         }
     }
+    for name in app_names()? {
+        let exec = app(&name).map_err(|mut e| {
+            e.insert(0, format!("program {name}:"));
+            e
+        })?;
+        fs.add_file(&format!("/apps/{name}"), &exec.to_octets())
+            .map_err(err)?;
+        if let Some(page) = manual_page(&name)? {
+            fs.add_file(&format!("/usr/share/man/{name}"), page.as_bytes())
+                .map_err(err)?;
+        }
+    }
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
+    fs.add_symlink("/bin/paint", "/apps/Paint").map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
     for name in port_names() {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
@@ -745,7 +781,7 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.image().map_err(err)
 }
 
-/// The manual page of a program of `os/user/bin`: the comment at the head of its
+/// The manual page of a program of `os/user/bin` or `os/user/apps`: the comment at the head of its
 /// source, without the references to decisions (ADR-0092). The ports bring
 /// theirs in their `root/usr/share/man`, and give `None` here.
 ///
@@ -753,10 +789,10 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
 ///
 /// Returns an error if the source cannot be read or has no such comment.
 pub fn manual_page(name: &str) -> Result<Option<String>, Vec<String>> {
-    let bin = os_dir().join("user/bin");
-    let Some(path) = ["to", "c"]
+    let user = os_dir().join("user");
+    let Some(path) = [("bin", "to"), ("bin", "c"), ("apps", "to")]
         .into_iter()
-        .map(|ext| bin.join(format!("{name}.{ext}")))
+        .map(|(dir, ext)| user.join(format!("{dir}/{name}.{ext}")))
         .find(|p| p.exists())
     else {
         return Ok(None);

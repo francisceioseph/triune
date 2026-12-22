@@ -1,0 +1,33 @@
+nothing: refused
+a frame without windows: believed
+hello again: refused
+a size of 0: refused
+a size below 0: refused
+a size too large: refused
+a frame of -1 windows: refused
+a frame with -1 pictures: refused
+a frame that ends early: refused
+fewer records than it says: refused
+a window far away: refused
+a record of no words: refused
+a record below 0: refused
+a record longer than the list: refused
+a color that is none: refused
+a record of no kind: refused
+a fill outside its window: believed
+a text of more than there is: refused
+a mask at 0: refused
+a mask at the end of all addresses: refused
+a picture that it never sent: refused
+a picture of 0 by 0: refused
+a picture too large: refused
+part of a picture that is not there: refused
+a row past all numbers: refused
+fewer runs than pixels: refused
+more runs than pixels: refused
+a run below 0: refused
+a picture: believed
+a frame before hello: refused
+one that never reads: refused
+of 16 more, refused: 5
+at the end: believed

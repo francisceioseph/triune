@@ -1,0 +1,328 @@
+// Link: the messages between the window server and its programs, over a local
+// socket (milestone M27, ADR-0099).
+module Link;
+
+cimport "errno.h";
+cimport "poll.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/socket.h";
+cimport "sys/un.h";
+cimport "unistd.h";
+import System;
+
+// Where a program finds the server: a folder of its user's, with the socket and
+// the pasteboard.
+public TOString linkVariable = "TRIUNE_SCREEN";
+
+// A message is words: how many they are, what it is, and what goes with that. A
+// text is its octets' number, and then the octets, three to a word.
+//
+// To the server:
+public tword linkHello = 1;       // the version, then the program's name
+public tword linkPixels = 2;      // a picture's number, width and height, a rectangle of it
+                                  // (row, column, height, width), and its pixels, as many
+                                  // words as they take, or fewer: then each is a run of
+                                  // pixels, their number times 19683 plus their color
+public tword linkFrame = 3;       // how many pictures the windows show, and their numbers; how
+                                  // many windows, and for each, the last in front: its number,
+                                  // when it came to the front, its kind, row, column, height
+                                  // and width, how many words of records, and those, or -1 if
+                                  // they are as they were
+public tword linkSetNight = 4;    // 1 for the colors of the night, for every program
+public tword linkOpen = 5;        // a program's name and a path, or an empty text
+public tword linkRaise = 6;       // the name of a program, to bring to the front
+public tword linkQuitAll = 7;     // asks every other program to end
+public tword linkChanged = 8;     // the files changed
+public tword linkDrag = 9;        // the mouse, whose button is down, drags something: its title
+                                  // and its text
+public tword linkGiveUp = 10;     // and drags it no more
+// To the program:
+public tword linkWelcome = 11;    // the rows and columns of the screen, 1 if it is night, and how
+                                  // many windows were opened, to place the next off them
+public tword linkKey = 12;        // a key, as TOKeyboard gives them
+public tword linkMouse = 13;      // keyMouse, keyMouseDragged or a wheel, row, column, button, 1 if
+                                  // that went down, 1 if a window of the program is there
+public tword linkActive = 14;     // 1 if its windows are in front now, else 0
+public tword linkNight = 15;      // 1 for the colors of the night
+public tword linkOpened = 16;     // a path to open, or an empty text for a new window
+public tword linkQuit = 17;       // to end, unless its user says no
+public tword linkPrograms = 18;   // how many programs run, and their names
+public tword linkAbsent = 19;     // the program of a linkOpen does not run; its two texts
+public tword linkFiles = 20;      // another program changed files
+public tword linkEnter = 21;      // something dragged by another program came over a window: its
+                                  // title and its text
+public tword linkOver = 22;       // it is at this row and column
+public tword linkLeft = 23;       // it is there no more
+public tword linkDrop = 24;       // it was dropped at this row and column
+
+public tword linkVersion = 1;
+// The most words of a message, which holds a picture as large as the screen.
+public tword linkLargest = 531441;
+
+// The words of a text of n octets, with their number.
+public func textWordsOf(_ n: tword) -> tword {
+    return 1 + (n + 2) / 3;
+}
+
+// One side of a connection. What is sent waits here until the other side has
+// room for it, and what comes until a message is whole.
+public class TOLink {
+    public readonly int descriptor;
+    // The words of the message that next() found, from its type on.
+    public readonly const tword *words;
+    public readonly tword count;
+    private tword *box;          // the message that comes, or room for it
+    private tword boxRoom;       // in words
+    private tword boxed;         // trytes of it that are there
+    private unsigned char *raw;  // octets as they came
+    private int rawAt;
+    private int rawEnd;
+    private tword *out;          // the messages to send, not yet as octets
+    private tword outRoom;
+    private tword outUsed;       // in words
+    private tword outStart;      // where the message being made starts
+    private tword sent;          // trytes that went out
+    private unsigned char *wire; // some of them as octets
+    private int wireAt;
+    private int wireEnd;
+
+    public init(descriptor fd: int) {
+        super.init();
+        _descriptor = fd;
+        boxRoom = 256;
+        box = (tword *)malloc((size_t)boxRoom * sizeof(tword));
+        outRoom = 256;
+        out = (tword *)malloc((size_t)outRoom * sizeof(tword));
+        raw = (unsigned char *)malloc(2100);
+        wire = (unsigned char *)malloc(2100);
+        boxed = 0;
+        rawAt = 0;
+        rawEnd = 0;
+        outUsed = 0;
+        outStart = 0;
+        sent = 0;
+        wireAt = 0;
+        wireEnd = 0;
+        _count = 0;
+    }
+
+    func dealloc() {
+        close(_descriptor);
+        free(box);
+        free(out);
+        free(raw);
+        free(wire);
+    }
+
+    // To the server whose folder this is, or nil.
+    public class func connected(to folder: TOString) -> TOLink? {
+        TOString path = "\(folder)/socket";
+        struct sockaddr_un a;
+        if (path.length() == 0 || path.length() >= (int)sizeof(a.sun_path)) {
+            return nil;
+        }
+        memset(&a, 0, sizeof(a));
+        a.sun_family = AF_UNIX;
+        strcpy(a.sun_path, path.cString());
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) {
+            return nil;
+        }
+        if (connect(fd, (const struct sockaddr *)&a, sizeof(a)) < 0) {
+            close(fd);
+            return nil;
+        }
+        return TOLink(descriptor: fd);
+    }
+
+    // Sending.
+
+    private func room(for n: tword) -> tword * {
+        if (outUsed + n > outRoom) {
+            outRoom = outRoom * 2 + n;
+            out = (tword *)realloc(out, (size_t)outRoom * sizeof(tword));
+        }
+        tword *at = out + outUsed;
+        outUsed = outUsed + n;
+        return at;
+    }
+
+    // Begins a message; what is added goes into it until end().
+    public func begin(_ kind: tword) {
+        outStart = outUsed;
+        tword *at = self.room(for: 2);
+        at[1] = kind;
+    }
+
+    public func add(_ v: tword) {
+        tword *at = self.room(for: 1);
+        at[0] = v;
+    }
+
+    public func add(words p: const tword *, count n: tword) {
+        memcpy(self.room(for: n), p, (size_t)n * sizeof(tword));
+    }
+
+    // Room for n words, for the caller to fill before it adds anything else.
+    public func space(for n: tword) -> tword * {
+        return self.room(for: n);
+    }
+
+    public func add(text s: TOString) {
+        tword n = (tword)s.length();
+        tword words = textWordsOf(n);
+        tword *at = self.room(for: words);
+        at[words - 1] = 0;
+        at[0] = n;
+        memcpy(at + 1, s.cString(), (size_t)n);
+    }
+
+    public func end() {
+        out[outStart] = outUsed - outStart;
+    }
+
+    // Takes back the last n words added.
+    public func take(back n: tword) {
+        outUsed = outUsed - n;
+    }
+
+    // How many words wait to go out.
+    public func waiting() -> tword {
+        return outUsed;
+    }
+
+    // Sends what waits. If the other side has no room, waits for it, or leaves
+    // the rest for later. Returns false if nobody is there.
+    public func flush(waiting patient: bool) -> bool {
+        while (true) {
+            if (wireAt == wireEnd) {
+                tword left = 3 * outUsed - sent;
+                if (left == 0) {
+                    outUsed = 0;
+                    sent = 0;
+                    return true;
+                }
+                // A tryte is two octets, of its five low trits and its four
+                // high ones.
+                int n = left < 1050 ? (int)left : 1050;
+                const tryte *from = (const tryte *)out + sent;
+                unsigned char *to = wire;
+                for (int i = 0; i < n; i++) {
+                    int t = (int)from[i] + 9841;
+                    int high = t / 243;
+                    to[0] = (unsigned char)(t - 243 * high);
+                    to[1] = (unsigned char)high;
+                    to = to + 2;
+                }
+                sent = sent + (tword)n;
+                wireAt = 0;
+                wireEnd = 2 * n;
+            }
+            ssize_t n = send(_descriptor, wire + wireAt, (size_t)(wireEnd - wireAt),
+                             MSG_NOSIGNAL | (patient ? 0 : MSG_DONTWAIT));
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return errno == EAGAIN;
+            }
+            wireAt = wireAt + (int)n;
+        }
+    }
+
+    // Receiving.
+
+    // Whether a message is there, whole; then words and count tell it, until
+    // the next call. It reads what has come, and waits only if patient. Sets
+    // ended when no more will come, or what came makes no sense.
+    public readonly bool ended;
+
+    public func next(waiting patient: bool) -> bool {
+        if (_count > 0) {
+            _count = 0;
+            boxed = 0;
+        }
+        while (!_ended) {
+            if (rawEnd - rawAt < 2) {
+                int rest = rawEnd - rawAt;
+                if (rest == 1) {
+                    raw[0] = raw[rawAt];
+                }
+                rawAt = 0;
+                rawEnd = rest;
+                ssize_t n = recv(_descriptor, raw + rest, (size_t)(2100 - rest),
+                                 patient ? 0 : MSG_DONTWAIT);
+                if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+                    return false;
+                }
+                if (n <= 0) {
+                    _ended = true;
+                    return false;
+                }
+                rawEnd = rest + (int)n;
+                continue;
+            }
+            // As far as the size, and then as far as that says.
+            tword wanted = boxed < 3 ? 3 : 3 * box[0];
+            tword some = wanted - boxed;
+            if (some > (tword)((rawEnd - rawAt) / 2)) {
+                some = (tword)((rawEnd - rawAt) / 2);
+            }
+            tryte *to = (tryte *)box + boxed;
+            const unsigned char *from = raw + rawAt;
+            for (tword i = 0; i < some; i++) {
+                int t = (int)from[0] + 243 * (int)from[1] - 9841;
+                if (t > 9841) {
+                    _ended = true;
+                    return false;
+                }
+                to[i] = (tryte)t;
+                from = from + 2;
+            }
+            rawAt = rawAt + 2 * (int)some;
+            boxed = boxed + some;
+            if (boxed == 3) {
+                if (box[0] < 2 || box[0] > linkLargest) {
+                    _ended = true;
+                    return false;
+                }
+                if (box[0] > boxRoom) {
+                    tword *larger = (tword *)realloc(box, (size_t)box[0] * sizeof(tword));
+                    if (larger == NULL) {
+                        _ended = true;
+                        return false;
+                    }
+                    box = larger;
+                    boxRoom = box[0];
+                }
+            }
+            if (boxed > 3 && boxed == 3 * box[0]) {
+                _words = box + 1;
+                _count = box[0] - 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether octets came that next() did not look at yet: no wait for the
+    // descriptor tells of them.
+    public func hasMore() -> bool {
+        return rawEnd - rawAt >= 2;
+    }
+
+    // The text at word i of the message, or nil if it is not whole.
+    public func text(at i: tword) -> TOString? {
+        if (i < 1 || i >= _count) {
+            return nil;
+        }
+        tword n = _words[i];
+        if (n < 0 || n > 3 * (_count - i - 1)) {
+            return nil;
+        }
+        TOData d = TOData();
+        d.append(octets: (const char *)(_words + i + 1), count: (int)n);
+        return d.string();
+    }
+}

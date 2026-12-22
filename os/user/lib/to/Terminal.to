@@ -20,7 +20,7 @@ cimport "sys/ioctl.h";
 cimport "sys/wait.h";
 cimport "unistd.h";
 cimport "utf8.h";
-import Editor;
+import Pasteboard;
 import System;
 import TUI;
 
@@ -812,6 +812,26 @@ public class TOCellsView : TOView {
         return true;
     }
 
+    // What is dropped on it is typed, as one word for the shell.
+    public func accepts(_ drag: TODrag, row r: int, column c: int) -> bool {
+        const char *s = drag.text.cString();
+        for (int i = 0; s[i] != '\0'; i++) {
+            if ((unsigned char)s[i] < 32 || s[i] == 127) {
+                return false;
+            }
+        }
+        return _typed != nil;
+    }
+
+    public func drop(_ drag: TODrag, row r: int, column c: int) {
+        TOArray<TOString> parts = drag.text.components(separatedBy: "'");
+        TOString word = parts.at(0);
+        for (int i = 1; i < parts.count(); i++) {
+            word = word.appending("'\\''").appending(parts.at(i));
+        }
+        self.type("'\(word)' ");
+    }
+
     public func scrollWheel(_ lines: int) -> bool {
         int most = _cells.linesAbove();
         if (_cells.onOther) {
@@ -1170,7 +1190,7 @@ public class TOTerminalWindow : TOWindow {
             self?.paste();
         });
         copy.enabled = _view.hasSelection();
-        paste.enabled = takenText() != nil;
+        paste.enabled = hasTakenText();
         return [TOMenuItem(title: "Edit", items: [copy, paste])];
     }
 

@@ -834,8 +834,8 @@ fn the_system_disk_has_room() {
 
 /// The programs and the shared libraries stay small (ADR-0083). When each program
 /// had its own copy of the libraries, 47 programs took 4 567 930 octets, and with
-/// them less than half. There are more by now, and the libraries have floating
-/// point, UTF-8 and more letters.
+/// them less than half. There are more by now, among them awk and the window
+/// server, and the libraries have floating point, UTF-8 and more letters.
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -847,7 +847,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 2_500_000, "{total} octets");
+    assert!(total < 2_600_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -1032,6 +1032,46 @@ fn sockets() {
     let (stop, output) = run("sockets");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(output, include_str!("posix/sockets.out"));
+}
+
+/// The window server (ADR-0099) with programs that send what makes no sense, that
+/// do not read, that are too many or that die: only they go.
+#[test]
+fn clients_that_make_no_sense() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/clients.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_of(&program);
+    let windows = tos::program("windows").unwrap();
+    fs.mkdir("/tmp").unwrap();
+    fs.add_file("/bin/windows", &windows.to_octets()).unwrap();
+    if program.uses.is_empty() {
+        tos::add_libraries(&mut fs).unwrap();
+    }
+    // The middle of the two windows, each time that it changes.
+    let mut seen = Vec::new();
+    let (stop, output, disk) = run_keeping(fs.image().unwrap(), 0, b"", |system, _| {
+        loop {
+            let stop = system.run(Some(system.steps() + 1_000_000))?;
+            let color = i64::from(system.picture().pixels[125 * 1024 + 125].value());
+            if seen.last() != Some(&color) {
+                seen.push(color);
+            }
+            if stop != Stop::StepLimit || system.steps() > 5 * LIMIT {
+                return Ok(stop);
+            }
+        }
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let result = tos::mkfs::read(&disk, "/result").expect("a result");
+    assert_eq!(
+        String::from_utf8_lossy(&result),
+        include_str!("posix/clients.out")
+    );
+    assert!(
+        seen.ends_with(&[look::DESKTOP, 4000, -4000, 4000])
+            || seen.ends_with(&[look::DESKTOP, 4000, -4000, 4000, 0]),
+        "{seen:?}"
+    );
 }
 
 /// Descriptors (ADR-0090): `fcntl`, calls relative to a directory, calls that
@@ -1385,13 +1425,14 @@ fn the_cost_of_drawing() {
     eprintln!("{}", run("cost").1);
 }
 
-/// `paint` alone (ADR-0075): the window of Paint on the desk, with a white
+/// Paint alone (ADR-0075), without the window server: the window of Paint on the desk, with a white
 /// picture; a stroke of the pencil draws, and Alt Q ends it, without a
 /// cursor.
 #[test]
 fn paint_draws_with_the_mouse() {
     use tvm::screen::{PointerEvent, pixel};
-    let paint = tos::program("paint").unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/paint_alone.to");
+    let paint = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let mut after = None;
     let (stop, output) = run_program(&paint, 0, b"", |system, input| {
         let white = pixel(13, 13, 13);
@@ -1442,10 +1483,21 @@ fn paint_draws_with_the_mouse() {
 /// Runs `system` until it waits for input, which takes it some time with
 /// nothing to do, and returns the instructions it took to get there.
 fn settle(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
-    const QUIET: u64 = 1_000_000;
+    settle_after(system, 1_000_000)
+}
+
+/// The same where a program may start, or several work one after the other: the
+/// desktop (ADR-0099).
+fn settle_desk(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
+    settle_after(system, 15_000_000)
+}
+
+/// Runs `system` until its picture stays the same for `quiet` steps, and returns
+/// how many it took to get there.
+fn settle_after(system: &mut System<Typed, Vec<u8>>, quiet: u64) -> std::io::Result<u64> {
     let start = system.steps();
     let mut last = (system.picture(), start);
-    while system.steps() < last.1 + QUIET {
+    while system.steps() < last.1 + quiet {
         if system.run(Some(system.steps() + 20_000))? != Stop::StepLimit {
             break;
         }
@@ -1463,6 +1515,22 @@ fn settle_changed(
     system: &mut System<Typed, Vec<u8>>,
     before: &tvm::screen::Picture,
 ) -> std::io::Result<u64> {
+    settle_changed_after(system, before, 1_000_000)
+}
+
+/// The same on the desktop.
+fn settle_desk_changed(
+    system: &mut System<Typed, Vec<u8>>,
+    before: &tvm::screen::Picture,
+) -> std::io::Result<u64> {
+    settle_changed_after(system, before, 15_000_000)
+}
+
+fn settle_changed_after(
+    system: &mut System<Typed, Vec<u8>>,
+    before: &tvm::screen::Picture,
+    quiet: u64,
+) -> std::io::Result<u64> {
     let start = system.steps();
     while system.picture().pixels == before.pixels {
         assert!(system.steps() < start + LIMIT, "the picture stays the same");
@@ -1470,7 +1538,7 @@ fn settle_changed(
             break;
         }
     }
-    settle(system)?;
+    settle_after(system, quiet)?;
     Ok(system.steps() - start)
 }
 
@@ -2314,7 +2382,7 @@ fn the_workspace_opens_programs_and_windows() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         // Runs until a pixel has a color, for what another program draws.
         let until = |system: &mut System<Typed, Vec<u8>>, x, y, color| {
             let start = system.steps();
@@ -2322,19 +2390,19 @@ fn the_workspace_opens_programs_and_windows() {
                 assert!(system.steps() < start + LIMIT, "({x}, {y}) is not {color}");
                 system.run(Some(system.steps() + 100_000))?;
             }
-            settle(system)
+            settle_desk(system)
         };
         // Each of these changes the picture, however long it takes to start.
         let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
             let before = system.picture();
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
-            settle_changed(system, &before)
+            settle_desk_changed(system, &before)
         };
         let keys = |system: &mut System<Typed, Vec<u8>>, keys: &[u8]| {
             let before = system.picture();
             input.type_in(keys);
-            settle_changed(system, &before)
+            settle_desk_changed(system, &before)
         };
         keep("work-0", &system.picture());
         // A click on what is behind the windows leaves them where they are.
@@ -2349,7 +2417,7 @@ fn the_workspace_opens_programs_and_windows() {
             y: 700,
             button: 1,
         });
-        settle(system)?;
+        settle_desk(system)?;
         assert!(
             before == system.picture().pixels,
             "a click behind the windows changed the picture"
@@ -2359,7 +2427,7 @@ fn the_workspace_opens_programs_and_windows() {
             [at(system, 958, 130), at(system, 958, 195)],
             [look::ACCENT, look::RAISED]
         );
-        // It shows the root in a column, with bin selected, and bin in the
+        // It shows the root in a column, with apps selected, and apps in the
         // next. Right goes there, and Down selects a file.
         assert_eq!(
             [at(system, 300, 50), at(system, 300, 206)],
@@ -2374,9 +2442,9 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 480, 228), look::SELECTION);
         keep("columns-0", &system.picture());
         // A click on a folder in the first column goes back there.
-        click(system, 200, 250)?;
+        click(system, 200, 272)?;
         assert_eq!(
-            [at(system, 300, 250), at(system, 480, 228)],
+            [at(system, 300, 272), at(system, 480, 228)],
             [look::SELECTION, look::SUNKEN]
         );
         keep("columns-1", &system.picture());
@@ -2431,19 +2499,19 @@ fn the_workspace_opens_programs_and_windows() {
             y: 100,
             button: 1,
         });
-        settle(system)?;
+        settle_desk(system)?;
         for i in 1..=5 {
             system.push_pointer(title(400 + 4 * i, 100 + 40 * i));
-            let took = settle(system)?;
+            let took = settle_desk(system)?;
             eprintln!("a move: {took} instructions");
-            assert!(took < 1_000_000, "{took}");
+            assert!(took < 3_000_000, "{took}");
         }
         system.push_pointer(PointerEvent::Release {
             x: 420,
             y: 300,
             button: 1,
         });
-        settle(system)?;
+        settle_desk(system)?;
         keep("work-5", &system.picture());
         // The Dock brings Files to the front, and back goes the calculator,
         // which Alt W closes.
@@ -2453,10 +2521,17 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
         keys(system, b"\x1bw")?;
         assert_eq!(at(system, 958, 260), look::RAISED);
-        // Up to the root, where bin is selected, to etc, the third as folders
+        // Up to the root, where apps is selected, to etc, the fourth as folders
         // of one block have one size, and the larger file there.
         keys(system, b"\r")?;
-        for key in [&b"\x1b[B"[..], b"\x1b[B", b"\r", b"\x1b[F", b"\r"] {
+        for key in [
+            &b"\x1b[B"[..],
+            b"\x1b[B",
+            b"\x1b[B",
+            b"\r",
+            b"\x1b[F",
+            b"\r",
+        ] {
             keys(system, key)?;
         }
         keep("work-6", &system.picture());
@@ -2508,6 +2583,99 @@ fn the_workspace_opens_programs_and_windows() {
     );
 }
 
+/// What goes from one program to another (ADR-0100): a file that the mouse drags
+/// from Files to a tile of the Dock, and to a shell in Terminal, and a text that
+/// Edit copies and the shell gets.
+#[test]
+fn programs_give_things_to_each_other() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let start = b"su -c \"echo it\\'s here >\\\"/it's\\\"; workspace\"\n";
+    let (stop, output, disk) = run_keeping(disk, 0, start, |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        let press = |x, y| PointerEvent::Press { x, y, button: 1 };
+        let release = |x, y| PointerEvent::Release { x, y, button: 1 };
+        let moved = |x, y| PointerEvent::Move { x, y };
+        let mut n = 0;
+        let mut show = |system: &System<Typed, Vec<u8>>| {
+            keep(&format!("give-{n}"), &system.picture());
+            n += 1;
+        };
+        show(system);
+        // The file goes over the desk to the tile of Edit, which is outlined.
+        for event in [press(211, 381), moved(600, 300), moved(982, 170)] {
+            system.push_pointer(event);
+            settle_desk(system)?;
+        }
+        show(system);
+        assert_eq!(at(system, 982, 137), look::ACCENT);
+        system.push_pointer(release(982, 170));
+        settle_desk(system)?;
+        show(system);
+        // Edit copies it all and ends, and a shell still gets that.
+        input.type_in(b"\x1ba\x1bc");
+        settle_desk(system)?;
+        input.type_in(b"\x1bw");
+        settle_desk(system)?;
+        for event in [press(982, 495), release(982, 495)] {
+            system.push_pointer(event);
+        }
+        settle_desk(system)?;
+        input.type_in(b"cat >/got\r");
+        settle_desk(system)?;
+        input.type_in(b"\x1bv\x04");
+        settle_desk(system)?;
+        input.type_in(b"cat ");
+        settle_desk(system)?;
+        show(system);
+        // Terminal goes down, for the line of the file to show, and gets that too.
+        for event in [
+            press(500, 100),
+            moved(500, 300),
+            moved(500, 400),
+            release(500, 400),
+        ] {
+            system.push_pointer(event);
+            settle_desk(system)?;
+        }
+        show(system);
+        for event in [press(211, 381), moved(400, 500), moved(500, 650)] {
+            system.push_pointer(event);
+            settle_desk(system)?;
+        }
+        show(system);
+        for event in [release(500, 650), press(500, 650), release(500, 650)] {
+            system.push_pointer(event);
+            settle_desk(system)?;
+        }
+        input.type_in(b">>/got\r");
+        settle_desk(system)?;
+        show(system);
+        // Log Out.
+        for (x, y) in [(982, 40), (900, 72)] {
+            system.push_pointer(press(x, y));
+            system.push_pointer(release(x, y));
+            system.run(Some(system.steps() + 25_000_000))?;
+        }
+        input.type_in(b"ls /tmp\nexit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let got = tos::mkfs::read(&disk, "/got").expect("what the shell got");
+    assert_eq!(String::from_utf8_lossy(&got), "it's hereit's here\n");
+    // The socket and the pasteboard are gone.
+    assert!(output.ends_with("ls /tmp\n/home/me $ exit\n"), "{output}");
+}
+
 /// Files move between folders with the mouse (ADR-0062): the folder under it
 /// is outlined, Escape gives the drag up, and the shell finds the file where
 /// it was dropped.
@@ -2515,7 +2683,7 @@ fn the_workspace_opens_programs_and_windows() {
 fn the_mouse_moves_files_between_folders() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let start = b"su -c 'mkdir /a /b; echo hello > /a/f; workspace'\n";
+    let start = b"su -c 'mkdir /a /aa; echo hello > /a/f; workspace'\n";
     let (stop, output) = run_on(disk, 0, start, |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
@@ -2526,18 +2694,18 @@ fn the_mouse_moves_files_between_folders() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         let send = |system: &mut System<Typed, Vec<u8>>, event| {
             let before = system.picture();
             system.push_pointer(event);
-            settle_changed(system, &before)
+            settle_desk_changed(system, &before)
         };
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
         let drag = |x, y| PointerEvent::Move { x, y };
         keep("drag-start", &system.picture());
         // The root, with a selected, and f in the next column. A press selects
-        // f, and a move takes it over b, which is outlined.
+        // f, and a move takes it over aa, which is outlined.
         send(system, press(420, 206))?;
         send(system, drag(300, 194))?;
         let took = send(system, drag(200, 228))?;
@@ -2555,14 +2723,14 @@ fn the_mouse_moves_files_between_folders() {
         );
         let before = system.picture();
         input.type_in(b"\x1b");
-        settle_changed(system, &before)?;
+        settle_desk_changed(system, &before)?;
         system.push_pointer(release(200, 228));
-        settle(system)?;
+        settle_desk(system)?;
         keep("drag-1", &system.picture());
         // Again, and dropped there. The second column is left empty. f is still
         // selected, so this press changes nothing.
         system.push_pointer(press(420, 206));
-        settle(system)?;
+        settle_desk(system)?;
         send(system, drag(200, 228))?;
         send(system, release(200, 228))?;
         keep("drag-2", &system.picture());
@@ -2573,26 +2741,27 @@ fn the_mouse_moves_files_between_folders() {
         send(system, press(200, 144))?;
         let before = system.picture();
         input.type_in(b"\x1bnw\r");
-        settle_changed(system, &before)?;
+        settle_desk_changed(system, &before)?;
         send(system, press(168, 50))?;
         system.push_pointer(release(168, 50));
-        settle(system)?;
+        settle_desk(system)?;
         keep("drag-3", &system.picture());
         let line = |s: &System<Typed, Vec<u8>>, y| (205..225).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 404) && !line(system, 426),
+            line(system, 426) && !line(system, 448),
             "w is in the first window"
         );
         // Log Out.
         for event in [press(60, 192), release(60, 192)] {
             system.push_pointer(event);
         }
-        input.type_in(b"ls /a\ncat /b/f\nexit\n");
+        system.run(Some(system.steps() + 25_000_000))?;
+        input.type_in(b"ls /a\ncat /aa/f\nexit\n");
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert!(
-        output.ends_with("/home/me $ ls /a\n/home/me $ cat /b/f\nhello\n/home/me $ exit\n"),
+        output.ends_with("/home/me $ ls /a\n/home/me $ cat /aa/f\nhello\n/home/me $ exit\n"),
         "{output}"
     );
 }
@@ -2629,7 +2798,7 @@ fn a_scene_keeps_its_views() {
             repaint(system, input)?;
             assert!(system.picture() == alone, "after {i}, {key:?}");
             eprintln!("{key:?}: {took} instructions");
-            assert!(took < 1_000_000, "{took}");
+            assert!(took < 3_000_000, "{took}");
         }
         for event in [
             PointerEvent::Press {
@@ -2921,7 +3090,7 @@ fn nothing_is_lost_in_a_session() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         let steps: [&[u8]; 11] = [
             b"t\x1b[Ca", // the file /t/a,
             b"\x1b[3~",  // deleted
@@ -2938,7 +3107,7 @@ fn nothing_is_lost_in_a_session() {
         for (i, keys) in steps.into_iter().enumerate() {
             let before = system.picture();
             input.type_in(keys);
-            settle_changed(system, &before)?;
+            settle_desk_changed(system, &before)?;
             system.run(Some(system.steps() + 8_000_000))?;
             keep(&format!("session-{i}"), &system.picture());
         }
@@ -2977,12 +3146,12 @@ fn files_opens_pictures_in_paint() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         // The file /t/p.ppm, opened, and saved.
         for (i, keys) in [&b"t\x1b[Cp"[..], b"\r", b"\x1bs"].into_iter().enumerate() {
             let before = system.picture();
             input.type_in(keys);
-            settle_changed(system, &before)?;
+            settle_desk_changed(system, &before)?;
             system.run(Some(system.steps() + 8_000_000))?;
             keep(&format!("picture-{i}"), &system.picture());
             if i == 1 {
@@ -3026,13 +3195,13 @@ fn the_workspace_saves_a_drawing() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         let press = |x, y| PointerEvent::Press { x, y, button: 1 };
         let release = |x, y| PointerEvent::Release { x, y, button: 1 };
         let keys = |system: &mut System<Typed, Vec<u8>>, name: &str, keys: &[u8]| {
             let before = system.picture();
             input.type_in(keys);
-            settle_changed(system, &before)?;
+            settle_desk_changed(system, &before)?;
             system.run(Some(system.steps() + 8_000_000))?;
             keep(name, &system.picture());
             std::io::Result::Ok(())
@@ -3041,7 +3210,7 @@ fn the_workspace_saves_a_drawing() {
         let before = system.picture();
         system.push_pointer(press(982, 430));
         system.push_pointer(release(982, 430));
-        settle_changed(system, &before)?;
+        settle_desk_changed(system, &before)?;
         system.run(Some(system.steps() + 8_000_000))?;
         keep("drawing-0", &system.picture());
         let before = system.picture();
@@ -3051,7 +3220,7 @@ fn the_workspace_saves_a_drawing() {
             release(600, 340),
         ] {
             system.push_pointer(e);
-            settle(system)?;
+            settle_desk(system)?;
         }
         assert!(system.picture() != before, "nothing was drawn");
         keys(system, "drawing-2", b"\x1bS")?;
@@ -3223,7 +3392,7 @@ fn the_workspace_runs_a_shell() {
                 return Ok(stop);
             }
         }
-        settle(system)?;
+        settle_desk(system)?;
         let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
@@ -3305,17 +3474,21 @@ fn the_night_is_kept() {
             let start = system.steps();
             let at = (760 * WIDTH_PIXELS + 630) as usize;
             while i64::from(system.picture().pixels[at].value()) != color {
-                assert!(system.steps() < start + LIMIT, "the desktop is not {color}");
+                assert!(
+                    system.steps() < start + LIMIT,
+                    "the desktop is not {color}: {}",
+                    String::from_utf8_lossy(&system.board().console.output())
+                );
                 if system.run(Some(system.steps() + 100_000))? != Stop::StepLimit {
                     break;
                 }
             }
-            settle(system)
+            settle_desk(system)
         };
         let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
-            settle(system)
+            settle_desk(system)
         };
         // The logo in the tile of the system: its minus, its zero, its plus, and
         // the tile between them.
@@ -3344,7 +3517,7 @@ fn the_night_is_kept() {
             let before = system.picture();
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
-            settle_changed(system, &before)
+            settle_desk_changed(system, &before)
         };
         open(system, 982, 235)?;
         open(system, 982, 300)?;
@@ -3362,8 +3535,9 @@ fn the_night_is_kept() {
         // Log Out, in the same menu; and the Workspace again.
         click(system, 982, 40)?;
         click(system, 900, 72)?;
-        input.type_in(b"cat /home/me/.workspace\nworkspace\n");
         until(system, 0)?;
+        settle_desk(system)?;
+        input.type_in(b"cat /home/me/.workspace\nworkspace\n");
         until(system, look::NIGHT_DESKTOP)?;
         // Day, and out.
         click(system, 982, 40)?;
@@ -3371,6 +3545,8 @@ fn the_night_is_kept() {
         until(system, look::DESKTOP)?;
         click(system, 982, 40)?;
         click(system, 900, 72)?;
+        until(system, 0)?;
+        settle_desk(system)?;
         input.type_in(b"cat /home/me/.workspace\nexit\n");
         system.run(Some(system.steps() + LIMIT))
     });

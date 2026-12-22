@@ -6,9 +6,9 @@
 //! of booting and exiting.
 
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
-use tvm::device::Disk;
+use tvm::device::{Arrival, Disk, Input};
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
 
@@ -222,5 +222,113 @@ fn profile() {
     for (name, c) in v.iter().take(60) {
         let tenths = c * 1000 / total;
         eprintln!("{:3}.{}% {name}", tenths / 10, tenths % 10);
+    }
+}
+
+/// What somebody typed, who types nothing more but is still there.
+struct Waiting(Cursor<Vec<u8>>);
+
+impl Input for Waiting {
+    fn next(&mut self, _wait: bool) -> std::io::Result<Arrival> {
+        let mut octet = [0];
+        Ok(match self.0.read(&mut octet)? {
+            0 => Arrival::NotYet,
+            _ => Arrival::Octet(octet[0]),
+        })
+    }
+}
+
+/// The same for the desktop (ADR-0099), while the mouse drags the window of Files:
+/// what each process does for a move.
+#[test]
+#[ignore = "a tool: prints a profile"]
+fn desktop() {
+    use tvm::screen::PointerEvent;
+    const MOVES: i64 = 20;
+    let disk = tos::system_disk().unwrap();
+    let (kernel, kernel_symbols) = tos::kernel_with_symbols().unwrap();
+    let programs = ["windows", "workspace"].map(|n| {
+        (
+            n,
+            tos::program(n).unwrap(),
+            tos::program_symbols(n).unwrap(),
+        )
+    });
+    let libraries = tos::libraries().unwrap();
+    let mut system = System::boot(
+        Config { ram_size: RAM },
+        &tos::firmware().unwrap(),
+        Some(&kernel),
+        Waiting(Cursor::new(b"workspace\n".to_vec())),
+        Vec::new(),
+    )
+    .unwrap();
+    system.attach_disk(Disk::new(Box::new(Cursor::new(disk))).unwrap());
+    system.run(Some(100_000_000)).unwrap();
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    let mut total = 0;
+    let mut current = "";
+    system.push_pointer(PointerEvent::Press {
+        x: 400,
+        y: 50,
+        button: 1,
+    });
+    for i in 0..MOVES {
+        system.push_pointer(PointerEvent::Move {
+            x: 400 + 4 * i,
+            y: 50 + 10 * i,
+        });
+        let end = system.steps() + 3_000_000;
+        while system.steps() < end {
+            for _ in 0..97 {
+                assert!(system.step().unwrap().is_none(), "the machine stopped");
+            }
+            let hart = system.hart();
+            let pc = i128::from(hart.pc());
+            let name = if pc < tos::USER_BASE {
+                let symbol = tos::symbol_at(&kernel_symbols, pc).unwrap_or("?");
+                format!("kernel: {symbol}")
+            } else if let Some(l) = libraries
+                .iter()
+                .rev()
+                .find(|l| i128::from(l.library.file.text_base) <= pc)
+            {
+                let symbol = tos::symbol_at(&l.symbols, pc).unwrap_or("?");
+                format!("{current}: {}: {symbol}", l.library.stub.name)
+            } else {
+                let word = hart.fetch(system.board()).ok().map(|(w, _)| w);
+                let at = usize::try_from(pc - tos::USER_BASE).unwrap();
+                let found = programs.iter().find(|(_, exec, _)| {
+                    at + 2 < exec.text.len()
+                        && word
+                            == Some(tisa::Word::from_trytes([
+                                exec.text[at],
+                                exec.text[at + 1],
+                                exec.text[at + 2],
+                            ]))
+                });
+                match found {
+                    Some((n, _, symbols)) => {
+                        current = n;
+                        format!("{n}: {}", tos::symbol_at(symbols, pc).unwrap_or("?"))
+                    }
+                    None => "(another program)".to_owned(),
+                }
+            };
+            *counts.entry(name).or_default() += 1;
+            total += 1;
+        }
+    }
+    counts.retain(|n, _| !n.contains("scheduler") && !n.contains("idle"));
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+    let work: u64 = v.iter().map(|(_, c)| *c).sum();
+    eprintln!(
+        "{} instructions for a move, of {}",
+        work * 97 / MOVES.unsigned_abs(),
+        total * 97 / MOVES.unsigned_abs()
+    );
+    for (name, c) in v.iter().take(60) {
+        eprintln!("{:8} {name}", c * 97 / MOVES.unsigned_abs());
     }
 }

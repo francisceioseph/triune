@@ -135,7 +135,7 @@ class Animal : TOObject {
 ```
 
 - The superclass follows the colon. A class without one inherits from `TOObject`.
-- A class MUST be declared before a class that inherits from it.
+- A class MUST be declared before a class that inherits from it. Fields, methods and their types may name any class of the module, before it or after.
 
 ### 4.2 Properties and fields
 

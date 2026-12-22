@@ -814,6 +814,9 @@ public class TOBrowser : TOScene {
     // or, with −1, into the one that the list shows. −2 if it is there
     // already, or would go into itself.
     func target(of d: TODrag, column i: int, _ line: int) -> int {
+        if (!d.text.hasPrefix("/")) {
+            return -2;
+        }
         TOString path = self.folder(column: i);
         TOString into = self.path(in: path, self.name(column: i, at: line));
         if (TOTransfer.isInside(into, of: d.text) || into.isEqual(TOTransfer.folder(of: d.text))) {

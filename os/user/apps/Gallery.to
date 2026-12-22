@@ -1,0 +1,25 @@
+// Gallery: every control of the kit, in a window (milestone M27, ADR-0099).
+module Main;
+
+import Gallery;
+import Link;
+import Programs;
+import System;
+import TUI;
+
+class GalleryProgram : TOProgram {
+    func open(path p: TOString?) {
+        self.open(TOGallery(row: 0, column: 0));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Gallery", arguments) else {
+        return 1;
+    }
+    GalleryProgram program = GalleryProgram(name: "Gallery", link: link);
+    program.open(path: nil);
+    program.run();
+    return 0;
+}

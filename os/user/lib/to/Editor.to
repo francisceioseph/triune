@@ -15,24 +15,13 @@ cimport "string.h";
 cimport "unistd.h";
 import Bin;
 import Drafts;
+import Pasteboard;
 import System;
 import TUI;
 import Text;
 import Transfer;
 import Undo;
 import Views;
-
-// What Cut and Copy took, for every text of the program.
-private TOString? taken = nil;
-
-// What was cut or copied last, in any window, or nil.
-public func takenText() -> TOString? {
-    return taken;
-}
-
-public func keepText(_ s: TOString) {
-    taken = s;
-}
 
 private func isWord(_ c: int) -> bool {
     return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c > 127;
@@ -304,7 +293,7 @@ public class TOTextView : TOView {
 
     public func copy() {
         if (selects) {
-            taken = self.selected();
+            keepText(self.selected());
         }
     }
 
@@ -316,17 +305,20 @@ public class TOTextView : TOView {
     }
 
     public func paste() {
-        self.insert(taken ?? "");
+        guard let s = takenText() else {
+            return;
+        }
+        self.insert(s);
     }
 
     // Cuts the line of the cursor.
     private func cutLine() {
         tword n = _text.count();
         if (_line + 1 < n) {
-            taken = _text.string(_line, 0, to: _line + 1, 0);
+            keepText(_text.string(_line, 0, to: _line + 1, 0));
             self.replace(_line, 0, to: _line + 1, 0, with: "");
         } else {
-            taken = _text.string(_line, 0, to: _line, _text.length(_line));
+            keepText(_text.string(_line, 0, to: _line, _text.length(_line)));
             tword before = _line > 0 ? _line - 1 : 0;
             self.replace(before, _line > 0 ? _text.length(before) : 0, to: _line, _text.length(_line),
                          with: "");
@@ -952,7 +944,7 @@ public class TOEditor : TOScene {
         cut.startsGroup = true;
         cut.enabled = writes && view.hasSelection();
         copy.enabled = view.hasSelection();
-        paste.enabled = writes && taken != nil;
+        paste.enabled = writes && hasTakenText();
         TOMenuItem find = self.item("Find", keyAlt + 'f');
         TOMenuItem next = self.item("Find Next", keyAlt + 'g');
         find.startsGroup = true;

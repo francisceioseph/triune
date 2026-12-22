@@ -338,15 +338,52 @@ The mouse drags things from one view to another on the screen of pixels ([ADR-00
 - Escape gives up. Other keys wait, but control keys, such as Ctrl-C, go to the application.
 - `TOList`, `TOTable` and `TOColumns` have closures for these: `dragFrom`, `dropAt`, which says the line to outline, −1 for the whole list or −2 for nowhere, and `dropped`.
 
+Something dragged over a window of another program of the desktop comes to its views in the same way ([ADR-0100](../docs/adr/0100-pasteboard-and-dragging.md)). A program can also take what no view wanted, with `take(_:)`, and a tile of the Dock with `dropped`. The text comes from another program: check it.
+
 A terminal reports no moves, so nothing is dragged there.
+
+### Cut, Copy and Paste
+
+[Pasteboard](user/lib/to/Pasteboard.to) has what was cut or copied last: `keepText(_:)`, `takenText()`, and `hasTakenText()` for a menu. All programs of the desktop share it, as the file `text` in the folder that `TRIUNE_SCREEN` names. Elsewhere it is the program's own.
+
+### Programs of the desktop
+
+A program with windows among those of others is a **`TOProgram`**, of the module [Programs](user/lib/to/Programs.to) ([ADR-0099](../docs/adr/0099-window-server.md)). It is a `TOApplication` whose context, `TOWindowCanvas`, sends the lists of its windows to the window server, `windows`, over a local socket.
+
+```
+class CounterProgram : TOProgram {
+    func open(path p: TOString?) {
+        self.open(Counter(row: 0, column: 0));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    guard let link = connectProgram("Counter", TOProcess.arguments(argc: argc, argv: argv)) else {
+        return 1;
+    }
+    CounterProgram program = CounterProgram(name: "Counter", link: link);
+    program.open(path: nil);
+    program.run();
+    return 0;
+}
+```
+
+- `connectProgram(_:_:)` finds the server that `TRIUNE_SCREEN` names. Without one it runs the program again under a server of its own, so the same file works from the shell of the machine.
+- `open(_:)` places a window and shows it, and `open(path:)` is what another program, or the Dock, asks for.
+- The program has a menu, with the items of its window in front, Windows and Quit, and ends when its last window closes. `startItems()`, `moreItems()` and `staysOpen()` change that.
+- `tellFilesChanged()` says that files changed, and `filesChanged()` hears it. `ask(_:toOpen:)` has another program open a path.
+- `inFront` says whether the program has the keys. Views need not look at it: a window's `key` counts it.
+- The messages are in [Link](user/lib/to/Link.to). The server closes the connection of a program that sends one that makes no sense.
+
+A file in `os/user/apps/` is a program of `/apps`, and the Dock shows it.
 
 ### Menus and the Dock
 
-The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows that **float**: they stay over the others, and never get the keys.
+The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows that **float**: they stay over the others, and never get the keys. The menu hides while another program is in front; the Dock has `stays`, and does not.
 
 - **`TOMenu`**, of the module [Menu](user/lib/to/Menu.to), is a list of `TOMenuItem`s. An item has a title, its `shortcut`, which is the key that does the same, or 0, and an action; or a title and `items`, which a click opens at its side. `enabled` and `checked` are up to the program, and `willOpen` is called before a click, to set them.
 - A window overrides `menuItems()` to say what the menu shows while it is in front. It looks there too for a key with Alt that no view used, and does what that item does.
-- **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what starts the program. A dot says that it runs. The program adds each window it opens to the item's `windows`.
+- **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what a click on it does. A dot shows while its `running` is true.
 - **The logo** is in the tile of the system: a T in three pieces, one for each trit, whose colors are those of `trit-minus` and `accent` by night, on both tiles, and of `on-title-key` for the zero. It is in the same file as the icons, as a `mark`.
 - **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
 
