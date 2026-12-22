@@ -146,7 +146,7 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          /home/me $ ls /bin\n\
-         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\npaint\npasswd\nprintf\nps\npwd\nreadlink\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
+         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\npaint\npasswd\nprintf\nps\npwd\nreadlink\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsums\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
          /home/me $ mkdir w\n\
          /home/me $ cd w\n\
          /home/me/w $ echo 'ternary is balanced' > notes.txt\n\
@@ -875,6 +875,40 @@ fn the_clock_dates_files() {
          usage: date [-r SECONDS] [+FORMAT]\n\
          / $ exit\n"
     );
+}
+
+/// The demo of ternary real numbers (ADR-0104): the sums and errors are those that
+/// exact fractions give, and a machine that computes itself is faster.
+#[test]
+fn sums_compares_the_real_numbers() {
+    let (stop, output) = boot(&system_disk(), b"sums 1000\nsums x\nexit\n");
+    assert_eq!(stop, Stop::Exit(2), "{output}");
+    let rows: Vec<Vec<&str>> = output
+        .lines()
+        .skip_while(|l| !l.starts_with("float"))
+        .take(4)
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let texts: Vec<&[&str]> = rows.iter().map(|r| &r[..3]).collect();
+    assert_eq!(
+        texts,
+        [
+            ["float", "99.99905", "-0.00095367431640625"],
+            ["double", "99.9999999999986", "-1.4068746168049984e-12"],
+            ["__tfloat", "99.99999871", "-1.293168570648311788177e-06"],
+            [
+                "__tdouble",
+                "99.99999999999999999542",
+                "-4.578729925916610555247e-18"
+            ],
+        ]
+    );
+    let times: Vec<u64> = rows.iter().map(|r| r[3].parse().unwrap()).collect();
+    assert!(
+        10 * times[2] < times[0] && 10 * times[3] < times[1],
+        "{times:?}"
+    );
+    assert!(output.contains("usage: sums [TIMES]"), "{output}");
 }
 
 /// Blocks change only the speed (ADR-0056): a session that starts programs,

@@ -4,7 +4,7 @@ init: /etc/inittab:8: a wrong line
 first
 init: /bin/nothing: No such file or directory
 soon over
-/ $ sleep 4; ps -A -o pid,ppid,sid,tty,s,comm
+/ $ sleep 3; ps -A -o pid,ppid,sid,tty,s,comm
 soon over
 ?
 service

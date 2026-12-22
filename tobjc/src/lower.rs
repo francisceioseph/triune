@@ -3213,7 +3213,10 @@ impl Gen {
                     Val::new(n.clone(), unknown())
                 }
             }
-            ExprKind::Number(s) => Val::new(s.clone(), unknown()),
+            ExprKind::Number(s) => {
+                let ty = real_literal(s).map_or_else(unknown, |c| Type::C(c.into()));
+                Val::new(s.clone(), ty)
+            }
             ExprKind::Str(s) => {
                 let i = self.strings.len();
                 self.strings.push(s.clone());
@@ -3227,7 +3230,7 @@ impl Gen {
             ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
             ExprKind::Unknown => Val::new("0", Type::Tribool),
             ExprKind::Boxed(x) => {
-                if matches!(&x.kind, ExprKind::Number(n) if n.contains('.')) {
+                if matches!(&x.kind, ExprKind::Number(n) if real_literal(n).is_some()) {
                     return Err(Diag::new(x.pos, "a `TONumber` holds an integer"));
                 }
                 let class = self.foundation_class("TONumber", e.pos)?;
@@ -3337,7 +3340,9 @@ impl Gen {
                 let c = self.value(cond)?;
                 let a = self.value(yes)?;
                 let b = self.value(no)?;
-                let ty = if b.ty.is_nullable() {
+                let ty = if let Some(real) = common_real(&[a.ty.c(), b.ty.c()]) {
+                    Type::C(real.into())
+                } else if b.ty.is_nullable() {
                     a.ty.nullable()
                 } else {
                     a.ty
@@ -3501,8 +3506,9 @@ impl Gen {
     }
 
     /// `a <=> b`: −1, 0 or 1, a `trit`, as `a` is less than, equal to or
-    /// greater than `b`. Each operand is evaluated once, into a temporary
-    /// of its own type.
+    /// greater than `b`. Each operand is evaluated once, into a temporary:
+    /// of a real type if either is a real number, so that an integer beside
+    /// one becomes one, and not the other way.
     fn compare(&mut self, e: &Expr, a: &Expr, b: &Expr) -> Result<Val> {
         if self.f.scopes.is_empty() {
             return Err(Diag::new(
@@ -3517,11 +3523,11 @@ impl Gen {
                 return Err(Diag::new(x.pos, "`<=>` compares numbers, not objects"));
             }
         }
-        let c_type = [&va.ty, &vb.ty]
-            .into_iter()
-            .map(Type::c)
-            .find(|c| !c.is_empty())
-            .unwrap_or_else(|| "long".to_owned());
+        let types = [va.ty.c(), vb.ty.c()];
+        let c_type = common_real(&types)
+            .or_else(|| types.iter().map(String::as_str).find(|c| !c.is_empty()))
+            .unwrap_or("long")
+            .to_owned();
         let i = self.f.cmps.len();
         self.f.cmps.push(c_type);
         Ok(Val::new(
@@ -3618,8 +3624,11 @@ impl Gen {
         } else {
             vb
         };
-        let t = if assigns || ["+", "-", "*", "/", "%"].contains(&op) {
+        let t = if assigns {
             va.ty
+        } else if ["+", "-", "*", "/", "%"].contains(&op) {
+            // A real number on either side makes the result one, as in C.
+            common_real(&[va.ty.c(), vb.ty.c()]).map_or(va.ty, |c| Type::C(c.into()))
         } else {
             unknown()
         };
@@ -3945,6 +3954,10 @@ impl Gen {
             format!("to_string_of_cstring(({}) ? \"true\" : \"false\")", v.code)
         } else if integer {
             format!("to_string_of_long((long)({}))", v.code)
+        } else if !c.contains('*') && words.contains(&"__tdouble") {
+            format!("to_string_of_tdouble({})", v.code)
+        } else if !c.contains('*') && words.contains(&"__tfloat") {
+            format!("to_string_of_tfloat({})", v.code)
         } else if !c.contains('*') && words.contains(&"double") {
             format!("to_string_of_double({})", v.code)
         } else if !c.contains('*') && words.contains(&"float") {
@@ -4043,6 +4056,15 @@ impl Gen {
             }
             parts.push(Self::convert(p, v).code);
         }
+        // A message to nil gives 0, and here in a register of real numbers, which
+        // `to_msgSend` leaves alone.
+        let ret = sig.ret.c();
+        let real = is_type(&ret, "__tfloat") || is_type(&ret, "__tdouble");
+        let entry = if entry == "to_msgSend" && real {
+            "to_msgSendReal"
+        } else {
+            entry
+        };
         Ok(format!(
             "(({}){entry})({})",
             sig.c_pointer(receiver_type),
@@ -4050,6 +4072,42 @@ impl Gen {
         ))
     }
 }
+
+/// Whether `name` is a word of the C type `c`, which is no pointer.
+fn is_type(c: &str, name: &str) -> bool {
+    !c.contains('*') && c.split_whitespace().any(|w| w == name)
+}
+
+/// The type of an operation on two C types of which one is a real number: the
+/// wider of them. Whether the two may meet is for `tricc` to say.
+fn common_real(types: &[String; 2]) -> Option<&'static str> {
+    ["__tdouble", "__tfloat", "double", "float"]
+        .into_iter()
+        .find(|name| types.iter().any(|c| is_type(c, name)))
+}
+
+/// The type of the literal `s` if it is a real number.
+fn real_literal(s: &str) -> Option<&'static str> {
+    if s.starts_with('\'') || s.starts_with("0h") {
+        return None;
+    }
+    if s.starts_with("0t") {
+        let single = s.ends_with(['f', 'F']);
+        let name = if single { "__tfloat" } else { "__tdouble" };
+        return s.contains(['.', 'p', 'P']).then_some(name);
+    }
+    if s.starts_with("0x") || s.starts_with("0X") {
+        return s.contains(['.', 'p', 'P']).then_some("double");
+    }
+    s.contains(['.', 'e', 'E'])
+        .then(|| match s.to_ascii_lowercase() {
+            s if s.ends_with("tf") => "__tfloat",
+            s if s.ends_with('t') => "__tdouble",
+            s if s.ends_with('f') => "float",
+            _ => "double",
+        })
+}
+
 /// A statement whose value is `c ? a : b` with a `try` beginning a branch,
 /// as the statements that run only the branch chosen (ADR-0051):
 ///

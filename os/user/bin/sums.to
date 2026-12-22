@@ -1,0 +1,58 @@
+// sums: adds 0.1 many times in each of the four types of real numbers, and says
+// how far the sum is from the true one (ADR-0104). 0.1 has no end in base 2 nor in
+// base 3, so each type adds a number that is not quite 0.1, and then rounds.
+module Sums;
+
+import System;
+
+cimport "stdio.h";
+cimport "time.h";
+
+// A line: the type, its sum, how far that is from the true one, and the time of
+// the processor in microseconds.
+func show(type: TOString, sum: TOString, error: TOString, time: long) {
+    printf(c"%-10s %-24s %-24s %7ld\n", type.cString(), sum.cString(), error.cString(), time);
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    int n = args.count() == 2 ? (int)args.at(1).longValue() : 10000;
+    if (args.count() > 2 || n < 1) {
+        return usage("sums [TIMES]");
+    }
+    printf(c"%-10s %-24s %-24s %7s\n", c"type", c"sum", c"error", c"time");
+
+    long start = (long)clock(), time = 0;
+    float f = 0;
+    for (int i = 0; i < n; i++) {
+        f += 0.1f;
+    }
+    time = (long)clock() - start;
+    // The error is itself found in the wider type of the same family.
+    show("float", "\(f)", "\(f - n / 10.0)", time);
+
+    start = (long)clock();
+    double d = 0;
+    for (int i = 0; i < n; i++) {
+        d += 0.1;
+    }
+    time = (long)clock() - start;
+    show("double", "\(d)", "\(d - n / 10.0)", time);
+
+    start = (long)clock();
+    __tfloat t = 0;
+    for (int i = 0; i < n; i++) {
+        t += 0.1tf;
+    }
+    time = (long)clock() - start;
+    show("__tfloat", "\(t)", "\(t - n / 10.0t)", time);
+
+    start = (long)clock();
+    __tdouble w = 0;
+    for (int i = 0; i < n; i++) {
+        w += 0.1t;
+    }
+    time = (long)clock() - start;
+    show("__tdouble", "\(w)", "\(w - n / 10.0t)", time);
+    return 0;
+}

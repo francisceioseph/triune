@@ -116,3 +116,18 @@ longjmp:
         LI      a0, 1
 longjmp_return:
         RET
+
+; <tmath.h>: what one instruction does (spec §13.5).
+        .global tsqrt, tsqrtf, tfma, tfmaf
+tsqrt:
+        FSQRT.D f1, f1
+        RET
+tsqrtf:
+        FSQRT.W f1, f1
+        RET
+tfma:
+        FMA.D   f1, f1, f2, f3
+        RET
+tfmaf:
+        FMA.W   f1, f1, f2, f3
+        RET

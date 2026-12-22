@@ -63,6 +63,8 @@ module Zoo;
 - **F5.** `trit` and `tribool` are distinct types, although both are a `__trit` in C: one is given for the other only through a cast.
 
 - **M26.** `float` and `double` are C's ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)). A literal begins with a digit, `0.5` and not `.5`, and a point before a letter is that of a message: `1.e5` is one to `1`. A `TONumber` holds an integer.
+- **M32.** `__tfloat` and `__tdouble` are those of Tri-C, with its literals, operators and conversions ([spec §11.7](../spec/11-c-abi.md#117-tri-c-extensions), [ADR-0104](../docs/adr/0104-ternary-real-types.md)). A point after a literal that begins with `0t` belongs to it if a trit follows: `0t1.T` is 2/3, and `0t1.x` a message to `0t1`.
+- **M32.** An operation or a `c ? a : b` with a real number on one side has the type of the real one, or of the wider one if both are real.
 
 ### 2.2 Object types
 
@@ -254,7 +256,7 @@ window.resize(width: 800, height: 600)
   - When the receiver's type is a class, the compiler MUST report an error if neither the class nor its superclasses declare the selector.
   - When the receiver is `id`, the compiler finds the method among the classes it knows. If two methods with that selector have different types, the message is an error.
 - **Arguments** are converted to the parameter types, as in a C call.
-- **A message to `nil`** gives 0, `false` or `nil` of the result type.
+- **A message to `nil`** gives 0, `false` or `nil` of the result type. A message whose result is a `__tfloat` or a `__tdouble` goes through `to_msgSendReal`, which puts that 0 in `f1`, and is `to_msgSend` for any other receiver.
 - **F3.** `#selector(m)`, `#selector(m(a:b:))` and `#selector(m(_:))` are values of type `SEL`: the selector of a method declared with those labels, by the rule of §4.3. `#selector(resize(width:height:))` is `resizeWithWidth:height:`.
 
 ### 5.3 Creating objects
@@ -277,7 +279,7 @@ window.resize(width: 800, height: 600)
   - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
 - **M8.** ([ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md))
   - `"pid \(pid): \(name)"` interpolates: `\(` starts an expression, which ends at the `)` that matches it, and the string holds its description. `\\(` is a backslash and `(`.
-  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; **M26.** a `double` or `float` with 15 or 6 digits, or with up to 2 or 3 more if they are needed to tell it from the others; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
+  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; **M26.** a `double` or `float` with 15 or 6 digits, or with up to 2 or 3 more if they are needed to tell it from the others; **M32.** a `__tdouble` or `__tfloat` with the fewest digits that give it back; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
   - **M12.** The element of a C array or pointer, `a[i]` or `*p`, has the type it is declared with, so `"\(pids[n - 1])"` needs no cast ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)).
   - A string that interpolates is a new, owned `TOString`, not an immortal one.
 
@@ -295,6 +297,7 @@ window.resize(width: 800, height: 600)
 - `<=>` binds tighter than `<` and looser than `<<`. `&&&` binds as `&&`, and `|||` as `||`.
 - The operands of `&&&`, `|||` and `~~~` are `tribool`s; a `bool` is converted first.
 - `<=>` compares numbers, not objects.
+- **M32.** If an operand is a real number, both temporaries have its type, or the wider one of two. With a NaN `<=>` gives 0.
 
 ### 5.6 Closures
 

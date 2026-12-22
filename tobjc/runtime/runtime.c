@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tmath.h>
 #include <unistd.h>
 #include <tobjc.h>
 
@@ -395,6 +396,18 @@ id to_string_of_float(float x) {
     do {
         snprintf(buf, sizeof buf, "%.*g", digits, (double)x);
     } while (digits++ < 9 && strtof(buf, NULL) != x);
+    return new_string(buf);
+}
+
+id to_string_of_tdouble(__tdouble x) {
+    char buf[40];
+    strfromtd(buf, sizeof buf, 0, x);
+    return new_string(buf);
+}
+
+id to_string_of_tfloat(__tfloat x) {
+    char buf[40];
+    strfromtf(buf, sizeof buf, 0, x);
     return new_string(buf);
 }
 

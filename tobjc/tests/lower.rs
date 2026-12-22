@@ -1112,6 +1112,47 @@ fn real_numbers() {
     assert!(e.contains("a `TONumber` holds an integer"), "{e}");
 }
 
+/// The ternary reals of Tri-C, in every place a type has (ADR-0104).
+#[test]
+fn ternary_real_numbers() {
+    let c = c_of(
+        "module M;
+         class Body {
+             __tdouble mass;
+             func scaled(by: __tfloat) -> __tdouble { return self.mass * by; }
+         }
+         func f(b: Body?, x: __tfloat, d: double) -> TOString {
+             __tdouble z = b?.scaled(by: x) + 0t1.T + 0t1p-3;
+             trit t = 1 <=> z;
+             trit u = x <=> 0.1tf;
+             trit v = 1 <=> d;
+             TOString s = \"\\(1 / d) \\(2 * 0.5) \\(3 - x) \\(-0.1t)\";
+             return \"\\(z) \\(x)\";
+         }",
+    )
+    .c;
+    for part in [
+        "(__tdouble (*)(id, SEL, __tfloat))to_msgSendReal)",
+        "0t1.T",
+        "0t1p-3",
+        "__tdouble TO_l_0, TO_r_0;",
+        "__tfloat TO_l_1, TO_r_1;",
+        "double TO_l_2, TO_r_2;",
+        "to_string_of_tdouble(z)",
+        "to_string_of_tfloat(x)",
+        "to_string_of_double((1 / d))",
+        "to_string_of_double((2 * 0.5))",
+        "to_string_of_tfloat((3 - x))",
+        "to_string_of_tdouble(-(0.1t))",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    for number in ["1.5t", "0t1p-3"] {
+        let e = error_of(&format!("module M; func f() {{ id x = #{number}; }}"));
+        assert!(e.contains("a `TONumber` holds an integer"), "{e}");
+    }
+}
+
 #[test]
 fn strings_interpolate_values() {
     let c = c_of(

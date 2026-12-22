@@ -246,6 +246,28 @@ fn strings_describe_their_values() {
     );
 }
 
+/// The ternary reals of Tri-C are types of `TObjC` like the others (ADR-0104).
+#[test]
+fn ternary_reals() {
+    let (stop, output) = run_to("reals");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "2.25 kg, 0.5, 1.124999999964150350115\n\
+         3.25 58\n\
+         1058\n\
+         nil: 0 0 after 9.75\n\
+         integral: 6\n\
+         root: 1.802775637731994646559\n\
+         error: below zero\n\
+         0.3333333333333333333333 0.6666666666666666666667 0.03703703703703703703704 0.1 \
+         0.10000000000318663554532 inf nan\n\
+         1 -1 0 1 1 -1\n\
+         more\n\
+         0 objects alive\n"
+    );
+}
+
 /// Closures capture by value, strongly or weakly, and free what they hold
 /// (ADR-0052).
 #[test]

@@ -16,7 +16,7 @@
 │  Firmware: the services of the full platform, in M       │
 ├─────────────────────────────────────────────────────────┤
 │  TISA: the architecture contract                         │
-│  base ISA · extension "B" · privileged architecture      │
+│  base ISA · extensions "B" and "F" · privileged part     │
 ├─────────────────────────────────────────────────────────┤
 │  TVM: the virtual machine         (or, someday, silicon) │
 │  hart · RAM · console · timer · disk · real-time clock   │

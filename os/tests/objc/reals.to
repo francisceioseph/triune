@@ -1,0 +1,92 @@
+// Ternary reals in every place a type has (ADR-0104): properties, parameters,
+// results, closures, captures, errors, messages to nil and descriptions.
+module Main;
+
+import Foundation;
+cimport "stdio.h";
+cimport "tmath.h";
+
+class Body {
+    __tdouble mass;
+    __tfloat size;
+    readonly __tdouble energy;
+
+    init(mass: __tdouble, size: __tfloat) {
+        super.init();
+        self.mass = mass;
+        self.size = size;
+        _energy = mass * size;
+    }
+
+    // More of them than there are registers for, between other arguments.
+    func many(_ a: __tdouble, b: int, c: __tfloat, d: long, e: __tdouble, f: __tdouble,
+              g: __tfloat, h: __tdouble, i: __tdouble, j: __tfloat, k: TOString) -> __tdouble {
+        return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + k.length();
+    }
+
+    func root() throws -> __tdouble {
+        if (self.mass < 0) {
+            throw TOError(message: "below zero");
+        }
+        return tsqrt(self.mass);
+    }
+
+    func description() -> TOString { return "\(self.mass) kg"; }
+}
+
+class Heavy : Body {
+    func many(_ a: __tdouble, b: int, c: __tfloat, d: long, e: __tdouble, f: __tdouble,
+              g: __tfloat, h: __tdouble, i: __tdouble, j: __tfloat, k: TOString) -> __tdouble {
+        return 1000 + super.many(a, b: b, c: c, d: d, e: e, f: f, g: g, h: h, i: i, j: j, k: k);
+    }
+}
+
+func integral(f: (__tdouble) -> __tdouble, to: __tdouble, steps: int) -> __tdouble {
+    __tdouble sum = 0, step = to / steps;
+    for (int i = 0; i < steps; i++) {
+        sum += f((i + 0.5t) * step) * step;
+    }
+    return sum;
+}
+
+func show() {
+    Body b = Body(mass: 2.25t, size: 0.5tf);
+    "\(b), \(b.size), \(b.energy)".print();
+    b.mass = b.mass + 1;
+    Body h = Heavy(mass: 1, size: 1);
+    "\(b.mass) \(b.many(1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1, k: "abc"))".print();
+    "\(h.many(1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1, k: "abc"))".print();
+
+    Body? none = nil;
+    __tdouble before = b.mass * 3;
+    "nil: \(none?.mass) \(none?.size) after \(before)".print();
+
+    __tdouble k = 3;
+    "integral: \(integral({ (x: __tdouble) -> __tdouble in return k * x; }, 2, 9))".print();
+
+    do {
+        __tdouble r = try b.root();
+        "root: \(r)".print();
+        b.mass = -1;
+        r = try b.root();
+        "root: \(r)".print();
+    } catch let e {
+        "error: \(e)".print();
+    }
+
+    __tdouble third = 1.0t / 3, not = 0.0t / 0.0t;
+    __tfloat tenth = 0.1tf;
+    "\(third) \(0t1.T) \(0t1p-3) \(tenth) \((__tdouble)tenth) \(1.0t / 0) \(not)".print();
+    "\(1 <=> third) \(third <=> 1) \(third <=> not) \(tenth <=> 0.1t) \(1 <=> 0.5) \(0 <=> 0.5)".print();
+    branch (third <=> tenth) {
+        case 1: "more".print();
+        case 0: "as much".print();
+        case -1: "less".print();
+    }
+}
+
+func main() -> int {
+    show();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

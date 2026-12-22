@@ -6,6 +6,7 @@
 | **Balanced ternary** | Positional base-3 notation whose digits are −1, 0 and +1. |
 | **BiT** | *Binary-in-Ternary*, the storage model that lets binary C types live in ternary memory. See [ADR-0003](adr/0003-posix-and-binary-interop.md). |
 | **Conformance suite** | Self-checking assembly programs, derived from the specification, that any TISA implementation can run. See [`conformance/`](../conformance/README.md). |
+| **`F27`, `F54`** | The formats of real numbers in balanced ternary, of a word and of a doubleword: `__tfloat` and `__tdouble` in Tri-C. See [spec/13](../spec/13-ternary-reals.md). |
 | **Heptavintimal** | Base 27. One heptavintimal digit = 3 trits. TRIUNE's compact notation, analogous to hexadecimal. See [spec/01](../spec/01-data-types.md#heptavintimal-notation). |
 | **LST / MST** | Least / most significant trit. |
 | **Normative** | Text that defines required behavior. Only `spec/` is normative. |
@@ -18,7 +19,7 @@
 | **TAS** | TRIUNE Assembler: translates the assembly language of [spec/10](../spec/10-assembly-language.md) into objects and program images. |
 | **TISA** | TRIUNE Instruction Set Architecture: the specification in `spec/`. |
 | **TLD** | TRIUNE Linker: combines objects into a program image. See [`tld/`](../tld/README.md). |
-| **Tri-C** | TRIUNE's C dialect: standard C under the BiT model, plus the native ternary types `__trit`, `__tryte` and `__tword`. See [spec/11](../spec/11-c-abi.md). |
+| **Tri-C** | TRIUNE's C dialect: standard C under the BiT model, plus the native ternary types `__trit`, `__tryte`, `__tword`, `__tfloat` and `__tdouble`. See [spec/11](../spec/11-c-abi.md). |
 | **tricc** | The Tri-C compiler. See [ADR-0018](adr/0018-tricc-compiler.md) and [`tricc/`](../tricc/README.md). |
 | **Triune OS** | The Unix-like operating system planned for TRIUNE. |
 | **Trit** | A *tr*inary dig*it*; one of {T, 0, 1}. |

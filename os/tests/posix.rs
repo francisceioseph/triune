@@ -7,6 +7,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::rc::Rc;
 
+use tisa::Word;
+use tisa::real::{self, F54, Format};
 use tos::mkfs::Fs;
 use tvm::device::{Arrival, Disk, Input};
 use tvm::machine::{Config, Stop};
@@ -1036,6 +1038,114 @@ fn floating_point() {
         assert_eq!(line, want);
     }
     assert_eq!(output.replace("\r\n", "\n"), include_str!("posix/real.out"));
+}
+
+/// A number as `tmath.c` writes its two words.
+fn ternary_real(high: &str, low: &str) -> F54 {
+    let word = |w: &str| Word::new(w.parse().unwrap()).unwrap();
+    F54::from_words(word(high), word(low))
+}
+
+/// What `tisa::real` reads in `text`.
+fn read_real(text: &str, format: Format) -> F54 {
+    let x = match text.strip_prefix('-') {
+        Some(rest) => -real::parse(rest, format).unwrap(),
+        // A sign is in the trits.
+        None => real::parse(text, format).unwrap(),
+    };
+    x.cut(format)
+}
+
+/// Whether `text` gives `x` back, and no decimal number with one digit fewer does.
+fn is_shortest(text: &str, x: F54, format: Format) -> bool {
+    let (digits, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let fraction = digits.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+    let whole: i128 = digits.replace(['-', '.'], "").parse().unwrap();
+    let (mut whole, mut place) = (whole, exponent.parse::<i32>().unwrap() - fraction);
+    while whole % 10 == 0 {
+        whole /= 10;
+        place += 1;
+    }
+    let sign = if text.starts_with('-') { "-" } else { "" };
+    let shorter = [whole / 10, whole / 10 + 1];
+    read_real(text, format) == x
+        && (whole < 10
+            || shorter
+                .iter()
+                .all(|w| read_real(&format!("{sign}{w}e{}", place + 1), format) != x))
+}
+
+/// `<tmath.h>` (ADR-0104), against `tisa::real`, which computes in another way.
+#[test]
+fn text_of_ternary_reals() {
+    let (stop, output) = run_with("tmath", 0, |system| system.run(Some(3 * LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace("\r\n", "\n");
+    let (mut read, mut written, mut rest) = (0, 0, String::new());
+    for line in output.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f[0] == "read" {
+            let digits = "3".repeat(2998);
+            let (text, length) = match f[1] {
+                "thirds" => (format!("0.{digits}"), 3000),
+                "above" => (
+                    format!("4431469059826250547964.5{}1", "0".repeat(2286)),
+                    2311,
+                ),
+                "zeros" => ("7e-3".to_owned(), 3004),
+                text => (text.to_owned(), text.len()),
+            };
+            let x = read_real(&text, Format::F54);
+            assert_eq!(ternary_real(f[2], f[3]), x, "{line}");
+            assert_eq!(
+                ternary_real(f[4], f[5]),
+                read_real(&text, Format::F27),
+                "{line}"
+            );
+            assert_eq!(f[6], length.to_string(), "{line}");
+            let out = x == F54::INFINITY || x == F54::ZERO && !["0", "0t0"].contains(&f[1]);
+            assert_eq!(f[7], if out { "34" } else { "0" }, "{line}");
+            read += 1;
+        } else if f[0] == "write" {
+            let (x, single) = (ternary_real(f[1], f[2]), ternary_real(f[6], f[7]));
+            assert!(is_shortest(f[3], x, Format::F54), "{line}");
+            assert_eq!(read_real(f[4], Format::F54), x, "{line}");
+            assert_eq!(read_real(f[5], Format::F54), x, "{line}");
+            assert_eq!(single, x.cut(Format::F27), "{line}");
+            if single.is_nan() || single == F54::INFINITY || single == -F54::INFINITY {
+                assert!(f[8].ends_with("inf"), "{line}");
+            } else if single == F54::ZERO {
+                assert_eq!(f[8], "0", "{line}");
+            } else {
+                assert!(is_shortest(f[8], single, Format::F27), "{line}");
+            }
+            written += 1;
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    assert_eq!((read, written), (58, 67));
+    assert_eq!(
+        rest,
+        "' +7x' 7 'x'\n\
+         '-0t1T' -2 ''\n\
+         '0tx' 0 'tx'\n\
+         '1e' 1 'e'\n\
+         '1e+' 1 'e+'\n\
+         '0t1p' 1 'p'\n\
+         'inf' inf ''\n\
+         '-Infinity' -inf ''\n\
+         'NaN' nan ''\n\
+         '' 0 ''\n\
+         '.' 0 '.'\n\
+         'x' 0 'x'\n\
+         '1.2.3' 1.2 '.3'\n\
+         0.7 0.6666667 0.6666666666667 0.6666666666666666667 0.6666666666666666666666667 \
+         1e+05 0.001 0tT.1 0t0 -inf 0.333 24 3\n\
+         1.4142135623730950488018 1 1\n\
+         1 1\n"
+    );
 }
 
 /// `/dev/processes`, and the time that processes run (ADR-0092).

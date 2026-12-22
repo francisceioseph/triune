@@ -391,10 +391,10 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] A format of balanced ternary, as an extension of TISA with a chapter of its own ([spec chapter 13](../../spec/13-ternary-reals.md)). There is no sign trit, and a result is rounded by cutting trits off
 - [x] The instructions in `tisa`, `tvm` and `tas`, and in `tref`, which computes them independently; tests in `conformance/`
 - [x] The registers of each process, kept by the kernel, and by `setjmp`
-- [ ] Types of their own in Tri-C and TObjC, beside `float` and `double`, which stay binary ([ADR-0095](../adr/0095-floating-point-in-software.md)). A conversion between the two is a cast
-- [ ] Writing and reading them in decimal and in ternary
+- [x] Types of their own in Tri-C and TObjC, beside `float` and `double`, which stay binary ([ADR-0095](../adr/0095-floating-point-in-software.md)). A conversion between the two is a cast
+- [x] Writing and reading them in decimal and in ternary: `<tmath.h>`, and the strings of TObjC
 
-**Demo:** the same sum in both formats, with the error and the instructions of each.
+**Demo:** `sums` adds 0.1 ten thousand times in each type. A step takes about 410 instructions in `float`, 220 in `double` and 11 in `__tfloat` and `__tdouble`, which the machine computes itself. The sum is wrong by 0.097, 1.6 × 10⁻¹⁰, 1.3 × 10⁻⁴ and 4.4 × 10⁻¹⁶. Done.
 
 ### M28: The kit grows up
 

@@ -7,14 +7,22 @@
 ; cache of the class with registers that carry no argument, and jumps to
 ; it: the implementation sees the caller's registers, stack arguments and
 ; return address, and returns straight to the caller. If the cache has no
-; entry, the arguments wait in a frame while a lookup in C finds it.
+; entry, the arguments wait in a frame while a lookup in C finds it. Those in
+; f1 … f6 stay there: the lookup has nothing to do with real numbers.
 ;
 ; A pointer in memory is 8 octets (spec §11.2), so it takes four
 ; instructions to load. Offsets: isa 0 and refcount 9 in an object; cache
 ; 57 and cache_size 60 in a class; sel 0 and imp 3 in an entry of a cache.
 
         .section .text.to_msgSend
-        .global to_msgSend, to_msgSendSuper
+        .global to_msgSend, to_msgSendSuper, to_msgSendReal
+
+; to_msgSend, for a result in f1: a message to nil gives 0 there. It is apart so
+; that a program without ternary reals runs no instruction for them (spec §13.7).
+to_msgSendReal:
+        BNE     a0, zero, to_msgSend
+        FMV     f1, f0
+        RET
 
 ; id to_msgSend(id receiver, SEL sel, ...)
 to_msgSend:

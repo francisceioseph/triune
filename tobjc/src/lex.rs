@@ -276,17 +276,23 @@ pub fn literal_len(text: &str) -> usize {
 
 /// How long the number at the start of `s` is: letters and digits, a point,
 /// and a sign after the `e` or the `p` of an exponent (ADR-0095). A point
-/// before a letter is that of a message.
+/// before a letter is that of a message; but before a trit it belongs to a
+/// literal in balanced ternary, as in `0t1.T` (ADR-0104).
 fn number(s: &[char]) -> usize {
     let at = |i: usize| s.get(i).copied().unwrap_or(' ');
     let hex = at(0) == '0' && matches!(at(1), 'x' | 'X');
-    let ternary = at(0) == '0' && matches!(at(1), 't' | 'h');
-    let exponent = |c: char| !ternary && matches!((hex, c), (false, 'e' | 'E') | (true, 'p' | 'P'));
+    let ternary = at(0) == '0' && at(1) == 't';
+    let base27 = at(0) == '0' && at(1) == 'h';
+    let exponent =
+        |c: char| !base27 && matches!((hex || ternary, c), (false, 'e' | 'E') | (true, 'p' | 'P'));
     let ends = |c: char| {
+        if ternary {
+            return matches!(c, 'T' | '0' | '1');
+        }
         (hex && (c.is_ascii_hexdigit() || c == 'p')) || !(c.is_alphabetic() || c == '.' || c == '_')
     };
     let mut n = 0;
-    let mut point = ternary;
+    let mut point = base27;
     loop {
         let c = at(n);
         if c.is_ascii_alphanumeric() || c == '_' {
@@ -332,14 +338,36 @@ mod tests {
 
     #[test]
     fn real_numbers_and_messages_to_none() {
-        for text in ["1.5", "1.5e-3", "2e+10f", "0x1.8p-3", "0x.fp1", "1.", "3e8"] {
+        for text in [
+            "1.5",
+            "1.5e-3",
+            "2e+10f",
+            "0x1.8p-3",
+            "0x.fp1",
+            "1.",
+            "3e8",
+            "0.1t",
+            "2.5tf",
+            "0t1.T",
+            "0t1.01p-3",
+            "0t1p-3f",
+            "0tT0.1p+2",
+        ] {
             assert_eq!(
                 kinds(text),
                 [Kind::Number(text.into()), Kind::Eof],
                 "{text}"
             );
         }
-        for (text, n) in [("0x1e+1", 4), ("0h1E+1", 4), ("x.y", 4), ("1..2", 5)] {
+        for (text, n) in [
+            ("0x1e+1", 4),
+            ("0h1E+1", 4),
+            ("x.y", 4),
+            ("1..2", 5),
+            ("0t1.x", 4),
+            ("0t1.T.x", 4),
+            ("0h1.T", 4),
+        ] {
             assert_eq!(kinds(text).len(), n, "{text}: {:?}", kinds(text));
         }
     }

@@ -215,7 +215,7 @@ fn what_the_table_says() {
     let (status, output) = talk(
         &[("inittab", table), ("service", service)],
         &[
-            ("$ ", "sleep 4; ps -A -o pid,ppid,sid,tty,s,comm\n"),
+            ("$ ", "sleep 3; ps -A -o pid,ppid,sid,tty,s,comm\n"),
             ("$ ", "kill -9 $$\n"),
         ],
     );

@@ -85,6 +85,8 @@ struct TOString {
    the implementation before calling. */
 id to_msgSend(id receiver, SEL sel, ...);
 id to_msgSendSuper(struct TOSuper *super, SEL sel, ...);
+/* to_msgSend for a result of the type __tfloat or __tdouble: nil gives 0 there. */
+id to_msgSendReal(id receiver, SEL sel, ...);
 
 /* The lookup the trampolines call when the cache of cls has no sel: it
    aborts if no class has it. */
@@ -180,6 +182,8 @@ id to_string_of_cstring(const char *s);
 id to_string_of_long(long n);
 id to_string_of_double(double x);
 id to_string_of_float(float x);
+id to_string_of_tdouble(__tdouble x);
+id to_string_of_tfloat(__tfloat x);
 id to_string_of_tribool(long t);
 id to_interpolate(int n, ...);
 

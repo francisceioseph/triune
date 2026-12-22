@@ -16,9 +16,33 @@ type Result<T> = std::result::Result<T, Diag>;
 
 /// Words that begin a type.
 const TYPE_WORDS: &[&str] = &[
-    "void", "char", "short", "int", "long", "signed", "unsigned", "float", "double", "const",
-    "volatile", "_Bool", "__trit", "__tryte", "__tword", "trit", "tryte", "tword", "bool",
-    "tribool", "id", "SEL", "Class", "struct", "enum",
+    "void",
+    "char",
+    "short",
+    "int",
+    "long",
+    "signed",
+    "unsigned",
+    "float",
+    "double",
+    "__tfloat",
+    "__tdouble",
+    "const",
+    "volatile",
+    "_Bool",
+    "__trit",
+    "__tryte",
+    "__tword",
+    "trit",
+    "tryte",
+    "tword",
+    "bool",
+    "tribool",
+    "id",
+    "SEL",
+    "Class",
+    "struct",
+    "enum",
 ];
 
 /// Binary operators by precedence, lowest first; assignment and `?:` are
