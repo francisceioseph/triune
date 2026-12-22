@@ -379,6 +379,25 @@ id to_string_of_long(long n) {
     return new_string(buf);
 }
 
+/* The digits that tell x from every other double, or nearly as few. */
+id to_string_of_double(double x) {
+    char buf[32];
+    int digits = 15;
+    do {
+        snprintf(buf, sizeof buf, "%.*g", digits, x);
+    } while (digits++ < 17 && strtod(buf, NULL) != x);
+    return new_string(buf);
+}
+
+id to_string_of_float(float x) {
+    char buf[32];
+    int digits = 6;
+    do {
+        snprintf(buf, sizeof buf, "%.*g", digits, (double)x);
+    } while (digits++ < 9 && strtof(buf, NULL) != x);
+    return new_string(buf);
+}
+
 id to_string_of_tribool(long t) {
     return new_string(t > 0 ? "true" : t < 0 ? "false" : "unknown");
 }

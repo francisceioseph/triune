@@ -3214,6 +3214,9 @@ impl Gen {
             ExprKind::Bool(b) => Val::new(if *b { "1" } else { "0" }, Type::C("_Bool".into())),
             ExprKind::Unknown => Val::new("0", Type::Tribool),
             ExprKind::Boxed(x) => {
+                if matches!(&x.kind, ExprKind::Number(n) if n.contains('.')) {
+                    return Err(Diag::new(x.pos, "a `TONumber` holds an integer"));
+                }
                 let class = self.foundation_class("TONumber", e.pos)?;
                 self.create(&class, "initWithLong:", std::slice::from_ref(&**x), e.pos)?
             }
@@ -3897,7 +3900,8 @@ impl Gen {
     }
 
     /// A string that describes `v`, owned: an object's `description`, an
-    /// integer in decimal, a `bool` as `true` or `false`, a `tribool` as
+    /// integer in decimal, a real number with the digits that tell it from
+    /// the others (ADR-0095), a `bool` as `true` or `false`, a `tribool` as
     /// `true`, `unknown` or `false`, a C string's
     /// text (ADR-0038).
     fn describe(&mut self, v: Val, pos: Pos) -> Result<Val> {
@@ -3928,6 +3932,10 @@ impl Gen {
             format!("to_string_of_cstring(({}) ? \"true\" : \"false\")", v.code)
         } else if integer {
             format!("to_string_of_long((long)({}))", v.code)
+        } else if !c.contains('*') && words.contains(&"double") {
+            format!("to_string_of_double({})", v.code)
+        } else if !c.contains('*') && words.contains(&"float") {
+            format!("to_string_of_float({})", v.code)
         } else if c.matches('*').count() == 1 && words.contains(&"char") {
             format!("to_string_of_cstring({})", v.code)
         } else {
@@ -3939,7 +3947,7 @@ impl Gen {
             return Err(Diag::new(
                 pos,
                 format!(
-                    "a string describes an object, an integer, a `bool`, a `tribool` or a C string, not a {name}: convert it"
+                    "a string describes an object, a number, a `bool`, a `tribool` or a C string, not a {name}: convert it"
                 ),
             ));
         };

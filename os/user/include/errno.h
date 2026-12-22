@@ -30,6 +30,7 @@ extern int errno;
 #define ENOSPC 28
 #define ESPIPE 29
 #define EPIPE 32
+#define EDOM 33 /* of <math.h>: no system call gives it */
 #define ERANGE 34
 #define ENAMETOOLONG 36
 #define ELOOP 40

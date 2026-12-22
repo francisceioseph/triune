@@ -240,6 +240,7 @@ fn strings_describe_their_values() {
         "n = -42, true, unknown, C, Rex\n\
          a point: (3, -4); nothing: nil\n\
          nested: [2] and [1, 2]\n\
+         reals: 0.1 0.3333333333333333 0.43333333333333335 0.5 0.1\n\
          quotes \"Rex\" and \\(not this)\n\
          0 objects alive\n"
     );

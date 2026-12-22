@@ -23,3 +23,7 @@ printf '%y\n' 1 2>/dev/null; echo "status $?"
 printf 'a%' 2>/dev/null; echo " status $?"
 printf 2>/dev/null; echo "status $?"
 test $(printf 'a\0b%c' '' | wc -c) -eq 4; echo "octets of 0 $?"
+printf '%f|%.2f|%e|%g|%G|%a|%10.3f|%-10.1e|%+g|% g|%010.2f\n' 1.5 2.675 12345.678 1e-10 1e-10 1.5 3.14159 9.99 2 2 -1.5
+printf '%g %g %f\n' "'A" '' inf
+printf '%g\n' 1.5x 2>/dev/null; echo "status $?"
+printf '%.*f|%*.1f\n' 3 2.5 8 2.25

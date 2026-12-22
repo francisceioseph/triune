@@ -46,10 +46,12 @@ use lex::{Kind, Token};
 use tisa::object::Object;
 
 /// The runtime linked with every program: start-up code and support
-/// routines, written in TAS (ADR-0022).
+/// routines, written in TAS (ADR-0022), and floating point, in Tri-C
+/// (ADR-0095).
 pub const RUNTIME: &[(&str, &str)] = &[
     ("crt0.s", include_str!("../runtime/crt0.s")),
     ("rt.s", include_str!("../runtime/rt.s")),
+    ("float.c", include_str!("../runtime/float.c")),
 ];
 
 /// Where compilation stops.
@@ -201,6 +203,22 @@ fn dump_tokens(toks: &[Token]) -> String {
     s
 }
 
+/// The file of [`RUNTIME`] with floating point: only programs that use it
+/// have it.
+pub const FLOAT: &str = "float.c";
+
+/// Whether `object` calls a function of [`FLOAT`].
+fn uses_float(object: &Object) -> bool {
+    let (_, text) = RUNTIME
+        .iter()
+        .find(|(n, _)| *n == FLOAT)
+        .expect("tricc has it");
+    object
+        .externs
+        .iter()
+        .any(|name| name.starts_with("__") && text.contains(&format!(" {name}(")))
+}
+
 /// One input of [`build`]: C source, assembly or an object.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -224,10 +242,7 @@ pub fn build(
 ) -> core::result::Result<(tisa::image::Image, Vec<Diagnostic>), Vec<String>> {
     let mut objects = Vec::new();
     let mut warnings = Vec::new();
-    let runtime = RUNTIME
-        .iter()
-        .map(|(n, t)| Input::Asm(format!("<runtime>/{n}"), (*t).to_string()));
-    for input in inputs.iter().cloned().chain(runtime) {
+    let mut add = |input: Input, objects: &mut Vec<tld::Input>| {
         let (name, object) = match input {
             Input::C(name, text) => {
                 let out =
@@ -243,6 +258,18 @@ pub fn build(
             Input::Object(name, obj) => (name, obj),
         };
         objects.push(tld::Input { name, object });
+        Ok::<_, Vec<String>>(())
+    };
+    for input in inputs.iter().cloned() {
+        add(input, &mut objects)?;
+    }
+    for (name, text) in RUNTIME {
+        let (path, text) = (format!("<runtime>/{name}"), (*text).to_string());
+        if *name != FLOAT {
+            add(Input::Asm(path, text), &mut objects)?;
+        } else if objects.iter().any(|o| uses_float(&o.object)) {
+            add(Input::C(path, text), &mut objects)?;
+        }
     }
     let linked =
         tld::link(&objects).map_err(|es| es.iter().map(ToString::to_string).collect::<Vec<_>>())?;

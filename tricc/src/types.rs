@@ -37,6 +37,10 @@ pub enum Type {
     LongLong,
     /// `unsigned long long`.
     ULongLong,
+    /// `float`: binary32 of IEEE 754.
+    Float,
+    /// `double` and `long double`: binary64.
+    Double,
     /// `__trit`: one trit, stored in a tryte.
     Trit,
     /// `__tryte`: 9 trits.
@@ -245,7 +249,8 @@ pub mod basic {
     ctor! {
         void => Void, bool_ => Bool, char_ => Char, schar => SChar, uchar => UChar,
         short => Short, ushort => UShort, int => Int, uint => UInt, long => Long,
-        ulong => ULong, llong => LongLong, ullong => ULongLong, trit => Trit,
+        ulong => ULong, llong => LongLong, ullong => ULongLong, float => Float,
+        double => Double, trit => Trit,
         tryte => Tryte, tword => Tword,
     }
 
@@ -321,9 +326,14 @@ impl Type {
             Self::Void | Self::Func(_) => 0,
             Self::Bool | Self::Char | Self::SChar | Self::UChar | Self::Trit | Self::Tryte => 1,
             Self::Short | Self::UShort => 2,
-            Self::Int | Self::UInt => 4,
+            Self::Int | Self::UInt | Self::Float => 4,
             Self::Tword => 3,
-            Self::Long | Self::ULong | Self::LongLong | Self::ULongLong | Self::Ptr(_) => 8,
+            Self::Long
+            | Self::ULong
+            | Self::LongLong
+            | Self::ULongLong
+            | Self::Double
+            | Self::Ptr(_) => 8,
             Self::Array(t, n) => t.size() * n.unwrap_or(0),
             Self::Const(t) => t.size(),
             Self::Struct(s) => s.def.borrow().as_ref().map_or(0, |d| d.size),
@@ -384,10 +394,22 @@ impl Type {
         self.is_binary() || self.is_ternary()
     }
 
-    /// Whether the type is a scalar: an integer or a pointer.
+    /// Whether the type is `float` or `double`.
+    #[must_use]
+    pub fn is_real(&self) -> bool {
+        matches!(self.plain(), Self::Float | Self::Double)
+    }
+
+    /// Whether the type is an arithmetic type: an integer or a real one.
+    #[must_use]
+    pub fn is_arithmetic(&self) -> bool {
+        self.is_integer() || self.is_real()
+    }
+
+    /// Whether the type is a scalar: an arithmetic type or a pointer.
     #[must_use]
     pub fn is_scalar(&self) -> bool {
-        self.is_integer() || matches!(self.plain(), Self::Ptr(_))
+        self.is_arithmetic() || matches!(self.plain(), Self::Ptr(_))
     }
 
     /// Whether the type is a pointer.
@@ -422,7 +444,7 @@ impl Type {
     pub fn is_pair(&self) -> bool {
         matches!(
             self.plain(),
-            Self::Long | Self::ULong | Self::LongLong | Self::ULongLong
+            Self::Long | Self::ULong | Self::LongLong | Self::ULongLong | Self::Double
         )
     }
 
@@ -559,6 +581,8 @@ impl Type {
             Self::ULong => Self::ULong,
             Self::LongLong => Self::LongLong,
             Self::ULongLong => Self::ULongLong,
+            Self::Float => Self::Float,
+            Self::Double => Self::Double,
             Self::Trit => Self::Trit,
             Self::Tryte => Self::Tryte,
             Self::Tword => Self::Tword,
@@ -567,7 +591,7 @@ impl Type {
     }
 }
 
-/// Whether every scalar inside `t` is binary: integers, pointers (stored as
+/// Whether every scalar inside `t` is binary: integers, reals, pointers (stored as
 /// octets, spec §11.2), and structures and arrays of them.
 #[must_use]
 pub fn all_binary(t: &Type) -> bool {
@@ -576,7 +600,7 @@ pub fn all_binary(t: &Type) -> bool {
             .struct_def()
             .is_some_and(|d| d.members.iter().all(|m| all_binary(&m.ty))),
         Type::Array(e, _) => all_binary(e),
-        _ => t.is_binary() || t.is_ptr(),
+        _ => t.is_binary() || t.is_real() || t.is_ptr(),
     }
 }
 
@@ -617,6 +641,8 @@ impl fmt::Display for Type {
             Self::ULong => f.write_str("unsigned long"),
             Self::LongLong => f.write_str("long long"),
             Self::ULongLong => f.write_str("unsigned long long"),
+            Self::Float => f.write_str("float"),
+            Self::Double => f.write_str("double"),
             Self::Trit => f.write_str("__trit"),
             Self::Tryte => f.write_str("__tryte"),
             Self::Tword => f.write_str("__tword"),

@@ -160,6 +160,8 @@ pub struct Expr {
 pub enum ExprKind {
     /// An integer constant of the expression's type (binary or ternary).
     Int(i128),
+    /// A constant of the type `float` or `double`.
+    Real(f64),
     /// A string literal: its index in [`Unit::strings`]. An array lvalue.
     Str(usize),
     /// A variable or function. An lvalue (a function designator for functions).
@@ -258,6 +260,15 @@ impl Expr {
     pub const fn int(&self) -> Option<i128> {
         match self.kind {
             ExprKind::Int(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of a constant of a real type.
+    #[must_use]
+    pub const fn real(&self) -> Option<f64> {
+        match self.kind {
+            ExprKind::Real(v) => Some(v),
             _ => None,
         }
     }
@@ -582,6 +593,7 @@ fn bits(b: Option<Bits>) -> String {
 pub fn expr(e: &Expr) -> String {
     let inner = match &e.kind {
         ExprKind::Int(v) => return format!("{v}:{}", e.ty),
+        ExprKind::Real(v) => return format!("{v:?}:{}", e.ty),
         ExprKind::Str(i) => format!("string {i}"),
         ExprKind::Var(v) => return v.name.clone(),
         ExprKind::Decay(a) => format!("decay {}", expr(a)),

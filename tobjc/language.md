@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation), [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12) and [ADR-0052](../docs/adr/0052-tobjc-closures.md) (closures).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation), [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12), [ADR-0052](../docs/adr/0052-tobjc-closures.md) (closures) and [ADR-0095](../docs/adr/0095-floating-point-in-software.md) (real numbers).
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -62,7 +62,7 @@ module Zoo;
 - **F5.** A `bool` becomes a `tribool` where it is stored: in an initializer, an assignment, an argument or a `return` ([ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md#1-ternary-control-flow)).
 - **F5.** `trit` and `tribool` are distinct types, although both are a `__trit` in C: one is given for the other only through a cast.
 
-There is no floating point, as in Tri-C.
+- **M26.** `float` and `double` are C's ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)). A literal begins with a digit, `0.5` and not `.5`, and a point before a letter is that of a message: `1.e5` is one to `1`. A `TONumber` holds an integer.
 
 ### 2.2 Object types
 
@@ -277,7 +277,7 @@ window.resize(width: 800, height: 600)
   - After `[`, an expression followed by `,` or `]` starts an array, and one followed by `:` a dictionary; one followed by a name is a message's receiver.
 - **M8.** ([ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md))
   - `"pid \(pid): \(name)"` interpolates: `\(` starts an expression, which ends at the `)` that matches it, and the string holds its description. `\\(` is a backslash and `(`.
-  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
+  - An object is described by its `description()`, `nil` by `nil`; an integer in decimal; **M26.** a `double` or `float` with 15 or 6 digits, or with up to 2 or 3 more if they are needed to tell it from the others; a `bool` as `true` or `false`; a `tribool` as `true`, `unknown` or `false`; a C string by its text. A value of any other type MUST be converted first.
   - **M12.** The element of a C array or pointer, `a[i]` or `*p`, has the type it is declared with, so `"\(pids[n - 1])"` needs no cast ([ADR-0051](../docs/adr/0051-tobjc-small-fixes.md)).
   - A string that interpolates is a new, owned `TOString`, not an immortal one.
 

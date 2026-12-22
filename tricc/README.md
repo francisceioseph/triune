@@ -27,17 +27,18 @@ Errors are reported as `file:line:column: error: message`, followed by the sourc
 The first version accepts the subset of ADR-0022:
 
 - every integer type of the LP64 model of [spec §11.1](../spec/11-c-abi.md#111-data-types), with 32-bit `size_t` and `ptrdiff_t` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)), 64-bit arithmetic included, and the ternary types `__trit`, `__tryte` and `__tword` with their operators, literals and built-ins;
+- `float` and `double`, in the formats of IEEE 754 and in software ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)); a `long double` is a `double`;
 - pointers, arrays (of any dimension), structures, unions, bit-fields, `enum` and `typedef` ([ADR-0094](../docs/adr/0094-the-rest-of-c.md));
 - functions, pointers to functions and variadic functions (`<stdarg.h>`);
 - every statement: `if`, `while`, `do`, `for`, `switch`, `goto`, `break`, `continue` and `return`;
 - initializers with designators, constant ones for objects with static storage; compound literals, and string literals;
 - the preprocessor of ADR-0022: `#include`, `#define` with and without parameters (`#`, `##` and `__VA_ARGS__` included), `#undef`, the conditional directives with `defined`, `#error`, `#line` (C11 §6.10.4), and `#pragma`, which is ignored.
 
-Not yet supported: floating point, inline assembly, variable-length arrays, `_Alignas`, `_Atomic` and `_Generic`. `va_arg` reads scalars only. Changing a `const` object is an error, and losing the `const` of what a pointer points to is a warning. `__attribute__((…))` has no effect, and one that would change a meaning, such as `packed`, is an error ([ADR-0073](../docs/adr/0073-c-for-ported-programs.md)). A `volatile` local lives in memory, so that its value outlives a `longjmp`; nothing else needs to track `volatile`: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
+Not yet supported: `_Complex`, inline assembly, variable-length arrays, `_Alignas`, `_Atomic` and `_Generic`. `va_arg` reads scalars only. Changing a `const` object is an error, and losing the `const` of what a pointer points to is a warning. `__attribute__((…))` has no effect, and one that would change a meaning, such as `packed`, is an error ([ADR-0073](../docs/adr/0073-c-for-ported-programs.md)). A `volatile` local lives in memory, so that its value outlives a `longjmp`; nothing else needs to track `volatile`: `tricc` never removes, merges or moves a load or a store, so every access through a pointer reaches memory in order, as a device register needs ([ADR-0027](../docs/adr/0027-executable-format.md#volatile-in-tri-c)).
 
 ### Headers and runtime
 
-The headers are built into the compiler (`include/`): `<stddef.h>`, `<stdint.h>`, `<stdbool.h>`, `<limits.h>`, `<stdarg.h>` and `<triune.h>`. `<triune.h>` gives the limits of the ternary types and declares the runtime's functions:
+The headers are built into the compiler (`include/`): `<stddef.h>`, `<stdint.h>`, `<stdbool.h>`, `<limits.h>`, `<float.h>`, `<stdarg.h>` and `<triune.h>`. `<triune.h>` gives the limits of the ternary types and declares the runtime's functions:
 
 | Function | Effect |
 |----------|--------|

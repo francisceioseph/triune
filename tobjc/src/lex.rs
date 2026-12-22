@@ -112,10 +112,9 @@ pub fn tokens(text: &str) -> Result<Vec<Token>, Diag> {
                 pos,
             });
         } else if c.is_ascii_digit() {
+            let n = number(&chars[i..]);
             let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                advance(&mut i, &mut line, &mut col, 1);
-            }
+            advance(&mut i, &mut line, &mut col, n);
             out.push(Token {
                 kind: Kind::Number(chars[start..i].iter().collect()),
                 pos,
@@ -275,6 +274,36 @@ pub fn literal_len(text: &str) -> usize {
     n
 }
 
+/// How long the number at the start of `s` is: letters and digits, a point,
+/// and a sign after the `e` or the `p` of an exponent (ADR-0095). A point
+/// before a letter is that of a message.
+fn number(s: &[char]) -> usize {
+    let at = |i: usize| s.get(i).copied().unwrap_or(' ');
+    let hex = at(0) == '0' && matches!(at(1), 'x' | 'X');
+    let ternary = at(0) == '0' && matches!(at(1), 't' | 'h');
+    let exponent = |c: char| !ternary && matches!((hex, c), (false, 'e' | 'E') | (true, 'p' | 'P'));
+    let ends = |c: char| {
+        (hex && (c.is_ascii_hexdigit() || c == 'p')) || !(c.is_alphabetic() || c == '.' || c == '_')
+    };
+    let mut n = 0;
+    let mut point = ternary;
+    loop {
+        let c = at(n);
+        if c.is_ascii_alphanumeric() || c == '_' {
+            n += 1;
+            let signed = matches!(at(n), '+' | '-') && at(n + 1).is_ascii_digit();
+            if exponent(c) && signed {
+                n += 1;
+            }
+        } else if c == '.' && !point && ends(at(n + 1)) {
+            point = true;
+            n += 1;
+        } else {
+            return n;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +328,20 @@ mod tests {
                 Kind::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn real_numbers_and_messages_to_none() {
+        for text in ["1.5", "1.5e-3", "2e+10f", "0x1.8p-3", "0x.fp1", "1.", "3e8"] {
+            assert_eq!(
+                kinds(text),
+                [Kind::Number(text.into()), Kind::Eof],
+                "{text}"
+            );
+        }
+        for (text, n) in [("0x1e+1", 4), ("0h1E+1", 4), ("x.y", 4), ("1..2", 5)] {
+            assert_eq!(kinds(text).len(), n, "{text}: {:?}", kinds(text));
+        }
     }
 
     #[test]

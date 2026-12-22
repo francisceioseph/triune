@@ -106,6 +106,65 @@ pub fn integer_literal(s: &str) -> core::result::Result<(i128, LitType), String>
         .ok_or_else(|| format!("{s} is too large for any integer type"))
 }
 
+/// The value and type of a floating constant (C11 §6.4.4.2), or `None` if the
+/// number is an integer.
+fn real_literal(s: &str) -> Option<core::result::Result<(f64, Ty), String>> {
+    if s.starts_with("0t") || s.starts_with("0h") {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    let hex = lower.strip_prefix("0x");
+    let exponent = if hex.is_some() { 'p' } else { 'e' };
+    if !lower.contains('.') && !lower.contains(exponent) {
+        return None;
+    }
+    let (digits, ty) = match lower.as_bytes().last() {
+        Some(b'f') if hex.is_none() || lower.contains('p') => {
+            (&lower[..lower.len() - 1], basic::float())
+        }
+        Some(b'l') => (&lower[..lower.len() - 1], basic::double()),
+        _ => (&lower[..], basic::double()),
+    };
+    let is_float = matches!(*ty, Type::Float);
+    let value = if hex.is_some() {
+        hex_value(&digits[2..], if is_float { 24 } else { 53 })
+    } else if !digits.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        None
+    } else if is_float {
+        // Rounded once, from the digits.
+        digits.parse::<f32>().ok().map(f64::from)
+    } else {
+        digits.parse::<f64>().ok()
+    };
+    Some(
+        value
+            .map(|v| (v, ty))
+            .ok_or_else(|| format!("bad floating constant {s}")),
+    )
+}
+
+/// The value of a hexadecimal floating constant without its `0x`, if it has
+/// at most `bits` bits, or 64 of which the excess is 0.
+fn hex_value(s: &str, bits: u32) -> Option<f64> {
+    let (digits, exponent) = s.split_once('p')?;
+    let mut e: i32 = exponent.parse().ok()?;
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    let m = u64::from_str_radix(&format!("{whole}{part}"), 16).ok()?;
+    e = e.checked_sub(4 * i32::try_from(part.len()).ok()?)?;
+    if m == 0 {
+        return Some(0.0);
+    }
+    let zeros = m.trailing_zeros();
+    let m = m >> zeros;
+    e += i32::try_from(zeros).ok()?;
+    if 64 - m.leading_zeros() > bits {
+        return None;
+    }
+    // Exact, and in two steps so that no power leaves the range alone.
+    #[allow(clippy::cast_precision_loss)]
+    Some(m as f64 * 2f64.powi(e / 2) * 2f64.powi(e - e / 2))
+}
+
 /// What an ordinary identifier names in a scope.
 #[derive(Clone, Debug)]
 enum Ordinary {
@@ -958,12 +1017,6 @@ impl Parser {
                         w => self.struct_spec(w == "union")?,
                     });
                 }
-                "float" | "double" => {
-                    return Err(Diagnostic::error(
-                        &wpos,
-                        "floating point is not supported (spec §11.1)",
-                    ));
-                }
                 "_Alignas" => {
                     return Err(Diagnostic::error(
                         &wpos,
@@ -1002,6 +1055,11 @@ impl Parser {
             basic::void()
         } else if c("_Bool") == 1 && total == 1 {
             basic::bool_()
+        } else if c("float") == 1 && total == 1 {
+            basic::float()
+        } else if c("double") == 1 && total == 1 + c("long") && c("long") <= 1 {
+            // `long double` is a double too (spec §11.1).
+            basic::double()
         } else if c("__trit") == 1 && total == 1 {
             basic::trit()
         } else if c("__tryte") == 1 && total == 1 {
@@ -1865,7 +1923,7 @@ impl Parser {
         if !e.ty.is_scalar() {
             return Err(Diagnostic::error(&e.pos, "a condition must be a scalar"));
         }
-        Ok(e)
+        Ok(Self::truth(e))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1910,7 +1968,9 @@ impl Parser {
             return r;
         }
         if self.eat("switch") {
-            let v = self.condition()?;
+            self.expect("(")?;
+            let v = self.expr()?;
+            self.expect(")")?;
             if !v.ty.is_integer() {
                 return Err(Diagnostic::error(&v.pos, "switch needs an integer"));
             }
@@ -2057,7 +2117,7 @@ impl Parser {
             if !c.ty.is_scalar() {
                 return Err(Diagnostic::error(&c.pos, "a condition must be a scalar"));
             }
-            Some(c)
+            Some(Self::truth(c))
         };
         self.expect(";")?;
         let step = if self.is(")") {
@@ -2136,7 +2196,7 @@ impl Parser {
         let probe = self.binary(op, lhs.clone(), rhs, &pos)?;
         let (common, rhs) = match probe.kind {
             ExprKind::Binary(_, a, b) => (a.ty.clone(), *b),
-            ExprKind::Int(_) => {
+            ExprKind::Int(_) | ExprKind::Real(_) => {
                 return Err(Diagnostic::error(
                     &pos,
                     format!("the left side of {sym} must be a modifiable lvalue"),
@@ -2149,7 +2209,7 @@ impl Parser {
                 ));
             }
         };
-        if ty.is_ternary() != common.is_ternary() || !ty.is_integer() {
+        if ty.is_ternary() != common.is_ternary() || !ty.is_arithmetic() {
             return Err(Diagnostic::error(
                 &pos,
                 format!("invalid operands to {sym}"),
@@ -2208,6 +2268,7 @@ impl Parser {
         if !a.ty.is_scalar() || !b.ty.is_scalar() {
             return Err(Diagnostic::error(pos, "logical operands must be scalars"));
         }
+        let (a, b) = (Self::truth(a), Self::truth(b));
         if let (Some(x), Some(y)) = (a.int(), b.int()) {
             let v = if and {
                 x != 0 && y != 0
@@ -2295,8 +2356,8 @@ impl Parser {
         }
         if self.eat("+") {
             let e = Self::decay(self.cast_expr()?);
-            if !e.ty.is_integer() {
-                return Err(Diagnostic::error(&pos, "operand must have integer type"));
+            if !e.ty.is_arithmetic() {
+                return Err(Diagnostic::error(&pos, "operand must have arithmetic type"));
             }
             return Ok(Self::promote(e));
         }
@@ -2520,7 +2581,11 @@ impl Parser {
             let a = if let Some(t) = params.get(i).filter(|_| proto) {
                 self.assign_convert(a, t, &format!("argument {}", i + 1))?
             } else {
-                let a = Self::promote(Self::decay(a));
+                let mut a = Self::promote(Self::decay(a));
+                // A `float` is passed as a `double` (C11 §6.5.2.2p6).
+                if a.ty.is_real() {
+                    a = Self::convert(a, &basic::double());
+                }
                 if a.ty.is_void() {
                     return Err(Diagnostic::error(
                         &a.pos,
@@ -2564,6 +2629,10 @@ impl Parser {
             }
             Kind::Number(s) => {
                 self.at += 1;
+                if let Some(real) = real_literal(s) {
+                    let (v, ty) = real.map_err(|m| Diagnostic::error(&pos, m))?;
+                    return Ok(Expr::new(ExprKind::Real(v), ty, pos));
+                }
                 let (v, t) = integer_literal(s).map_err(|m| Diagnostic::error(&pos, m))?;
                 let ty = match t {
                     LitType::Int => basic::int(),
@@ -2713,10 +2782,10 @@ impl Parser {
                 "va_arg supports scalar types only in this version of tricc",
             ));
         }
-        if ty.is_binary() && ty.rank() < Type::Int.rank() {
+        if matches!(*ty, Type::Float) || ty.is_binary() && ty.rank() < Type::Int.rank() {
             self.warnings.push(Diagnostic::warning(
                 pos,
-                format!("{ty} is promoted to int when passed through ..."),
+                format!("{ty} is promoted when passed through ..."),
             ));
         }
         Ok(Expr::new(ExprKind::VaArg(Box::new(ap)), ty, pos.clone()))

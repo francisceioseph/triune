@@ -92,17 +92,14 @@ fn object_from(name: &str, text: &str, include: &[PathBuf]) -> Result<tld::Input
     Ok(tld::Input { name, object })
 }
 
-/// The tricc runtime's support routines, without its start-up code.
-fn runtime() -> Result<tld::Input, Vec<String>> {
-    let (name, text) = tricc::RUNTIME
+/// A file of the tricc runtime: its support routines are in `rt.s`, and
+/// floating point in [`tricc::FLOAT`].
+fn runtime(name: &str) -> Result<tld::Input, Vec<String>> {
+    let (_, text) = tricc::RUNTIME
         .iter()
-        .find(|(n, _)| *n == "rt.s")
-        .expect("tricc has rt.s");
-    let object = tricc::assemble(name, text)?;
-    Ok(tld::Input {
-        name: format!("<runtime>/{name}"),
-        object,
-    })
+        .find(|(n, _)| *n == name)
+        .expect("a file of the runtime");
+    object_from(&format!("<runtime>/{name}"), text, &[])
 }
 
 /// The files of `dir` with extension `ext`, sorted by name.
@@ -178,7 +175,8 @@ pub fn kernel_with_symbols() -> Result<(Image, Symbols), Vec<String>> {
     for c in files(&dir, "c")? {
         inputs.push(object(&c, &[])?);
     }
-    inputs.push(runtime()?);
+    // Without floating point: the kernel uses none.
+    inputs.push(runtime("rt.s")?);
     inputs.push(object(&dir.join("end.s"), &[])?);
     let linked = tld::link_at(&inputs, KERNEL_BASE).map_err(link_errors)?;
     let syms = symbols(&inputs, &linked.bases);
@@ -211,7 +209,8 @@ fn c_library() -> Result<Vec<tld::Input>, Vec<String>> {
         for c in files(&lib, "c")? {
             inputs.push(object(&c, &include)?);
         }
-        inputs.push(runtime()?);
+        inputs.push(runtime("rt.s")?);
+        inputs.push(runtime(tricc::FLOAT)?);
         Ok(inputs)
     })
 }

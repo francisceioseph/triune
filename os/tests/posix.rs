@@ -991,6 +991,22 @@ fn regular_expressions_and_strings() {
     );
 }
 
+/// Floating point in the C library (ADR-0095), compared with what a host's
+/// gives.
+#[test]
+fn floating_point() {
+    let (stop, output) = run_with("real", 0, |system| system.run(Some(3 * LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    for (line, want) in output
+        .replace("\r\n", "\n")
+        .lines()
+        .zip(include_str!("posix/real.out").lines())
+    {
+        assert_eq!(line, want);
+    }
+    assert_eq!(output.replace("\r\n", "\n"), include_str!("posix/real.out"));
+}
+
 /// `/dev/processes`, and the time that processes run (ADR-0092).
 #[test]
 fn processes_and_their_time() {

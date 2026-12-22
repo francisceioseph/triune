@@ -178,6 +178,8 @@ id to_dictionary_literal(int n, ...);
    of the n strings that follow joined, nil giving "nil". */
 id to_string_of_cstring(const char *s);
 id to_string_of_long(long n);
+id to_string_of_double(double x);
+id to_string_of_float(float x);
 id to_string_of_tribool(long t);
 id to_interpolate(int n, ...);
 

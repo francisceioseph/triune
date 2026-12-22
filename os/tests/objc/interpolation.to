@@ -30,6 +30,9 @@ func show() {
     "n = \(n), \(yes), \(maybe), \(c), \(name)".print();
     "a point: \(Point(x: 3, y: -4)); nothing: \(none)".print();
     "nested: \("[\(list.count())]") and \(list)".print();
+    double third = 1.0 / 3, tenth = 0.1;
+    float half = 0.5e0f, small = 0.1f;
+    "reals: \(tenth) \(third) \(tenth + third) \(half) \(small)".print();
     "quotes \"\(name)\" and \\(not this)".print();
 }
 

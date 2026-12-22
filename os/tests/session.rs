@@ -231,7 +231,7 @@ fn everybody_ends() {
         &[
             (
                 "$ ",
-                "sh -c 'trap \"echo later\" TERM; while :; do sleep 1; done' &\n",
+                "sh -c 'trap \"echo later\" TERM; while :; do sleep 5; done' &\n",
             ),
             ("$ ", "sleep 100 &\n"),
             ("$ ", "kill -STOP $!; sleep 1; ps -A -o s,comm\n"),

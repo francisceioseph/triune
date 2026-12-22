@@ -1089,6 +1089,29 @@ fn error_errors() {
     ));
 }
 
+/// Real numbers are C's, with their descriptions (ADR-0095).
+#[test]
+fn real_numbers() {
+    let c = c_of(
+        "module M;
+         func f(x: double, y: float) -> TOString {
+             double z = x * 1.5e-3 + 0.25 + 0x1.8p-1 + 1. / 3;
+             return \"\\(z) \\(y)\";
+         }",
+    )
+    .c;
+    for part in [
+        "1.5e-3",
+        "0x1.8p-1",
+        "to_string_of_double(z)",
+        "to_string_of_float(y)",
+    ] {
+        assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
+    }
+    let e = error_of("module M; func f() { id x = #1.5; }");
+    assert!(e.contains("a `TONumber` holds an integer"), "{e}");
+}
+
 #[test]
 fn strings_interpolate_values() {
     let c = c_of(
@@ -1105,8 +1128,8 @@ fn strings_interpolate_values() {
     }
     for (text, want) in [
         (
-            "module M; func f(d: double) { \"\\(d)\".print(); }",
-            "a string describes an object, an integer, a `bool`, a `tribool` or a C string, not a `double`",
+            "module M; func f(p: void *) { \"\\(p)\".print(); }",
+            "a string describes an object, a number, a `bool`, a `tribool` or a C string, not a `void *`",
         ),
         ("module M; func f() { \"\\(1 +)\".print(); }", "expected"),
         (

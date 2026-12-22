@@ -23,6 +23,8 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 | `unsigned int` | 4 | 4 | 0 … 2³² − 1 | the value |
 | `long`, `long long` | 8 | 8 | −2⁶³ … 2⁶³ − 1 | a pair of 32-bit halves (§11.4) |
 | `unsigned long`, `unsigned long long` | 8 | 8 | 0 … 2⁶⁴ − 1 | a pair of 32-bit halves |
+| `float` | 4 | 4 | binary32 of IEEE 754 | its bits, 0 … 2³² − 1 |
+| `double`, `long double` | 8 | 8 | binary64 of IEEE 754 | its bits, a pair of unsigned halves |
 | pointers | 8 | 8 | addresses, ±3 812 798 742 493 | the address (§11.2) |
 | `__trit` | 1 | 1 | −1 … 1 | the value |
 | `__tryte` | 1 | 1 | −9 841 … 9 841 | the value |
@@ -32,7 +34,9 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 - `size_t` MUST be `unsigned int` and `ptrdiff_t` MUST be `int` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)). `uintptr_t` MUST be `unsigned long` and `intptr_t` MUST be `long`.
 - A value held in a register MUST be within the range of its type. Code that computes a value outside it wraps it first, with `WRAPU` or `WRAPS` ([§6.7](06-binary-extension.md#67-wrapping)).
 - A `__trit` or `__tryte` is stored as one tryte holding its value, and a `__tword` as a word ([§3.2](03-memory-model.md#32-multi-tryte-values)).
-- Floating-point types are not supported.
+- A `float` or `double` is held and stored as the unsigned integer of its bits: the sign, the exponent and the fraction, from the highest bit down ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)). `1.0` is 1 072 693 248 × 2³² as a `double`, stored as the octets 0, 0, 0, 0, 0, 0, 240, 63.
+- An operation on real numbers MUST give the exact result rounded to the nearest value of its type, and to the one with an even last bit if two are as near. An operation that gives a NaN MUST give the one with only the highest bit of its fraction set and no sign: 2 146 959 360 × 2³² as a `double`, 2 143 289 344 as a `float`.
+- A real number converts to an integer type by dropping its fraction. If the result is outside `long`, or `unsigned long` for a conversion to that type, it is the nearest value inside, and the largest for a NaN; then it is wrapped to a narrower type.
 
 > **Note.** The sizes and alignments of the binary types are those of LP64 platforms, such as Linux on x86-64 or RISC-V, so structures have the same layout there and here. Natural alignment brings no speed on TRIUNE, because octet accesses have no alignment requirement. Only `__tword` must be aligned, because `LW` and `SW` require it.
 
@@ -127,7 +131,7 @@ In the last case the caller passes the address of the memory as a hidden first a
 
 ### Variadic functions
 
-Variadic arguments are passed like any others. A variadic function can store `a0` … `a5` in the six words just below its stack arguments. Its arguments are then contiguous words in memory, and a `va_list` can be a pointer that moves through them.
+Variadic arguments are passed like any others, after the promotions of C: a `float` becomes a `double`. A variadic function can store `a0` … `a5` in the six words just below its stack arguments. Its arguments are then contiguous words in memory, and a `va_list` can be a pointer that moves through them.
 
 ## 11.6 The stack
 
@@ -177,6 +181,7 @@ A conversion between a ternary type and a binary type MUST keep the value when t
 - An integer constant whose value the ternary type can represent is converted implicitly.
 - In an assignment, an initialization, an argument or a `return` whose target has a ternary type, a conditional `c ? a : b` whose branches are both such constants, or such conditionals themselves, MUST convert implicitly, each constant as by the previous rule ([ADR-0060](../docs/adr/0060-choices-between-constants.md)). A compiler MUST reject it if a constant does not fit. The values of the constants are those they have in the type of the conditional.
 - When both operands of an operator are ternary, the narrower converts to the wider type.
+- A conversion between a ternary type and `float` or `double` MUST be written as a cast, constants included. From a real number it goes by `long`, whose value is then wrapped.
 - A pointer MUST convert to and from `__tword` by a cast, keeping its address, since both are one word ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)). A cast between a pointer and `__trit` or `__tryte` MUST be rejected.
 - The right operand of `<<` and `>>` may be binary or ternary, as C does not convert it with the left one.
 
@@ -219,4 +224,4 @@ Each argument read by `__builtin_va_arg` takes as many words as the registers it
 ## 11.8 Open questions
 
 - Thread-local storage and the use of `gp` and `tp` (milestone M3).
-- Floating point, with a future extension.
+- Floating point in ternary, with an extension of the instruction set ([ADR-0095](../docs/adr/0095-floating-point-in-software.md#a-ternary-format)).

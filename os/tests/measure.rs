@@ -120,11 +120,12 @@ fn sizes() {
     });
     for (name, exec) in libraries.chain(programs) {
         eprintln!(
-            "{name}: text {}, constants {}, data {}, bss {}",
+            "{name}: text {}, constants {}, data {}, bss {}, file {}",
             exec.text.len(),
             exec.rodata.len(),
             exec.data.len(),
-            exec.bss_size
+            exec.bss_size,
+            exec.to_octets().len()
         );
     }
     for name in ["sh", "ls"] {

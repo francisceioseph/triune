@@ -472,6 +472,9 @@ impl Gen {
         if to.is_struct() || from.is_struct() {
             return v;
         }
+        if to.is_real() || from.is_real() {
+            return self.convert_real(v, from, to);
+        }
         if let Val::W(Operand::K(k)) = v {
             if !from.is_pair() {
                 let c = crate::sema::wrap(k, to);
@@ -536,6 +539,92 @@ impl Gen {
         })
     }
 
+    // ----- reals: their bits, and functions of the runtime (ADR-0095) -----
+
+    fn call_pair(&mut self, name: &str, args: Vec<Operand>) -> Val {
+        let r = self.call_words(Callee::Direct(name.into()), args, 2);
+        Val::P(r[0], r[1])
+    }
+
+    fn call_word(&mut self, name: &str, args: Vec<Operand>) -> Val {
+        Val::W(self.call_words(Callee::Direct(name.into()), args, 1)[0])
+    }
+
+    /// Converts between arithmetic types of which one at least is real.
+    fn convert_real(&mut self, v: Val, from: &Type, to: &Type) -> Val {
+        let (lo, hi) = v.p();
+        match (from, to) {
+            (Type::Float, Type::Float) | (Type::Double, Type::Double) => v,
+            (Type::Float, Type::Double) => self.call_pair("__extendsfdf2", vec![lo]),
+            (Type::Double, Type::Float) => self.call_word("__truncdfsf2", vec![lo, hi]),
+            (_, Type::Float | Type::Double) => {
+                let unsigned = matches!(from, Type::ULong | Type::ULongLong);
+                let whole = if unsigned { Type::ULong } else { Type::Long };
+                let (lo, hi) = self.convert(v, from, &whole).p();
+                match (to, unsigned) {
+                    (Type::Double, false) => self.call_pair("__floatdidf", vec![lo, hi]),
+                    (Type::Double, true) => self.call_pair("__floatundidf", vec![lo, hi]),
+                    (_, false) => self.call_word("__floatdisf", vec![lo, hi]),
+                    (_, true) => self.call_word("__floatundisf", vec![lo, hi]),
+                }
+            }
+            (Type::Float, _) => {
+                let v = self.convert_real(v, from, &Type::Double);
+                self.convert_real(v, &Type::Double, to)
+            }
+            (_, Type::ULong | Type::ULongLong) => self.call_pair("__fixunsdfdi", vec![lo, hi]),
+            _ => {
+                let v = self.call_pair("__fixdfdi", vec![lo, hi]);
+                let (lo, hi) = v.p();
+                let hi = self.wrap(hi, 32, true);
+                self.convert(Val::P(lo, hi), &Type::Long, to)
+            }
+        }
+    }
+
+    /// An operator on two reals of type `ty`. Those on floats are done as
+    /// doubles, which loses nothing: a double has more than twice the bits,
+    /// so rounding twice gives what rounding once does.
+    fn real(&mut self, op: BinOp, ty: &Type, a: Val, b: Val) -> Val {
+        if matches!(ty, Type::Float) {
+            let a = self.convert_real(a, ty, &Type::Double);
+            let b = self.convert_real(b, ty, &Type::Double);
+            let r = self.real(op, &Type::Double, a, b);
+            return self.convert_real(r, &Type::Double, ty);
+        }
+        let name = match op {
+            BinOp::Add => "__adddf3",
+            BinOp::Sub => "__subdf3",
+            BinOp::Mul => "__muldf3",
+            BinOp::Div => "__divdf3",
+            _ => unreachable!("not of reals: {op:?}"),
+        };
+        let ((alo, ahi), (blo, bhi)) = (a.p(), b.p());
+        self.call_pair(name, vec![alo, ahi, blo, bhi])
+    }
+
+    /// Two words whose order answers `op` on `a` and `b` of type `ty`, and
+    /// the operator to use on them. A value that is not a number is after
+    /// every other one, so `>` and `>=` exchange their operands.
+    fn compare(&mut self, op: BinOp, ty: &Type, a: Val, b: Val) -> (BinOp, Operand, Operand) {
+        if !ty.is_real() {
+            let (x, y) = self.compare_operands(a, b);
+            return (op, x, y);
+        }
+        let (op, a, b) = match op {
+            BinOp::Gt => (BinOp::Lt, b, a),
+            BinOp::Ge => (BinOp::Le, b, a),
+            _ => (op, a, b),
+        };
+        let c = if matches!(ty, Type::Float) {
+            self.call_word("__cmpsf2", vec![a.w(), b.w()])
+        } else {
+            let ((alo, ahi), (blo, bhi)) = (a.p(), b.p());
+            self.call_word("__cmpdf2", vec![alo, ahi, blo, bhi])
+        };
+        (op, c.w(), K0)
+    }
+
     // ----- memory -----
 
     fn load_scalar(&mut self, a: Operand, off: i64, ty: &Type) -> Val {
@@ -545,7 +634,7 @@ impl Gen {
             Type::Short => Val::W(self.load(LoadOp::Lo16s, a, off)),
             Type::UShort => Val::W(self.load(LoadOp::Lo16u, a, off)),
             Type::Int => Val::W(self.load(LoadOp::Lo32s, a, off)),
-            Type::UInt => Val::W(self.load(LoadOp::Lo32u, a, off)),
+            Type::UInt | Type::Float => Val::W(self.load(LoadOp::Lo32u, a, off)),
             Type::Trit | Type::Tryte => Val::W(self.load(LoadOp::Lt, a, off)),
             Type::Tword => Val::W(self.load(LoadOp::Lw, a, off)),
             Type::Ptr(_) => {
@@ -910,6 +999,15 @@ impl Gen {
                     Val::W(Operand::K(*v))
                 }
             }
+            ExprKind::Real(v) => {
+                let bits = crate::sema::real_bits(*v, ty).into();
+                if ty.is_pair() {
+                    let (lo, hi) = pair_const(bits);
+                    Val::P(lo, hi)
+                } else {
+                    Val::W(Operand::K(bits))
+                }
+            }
             ExprKind::Var(_)
             | ExprKind::Deref(_)
             | ExprKind::Member(..)
@@ -931,9 +1029,9 @@ impl Gen {
                 if op.is_comparison() {
                     let av = self.expr(a)?;
                     let bv = self.expr(b)?;
-                    let (x, y) = self.compare_operands(av, bv);
+                    let (op, x, y) = self.compare(*op, &a.ty, av, bv);
                     let c = self.r(RegOp::Cmp, x, y);
-                    Val::W(self.bool_of(*op, c))
+                    Val::W(self.bool_of(op, c))
                 } else {
                     let av = self.expr(a)?;
                     let bv = self.expr(b)?;
@@ -1095,6 +1193,16 @@ impl Gen {
         if ty.is_ptr() {
             return Val::W(self.r(RegOp::Add, v.w(), d));
         }
+        if ty.is_real() {
+            #[allow(clippy::cast_precision_loss)]
+            let (lo, hi) = pair_const(crate::sema::real_bits(delta as f64, ty).into());
+            let d = if ty.is_pair() {
+                Val::P(lo, hi)
+            } else {
+                Val::W(lo)
+            };
+            return self.arith(BinOp::Add, ty, v, d);
+        }
         if ty.is_pair() {
             let (lo, hi) = pair_const(crate::sema::wrap(delta.into(), ty));
             return self.arith(BinOp::Add, ty, v, Val::P(lo, hi));
@@ -1158,6 +1266,13 @@ impl Gen {
                 Val::W(self.bool_of(BinOp::Eq, c))
             }
             _ if ty.is_ternary() => Val::W(self.r(RegOp::Sub, K0, v.w())),
+            UnOp::Neg if ty.is_real() => {
+                let sign = Operand::K(1 << 31);
+                match v {
+                    Val::P(lo, hi) => Val::P(lo, self.r(RegOp::Bxor, hi, sign)),
+                    v => Val::W(self.r(RegOp::Bxor, v.w(), sign)),
+                }
+            }
             UnOp::Neg if ty.is_pair() => self.arith(BinOp::Sub, ty, Val::P(K0, K0), v),
             UnOp::Neg => {
                 let n = self.r(RegOp::Sub, K0, v.w());
@@ -1190,6 +1305,9 @@ impl Gen {
     fn arith(&mut self, op: BinOp, ty: &Type, a: Val, b: Val) -> Val {
         if ty.is_ternary() {
             return Val::W(self.ternary(op, ty, a.w(), b));
+        }
+        if ty.is_real() {
+            return self.real(op, ty, a, b);
         }
         if ty.is_pair() {
             return self.pair(op, ty, a, b);
@@ -1283,11 +1401,14 @@ impl Gen {
             BinOp::Mul => {
                 let u32w = width(32, false);
                 let lo = self.bin(Alu::Bmul(u32w), alo, blo);
-                let h1 = self.bin(Alu::Bmulh(u32w), alo, blo);
-                let h2 = self.bin(Alu::Bmul(u32w), alo, bhi);
-                let h3 = self.bin(Alu::Bmul(u32w), ahi, blo);
-                let s = self.r(RegOp::Add, h1, h2);
-                let s = self.r(RegOp::Add, s, h3);
+                let mut s = self.bin(Alu::Bmulh(u32w), alo, blo);
+                for (x, y) in [(alo, bhi), (ahi, blo)] {
+                    // A 32-bit operand has a high half of 0.
+                    if x != K0 && y != K0 {
+                        let h = self.bin(Alu::Bmul(u32w), x, y);
+                        s = self.r(RegOp::Add, s, h);
+                    }
+                }
                 Val::P(lo, fix_hi(self, s))
             }
             BinOp::And | BinOp::Or | BinOp::Xor => {
@@ -1297,6 +1418,14 @@ impl Gen {
                     _ => RegOp::Bxor,
                 };
                 Val::P(self.r(rop, alo, blo), self.r(rop, ahi, bhi))
+            }
+            BinOp::Shl | BinOp::Shr if matches!(shift_count(b), Operand::K(k) if (1..64).contains(&k)) =>
+            {
+                let Operand::K(k) = shift_count(b) else {
+                    unreachable!("checked")
+                };
+                let (lo, hi) = self.shift_pair(op == BinOp::Shl, alo, ahi, k);
+                Val::P(lo, fix_hi(self, hi))
             }
             BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => {
                 let (name, args) = match op {
@@ -1318,6 +1447,41 @@ impl Gen {
                 Val::P(r[0], fix_hi(self, r[1]))
             }
             _ => unreachable!("not arithmetic: {op:?}"),
+        }
+    }
+
+    /// A 64-bit value shifted by a constant `k` in 1 … 63, as the routines of
+    /// the runtime do it for any. The high half is to be wrapped to its type,
+    /// whose sign it has.
+    fn shift_pair(&mut self, left: bool, lo: Operand, hi: Operand, k: i128) -> (Operand, Operand) {
+        let u32w = width(32, false);
+        let power = |k: i128| Operand::K(1 << k);
+        match (left, k < 32) {
+            (true, true) => {
+                let up = self.r(RegOp::Bsh, lo, Operand::K(k - 32));
+                let hi = self.bin(Alu::Bmul(u32w), hi, power(k));
+                let lo = self.bin(Alu::Bmul(u32w), lo, power(k));
+                (lo, self.r(RegOp::Add, hi, up))
+            }
+            (true, false) => {
+                let hi = if k == 32 {
+                    lo
+                } else {
+                    self.bin(Alu::Bmul(u32w), lo, power(k - 32))
+                };
+                (K0, hi)
+            }
+            (false, true) => {
+                let down = self.bin(Alu::Bmul(u32w), hi, power(32 - k));
+                let lo = self.r(RegOp::Bsh, lo, Operand::K(-k));
+                let hi = self.r(RegOp::Bsh, hi, Operand::K(-k));
+                (self.r(RegOp::Add, lo, down), hi)
+            }
+            (false, false) => {
+                let lo = self.r(RegOp::Bsh, hi, Operand::K(32 - k));
+                let lo = self.wrap(lo, 32, false);
+                (lo, self.r(RegOp::Bsh, hi, Operand::K(-32)))
+            }
         }
     }
 
@@ -1420,7 +1584,7 @@ impl Gen {
             ExprKind::Binary(op, a, b) if op.is_comparison() => {
                 let av = self.expr(a)?;
                 let bv = self.expr(b)?;
-                let (x, y) = self.compare_operands(av, bv);
+                let (op, x, y) = self.compare(*op, &a.ty, av, bv);
                 let targets = match op {
                     BinOp::Lt => [t, f, f],
                     BinOp::Le => [t, t, f],

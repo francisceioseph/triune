@@ -9,6 +9,7 @@
 //   d i        a signed integer           s    a string
 //   u o x X    an unsigned integer        b    a string with escapes
 //   c          the first octet            %    a percent sign
+//   a e f g    a floating-point number, and A E F G with capitals
 //
 // The format is used again while arguments are left. One that is missing is
 // an empty string or 0. In the argument of %b, an octet may also be \0NNN,
@@ -16,7 +17,9 @@
 module Printf;
 
 cimport "errno.h";
+cimport "stdio.h";
 cimport "stdlib.h";
+cimport "string.h";
 import System;
 
 func say(_ text: TOString) {
@@ -132,6 +135,13 @@ class Printer {
         char *end = (char *)s;
         errno = 0;
         unsigned long v = hasSign ? (unsigned long)strtol(s, &end, 0) : strtoul(s, &end, 0);
+        self.check(word, end);
+        return v;
+    }
+
+    // Says what is wrong with a number that was read from word up to end.
+    private func check(_ word: TOString, _ end: const char *) {
+        const char *s = word.cString();
         if (errno == ERANGE) {
             say("\(word): Numerical result out of range");
             _status = 1;
@@ -142,7 +152,58 @@ class Printer {
             say("\(word): not completely converted");
             _status = 1;
         }
+    }
+
+    // The value of an argument as a floating-point number.
+    private func real(_ text: TOString?) -> double {
+        guard let word = text else {
+            return 0;
+        }
+        const char *s = word.cString();
+        if (s[0] == '"' || s[0] == '\'') {
+            return (double)(unsigned char)s[1];
+        }
+        char *end = (char *)s;
+        errno = 0;
+        double v = strtod(s, &end);
+        self.check(word, end);
         return v;
+    }
+
+    private func put(real text: TOString?, as kind: int, _ c: Conversion) {
+        double v = self.real(text);
+        char format[12];
+        int n = 0;
+        format[n++] = '%';
+        if (c.left) {
+            format[n++] = '-';
+        }
+        if (c.plus) {
+            format[n++] = '+';
+        }
+        if (c.space) {
+            format[n++] = ' ';
+        }
+        if (c.alternate) {
+            format[n++] = '#';
+        }
+        if (c.zeros) {
+            format[n++] = '0';
+        }
+        format[n++] = '*';
+        format[n++] = '.';
+        format[n++] = '*';
+        format[n++] = (char)kind;
+        format[n] = 0;
+        // A negative precision is none.
+        int length = snprintf(NULL, 0, format, c.width, c.precision, v);
+        char *octets = malloc((size_t)length + 1);
+        if (octets == NULL) {
+            abort();
+        }
+        snprintf(octets, (size_t)length + 1, format, c.width, c.precision, v);
+        out.append(octets: octets, count: length);
+        free(octets);
     }
 
     private func put(number text: TOString?, as kind: int, _ c: Conversion) {
@@ -242,6 +303,8 @@ class Printer {
         int kind = s[i];
         if (kind == 'd' || kind == 'i' || kind == 'u' || kind == 'o' || kind == 'x' || kind == 'X') {
             self.put(number: self.take(), as: kind, c);
+        } else if (kind != 0 && strchr(c"aAeEfFgG", kind) != NULL) {
+            self.put(real: self.take(), as: kind, c);
         } else if (kind == 'c') {
             TOString word = self.take() ?? "";
             self.put(octets: word.cString(), count: 1, c);

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "real.h"
 
 /* The value of an octet as a digit, or 99. */
 static int digit(int c) {
@@ -105,8 +106,8 @@ static void store(void *to, int length, unsigned long v) {
         *(unsigned long *)to = v;
 }
 
-/* The conversions d i u x X o c s [ n and %, with '*', a width, and the
-   lengths hh h l ll and z. */
+/* The conversions d i u x X o a e f g c s [ n and %, with '*', a width, and the
+   lengths hh h l ll j z t and L. */
 int vsscanf(const char *s, const char *fmt, va_list ap) {
     const char *start = s;
     int done = 0;
@@ -135,9 +136,9 @@ int vsscanf(const char *s, const char *fmt, va_list ap) {
         for (;; fmt++) {
             if (*fmt == 'h')
                 length--;
-            else if (*fmt == 'l')
+            else if (*fmt == 'l' || *fmt == 'j' || *fmt == 'L')
                 length = 1;
-            else if (*fmt != 'z')
+            else if (*fmt != 'z' && *fmt != 't')
                 break;
         }
         char c = *fmt;
@@ -186,6 +187,27 @@ int vsscanf(const char *s, const char *fmt, va_list ap) {
                 return done;
             if (to != NULL && c != 'c')
                 to[n] = 0;
+            s += n;
+        } else if (strchr("aAeEfFgG", c) != NULL) {
+            /* At most width octets of s: a copy only if there is a width. */
+            char *part = NULL, *end;
+            if (width > 0) {
+                part = strndup(s, (size_t)width);
+                if (part == NULL)
+                    return done;
+            }
+            const char *from = part != NULL ? part : s;
+            double v = __parse_real(from, &end, length > 0 ? 53 : 24);
+            int n = (int)(end - from);
+            free(part);
+            if (n == 0)
+                return done;
+            if (!skip) {
+                if (length > 0)
+                    *va_arg(ap, double *) = v;
+                else
+                    *va_arg(ap, float *) = (float)v;
+            }
             s += n;
         } else {
             int base = c == 'd' || c == 'u' ? 10 : c == 'x' || c == 'X' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : -1;

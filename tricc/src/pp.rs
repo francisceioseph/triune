@@ -19,6 +19,7 @@ pub const BUILTIN_HEADERS: &[(&str, &str)] = &[
     ("stddef.h", include_str!("../include/stddef.h")),
     ("stdint.h", include_str!("../include/stdint.h")),
     ("stdbool.h", include_str!("../include/stdbool.h")),
+    ("float.h", include_str!("../include/float.h")),
     ("limits.h", include_str!("../include/limits.h")),
     ("stdarg.h", include_str!("../include/stdarg.h")),
     ("triune.h", include_str!("../include/triune.h")),

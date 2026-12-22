@@ -1,9 +1,9 @@
 /* stdio.c: buffered streams and formatted output.
 
    Standard output is flushed at each new line, standard error at once.
-   printf understands the flags '-' and '0', a width and a precision, each
-   a number or '*', the lengths 'l' and 'z', and the conversions
-   d i u x X o c s p and %. */
+   printf understands the flags - 0 + # and space, a width and a precision,
+   each a number or '*', the lengths hh h l ll j z t and L, and the
+   conversions d i u x X o c s p a A e E f F g G and %. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "real.h"
 
 struct FILE {
     int fd;
@@ -302,147 +303,304 @@ static void emit(struct sink *k, char c) {
     k->len++;
 }
 
-static void emit_padded(struct sink *k, const char *s, int len, int width, int left, char pad) {
-    if (!left)
-        for (int i = len; i < width; i++)
-            emit(k, pad);
-    for (int i = 0; i < len; i++)
-        emit(k, s[i]);
-    if (left)
-        for (int i = len; i < width; i++)
-            emit(k, ' ');
+static void repeat(struct sink *k, char c, int n) {
+    for (; n > 0; n--)
+        emit(k, c);
 }
 
-static int format(struct sink *k, const char *fmt, va_list ap) {
-    char digits[24];
+static void emit_all(struct sink *k, const char *s, int n) {
+    for (int i = 0; i < n; i++)
+        emit(k, s[i]);
+}
+
+/* What stands between a '%' and the letter of its conversion. */
+struct spec {
+    char left, zero, plus, space, alternate; /* the flags - 0 + space # */
+    int width;
+    int precision; /* or -1 */
+};
+
+/* A text of len octets in its width. */
+static void emit_text(struct sink *k, const struct spec *f, const char *s, int len) {
+    if (!f->left)
+        repeat(k, ' ', f->width - len);
+    emit_all(k, s, len);
+    if (f->left)
+        repeat(k, ' ', f->width - len);
+}
+
+/* A number: spaces, a prefix, and zeros if the flag asks for them; the
+   caller writes a body of len octets, and then end_number. */
+static void begin_number(struct sink *k, const struct spec *f, const char *prefix, int len) {
+    int fill = f->width - (int)strlen(prefix) - len;
+    if (!f->left && !f->zero)
+        repeat(k, ' ', fill);
+    emit_all(k, prefix, (int)strlen(prefix));
+    if (!f->left && f->zero)
+        repeat(k, '0', fill);
+}
+
+static void end_number(struct sink *k, const struct spec *f, const char *prefix, int len) {
+    if (f->left)
+        repeat(k, ' ', f->width - (int)strlen(prefix) - len);
+}
+
+/* The sign of a number, or what the flags put in its place. */
+static char *sign(char *to, const struct spec *f, int neg) {
+    if (neg || f->plus || f->space)
+        *to++ = neg ? '-' : f->plus ? '+' : ' ';
+    return to;
+}
+
+static void emit_integer(struct sink *k, struct spec *f, char c, unsigned long v, int neg) {
+    char digits[24], prefix[4], *p = prefix;
+    unsigned long base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : 10;
+    if (c == 'd' || c == 'i')
+        p = sign(p, f, neg);
+    if (c == 'p' || (base == 16 && f->alternate && v != 0)) {
+        *p++ = '0';
+        *p++ = c == 'X' ? 'X' : 'x';
+    }
+    *p = 0;
+    int n = (int)sizeof digits;
+    while (v != 0 || (n == (int)sizeof digits && f->precision != 0)) {
+        unsigned long rest = v / base, d = v - rest * base;
+        digits[--n] = (char)(d < 10 ? '0' + d : (c == 'X' ? 'A' : 'a') + d - 10);
+        v = rest;
+    }
+    int len = (int)sizeof digits - n;
+    /* The zeros of the precision, instead of those of the width. */
+    int zeros = f->precision > len ? f->precision - len : 0;
+    if (c == 'o' && f->alternate && zeros == 0 && (len == 0 || digits[n] != '0'))
+        zeros = 1;
+    if (f->precision >= 0)
+        f->zero = 0;
+    begin_number(k, f, prefix, len + zeros);
+    repeat(k, '0', zeros);
+    emit_all(k, digits + n, len);
+    end_number(k, f, prefix, len + zeros);
+}
+
+/* The hexadecimal digits of v, which is finite and not below 0: the first
+   one is its whole part. Returns the exponent of 2. */
+static int hexadecimal(double v, char *digits, int *n, int precision, int capital) {
+    union real r;
+    r.d = v;
+    int e = (int)(r.u >> 52);
+    unsigned long m = r.u & 0xffffffffffffful;
+    if (e != 0)
+        m |= 1ul << 52;
+    else if (m != 0)
+        e = 1;
+    if (precision >= 0 && precision < 13) {
+        int drop = 52 - 4 * precision;
+        unsigned long rest = m & ((1ul << drop) - 1), half = 1ul << (drop - 1);
+        m >>= drop;
+        if (rest > half || (rest == half && (m & 1)))
+            m++;
+        m <<= drop;
+    }
+    *n = 14;
+    for (int i = 0; i < 14; i++) {
+        int d = (int)(m >> (52 - 4 * i)) & 15;
+        digits[i] = (char)(d < 10 ? '0' + d : (capital ? 'A' : 'a') + d - 10);
+    }
+    while (*n > 1 && digits[*n - 1] == '0')
+        --*n;
+    return r.u == 0 ? 0 : e - 1023;
+}
+
+static void emit_digits(struct sink *k, const char *digits, int n, int from, int to) {
+    for (int i = from; i < to; i++)
+        emit(k, i >= 0 && i < n ? digits[i] : '0');
+}
+
+static void emit_real(struct sink *k, struct spec *f, char c, double v) {
+    char digits[REAL_DIGITS], prefix[4], tail[8];
+    int capital = c >= 'A' && c <= 'Z';
+    if (capital)
+        c = (char)(c - 'A' + 'a');
+    union real r;
+    r.d = v;
+    char *p = sign(prefix, f, r.u >> 63 != 0);
+    *p = 0;
+    r.u &= ~(1ul << 63);
+    if (r.u >= 0x7ff0000000000000ul) {
+        const char *name = r.u > 0x7ff0000000000000ul ? (capital ? "NAN" : "nan")
+                                                      : (capital ? "INF" : "inf");
+        f->zero = 0;
+        begin_number(k, f, prefix, 3);
+        emit_all(k, name, 3);
+        end_number(k, f, prefix, 3);
+        return;
+    }
+    /* `point` digits before the point and `places` after it; the exponent
+       that the tail says. */
+    int n, point = 0, places = f->precision, e = 0, power = c != 'f';
+    if (c == 'a') {
+        e = hexadecimal(r.d, digits, &n, places, capital);
+        point = 1;
+        if (places < 0)
+            places = n - 1;
+        *p++ = '0';
+        *p++ = capital ? 'X' : 'x';
+        *p = 0;
+    } else {
+        if (places < 0)
+            places = 6;
+        if (c == 'g' && places == 0)
+            places = 1;
+        n = __digits(r.d, digits, &point);
+        n = __round_digits(digits, n, &point, c == 'f' ? point + places : places + (c == 'e'));
+        /* The exponent if one digit is to stand before the point. */
+        e = n > 0 ? point - 1 : 0;
+        if (c == 'g') {
+            power = e < -4 || e >= places;
+            places -= power ? 1 : e + 1;
+            if (n == 0)
+                point = 1;
+            int have = power ? n - 1 : n - point;
+            if (!f->alternate && places > have)
+                places = have > 0 ? have : 0;
+        }
+        if (power)
+            point = 1;
+        if (n == 0)
+            point = 1;
+    }
+    int t = 0;
+    if (power) {
+        unsigned x = (unsigned)(e < 0 ? -e : e);
+        tail[t++] = c == 'a' ? 'p' : 'e';
+        if (capital)
+            tail[0] = (char)(tail[0] - 'a' + 'A');
+        tail[t++] = e < 0 ? '-' : '+';
+        if (x >= 1000)
+            tail[t++] = (char)('0' + x / 1000);
+        if (x >= 100)
+            tail[t++] = (char)('0' + x / 100 % 10);
+        if (x >= 10 || c != 'a')
+            tail[t++] = (char)('0' + x / 10 % 10);
+        tail[t++] = (char)('0' + x % 10);
+    }
+    int whole = point > 0 ? point : 1, dot = places > 0 || f->alternate;
+    int len = whole + dot + places + t;
+    begin_number(k, f, prefix, len);
+    emit_digits(k, digits, n, point - whole, point);
+    if (dot)
+        emit(k, '.');
+    emit_digits(k, digits, n, point, point + places);
+    emit_all(k, tail, t);
+    end_number(k, f, prefix, len);
+}
+
+/* A number of the format, or the next argument for '*'. */
+static int amount(const char **fmt, va_list *ap) {
+    int v = 0;
+    if (**fmt == '*') {
+        ++*fmt;
+        return va_arg(*ap, int);
+    }
+    for (; **fmt >= '0' && **fmt <= '9'; ++*fmt)
+        v = v * 10 + (**fmt - '0');
+    return v;
+}
+
+static int format(struct sink *k, const char *fmt, va_list args) {
+    va_list ap;
+    va_copy(ap, args);
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
             emit(k, *fmt);
             continue;
         }
         fmt++;
-        int left = 0;
-        char pad = ' ';
+        struct spec f;
+        f.left = f.zero = f.plus = f.space = f.alternate = 0;
+        f.precision = -1;
         for (;; fmt++) {
             if (*fmt == '-')
-                left = 1;
+                f.left = 1;
             else if (*fmt == '0')
-                pad = '0';
+                f.zero = 1;
+            else if (*fmt == '+')
+                f.plus = 1;
+            else if (*fmt == ' ')
+                f.space = 1;
+            else if (*fmt == '#')
+                f.alternate = 1;
             else
                 break;
         }
-        int width = 0;
-        if (*fmt == '*') {
-            fmt++;
-            width = va_arg(ap, int);
-            if (width < 0) {
-                left = 1;
-                width = -width;
-            }
+        f.width = amount(&fmt, &ap);
+        if (f.width < 0) {
+            f.left = 1;
+            f.width = -f.width;
         }
-        while (*fmt >= '0' && *fmt <= '9') {
-            width = width * 10 + (*fmt - '0');
-            fmt++;
-        }
-        /* The precision, or −1: the most octets of a string, or the least
-           digits of a number, which then gets no zeros for its width. */
-        int most = -1;
         if (*fmt == '.') {
             fmt++;
-            most = 0;
-            if (*fmt == '*') {
-                fmt++;
-                most = va_arg(ap, int);
-            }
-            while (*fmt >= '0' && *fmt <= '9') {
-                most = most * 10 + (*fmt - '0');
-                fmt++;
-            }
+            f.precision = amount(&fmt, &ap);
+            if (f.precision < 0)
+                f.precision = -1;
         }
-        int lng = 0;
-        while (*fmt == 'l') {
-            lng = 1;
-            fmt++;
+        /* The length: -2 for hh, -1 for h, 0, or 1 for a long. 'z' and 't'
+           are the width of an int (ADR-0050), and a long double is a
+           double. */
+        int length = 0;
+        for (;; fmt++) {
+            if (*fmt == 'h')
+                length--;
+            else if (*fmt == 'l' || *fmt == 'j')
+                length = 1;
+            else if (*fmt != 'z' && *fmt != 't' && *fmt != 'L')
+                break;
         }
-        /* 'z': a size_t or ssize_t, which has the width of an int
-           (ADR-0050). */
-        if (*fmt == 'z' && !lng)
-            fmt++;
         char c = *fmt;
-        if (c == 0)
+        switch (c) {
+        case 0:
+            va_end(ap);
+            return (int)k->len;
+        case 'd': case 'i': {
+            long v = length > 0 ? va_arg(ap, long) : (long)va_arg(ap, int);
+            if (length < 0)
+                v = length == -1 ? (long)(short)v : (long)(signed char)v;
+            emit_integer(k, &f, c, v < 0 ? 0 - (unsigned long)v : (unsigned long)v, v < 0);
             break;
-        if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o' || c == 'p') {
-            unsigned long v;
-            int neg = 0;
-            unsigned long base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : 10;
-            if (c == 'p') {
-                v = (unsigned long)va_arg(ap, void *);
-            } else if (c == 'd' || c == 'i') {
-                long s = lng ? va_arg(ap, long) : (long)va_arg(ap, int);
-                if (s < 0) {
-                    neg = 1;
-                    v = (unsigned long)-s;
-                } else {
-                    v = (unsigned long)s;
-                }
-            } else {
-                v = lng ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int);
-            }
-            int n = 0;
-            while (v != 0 || (n == 0 && most != 0)) {
-                unsigned long d = v % base;
-                digits[n] = (char)(d < 10 ? '0' + d : (c == 'X' ? 'A' : 'a') + d - 10);
-                n++;
-                v = v / base;
-            }
-            if (most >= 0)
-                pad = ' ';
-            /* The zeros of the precision, and what comes before them. */
-            int zeros = most > n ? most - n : 0;
-            if (zeros > 0) {
-                int len = n + zeros + neg;
-                if (!left)
-                    emit_padded(k, "", 0, width - len, 0, ' ');
-                if (neg)
-                    emit(k, '-');
-                emit_padded(k, "", 0, zeros, 0, '0');
-                while (n > 0)
-                    emit(k, digits[--n]);
-                if (left)
-                    emit_padded(k, "", 0, width - len, 0, ' ');
-                continue;
-            }
-            if (c == 'p') {
-                digits[n] = 'x';
-                digits[n + 1] = '0';
-                n += 2;
-            }
-            if (neg)
-                digits[n++] = '-';
-            char out[24];
-            for (int i = 0; i < n; i++)
-                out[i] = digits[n - 1 - i];
-            if (neg && pad == '0' && !left) {
-                emit(k, '-');
-                emit_padded(k, out + 1, n - 1, width - 1, 0, '0');
-            } else {
-                emit_padded(k, out, n, width, left, left ? ' ' : pad);
-            }
-        } else if (c == 'c') {
+        }
+        case 'u': case 'x': case 'X': case 'o': {
+            unsigned long v = length > 0 ? va_arg(ap, unsigned long)
+                                         : (unsigned long)va_arg(ap, unsigned int);
+            if (length < 0)
+                v &= length == -1 ? 0xffff : 0xff;
+            emit_integer(k, &f, c, v, 0);
+            break;
+        }
+        case 'p':
+            emit_integer(k, &f, c, (unsigned long)va_arg(ap, void *), 0);
+            break;
+        case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
+            emit_real(k, &f, c, va_arg(ap, double));
+            break;
+        case 'c': {
             char ch = (char)va_arg(ap, int);
-            emit_padded(k, &ch, 1, width, left, ' ');
-        } else if (c == 's') {
+            emit_text(k, &f, &ch, 1);
+            break;
+        }
+        case 's': {
             const char *s = va_arg(ap, const char *);
             if (s == NULL)
                 s = "(null)";
             int len = 0;
-            while (len != most && s[len] != 0)
+            while (len != f.precision && s[len] != 0)
                 len++;
-            emit_padded(k, s, len, width, left, ' ');
-        } else {
+            emit_text(k, &f, s, len);
+            break;
+        }
+        default:
             emit(k, c);
         }
     }
+    va_end(ap);
     return (int)k->len;
 }
 
