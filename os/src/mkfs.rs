@@ -15,7 +15,7 @@
 //! is 27 trytes: an inode number and 24 octets of name. A file holds one
 //! octet in each tryte. The image is written as tryte pairs (spec §9.8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Trytes in a block: one page.
 pub const BLOCK: usize = 2187;
@@ -386,9 +386,197 @@ pub fn blocks_of(image: &[u8]) -> Option<usize> {
     usize::try_from(word_at(image, BLOCK + 3)).ok()
 }
 
+/// The inodes in use of an image: the type, major, minor, `nlink` and size of
+/// each, and the block of each part of it, `None` for a hole.
+type Inodes = BTreeMap<usize, ([i64; 5], Vec<Option<usize>>)>;
+
+/// Reads the inodes of `image`, whose superblock fits, and adds to `wrong` what
+/// is wrong with their blocks and with the map.
+fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
+    let field = |n: usize| usize::try_from(word_at(image, BLOCK + 3 * n)).unwrap_or(0);
+    let (size, ninodes) = (field(1), field(2));
+    let (inodestart, bmapstart, datastart) = (field(3), field(4), field(5));
+    let mut owner = vec![0_usize; size];
+    let mut inodes = Inodes::new();
+    for inum in 1..ninodes {
+        let at = (inodestart + inum / IPB) * BLOCK + (inum % IPB) * INODE_TRYTES;
+        let words: [i64; 5] = core::array::from_fn(|i| word_at(image, at + 3 * i));
+        if words[0] == 0 {
+            continue;
+        }
+        if !(1..=3).contains(&words[0]) {
+            wrong.push(format!("inode {inum} has type {}", words[0]));
+            continue;
+        }
+        let mut own = |block: i64| -> Option<usize> {
+            let b = usize::try_from(block).ok().filter(|b| *b != 0)?;
+            if b < datastart || b >= size {
+                wrong.push(format!("inode {inum} has block {b}, outside the data"));
+                return None;
+            }
+            if owner[b] != 0 {
+                wrong.push(format!("block {b} is of inodes {} and {inum}", owner[b]));
+            }
+            owner[b] = inum;
+            Some(b)
+        };
+        let mut blocks: Vec<Option<usize>> = (0..NDIRECT)
+            .map(|i| own(word_at(image, at + 3 * (5 + i))))
+            .collect();
+        if let Some(b) = own(word_at(image, at + 3 * (5 + NDIRECT))) {
+            blocks.extend((0..NINDIRECT).map(|i| own(word_at(image, b * BLOCK + 3 * i))));
+        }
+        let last = blocks
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
+        let trytes = usize::try_from(words[4]).unwrap_or(0);
+        if last > trytes.div_ceil(BLOCK) || trytes > (NDIRECT + NINDIRECT) * BLOCK {
+            wrong.push(format!(
+                "inode {inum} of size {} has {last} blocks",
+                words[4]
+            ));
+        }
+        inodes.insert(inum, (words, blocks));
+    }
+    for (b, &inum) in owner.iter().enumerate() {
+        let marked = tryte_at(image, bmapstart * BLOCK + b);
+        let used = b < datastart || inum != 0;
+        if marked != i16::from(used) {
+            wrong.push(format!(
+                "block {b} is marked {marked}, and its inode is {inum}"
+            ));
+        }
+    }
+    inodes
+}
+
+/// What is wrong with the file system in `image`, in words; empty if every
+/// rule of ADR-0029 holds:
+///
+/// - each block belongs to one file at most, and the map says which are used;
+/// - each inode in use is reached from the root, and its `nlink` is how many
+///   entries name it;
+/// - each directory starts with `.` and `..`, and has no name twice.
+#[must_use]
+pub fn check(image: &[u8]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let Some(size) = blocks_of(image).filter(|s| s * 2 * BLOCK <= image.len()) else {
+        return vec!["no file system of this format".to_owned()];
+    };
+    let field = |n: usize| usize::try_from(word_at(image, BLOCK + 3 * n)).unwrap_or(0);
+    let (ninodes, inodestart, bmapstart, datastart) = (field(2), field(3), field(4), field(5));
+    if datastart > size || bmapstart > datastart || inodestart + ninodes.div_ceil(IPB) > bmapstart {
+        return vec!["a superblock that does not fit".to_owned()];
+    }
+
+    let inodes = check_blocks(image, &mut wrong);
+
+    // The entries, from the root on: (directory, the one above it).
+    let mut links: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut to_read = vec![(ROOT, ROOT)];
+    while let Some((dir, above)) = to_read.pop() {
+        let Some((words, blocks)) = inodes.get(&dir).filter(|(w, _)| w[0] == 1) else {
+            wrong.push(format!("directory {dir} is not one"));
+            continue;
+        };
+        let trytes = usize::try_from(words[4]).unwrap_or(0);
+        let mut names = BTreeSet::new();
+        for (n, off) in (0..trytes).step_by(DIRENT_TRYTES).enumerate() {
+            let tryte = |i: usize| {
+                let block = blocks.get((off + i) / BLOCK).copied().flatten();
+                block.map_or(0, |b| tryte_at(image, b * BLOCK + (off + i) % BLOCK))
+            };
+            let inum = (0..3)
+                .rev()
+                .fold(0, |acc, i| acc * 19_683 + i64::from(tryte(i)));
+            let name: String = (3..DIRENT_TRYTES)
+                .map(tryte)
+                .take_while(|&t| t != 0)
+                .map(|t| u8::try_from(t).map_or('\u{fffd}', char::from))
+                .collect();
+            let inum = usize::try_from(inum).unwrap_or(usize::MAX);
+            let expected = [(".", dir), ("..", above)].get(n).copied();
+            if expected.is_some_and(|e| e != (name.as_str(), inum)) {
+                wrong.push(format!("entry {n} of directory {dir} is {name:?}, {inum}"));
+            }
+            if inum == 0 {
+                continue;
+            }
+            *links.entry(inum).or_default() += 1;
+            if !names.insert(name.clone()) {
+                wrong.push(format!("directory {dir} has {name:?} twice"));
+            }
+            match inodes.get(&inum) {
+                None => wrong.push(format!(
+                    "{name:?} of directory {dir} names free inode {inum}"
+                )),
+                Some((w, _)) if w[0] == 1 && n >= 2 => {
+                    if links[&inum] > 1 {
+                        wrong.push(format!("directory {inum} has two names"));
+                    } else {
+                        to_read.push((inum, dir));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    for (inum, (words, _)) in &inodes {
+        let found = links.get(inum).copied().unwrap_or(0);
+        if found != words[3] {
+            wrong.push(format!(
+                "inode {inum} has {} links and {found} names",
+                words[3]
+            ));
+        }
+    }
+    wrong
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The checker finds what a careless kernel could leave.
+    #[test]
+    fn the_checker_finds_what_is_wrong() {
+        let mut fs = Fs::new(100, 80);
+        fs.add_file("/d/a", &vec![b'x'; 13 * BLOCK]).unwrap();
+        fs.add_file("/d/b", b"b").unwrap();
+        fs.add_link("/c", "/d/b").unwrap();
+        fs.add_device("/null", 4).unwrap();
+        let good = fs.image().unwrap();
+        assert_eq!(check(&good), [""; 0]);
+
+        // Inodes: 1 the root, 2 /d, 3 /d/a, 4 /d/b, 5 /null.
+        let inode = |inum: usize, word: usize| 2 * BLOCK + inum * INODE_TRYTES + 3 * word;
+        let with = |at: usize, v: i64| {
+            let mut image = good.clone();
+            for (i, t) in word_trytes(v).iter().enumerate() {
+                image[2 * (at + i)..][..2].copy_from_slice(&t.to_le_bytes());
+            }
+            check(&image)
+        };
+        let told = |wrong: Vec<String>, what: &str| {
+            assert!(wrong.iter().any(|w| w.contains(what)), "{what}: {wrong:?}");
+        };
+        told(check(&good[..2 * BLOCK]), "no file system");
+        told(with(inode(4, 3), 1), "inode 4 has 1 links and 2 names");
+        told(with(inode(4, 0), 0), "names free inode 4");
+        told(with(inode(4, 0), 9), "inode 4 has type 9");
+        told(with(inode(4, 5), 99), "block 99 is marked 0");
+        told(with(inode(4, 5), 3), "outside the data");
+        told(with(inode(4, 4), 0), "inode 4 of size 0 has 1 blocks");
+        let of_a = word_at(&good, inode(3, 5));
+        told(with(inode(4, 5), of_a), "is of inodes 3 and 4");
+        let of_d = usize::try_from(word_at(&good, inode(2, 5))).unwrap() * BLOCK;
+        told(with(of_d, 4), "entry 0 of directory 2");
+        told(
+            with(of_d + 2 * DIRENT_TRYTES, 0),
+            "inode 3 has 1 links and 0 names",
+        );
+    }
 
     #[test]
     fn only_this_format_is_recognized() {

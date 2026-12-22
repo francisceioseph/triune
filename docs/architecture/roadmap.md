@@ -317,7 +317,7 @@ No program can stop the machine or lose data without an error. It comes first be
 - [x] `O_APPEND` writes at the end each time; an interrupted write returns what it wrote; writing past the end of a file leaves a hole that reads as zeros ([ADR-0078](../adr/0078-writes-that-lose-nothing.md))
 - [x] The right errors for paths: `ENAMETOOLONG` and `ENOTDIR`; `getcwd` follows a directory that was renamed
 - [x] Faults are signals that can be caught, such as `SIGSEGV` ([ADR-0079](../adr/0079-faults-are-signals.md)); `abort` raises `SIGABRT`; and `calloc` refuses a size that overflows
-- [ ] A fuzzer of system calls on TVM, with a fixed seed in CI: whatever a program asks, the kernel answers and does not panic
+- [x] A fuzzer of system calls on TVM, with a fixed seed in CI: whatever a program asks, the kernel answers and does not panic, and the disk stays whole
 
 **Demo:** the fuzzer makes a million calls, and the shell still answers. Paint saves a picture on a new disk.
 

@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -109,6 +109,11 @@ fn run_program(
     typed: &[u8],
     drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
 ) -> (Stop, String) {
+    run_on(disk_of(program).image().unwrap(), epoch, typed, drive)
+}
+
+/// A disk with the devices, and `program` as the shell.
+fn disk_of(program: &tisa::exec::Executable) -> Fs {
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -117,32 +122,71 @@ fn run_program(
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
-    run_on(fs.image().unwrap(), epoch, typed, drive)
+    fs
 }
 
-/// Runs as `run_typing` does, with `disk` as the system disk.
+/// Boots from `disk`, whose `init` starts the program under test, with the
+/// real-time clock at `epoch` seconds since 1970, and `typed` waiting on the
+/// console, with `drive` running the machine.
 fn run_on(
     disk: Vec<u8>,
     epoch: i64,
     typed: &[u8],
     drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
 ) -> (Stop, String) {
+    let (stop, output, _) = run_keeping(disk, epoch, typed, drive);
+    (stop, output)
+}
+
+/// Runs as `run_on` does, and returns the disk as the machine left it too.
+fn run_keeping(
+    disk: Vec<u8>,
+    epoch: i64,
+    typed: &[u8],
+    drive: impl FnOnce(&mut System<Typed, Vec<u8>>, &Typed) -> std::io::Result<Stop>,
+) -> (Stop, String, Vec<u8>) {
     let input = Typed(Rc::default());
     input.type_in(typed);
-    let disk = Cursor::new(disk);
+    let disk = Kept(Rc::new(RefCell::new(Cursor::new(disk))));
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let config = Config { ram_size: RAM };
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input.clone(), Vec::new()).expect("boots");
-    system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
+    system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
     system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
     let stop = drive(&mut system, &input).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
     // the build.
     let rest = output.splitn(3, '\n').nth(2).unwrap_or("").to_owned();
-    (stop, rest)
+    let image = disk.0.borrow().get_ref().clone();
+    (stop, rest, image)
+}
+
+/// A disk that outlives the machine.
+#[derive(Clone, Debug)]
+struct Kept(Rc<RefCell<Cursor<Vec<u8>>>>);
+
+impl Read for Kept {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().read(buf)
+    }
+}
+
+impl Write for Kept {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Kept {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.borrow_mut().seek(pos)
+    }
 }
 
 /// `rename`, `link`, `access` and `ftruncate` (ADR-0042), the environment,
@@ -340,6 +384,68 @@ fn faults_are_signals() {
         ],
         "{output}"
     );
+}
+
+/// A write that fails leaves no block past the end of its file, which the
+/// calls of `fuzz` found.
+#[test]
+fn a_write_that_fails_leaves_no_block() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/failed.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = disk_of(&program).image().unwrap();
+    let (stop, output, disk) = run_keeping(disk, 0, b"", |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "/first: -1 Invalid argument\n\
+         /later: -1 Invalid argument\n\
+         /indirect: -1 Invalid argument\n\
+         /address: -1 Bad address\n"
+    );
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
+}
+
+/// Makes `calls` calls to the kernel that mean little, then checks
+/// that the system goes on and that the disk is whole.
+fn fuzz(calls: u64, seed: u64) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/fuzz.c");
+    let text = std::fs::read_to_string(source).unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fuzz{seed}-{calls}.c"));
+    std::fs::write(
+        &path,
+        format!("#define CALLS {calls}\n#define SEED {seed}\n{text}"),
+    )
+    .unwrap();
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_of(&program);
+    fs.add_file("/bin/true", &tos::program("true").unwrap().to_octets())
+        .unwrap();
+    let limit = 2_000_000_000 + calls * 200_000;
+    let (stop, output, disk) = run_keeping(fs.image().unwrap(), 0, b"", |system, _| {
+        system.run(Some(limit))
+    });
+    let end: Vec<&str> = output.lines().rev().take(20).collect();
+    assert_eq!(stop, Stop::Exit(0), "seed {seed}: {end:#?}");
+    assert!(
+        output.ends_with(" stuck: still here\n"),
+        "seed {seed}: {end:#?}"
+    );
+    let wrong = tos::mkfs::check(&disk);
+    assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
+}
+
+#[test]
+fn calls_that_mean_little() {
+    fuzz(100_000, 1);
+}
+
+/// Ten times as many: `cargo test --release -p tos -- --ignored a_million`.
+#[test]
+#[ignore = "takes minutes"]
+fn a_million_calls_that_mean_little() {
+    for seed in 2..12 {
+        fuzz(100_000, 1000 * seed);
+    }
 }
 
 /// The system disk leaves room for the user's files: a picture of Paint takes
@@ -2253,6 +2359,68 @@ fn files_opens_pictures_in_paint() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     // P6, 2 1 and 26, each with a new line, then 6 octets.
     assert!(output.contains("16 /t/p.ppm"), "{output}");
+}
+
+/// What milestone M22 is for: a drawing of 512 × 352 pixels, made in the Paint
+/// of the Workspace, is saved on a new system disk, which had no room for it.
+#[test]
+fn the_workspace_saves_a_drawing() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
+    let session = b"workspace && wc -c /home/Untitled.ppm; exit\n";
+    let (stop, output, disk) = run_keeping(disk, 0, session, |system, input| {
+        let at = (760 * WIDTH_PIXELS + 630) as usize;
+        while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let press = |x, y| PointerEvent::Press { x, y, button: 1 };
+        let release = |x, y| PointerEvent::Release { x, y, button: 1 };
+        let keys = |system: &mut System<Typed, Vec<u8>>, name: &str, keys: &[u8]| {
+            let before = system.picture();
+            input.type_in(keys);
+            settle_changed(system, &before)?;
+            system.run(Some(system.steps() + 8_000_000))?;
+            keep(name, &system.picture());
+            std::io::Result::Ok(())
+        };
+        // Its tile in the Dock opens Paint.
+        let before = system.picture();
+        system.push_pointer(press(982, 430));
+        system.push_pointer(release(982, 430));
+        settle_changed(system, &before)?;
+        system.run(Some(system.steps() + 8_000_000))?;
+        keep("drawing-0", &system.picture());
+        let before = system.picture();
+        for e in [
+            press(500, 300),
+            PointerEvent::Move { x: 560, y: 340 },
+            release(600, 340),
+        ] {
+            system.push_pointer(e);
+            settle(system)?;
+        }
+        assert!(system.picture() != before, "nothing was drawn");
+        keys(system, "drawing-2", b"\x1bS")?;
+        keys(system, "drawing-3", b"\r")?;
+        // The system's tile, and Log Out in its menu.
+        for (x, y) in [(982, 40), (900, 72)] {
+            system.push_pointer(press(x, y));
+            system.push_pointer(release(x, y));
+            if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
+                break;
+            }
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // Three octets for each pixel, and 14 before them.
+    assert!(output.contains("540686 /home/Untitled.ppm"), "{output}");
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
 }
 
 /// The colors of the night (ADR-0064), chosen in the menu of the system's tile,

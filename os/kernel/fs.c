@@ -369,8 +369,8 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
 }
 
 /* Writes n trytes from src at offset off, growing the file; between its end
-   and off, if off is past it, is a hole. Data from a process must be octets. Returns the number written, or, if there is
-   none, −errno. */
+   and off, if off is past it, is a hole. Data from a process must be octets.
+   Returns the number written, or, if there is none, −errno. */
 word writei(struct inode *ip, word user, word src, word off, word n) {
     if (n < 0)
         return -EINVAL;
@@ -403,10 +403,13 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
         if (user) {
             if (copyin(myproc()->root, chunk, src, m) < 0)
                 err = -EFAULT;
-            for (word i = 0; i < m && err == 0; i++) {
-                if (chunk[i] < 0 || chunk[i] > 255)
-                    err = -EINVAL;
-            }
+            else
+                for (word i = 0; i < m; i++) {
+                    if (chunk[i] < 0 || chunk[i] > 255) {
+                        err = -EINVAL;
+                        break;
+                    }
+                }
             if (err == 0)
                 memmove_t(dst, chunk, m);
         } else {
@@ -425,7 +428,9 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
     }
     if (done > 0)
         ip->mtime = now_seconds();
-    /* Also after an error: a block may have been added. */
+    /* An error may leave a new block past the end of the file. */
+    if (err != 0)
+        ifree_from(ip, (ip->size + PAGE - 1) / PAGE);
     word r = iupdate(ip);
     if (r < 0)
         return r;
@@ -447,7 +452,7 @@ static word direntry(struct inode *dp, word off, struct dirent_k *de) {
 struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err) {
     struct dirent_k de;
     for (word off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
-        if (direntry(dp, off, &de) < 0) {
+        if (readi(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES) {
             *err = -EIO;
             return NULL;
         }
