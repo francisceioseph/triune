@@ -397,6 +397,24 @@ public class TOFile {
         }
     }
 
+    // Makes the symbolic link path, which points to target, there or not.
+    public class func linkSymbolically(_ path: TOString, to target: TOString) throws {
+        if (symlink(target.cString(), path.cString()) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
+    // What the symbolic link at path holds.
+    public class func target(of path: TOString) throws -> TOString {
+        char buf[1024];
+        int n = readlink(path.cString(), buf, sizeof buf - 1);
+        if (n < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+        buf[n] = 0;
+        return TOString(cString: buf);
+    }
+
     // Sets the time of the last change of the file at path to now.
     public class func touch(_ path: TOString) throws {
         if (utimensat(-100, path.cString(), (const struct timespec *)0, 0) < 0) {
@@ -404,9 +422,10 @@ public class TOFile {
         }
     }
 
-    // Whether a file or directory exists at path.
+    // Whether something has the name path, a symbolic link to nothing too.
     public class func exists(_ path: TOString) -> bool {
-        return access(path.cString(), F_OK) == 0;
+        struct stat st;
+        return lstat(path.cString(), &st) == 0;
     }
 
     // Makes the file at path size octets long, cutting it or adding zeros.
@@ -457,32 +476,57 @@ public class TOProcessStatus {
     }
 }
 
-// What the file system says of a path: its kind, links, size and the time
-// of its last change, in seconds since 1970 (ADR-0044).
+// What the file system says of a path: its kind, links, size, permission bits,
+// owner and group, and the times when its data was last read and changed and
+// when anything of it last changed, in seconds since 1970 (ADR-0085).
 public class TOFileStatus {
     public readonly bool isDirectory;
     public readonly bool isDevice;
+    public readonly bool isLink;
+    // The number of the inode: two paths with the same one are one file.
+    public readonly long identifier;
     public readonly long links;
     public readonly long size;
+    public readonly int mode;
+    public readonly int owner;
+    public readonly int group;
+    public readonly long accessed;
     public readonly long modified;
+    public readonly long changed;
 
-    init(directory: bool, device: bool, links: long, size: long, modified: long) {
+    init(stat st: const struct stat *) {
         super.init();
-        _isDirectory = directory;
-        _isDevice = device;
-        _links = links;
-        _size = size;
-        _modified = modified;
+        _isDirectory = S_ISDIR(st->st_mode);
+        _isDevice = S_ISCHR(st->st_mode);
+        _isLink = S_ISLNK(st->st_mode);
+        _identifier = (long)st->st_ino;
+        _links = st->st_nlink;
+        _size = st->st_size;
+        _mode = (int)(st->st_mode & 07777);
+        _owner = (int)st->st_uid;
+        _group = (int)st->st_gid;
+        _accessed = st->st_atime;
+        _modified = st->st_mtime;
+        _changed = st->st_ctime;
     }
 
-    // The status of path.
+    // The status of what path names; of its target, if it is a symbolic link.
     public class func of(_ path: TOString) throws -> TOFileStatus {
         struct stat st;
         if (stat(path.cString(), &st) < 0) {
             throw TOSystemError(code: errno, name: path);
         }
-        return TOFileStatus(directory: S_ISDIR(st.st_mode), device: S_ISCHR(st.st_mode),
-                            links: st.st_nlink, size: st.st_size, modified: st.st_mtime);
+        return TOFileStatus(stat: &st);
+    }
+
+    // The status of path itself, also if it is a symbolic link. Whoever goes
+    // through a tree to copy or remove it asks this, to stay in the tree.
+    public class func ofLink(_ path: TOString) throws -> TOFileStatus {
+        struct stat st;
+        if (lstat(path.cString(), &st) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+        return TOFileStatus(stat: &st);
     }
 }
 
@@ -707,7 +751,7 @@ public class TOPath {
 
     // The working directory.
     public class func current() throws -> TOString {
-        char buf[256];
+        char buf[1024];
         if (!getcwd(buf, sizeof buf)) {
             throw TOSystemError(code: errno, name: nil);
         }

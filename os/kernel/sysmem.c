@@ -57,7 +57,7 @@ static struct object *map_file(word fd, word first, word n, struct region *r, wo
         *err = -ENODEV;
     else if (!f->readable || (r->shared && r->flags == PTE_DATA && !f->writable))
         *err = -EACCES;
-    else if (n > MAXFILE - first)
+    else if (n > MAXMAP - first)
         *err = -EINVAL;
     if (*err != 0)
         return NULL;
@@ -88,7 +88,7 @@ word sys_mmap(void) {
     if (flags != kind + fixed * MAP_FIXED + anonymous * MAP_ANONYMOUS
         || (kind != MAP_SHARED && kind != MAP_PRIVATE) || n <= 0 || n > STACK_TOP)
         return -EINVAL;
-    if (!anonymous && (offset < 0 || offset % PAGE != 0 || offset >= MAXFILE * PAGE))
+    if (!anonymous && (offset < 0 || offset % PAGE != 0 || offset >= MAXMAP * PAGE))
         return -EINVAL;
     word pages = (n + PAGE - 1) / PAGE;
     word start = 0;

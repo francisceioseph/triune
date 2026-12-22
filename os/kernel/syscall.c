@@ -52,6 +52,9 @@ word sys_utimensat(void);
 word sys_wait4(void);
 
 word sys_sync(void);
+word sys_symlinkat(void);
+word sys_readlinkat(void);
+word sys_newfstatat(void);
 word sys_fsync(void);
 
 /* Argument n, in 0 … 4. */
@@ -97,6 +100,7 @@ void syscall(void) {
     case 29: r = sys_ioctl(); break;
     case 34: r = changing(sys_mkdirat); break;
     case 35: r = changing(sys_unlinkat); break;
+    case 36: r = changing(sys_symlinkat); break;
     case 37: r = changing(sys_linkat); break;
     case 38: r = changing(sys_renameat); break;
     case 46: r = changing(sys_ftruncate); break;
@@ -110,6 +114,8 @@ void syscall(void) {
     case 63: r = sys_read(); break;
     case 73: r = sys_ppoll(); break;
     case 64: r = sys_write(); break;
+    case 78: r = sys_readlinkat(); break;
+    case 79: r = sys_newfstatat(); break;
     case 80: r = sys_fstat(); break;
     case 81: r = sys_sync(); break;
     case 82: r = sys_fsync(); break;

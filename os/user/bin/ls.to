@@ -1,5 +1,6 @@
 // ls: lists directories, sorted by name. -a shows names that begin with
-// '.'; -l shows the type, links, size and day of the last change of each.
+// '.'; -l shows the type, links, size and day of the last change of each,
+// and where a symbolic link points.
 module Ls;
 
 import System;
@@ -7,30 +8,40 @@ import System;
 private bool all = false;
 private bool longForm = false;
 
-// The line of name, in directory dir.
-func show(_ dir: TOString, _ name: TOString) throws {
+// The line of path, shown as name.
+func show(_ path: TOString, _ name: TOString) throws {
     TOFile out = TOFile.standardOutput();
     if (!longForm) {
         try out.write(name.appending("\n"));
         return;
     }
-    guard let st = try? TOFileStatus.of(TOPath.joining(dir, name)) else {
+    guard let st = try? TOFileStatus.ofLink(path) else {
         try out.write("?          ? ".appending("?".padded(toWidth: 8)).appending(" ?          ").appending(name).appending("\n"));
         return;
     }
-    TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : "-";
+    TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : st.isLink ? "l" : "-";
+    TOString to = "";
+    if (st.isLink) {
+        TOString? target = try? TOFile.target(of: path);
+        to = " -> ".appending(target ?? "?");
+    }
     try out.write(type.appending(" ")
                   .appending(#(st.links).description().padded(toWidth: 3)).appending(" ")
                   .appending(#(st.size).description().padded(toWidth: 8)).appending(" ")
                   .appending(TODate(seconds: st.modified).formatted("%Y-%m-%d")).appending(" ")
-                  .appending(name).appending("\n"));
+                  .appending(name).appending(to).appending("\n"));
 }
 
 // Lists path.
 func list(_ path: TOString) throws {
-    TOFileStatus st = try TOFileStatus.of(path);
-    if (!st.isDirectory) {
-        try show(".", path);
+    // With -l a symbolic link is shown, and without it gone through.
+    TOFileStatus? through = nil;
+    if (!longForm) {
+        through = try? TOFileStatus.of(path);
+    }
+    TOFileStatus st = try TOFileStatus.ofLink(path);
+    if (!st.isDirectory && !through?.isDirectory) {
+        try show(path, path);
         return;
     }
     TOArray<TOString> names = try TODirectory.names(at: path);
@@ -43,7 +54,8 @@ func list(_ path: TOString) throws {
     }
     TOArray<TOString> sorted = shown.sorted();
     for (int i = 0; i < sorted.count(); i++) {
-        try show(path, sorted.at(i));
+        TOString name = sorted.at(i);
+        try show(longForm ? TOPath.joining(path, name) : name, name);
     }
 }
 

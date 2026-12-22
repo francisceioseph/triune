@@ -10,7 +10,7 @@ private TOString? held = nil;
 private bool heldToMove = false;
 
 // The octets of a name that the file system keeps (os/interface.md).
-private int longestName = 24;
+private int longestName = 255;
 
 public class TOTransfer {
     // The last element of path, and what comes before it.
@@ -81,9 +81,14 @@ public class TOTransfer {
     }
 
     private class func write(_ source: TOString, _ target: TOString) throws {
-        TOFileStatus st = try TOFileStatus.of(source);
+        TOFileStatus st = try TOFileStatus.ofLink(source);
         if (st.isDevice) {
             throw TOSystemError(code: EINVAL, name: source);
+        }
+        if (st.isLink) {
+            TOString to = try TOFile.target(of: source);
+            try TOFile.linkSymbolically(target, to: to);
+            return;
         }
         if (st.isDirectory) {
             try TODirectory.make(target);
@@ -112,7 +117,7 @@ public class TOTransfer {
 
     // The octets in the file at path, or in all the files of the folder there.
     public class func size(of path: TOString) -> long {
-        TOFileStatus? found = try? TOFileStatus.of(path);
+        TOFileStatus? found = try? TOFileStatus.ofLink(path);
         guard let st = found else {
             return 0;
         }
@@ -135,7 +140,7 @@ public class TOTransfer {
 
     // Takes away what is at path, as far as it can.
     public class func erase(_ path: TOString) {
-        TOFileStatus? st = try? TOFileStatus.of(path);
+        TOFileStatus? st = try? TOFileStatus.ofLink(path);
         if (st == nil) {
             return;
         }

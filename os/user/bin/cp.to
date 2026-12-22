@@ -1,26 +1,94 @@
-// cp: copies a file.
+// cp: copies a file, or, with -r, a directory and all that is in it. With two
+// names it copies FROM as TO; if TO is a directory, into it. With -r a symbolic
+// link is copied as a link.
 module Cp;
 
 import System;
 
-func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    if (args.count() != 3) {
-        try? TOFile.standardError().write("usage: cp FROM TO\n");
-        return 2;
+private int status = 0;
+// The directory that the copy made first, which it must not copy into itself.
+private unsigned long top = 0;
+
+// The last element of path.
+func base(_ path: TOString) -> TOString {
+    TOArray<TOString> parts = path.components(separatedBy: "/");
+    return parts.at(parts.count() - 1);
+}
+
+func copyFile(_ from: TOString, _ to: TOString) throws {
+    TOFile input = try TOFile.reading(from);
+    TOFile output = try TOFile.writing(to);
+    for (;;) {
+        TOData d = try input.read(max: 4096);
+        if (d.count() == 0) {
+            return;
+        }
+        try output.write(data: d);
     }
+}
+
+// Copies from as to, and what is in it with -r. Goes on after an error.
+func copy(_ from: TOString, _ to: TOString, _ all: bool) {
     do {
-        TOFile input = try TOFile.reading(args.at(1));
-        TOFile output = try TOFile.writing(args.at(2));
-        for (;;) {
-            TOData d = try input.read(max: 512);
-            if (d.count() == 0) {
-                return 0;
+        TOFileStatus st = all ? try TOFileStatus.ofLink(from) : try TOFileStatus.of(from);
+        if (st.isLink) {
+            TOString target = try TOFile.target(of: from);
+            try TOFile.linkSymbolically(to, to: target);
+            return;
+        }
+        if (st.isDirectory && !all) {
+            throw TOSystemError(code: EISDIR, name: from);
+        }
+        if (!st.isDirectory) {
+            TOFileStatus? old = try? TOFileStatus.of(to);
+            if (old != nil && old?.identifier == st.identifier) {
+                try? TOFile.standardError().write("cp: \(from) and \(to) are the same file\n");
+                status = 1;
+                return;
             }
-            try output.write(data: d);
+            try copyFile(from, to);
+            return;
+        }
+        if (st.identifier == top) {
+            try? TOFile.standardError().write("cp: \(from) cannot go into itself\n");
+            status = 1;
+            return;
+        }
+        TOArray<TOString> names = try TODirectory.names(at: from);
+        TOFileStatus? there = try? TOFileStatus.of(to);
+        if (!there?.isDirectory) {
+            try TODirectory.make(to);
+        }
+        if (top == 0) {
+            TOFileStatus made = try TOFileStatus.of(to);
+            top = made.identifier;
+        }
+        for (int i = 0; i < names.count(); i++) {
+            TOString name = names.at(i);
+            if (!name.isEqual(".") && !name.isEqual("..")) {
+                copy(TOPath.joining(from, name), TOPath.joining(to, name), true);
+            }
         }
     } catch let e {
         e.report(program: "cp");
-        return 1;
+        status = 1;
     }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    bool all = args.count() > 1 && args.at(1).isEqual("-r");
+    int first = all ? 2 : 1;
+    if (args.count() != first + 2) {
+        try? TOFile.standardError().write("usage: cp [-r] FROM TO\n");
+        return 2;
+    }
+    TOString from = args.at(first);
+    TOString to = args.at(first + 1);
+    TOFileStatus? st = try? TOFileStatus.of(to);
+    if (st?.isDirectory) {
+        to = TOPath.joining(to, base(from));
+    }
+    copy(from, to, all);
+    return status;
 }

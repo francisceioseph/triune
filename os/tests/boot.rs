@@ -145,7 +145,7 @@ fn the_m4_demo_boots_to_a_shell() {
          / $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          / $ ls /bin\n\
-         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nkilo\nln\nls\nmkdir\nmore\nmv\npaint\nprintf\npwd\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsync\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzforth\nzoo\n\
+         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nkilo\nln\nls\nmkdir\nmore\nmv\npaint\nprintf\npwd\nreadlink\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsync\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzforth\nzoo\n\
          / $ mkdir /home\n\
          / $ cd /home\n\
          /home $ echo 'ternary is balanced' > notes.txt\n\
@@ -354,7 +354,7 @@ fn the_file_utilities_in_tobjc_behave_as_in_c() {
          / $ cp /tmp/a /nodir/x\n\
          cp: /nodir/x: No such file or directory\n\
          / $ cp /tmp/a\n\
-         usage: cp FROM TO\n\
+         usage: cp [-r] FROM TO\n\
          / $ exit\n"
     );
 }
@@ -427,7 +427,7 @@ fn grep_and_rm_in_tobjc_behave_as_in_c() {
          / $ rm /nothing\n\
          rm: /nothing: No such file or directory\n\
          / $ rm\n\
-         usage: rm [-d] FILE...\n\
+         usage: rm [-d] [-r] FILE...\n\
          / $ cat /tmp/a\n\
          cat: /tmp/a: No such file or directory\n\
          / $ exit\n"
@@ -626,6 +626,86 @@ fn files_move_link_and_sort() {
          /w $ test 1 -eq x\n\
          test: x: integer expected\n\
          /w $ exit\n"
+    );
+}
+
+/// Symbolic links, and trees that are copied and removed: a link is copied and
+/// removed as a link, and what it points to stays (ADR-0085).
+#[test]
+fn links_and_trees() {
+    let names = [
+        "init", "sh", "echo", "cat", "ls", "mkdir", "ln", "cp", "rm", "test", "readlink",
+    ];
+    let paths: Vec<String> = names.iter().map(|n| format!("/bin/{n}")).collect();
+    let programs: Vec<(&str, &str)> = paths.iter().map(String::as_str).zip(names).collect();
+    let disk = disk(&programs);
+    let input = "mkdir /a /a/b\n\
+                 echo one > /a/f\n\
+                 echo two > /a/b/g\n\
+                 ln -s /a/b /a/dir\n\
+                 ln -s nothing /a/none\n\
+                 ln -s /a/f\n\
+                 readlink /a/dir /a/f\n\
+                 cat /a/dir/g\n\
+                 cd /tmp\n\
+                 ls -l /a\n\
+                 ls -l /a/dir\n\
+                 ls /a/dir\n\
+                 test -L /a/dir && test -d /a/dir && echo a link to a folder\n\
+                 test -L /a/none && test ! -e /a/none && echo a link to nothing\n\
+                 cp /a /c\n\
+                 cp -r /a /c\n\
+                 ls /c /c/b\n\
+                 readlink /c/dir /c/none\n\
+                 cp /a/f /c\n\
+                 cp /a/f /a/f\n\
+                 cat /a/f\n\
+                 cp -r /a /a/b\n\
+                 ls /a/b/a /a/b/a/b\n\
+                 rm -r /a/b/a\n\
+                 rm /c\n\
+                 rm -r /c /c\n\
+                 ls /a/b\n\
+                 exit\n";
+    let (stop, output) = boot(&disk, input.as_bytes());
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // Only what the commands answer.
+    let answers: Vec<&str> = output.lines().filter(|l| !l.contains(" $ ")).collect();
+    assert_eq!(
+        answers,
+        [
+            "usage: ln [-s] FROM TO, or ln [-s] FILE... DIRECTORY",
+            "/a/b",
+            "readlink: /a/f: Invalid argument",
+            "two",
+            "d   2     2187 1970-01-01 b",
+            "l   1        4 1970-01-01 dir -> /a/b",
+            "-   1        4 1970-01-01 f",
+            "l   1        7 1970-01-01 none -> nothing",
+            "l   1        4 1970-01-01 /a/dir -> /a/b",
+            "g",
+            "a link to a folder",
+            "a link to nothing",
+            "cp: /a: Is a directory",
+            "b",
+            "dir",
+            "f",
+            "none",
+            "g",
+            "/a/b",
+            "nothing",
+            "cp: /a/f and /a/f are the same file",
+            "one",
+            "cp: /a/b/a cannot go into itself",
+            "b",
+            "dir",
+            "f",
+            "none",
+            "g",
+            "rm: /c: Is a directory",
+            "rm: /c: No such file or directory",
+            "g",
+        ]
     );
 }
 

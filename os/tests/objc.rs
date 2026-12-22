@@ -441,7 +441,8 @@ fn changes_of_files_come_undone() {
          y over x\n\
          1 octets\n\
          no: x copy is not in the Bin any more\n\
-         0 in the Bin\n"
+         0 in the Bin\n\
+         copied: /t/a\n"
     );
 }
 

@@ -181,13 +181,17 @@ func main() -> int {
     }
     expect("a is back", now(), "/t/a/ /t/a/sub/ /t/a/sub/y=four /t/b/ /t/b/x=three /t/x=new /t/y=two");
     // Names as long as they can be, three times the same.
-    TOString full = "/t/a-name-of-24-octets-long";
+    TOString longest = "";
+    for (int i = 0; i < 255; i++) {
+        longest = longest.appending("n");
+    }
+    TOString full = "/t/".appending(longest);
     for (int i = 0; i < 3; i++) {
         write(full, "\(i)");
         say(u, TOToss(title: "long \(i)", full));
     }
     write(full, "3");
-    say(u, TOCopy(title: "a long copy", full, to: "/t/b/a-name-of-24-octets-long"));
+    say(u, TOCopy(title: "a long copy", full, to: "/t/b/".appending(longest)));
     TOString before = now();
     do {
         try u.undo();
@@ -215,5 +219,18 @@ func main() -> int {
     }
     expect("y stays", now(), "/t/a/ /t/a/sub/ /t/a/sub/y=four /t/b/ /t/b/x=three /t/x=two");
     printf(c"%d in the Bin\n", TOBin.names().count());
+    // A symbolic link to a folder is copied and erased as a link: what is in the
+    // folder stays (ADR-0085).
+    do {
+        try TOFile.linkSymbolically("/t/b/way", to: "/t/a");
+        try TOTransfer.copy("/t/b", into: "/t", as: "c");
+        TOString target = try TOFile.target(of: "/t/c/way");
+        printf(c"copied: %s\n", target.cString());
+    } catch let e {
+        printf(c"no: %s\n", e.description().cString());
+    }
+    TOTransfer.erase("/t/c");
+    TOTransfer.erase("/t/b");
+    expect("the folder stays", now(), "/t/a/ /t/a/sub/ /t/a/sub/y=four /t/x=two");
     return 0;
 }

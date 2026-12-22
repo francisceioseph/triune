@@ -268,12 +268,19 @@ int fstat(int fd, struct stat *st) {
 }
 
 int stat(const char *path, struct stat *st) {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return -1;
-    int r = fstat(fd, st);
-    close(fd);
-    return r;
+    return (int)ret(__syscall(79, -100, (word)path, (word)st, 0, 0));
+}
+
+int lstat(const char *path, struct stat *st) {
+    return (int)ret(__syscall(79, -100, (word)path, (word)st, 256, 0));
+}
+
+int symlink(const char *target, const char *path) {
+    return (int)ret(__syscall(36, (word)target, -100, (word)path, 0, 0));
+}
+
+ssize_t readlink(const char *path, char *buf, size_t n) {
+    return (ssize_t)ret(__syscall(78, -100, (word)path, (word)buf, (word)n, 0));
 }
 
 int uname(struct utsname *u) {

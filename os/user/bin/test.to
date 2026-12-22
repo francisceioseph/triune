@@ -7,7 +7,7 @@
 //   not        := "!" not | primary
 //   primary    := "(" expression ")" | UNARY word | word BINARY word | word
 //
-// UNARY is -e, -f, -d or -s, of a file, or -z or -n, of a string. BINARY
+// UNARY is -e, -f, -d or -s, of a file, -h or -L, of a symbolic link, or -z or -n, of a string. BINARY
 // is = or != of strings, or -eq, -ne, -lt, -le, -gt or -ge of integers. A
 // word alone is true when it is not empty.
 module Test;
@@ -107,6 +107,10 @@ class Parser {
         if (op.isEqual("-n")) {
             return arg.length() > 0;
         }
+        if (op.isEqual("-h") || op.isEqual("-L")) {
+            TOFileStatus? link = try? TOFileStatus.ofLink(arg);
+            return link?.isLink;
+        }
         guard let st = try? TOFileStatus.of(arg) else {
             return false;
         }
@@ -171,7 +175,7 @@ class Parser {
 
 func isUnary(_ w: TOString) -> bool {
     return w.isEqual("-e") || w.isEqual("-f") || w.isEqual("-d") || w.isEqual("-s")
-        || w.isEqual("-z") || w.isEqual("-n");
+        || w.isEqual("-z") || w.isEqual("-n") || w.isEqual("-h") || w.isEqual("-L");
 }
 
 func isBinary(_ w: TOString) -> bool {

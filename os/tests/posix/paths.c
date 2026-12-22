@@ -15,7 +15,7 @@ static void show(const char *what, long r) {
 }
 
 static void show_cwd(const char *what, size_t size) {
-    char path[64];
+    char path[1030];
     if (getcwd(path, size) == NULL)
         show(what, -1);
     else
@@ -60,17 +60,24 @@ int main(void) {
     }
     printf("%d children opened %d files each\n", all, FILES);
 
-    show("a name of 24", make("/abcdefghijklmnopqrstuvwx"));
-    show("a name of 25", make("/abcdefghijklmnopqrstuvwxy"));
-    show("a folder of 25", make("/abcdefghijklmnopqrstuvwxy/z"));
-    char path[129];
-    for (int i = 0; i < 128; i++)
-        path[i] = i % 8 == 0 ? '/' : 'p';
-    path[127] = 0;
-    show("a path of 127", open(path, O_RDONLY));
-    path[127] = 'p';
-    path[128] = 0;
-    show("a path of 128", open(path, O_RDONLY));
+    char path[1030];
+    memset(path, 'n', sizeof path);
+    path[0] = '/';
+    path[256] = 0;
+    show("a name of 255", make(path));
+    path[256] = 'n';
+    path[257] = 0;
+    show("a name of 256", make(path));
+    strcpy(path + 257, "/z");
+    show("a folder of 256", make(path));
+    /* A path of 1024 octets does not fit with its 0. */
+    for (int i = 0; i < 1024; i++)
+        path[i] = i % 2 == 0 ? '/' : 'p';
+    path[1023] = 0;
+    show("a path of 1023", open(path, O_RDONLY));
+    path[1023] = 'p';
+    path[1024] = 0;
+    show("a path of 1024", open(path, O_RDONLY));
     make("/file");
     show("a file as a folder", open("/file/x", O_RDONLY));
     show("a file with a slash", open("/file/", O_RDONLY));

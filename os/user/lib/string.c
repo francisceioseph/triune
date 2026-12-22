@@ -176,6 +176,7 @@ char *strerror(int err) {
     case EPIPE: return "Broken pipe";
     case ERANGE: return "Numerical result out of range";
     case ENAMETOOLONG: return "File name too long";
+    case ELOOP: return "Too many levels of symbolic links";
     case ENOSYS: return "Function not implemented";
     case ENOTEMPTY: return "Directory not empty";
     default: return "Unknown error";

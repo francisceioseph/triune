@@ -67,8 +67,10 @@ word fileread(struct file *f, word dst, word n) {
         if (f->ip->type == T_DIR)
             return -EISDIR;
         word r = readi(f->ip, 1, dst, f->off, n);
-        if (r > 0)
+        if (r > 0) {
             f->off = f->off + r;
+            iread(f->ip);
+        }
         return r;
     }
     return -EBADF;

@@ -1,6 +1,6 @@
 // ln: gives a file another name. With two names it links FROM as TO; when
-// the last name is a directory, it links each file into it (ADR-0042).
-// Only hard links: Triune OS has no symbolic ones.
+// the last name is a directory, it links each file into it (ADR-0042). With
+// -s the new name is a symbolic link, which holds the name FROM (ADR-0085).
 module Ln;
 
 import System;
@@ -13,23 +13,29 @@ func base(_ path: TOString) -> TOString {
 
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    if (args.count() < 3) {
-        try? TOFile.standardError().write("usage: ln FROM TO, or ln FILE... DIRECTORY\n");
+    bool symbolic = args.count() > 1 && args.at(1).isEqual("-s");
+    int first = symbolic ? 2 : 1;
+    if (args.count() < first + 2) {
+        try? TOFile.standardError().write("usage: ln [-s] FROM TO, or ln [-s] FILE... DIRECTORY\n");
         return 2;
     }
     TOString last = args.at(args.count() - 1);
     TOFileStatus? st = try? TOFileStatus.of(last);
     bool into = st?.isDirectory;
-    if (!into && args.count() > 3) {
+    if (!into && args.count() > first + 2) {
         try? TOFile.standardError().write("ln: ".appending(last).appending(": Not a directory\n"));
         return 1;
     }
     int status = 0;
-    for (int i = 1; i < args.count() - 1; i++) {
+    for (int i = first; i < args.count() - 1; i++) {
         TOString from = args.at(i);
         TOString to = into ? TOPath.joining(last, base(from)) : last;
         do {
-            try TOFile.link(from, to: to);
+            if (symbolic) {
+                try TOFile.linkSymbolically(to, to: from);
+            } else {
+                try TOFile.link(from, to: to);
+            }
         } catch let e {
             e.report(program: "ln");
             status = 1;

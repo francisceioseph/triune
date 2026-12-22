@@ -10,8 +10,11 @@
 #define O_TRUNC 512
 #define O_APPEND 1024
 #define O_DIRECTORY 65536
+#define O_NOFOLLOW 131072
 #define AT_FDCWD (-100)
 #define AT_REMOVEDIR 512
+#define AT_SYMLINK_NOFOLLOW 256
+#define AT_SYMLINK_FOLLOW 1024
 int open(const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 #endif

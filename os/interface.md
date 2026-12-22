@@ -78,7 +78,8 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on the console: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
-| 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; flags are ignored |
+| 36 | `symlinkat` | target, newdirfd, new | 0; makes a symbolic link that holds the target, 1 … 1023 octets, which need not exist |
+| 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; a symbolic link gets the name itself, unless flags is 1024 (`AT_SYMLINK_FOLLOW`); other flags are `EINVAL` |
 | 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
 | 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
 | 48 | `faccessat` | dirfd, path, mode | 0 if the path exists: there are no permissions; `EINVAL` for a mode outside 0 … 7 |
@@ -91,11 +92,13 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
 | 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
 | 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
+| 78 | `readlinkat` | dirfd, path, buffer, size | the octets of the target written, without a 0, cut at size; `EINVAL` for what is not a symbolic link |
+| 79 | `newfstatat` | dirfd, path, address, flags | 0; writes `struct stat` (§5); flags 256 (`AT_SYMLINK_NOFOLLOW`) gives the link itself; other flags are `EINVAL` |
 | 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
 | 81 | `sync` | | 0, once the disk holds every change made before the call |
 | 82 | `fsync` | fd | 0, once the disk holds every change made before the call, what mappings wrote to the file included; `EINVAL` for a pipe or a device; `EIO` |
 | 83 | `fdatasync` | fd | as `fsync` |
-| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
+| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; path MUST NOT be 0; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
@@ -170,7 +173,7 @@ If the process has a handler for it and does not block it, the handler runs; whe
 
 ## 3. Files
 
-Paths are octet strings of at most 127 octets, and names have at most 24; a longer path or name is `ENAMETOOLONG`. An element that something follows, a `/` included, MUST name a directory, else `ENOTDIR`; one that does not exist is `ENOENT`. Nothing can be made in a directory that was removed: `ENOENT`. A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
+Paths are octet strings of at most 1023 octets, and names have at most 255; a longer path or name is `ENAMETOOLONG`. An element that something follows, a `/` included, MUST name a directory, else `ENOTDIR`; one that does not exist is `ENOENT`. Nothing can be made in a directory that was removed: `ENOENT`. A path that does not begin with `/` is relative to the working directory. A dirfd other than −100 (`AT_FDCWD`) is `EINVAL` unless the path is absolute.
 
 `openat` takes these flags, as Linux defines them:
 
@@ -182,6 +185,7 @@ Paths are octet strings of at most 127 octets, and names have at most 24; a long
 | `O_TRUNC` | 512 | empty a file opened for writing |
 | `O_APPEND` | 1024 | each `write` goes to the end of the file, wherever the offset is, and leaves the offset after it |
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
+| `O_NOFOLLOW` | 131072 | fail with `ELOOP` if the last element is a symbolic link |
 
 A call that needs a block that the disk cannot read or write fails with `EIO`.
 
@@ -190,6 +194,18 @@ A `read` or a `write` that something stops on the way, such as an error, a full 
 A `write` past the end of a file, after `lseek`, leaves a **hole** between them: it reads as zeros, and whole blocks of it take no room on the disk.
 
 A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
+
+### Symbolic links
+
+A **symbolic link** holds a path, its target, which takes its place when a path goes through it: from the root if it begins with `/`, else from the directory that holds the link ([ADR-0085](../docs/adr/0085-names-links-and-times.md)).
+
+- Every element of a path but the last is followed. So is the last, and one with a `/` after it, except by `unlinkat`, `renameat`, `linkat`, `readlinkat`, `symlinkat`, `mkdirat`, and by `openat` with both `O_CREAT` and `O_EXCL`, which act on the link itself.
+- `openat` with `O_CREAT` makes the file that a link names, if it is not there.
+- A path that goes through more than 8 links fails with `ELOOP`, and one that grows past 1023 octets with `ENAMETOOLONG`.
+
+### Times
+
+Each file has three times: `st_mtime` changes when its data does, or a directory's entries; `st_ctime` when that or anything else about the file does, such as its links; and `st_atime` when it is read, but only if it is not after the other two, or is a day old.
 
 ### The disk when the machine stops
 
@@ -292,24 +308,28 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 | 19 | `ENODEV` | | 95 | `ENOTSUP` |
 | 14 | `EFAULT` | | 38 | `ENOSYS` |
 | 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
-| 26 | `ETXTBSY` | | | |
+| 26 | `ETXTBSY` | | 40 | `ELOOP` |
 
 ## 5. Structures
 
 Every field is binary, stored as octets, least significant first ([spec §11.1](../spec/11-c-abi.md#111-data-types)).
 
-`struct stat`, 40 octets:
+`struct stat`, 64 octets:
 
 | Octets | Field | Type | Value |
 |-------:|-------|------|-------|
 | 0–7 | `st_dev` | `unsigned long` | 1, or 0 for a pipe |
 | 8–15 | `st_ino` | `unsigned long` | the inode number |
-| 16–19 | `st_mode` | `unsigned int` | `0040755` for a directory, `0100755` for a file, `0020666` for a device, `0010600` for a pipe (octal) |
+| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe; and the mode: `0755` for a directory, `0644` for a file, `0777` for a link, `0666` for a device |
 | 20–23 | `st_nlink` | `unsigned int` | the links |
 | 24–31 | `st_size` | `long` | the size in octets |
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
+| 40–43 | `st_uid` | `unsigned int` | 0 |
+| 44–47 | `st_gid` | `unsigned int` | 0 |
+| 48–55 | `st_atime` | `long` | the last time that it was read (§3) |
+| 56–63 | `st_ctime` | `long` | the last change of anything about the file |
 
-`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device, 0 if the inode cannot be read), then the name and a 0.
+`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 10 symbolic link, 2 device, 0 if the inode cannot be read), then the name and a 0.
 
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
 
@@ -333,9 +353,10 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | open descriptors per process | 16 |
 | open files in the system | 64 |
 | octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
-| octets in a path | 127 |
-| octets in a name | 24 |
-| octets in a file | 1 620 567 |
+| octets in a path, and in a symbolic link | 1 023 |
+| octets in a name | 255 |
+| symbolic links that one path goes through | 8 |
+| octets in a file | 1 163 882 034 |
 | ticks of the timer between preemptions | 20 000 |
 
 ## 7. The first process

@@ -1,6 +1,6 @@
 # ADR-0044: Add a real-time clock to the full platform, give `TIME` a nominal frequency, and keep the time of each file's last change
 
-- **Status:** Accepted
+- **Status:** Accepted; the inode format superseded by [ADR-0085](0085-names-links-and-times.md), which adds the other two times
 - **Date:** 2026-12-12
 - **Affects:** [spec §9.6–9.8 and §9.11](../../spec/09-platform.md#98-devices), TVM, [os/interface.md](../../os/interface.md) §2 and §5, the file system of [ADR-0029](0029-triune-os-file-system.md), the C library, `System`, `ls`, `touch`
 

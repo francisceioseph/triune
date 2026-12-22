@@ -9,7 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define LARGEST 1620567L          /* os/interface.md §6 */
+#define LARGEST (2187l * (12 + 729 + 729l * 729))
 
 static char buf[5000];
 

@@ -34,7 +34,7 @@ typedef __tryte tryte;
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
                                      the pointers to them (ADR-0074) */
-#define MAXPATH 128               /* octets in a path, with its 0 */
+#define MAXPATH 1024              /* octets in a path, with its 0 */
 #define QUANTUM 20000             /* ticks between preemptions */
 
 /* The user half of an address space (ADR-0028). */
@@ -90,6 +90,7 @@ typedef __tryte tryte;
 #define EPIPE 32
 #define ERANGE 34
 #define ENAMETOOLONG 36
+#define ELOOP 40
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define ENOTSUP 95
@@ -362,16 +363,20 @@ word timespec_ticks(word addr, word *ticks);
 #define T_DIR 1
 #define T_FILE 2
 #define T_DEV 3
-#define DIRSIZ 24
+#define T_LINK 4                  /* a symbolic link: its data is the target */
+#define DIRSIZ 255                /* octets of a name */
 #define NDIRECT 12
 #define ROOTINO 1                 /* the root directory's inode */
 #define NINDIRECT 729
-#define MAXFILE (NDIRECT + NINDIRECT)    /* blocks of the largest file */
+/* Blocks of the largest file, and pages of a file that can be mapped. */
+#define MAXFILE (NDIRECT + NINDIRECT + NINDIRECT * NINDIRECT)
+#define MAXMAP 6561
 struct inode {
     word inum, ref, valid;
     word type, major, minor, nlink, size;
-    word addrs[NDIRECT + 1];
-    word mtime;                   /* seconds since 1970 of the last change */
+    word mode, uid, gid;
+    word atime, mtime, ctime;     /* seconds since 1970 */
+    word addrs[NDIRECT + 2];
     struct object *mapped;        /* the pages of it that are mapped, or NULL */
 };
 void fsinit(void);
@@ -385,14 +390,18 @@ void itrunc(struct inode *ip);
 word itruncate(struct inode *ip, word size);
 word iblock(struct inode *ip, word k);
 word iwriteback(struct inode *ip, word k, const tryte *page, word n);
-word dirset(struct inode *dp, word off, const char *name, word inum);
+word diradd(struct inode *dp, const char *name, word inum);
+word dirset(struct inode *dp, word off, word inum);
+word dirremove(struct inode *dp, word off);
+void iread(struct inode *ip);
+word readtarget(struct inode *ip, char *target);
 word readi(struct inode *ip, word user, word dst, word off, word n);
 word writei(struct inode *ip, word user, word src, word off, word n);
 struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err);
-word dirlink(struct inode *dp, const char *name, word inum);
-word dirent_at(struct inode *dp, word off, word *inum, char *name);
-struct inode *namei(const char *path, word *err);
-struct inode *nameiparent(const char *path, char *name, word *err);
+word dirent_at(struct inode *dp, word off, word sure, word *inum, char *name);
+#define AT_SYMLINK_NOFOLLOW 256
+struct inode *namei(const char *path, word follow, word *err);
+struct inode *nameiparent(const char *path, word follow, char *name, word *err);
 
 /* file.c */
 #define FD_NONE 0

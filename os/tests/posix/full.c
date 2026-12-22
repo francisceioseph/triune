@@ -42,14 +42,15 @@ static void fill(void) {
 }
 
 int main(void) {
-    /* A directory whose only block is full: 81 entries of 27 trytes. */
+    /* A directory whose only block is full: 243 records of 9 trytes. */
     mkdir("/p", 0755);
     one("/one");
     one("/two");
-    char name[8] = "/p/00";
-    for (int i = 0; i < 79; i++) {
-        name[3] = (char)('0' + i / 10);
-        name[4] = (char)('0' + i % 10);
+    char name[8] = "/p/000";
+    for (int i = 0; i < 241; i++) {
+        name[3] = (char)('0' + i / 100);
+        name[4] = (char)('0' + i / 10 % 10);
+        name[5] = (char)('0' + i % 10);
         if (link("/one", name) < 0)
             show(name, -1);
     }

@@ -34,6 +34,8 @@ int link(const char *old, const char *new);
 #define R_OK 4
 int access(const char *path, int mode);
 int ftruncate(int fd, off_t length);
+int symlink(const char *target, const char *path);
+ssize_t readlink(const char *path, char *buf, size_t n);
 int fsync(int fd);
 int fdatasync(int fd);
 void sync(void);

@@ -37,6 +37,7 @@ static struct object objects[NOBJECT];
 static word now;                  /* counts the programs let go of */
 static tryte octets[2 * PAGE + 2];
 
+/* Where the address of page k is kept; k is less than o->pages. */
 static word *place(struct object *o, word k) {
     return (word *)o->table[k / PER_TABLE] + k % PER_TABLE;
 }
@@ -205,16 +206,25 @@ struct object *object_file(struct inode *ip, word end) {
     if (o != NULL) {
         o->holds++;
     } else {
-        o = object_new(MAPPED, MAXFILE);
+        o = object_new(MAPPED, end);
         if (o == NULL)
             return NULL;
         o->ip = idup(ip);
         ip->mapped = o;
     }
-    if (promise(o, o->tables + end) < 0) {
+    word tables = (end + PER_TABLE - 1) / PER_TABLE;
+    if (tables < o->tables)
+        tables = o->tables;
+    if (promise(o, tables + end) < 0) {
         object_put(o);
         return NULL;
     }
+    while (o->tables < tables) {
+        o->table[o->tables] = kalloc();
+        o->tables++;
+    }
+    if (end > o->pages)
+        o->pages = end;
     return o;
 }
 
@@ -336,7 +346,7 @@ word object_sync(struct object *o, word first, word n) {
     if (o->kind != MAPPED || !o->dirty)
         return 0;
     word err = 0;
-    for (word k = first; k < first + n; k++) {
+    for (word k = first; k < first + n && k < o->pages; k++) {
         word page = *place(o, k);
         if (page == 0)
             continue;
@@ -349,7 +359,8 @@ word object_sync(struct object *o, word first, word n) {
 
 /* The page in memory that holds page k of the file ip, or 0. */
 word object_at(struct inode *ip, word k) {
-    return ip->mapped == NULL ? 0 : *place(ip->mapped, k);
+    struct object *o = ip->mapped;
+    return o == NULL || k >= o->pages ? 0 : *place(o, k);
 }
 
 /* The file ip is now size octets long, or will be: its pages past the end

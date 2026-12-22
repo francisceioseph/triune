@@ -1,0 +1,23 @@
+// readlink: writes where each symbolic link points.
+module Readlink;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() < 2) {
+        try? TOFile.standardError().write("usage: readlink LINK...\n");
+        return 2;
+    }
+    int status = 0;
+    for (int i = 1; i < args.count(); i++) {
+        do {
+            TOString target = try TOFile.target(of: args.at(i));
+            try TOFile.standardOutput().write(target.appending("\n"));
+        } catch let e {
+            e.report(program: "readlink");
+            status = 1;
+        }
+    }
+    return status;
+}

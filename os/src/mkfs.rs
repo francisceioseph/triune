@@ -1,27 +1,26 @@
-//! The mkfs of Triune OS's file system (ADR-0029, ADR-0044): builds a disk
-//! image from directories, files and devices.
+//! The mkfs of Triune OS's file system (ADR-0029, ADR-0084, ADR-0085): builds
+//! a disk image from directories, files, links and devices, and checks one.
 //!
 //! | Blocks | Contents |
 //! |--------|----------|
 //! | 0 | unused |
-//! | 1 | the superblock: `magic`, `size`, `ninodes`, `inodestart`, `bmapstart`, `datastart` |
-//! | `inodestart` … | inodes, 38 to a block, 19 words each |
+//! | 1 | the superblock: `magic`, `size`, `ninodes`, `inodestart`, `bmapstart`, `datastart`, `logstart` |
+//! | `logstart` … | the journal: its header, then 54 blocks |
+//! | `inodestart` … | inodes, 29 to a block, 25 words each |
 //! | `bmapstart` … | the map of blocks, one tryte each: 0 free, 1 used |
-//! | `datastart` … | data: directories and files |
+//! | `datastart` … | data: directories, files and links |
 //!
-//! An inode holds `type`, `major`, `minor`, `nlink`, `size`, 13 block
-//! numbers: 12 direct, then one indirect block of 729, and `mtime`, the
-//! seconds since 1970 of the last change. A directory entry
-//! is 27 trytes: an inode number and 24 octets of name. A file holds one
-//! octet in each tryte. The image is written as tryte pairs (spec §9.8).
+//! ADR-0085 has the fields of an inode and the records of a directory. A file
+//! holds one octet in each tryte. The image is written as tryte pairs
+//! (spec §9.8).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Trytes in a block: one page.
 pub const BLOCK: usize = 2187;
-/// The superblock's `magic`: the trytes 84, 70, 52, `TF4` in ASCII, the
-/// format with a journal (ADR-0084).
-pub const MAGIC: i64 = 20_147_243_322;
+/// The superblock's `magic`: the trytes 84, 70, 53, `TF5` in ASCII, the
+/// format of ADR-0085.
+pub const MAGIC: i64 = 20_534_663_811;
 /// Blocks of the journal, without its header.
 pub const LOG_BLOCKS: usize = 54;
 /// Blocks of the map at most: one call of the kernel may change them all.
@@ -29,13 +28,17 @@ pub const MAP_BLOCKS: usize = 9;
 /// The root directory's inode.
 pub const ROOT: usize = 1;
 /// Inodes in a block.
-pub const IPB: usize = 38;
-/// Trytes in an inode: 19 words.
-pub const INODE_TRYTES: usize = 57;
-/// Trytes in a directory entry.
-pub const DIRENT_TRYTES: usize = 27;
+pub const IPB: usize = 29;
+/// Trytes in an inode: 25 words.
+pub const INODE_TRYTES: usize = 75;
+/// The word of an inode where its block numbers begin.
+const ADDRS: usize = 11;
+/// Trytes of a directory's record before the name.
+pub const RECORD: usize = 6;
 /// Octets of a name.
-pub const DIRSIZ: usize = 24;
+pub const DIRSIZ: usize = 255;
+/// Octets of a symbolic link's target.
+pub const TARGET_OCTETS: usize = 1023;
 /// Direct blocks of an inode.
 pub const NDIRECT: usize = 12;
 /// Block numbers in an indirect block.
@@ -50,6 +53,8 @@ pub enum Kind {
     File = 2,
     /// A device.
     Device = 3,
+    /// A symbolic link.
+    Link = 4,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +62,7 @@ struct Inode {
     kind: Kind,
     major: i64,
     nlink: i64,
+    mode: i64,
     data: Vec<i16>,
     entries: BTreeMap<String, usize>,
     order: Vec<String>,
@@ -74,7 +80,7 @@ pub struct Fs {
 /// Why a file system could not be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FsError {
-    /// A name is longer than 24 octets, or empty.
+    /// A name is longer than 255 octets, or empty; or a target is too long.
     Name(String),
     /// A path names something that exists, or goes through a file.
     Path(String),
@@ -104,6 +110,83 @@ fn word_trytes(v: i64) -> [i16; 3] {
     })
 }
 
+fn put_word(trytes: &mut [i16], at: usize, v: i64) {
+    trytes[at..at + 3].copy_from_slice(&word_trytes(v));
+}
+
+/// Writes a block of block numbers at `next`, which moves on. Returns its
+/// number.
+fn put_numbers(trytes: &mut [i16], next: &mut usize, numbers: &[i64]) -> Result<i64, FsError> {
+    let block = *next;
+    if (block + 1) * BLOCK > trytes.len() {
+        return Err(FsError::Full);
+    }
+    for (i, n) in numbers.iter().enumerate() {
+        put_word(trytes, block * BLOCK + 3 * i, *n);
+    }
+    *next += 1;
+    Ok(block as i64)
+}
+
+/// The blocks of a directory: records that fill each block (ADR-0085).
+fn records(dir: &Inode) -> Vec<i16> {
+    let mut data: Vec<i16> = Vec::new();
+    let mut last = 0;
+    // The last record of a block takes what is left of it.
+    let close = |data: &mut Vec<i16>, last: usize| {
+        data.resize(data.len().div_ceil(BLOCK) * BLOCK, 0);
+        data[last + 3] = (data.len() - last) as i16;
+    };
+    for name in &dir.order {
+        let len = (RECORD + name.len()).div_ceil(3) * 3;
+        if data.len() % BLOCK + len > BLOCK {
+            close(&mut data, last);
+        }
+        last = data.len();
+        data.extend(word_trytes(dir.entries[name] as i64));
+        data.extend([len as i16, name.len() as i16, 0]);
+        data.extend(name.bytes().map(i16::from));
+        data.resize(last + len, 0);
+        if data.len() % BLOCK == 0 {
+            last = data.len() - len;
+        }
+    }
+    close(&mut data, last);
+    data
+}
+
+/// The records in use of a directory's `data`: the inode and the name of each;
+/// and whether the records are right.
+fn names(data: &[i16]) -> (Vec<(usize, Vec<i16>)>, bool) {
+    let mut found = Vec::new();
+    for block in data.chunks(BLOCK) {
+        let mut at = 0;
+        while at < BLOCK {
+            let Some(head) = block.get(at..at + RECORD) else {
+                return (found, false);
+            };
+            let len = usize::try_from(head[3]).unwrap_or(0);
+            let n = usize::try_from(head[4]).unwrap_or(BLOCK);
+            if len < RECORD || len % 3 != 0 || at + len > block.len() || RECORD + n > len {
+                return (found, false);
+            }
+            let inum = head[..3]
+                .iter()
+                .rev()
+                .fold(0, |acc, &t| acc * 19_683 + i64::from(t));
+            if inum != 0 {
+                let name = block[at + RECORD..][..n].to_vec();
+                if name.is_empty() || name.contains(&0) || name.contains(&47) {
+                    return (found, false);
+                }
+                found.push((usize::try_from(inum).unwrap_or(usize::MAX), name));
+            }
+            at += len;
+        }
+    }
+    (found, data.len() % BLOCK == 0)
+}
+
 impl Fs {
     /// An empty file system of `size` blocks and `ninodes` inodes, with a
     /// root directory.
@@ -119,6 +202,7 @@ impl Fs {
             kind: Kind::Dir,
             major: 0,
             nlink: 2,
+            mode: 0o755,
             data: Vec::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
@@ -152,6 +236,12 @@ impl Fs {
             kind,
             major: 0,
             nlink: 1,
+            mode: match kind {
+                Kind::Dir => 0o755,
+                Kind::File => 0o644,
+                Kind::Device => 0o666,
+                Kind::Link => 0o777,
+            },
             data: Vec::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
@@ -247,6 +337,32 @@ impl Fs {
         Ok(inum)
     }
 
+    /// Adds the symbolic link `path`, which points to `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path exists, the inodes run out, or the target
+    /// is empty or too long.
+    pub fn add_symlink(&mut self, path: &str, target: &str) -> Result<usize, FsError> {
+        if target.is_empty() || target.len() > TARGET_OCTETS {
+            return Err(FsError::Name(target.to_owned()));
+        }
+        let (dir, name) = self.parent(path)?;
+        if self.inode(dir).entries.contains_key(name) {
+            return Err(FsError::Path(path.to_owned()));
+        }
+        let inum = self.alloc(Kind::Link)?;
+        self.inode(inum).data = target.bytes().map(i16::from).collect();
+        self.link(dir, name, inum);
+        Ok(inum)
+    }
+
+    /// Sets the permission bits of a file that one of the other functions
+    /// returned.
+    pub fn set_mode(&mut self, inum: usize, mode: i64) {
+        self.inode(inum).mode = mode;
+    }
+
     /// Adds a device file with the given major number.
     ///
     /// # Errors
@@ -267,8 +383,8 @@ impl Fs {
     ///
     /// # Errors
     ///
-    /// Returns [`FsError::Full`] if the data does not fit, a file is larger
-    /// than 741 blocks, or the disk is too large for the journal.
+    /// Returns [`FsError::Full`] if the data does not fit, or the disk is too
+    /// large for the journal.
     pub fn image(&self) -> Result<Vec<u8>, FsError> {
         let inode_blocks = self.ninodes.div_ceil(IPB);
         let bmap_blocks = self.size.div_ceil(BLOCK);
@@ -281,28 +397,14 @@ impl Fs {
         }
         let mut trytes = vec![0_i16; self.size * BLOCK];
         let mut next = datastart;
-        let put_word = |trytes: &mut [i16], at: usize, v: i64| {
-            trytes[at..at + 3].copy_from_slice(&word_trytes(v));
-        };
 
         for (inum, inode) in self.inodes.iter().enumerate() {
             let Some(inode) = inode else { continue };
             let mut data = inode.data.clone();
             if inode.kind == Kind::Dir {
-                for name in &inode.order {
-                    let mut entry = [0_i16; DIRENT_TRYTES];
-                    entry[..3].copy_from_slice(&word_trytes(inode.entries[name] as i64));
-                    for (i, b) in name.bytes().enumerate() {
-                        entry[3 + i] = i16::from(b);
-                    }
-                    data.extend_from_slice(&entry);
-                }
+                data = records(inode);
             }
-            let nblocks = data.len().div_ceil(BLOCK);
-            if nblocks > NDIRECT + NINDIRECT {
-                return Err(FsError::Full);
-            }
-            let mut addrs = [0_i64; NDIRECT + 1];
+            let mut addrs = [0_i64; NDIRECT + 2];
             let mut indirect = Vec::new();
             for (b, chunk) in data.chunks(BLOCK).enumerate() {
                 if next >= self.size {
@@ -317,15 +419,19 @@ impl Fs {
                 }
                 next += 1;
             }
-            if !indirect.is_empty() {
-                if next >= self.size {
-                    return Err(FsError::Full);
+            // Blocks of numbers: the indirect one, then those of the double
+            // indirect block, and it.
+            let mut middle = Vec::new();
+            for (n, numbers) in indirect.chunks(NINDIRECT).enumerate() {
+                let block = put_numbers(&mut trytes, &mut next, numbers)?;
+                if n == 0 {
+                    addrs[NDIRECT] = block;
+                } else {
+                    middle.push(block);
                 }
-                addrs[NDIRECT] = next as i64;
-                for (i, a) in indirect.iter().enumerate() {
-                    put_word(&mut trytes, next * BLOCK + 3 * i, *a);
-                }
-                next += 1;
+            }
+            if !middle.is_empty() {
+                addrs[NDIRECT + 1] = put_numbers(&mut trytes, &mut next, &middle)?;
             }
             let at = (inodestart + inum / IPB) * BLOCK + (inum % IPB) * INODE_TRYTES;
             let fields = [
@@ -334,9 +440,14 @@ impl Fs {
                 0,
                 inode.nlink,
                 data.len() as i64,
+                inode.mode,
+                0,
+                0,
+                self.time,
+                self.time,
+                self.time,
             ];
-            let time = [self.time];
-            for (i, v) in fields.iter().chain(&addrs).chain(&time).enumerate() {
+            for (i, v) in fields.iter().chain(&addrs).enumerate() {
                 put_word(&mut trytes, at + 3 * i, *v);
             }
         }
@@ -452,6 +563,16 @@ pub fn recover(image: &mut [u8]) -> usize {
 /// each, and the block of each part of it, `None` for a hole.
 type Inodes = BTreeMap<usize, ([i64; 5], Vec<Option<usize>>)>;
 
+/// The trytes of the inode `inum` of `image`, zeros in its holes.
+fn data_of(image: &[u8], inodes: &Inodes, inum: usize) -> Option<Vec<i16>> {
+    let (words, blocks) = inodes.get(&inum)?;
+    let trytes = (0..usize::try_from(words[4]).ok()?).map(|i| {
+        let block = blocks.get(i / BLOCK).copied().flatten();
+        block.map_or(0, |b| tryte_at(image, b * BLOCK + i % BLOCK))
+    });
+    Some(trytes.collect())
+}
+
 /// Reads the inodes of `image`, whose superblock fits, and adds to `wrong` what
 /// is wrong with their blocks and with the map.
 fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
@@ -466,7 +587,7 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
         if words[0] == 0 {
             continue;
         }
-        if !(1..=3).contains(&words[0]) {
+        if !(1..=4).contains(&words[0]) {
             wrong.push(format!("inode {inum} has type {}", words[0]));
             continue;
         }
@@ -483,17 +604,29 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
             Some(b)
         };
         let mut blocks: Vec<Option<usize>> = (0..NDIRECT)
-            .map(|i| own(word_at(image, at + 3 * (5 + i))))
+            .map(|i| own(word_at(image, at + 3 * (ADDRS + i))))
             .collect();
-        if let Some(b) = own(word_at(image, at + 3 * (5 + NDIRECT))) {
-            blocks.extend((0..NINDIRECT).map(|i| own(word_at(image, b * BLOCK + 3 * i))));
+        let numbers = |b: usize| (0..NINDIRECT).map(move |i| word_at(image, b * BLOCK + 3 * i));
+        let once = own(word_at(image, at + 3 * (ADDRS + NDIRECT)));
+        let twice = own(word_at(image, at + 3 * (ADDRS + NDIRECT + 1)));
+        match once {
+            Some(b) => blocks.extend(numbers(b).map(&mut own)),
+            None if twice.is_some() => blocks.extend([None; NINDIRECT]),
+            None => {}
+        }
+        for middle in twice.into_iter().flat_map(numbers) {
+            match own(middle) {
+                Some(b) => blocks.extend(numbers(b).map(&mut own)),
+                None => blocks.extend([None; NINDIRECT]),
+            }
         }
         let last = blocks
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |i| i + 1);
         let trytes = usize::try_from(words[4]).unwrap_or(0);
-        if last > trytes.div_ceil(BLOCK) || trytes > (NDIRECT + NINDIRECT) * BLOCK {
+        let most = NDIRECT + NINDIRECT + NINDIRECT * NINDIRECT;
+        if last > trytes.div_ceil(BLOCK) || trytes > most * BLOCK {
             wrong.push(format!(
                 "inode {inum} of size {} has {last} blocks",
                 words[4]
@@ -518,34 +651,16 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
 #[must_use]
 pub fn read(image: &[u8], path: &str) -> Option<Vec<u8>> {
     let inodes = check_blocks(image, &mut Vec::new());
-    let data = |inum: usize| -> Option<(i64, Vec<i16>)> {
-        let (words, blocks) = inodes.get(&inum)?;
-        let trytes = (0..usize::try_from(words[4]).ok()?)
-            .map(|i| {
-                let block = blocks.get(i / BLOCK).copied().flatten();
-                block.map_or(0, |b| tryte_at(image, b * BLOCK + i % BLOCK))
-            })
-            .collect();
-        Some((words[0], trytes))
-    };
     let mut inum = ROOT;
     for name in path.split('/').filter(|n| !n.is_empty()) {
-        let (1, entries) = data(inum)? else {
+        if inodes.get(&inum)?.0[0] != Kind::Dir as i64 {
             return None;
-        };
-        let entry = entries.chunks_exact(DIRENT_TRYTES).find(|e| {
-            let named = e[3..].iter().take_while(|&&t| t != 0);
-            e[..3] != [0; 3] && named.map(|&t| i64::from(t)).eq(name.bytes().map(i64::from))
-        })?;
-        inum = usize::try_from(
-            entry[..3]
-                .iter()
-                .rev()
-                .fold(0, |acc, &t| acc * 19_683 + i64::from(t)),
-        )
-        .ok()?;
+        }
+        let (entries, _) = names(&data_of(image, &inodes, inum)?);
+        let name: Vec<i16> = name.bytes().map(i16::from).collect();
+        inum = entries.into_iter().find(|(_, n)| *n == name)?.0;
     }
-    let (_, trytes) = data(inum)?;
+    let trytes = data_of(image, &inodes, inum)?;
     trytes.into_iter().map(|t| u8::try_from(t).ok()).collect()
 }
 
@@ -556,7 +671,8 @@ pub fn read(image: &[u8], path: &str) -> Option<Vec<u8>> {
 /// - the journal is empty (ADR-0084): [`recover`] empties it;
 /// - each inode in use is reached from the root, and its `nlink` is how many
 ///   entries name it;
-/// - each directory starts with `.` and `..`, and has no name twice.
+/// - each directory is made of records that fill its blocks, starts with `.`
+///   and `..`, and has no name twice.
 #[must_use]
 pub fn check(image: &[u8]) -> Vec<String> {
     let mut wrong = Vec::new();
@@ -578,35 +694,27 @@ pub fn check(image: &[u8]) -> Vec<String> {
     let mut links: BTreeMap<usize, i64> = BTreeMap::new();
     let mut to_read = vec![(ROOT, ROOT)];
     while let Some((dir, above)) = to_read.pop() {
-        let Some((words, blocks)) = inodes.get(&dir).filter(|(w, _)| w[0] == 1) else {
+        if inodes.get(&dir).is_none_or(|(w, _)| w[0] != 1) {
             wrong.push(format!("directory {dir} is not one"));
             continue;
-        };
-        let trytes = usize::try_from(words[4]).unwrap_or(0);
-        let mut names = BTreeSet::new();
-        for (n, off) in (0..trytes).step_by(DIRENT_TRYTES).enumerate() {
-            let tryte = |i: usize| {
-                let block = blocks.get((off + i) / BLOCK).copied().flatten();
-                block.map_or(0, |b| tryte_at(image, b * BLOCK + (off + i) % BLOCK))
-            };
-            let inum = (0..3)
-                .rev()
-                .fold(0, |acc, i| acc * 19_683 + i64::from(tryte(i)));
-            let name: String = (3..DIRENT_TRYTES)
-                .map(tryte)
-                .take_while(|&t| t != 0)
+        }
+        let data = data_of(image, &inodes, dir).unwrap_or_default();
+        let (entries, right) = names(&data);
+        if !right || entries.len() < 2 {
+            wrong.push(format!("directory {dir} has records that are not right"));
+        }
+        let mut seen = BTreeSet::new();
+        for (n, (inum, name)) in entries.into_iter().enumerate() {
+            let name: String = name
+                .into_iter()
                 .map(|t| u8::try_from(t).map_or('\u{fffd}', char::from))
                 .collect();
-            let inum = usize::try_from(inum).unwrap_or(usize::MAX);
             let expected = [(".", dir), ("..", above)].get(n).copied();
             if expected.is_some_and(|e| e != (name.as_str(), inum)) {
                 wrong.push(format!("entry {n} of directory {dir} is {name:?}, {inum}"));
             }
-            if inum == 0 {
-                continue;
-            }
             *links.entry(inum).or_default() += 1;
-            if !names.insert(name.clone()) {
+            if !seen.insert(name.clone()) {
                 wrong.push(format!("directory {dir} has {name:?} twice"));
             }
             match inodes.get(&inum) {
@@ -669,16 +777,18 @@ mod tests {
         told(with(inode(4, 3), 1), "inode 4 has 1 links and 2 names");
         told(with(inode(4, 0), 0), "names free inode 4");
         told(with(inode(4, 0), 9), "inode 4 has type 9");
-        told(with(inode(4, 5), 99), "block 99 is marked 0");
-        told(with(inode(4, 5), 3), "outside the data");
+        told(with(inode(4, 11), 99), "block 99 is marked 0");
+        told(with(inode(4, 11), 3), "outside the data");
         told(with(inode(4, 4), 0), "inode 4 of size 0 has 1 blocks");
-        let of_a = word_at(&good, inode(3, 5));
-        told(with(inode(4, 5), of_a), "is of inodes 3 and 4");
-        let of_d = usize::try_from(word_at(&good, inode(2, 5))).unwrap() * BLOCK;
+        let of_a = word_at(&good, inode(3, 11));
+        told(with(inode(4, 11), of_a), "is of inodes 3 and 4");
+        let of_d = usize::try_from(word_at(&good, inode(2, 11))).unwrap() * BLOCK;
         told(with(of_d, 4), "entry 0 of directory 2");
+        told(with(of_d + 18, 0), "inode 3 has 1 links and 0 names");
+        // A record of 8 trytes, where the first has 9 and a name of 1.
         told(
-            with(of_d + 2 * DIRENT_TRYTES, 0),
-            "inode 3 has 1 links and 0 names",
+            with(of_d + 3, 8 + 19_683),
+            "directory 2 has records that are not right",
         );
     }
 
@@ -690,13 +800,13 @@ mod tests {
         assert_eq!(blocks_of(&image[..SIZE_END - 1]), None);
         assert!(!holds_this_format(&image[..2 * BLOCK]));
         let mut old = image.clone();
-        old[2 * BLOCK + 4] = 51; // `TF3`: the format before ADR-0084
+        old[2 * BLOCK + 4] = 52; // `TF4`: the format before ADR-0085
         assert!(!holds_this_format(&old));
     }
 
     #[test]
-    fn the_magic_spells_tf4() {
-        assert_eq!(word_trytes(MAGIC), [84, 70, 52]);
+    fn the_magic_spells_tf5() {
+        assert_eq!(word_trytes(MAGIC), [84, 70, 53]);
     }
 
     #[test]
@@ -719,16 +829,42 @@ mod tests {
         let root = 57 * BLOCK + INODE_TRYTES;
         assert_eq!(word_at(&image, root), 1);
         assert_eq!(word_at(&image, root + 9), 4);
-        assert_eq!(word_at(&image, root + 12), 4 * 27);
-        assert_eq!(word_at(&image, root + 3 * 18), 1_765_324_800);
-        let root_block = word_at(&image, root + 15) as usize;
+        assert_eq!(word_at(&image, root + 12), 2187);
+        assert_eq!(word_at(&image, root + 15), 0o755);
+        for time in 8..=10 {
+            assert_eq!(word_at(&image, root + 3 * time), 1_765_324_800);
+        }
+        let root_block = word_at(&image, root + 33) as usize;
         assert_eq!(root_block, 61);
-        // Its third entry is "etc": an inode number, then the name.
-        assert_eq!(word_at(&image, root_block * BLOCK + 2 * 27), 2);
-        assert_eq!(
-            tryte_at(&image, root_block * BLOCK + 2 * 27 + 3),
-            i16::from(b'e')
-        );
+        // Its third record is "etc", after `.` in 9 trytes and `..` in 9: an
+        // inode number, the length 9, the 3 of the name, 0, and the name.
+        let etc = root_block * BLOCK + 18;
+        assert_eq!(word_at(&image, etc), 2);
+        let trytes: Vec<i16> = (3..9).map(|i| tryte_at(&image, etc + i)).collect();
+        assert_eq!(trytes, [9, 3, 0, 101, 116, 99]);
+        // The last, "dev", takes the rest of the block.
+        assert_eq!(tryte_at(&image, etc + 9 + 3), 2187 - 27);
+    }
+
+    /// Names of every length, over several blocks, come back; and a target.
+    #[test]
+    fn records_fill_their_blocks() {
+        let mut fs = Fs::new(400, 300);
+        for n in 1..=255 {
+            fs.add_file(&format!("/d/{}", "n".repeat(n)), &[n as u8])
+                .unwrap();
+        }
+        fs.add_symlink("/l", "d/n").unwrap();
+        assert!(fs.add_file(&"n".repeat(256), b"").is_err());
+        assert!(fs.add_symlink("/m", "").is_err());
+        assert!(fs.add_symlink("/m", &"t".repeat(1024)).is_err());
+        let image = fs.image().unwrap();
+        assert_eq!(check(&image), [""; 0]);
+        for n in 1..=255 {
+            let path = format!("/d/{}", "n".repeat(n));
+            assert_eq!(read(&image, &path), Some(vec![n as u8]));
+        }
+        assert_eq!(read(&image, "/l").unwrap(), b"d/n");
     }
 
     #[test]
@@ -750,13 +886,21 @@ mod tests {
         let image = fs.image().unwrap();
         let ino = 57 * BLOCK + 2 * INODE_TRYTES;
         assert_eq!(word_at(&image, ino + 12), (13 * BLOCK + 1) as i64);
-        let indirect = word_at(&image, ino + 15 + 3 * NDIRECT) as usize;
+        let indirect = word_at(&image, ino + 33 + 3 * NDIRECT) as usize;
         assert_ne!(indirect, 0);
         let thirteenth = word_at(&image, indirect * BLOCK + 3) as usize;
         assert_eq!(tryte_at(&image, thirteenth * BLOCK), 7);
         let mut small = Fs::new(70, 40);
         small.add_file("/big", &big).unwrap();
         assert_eq!(small.image(), Err(FsError::Full));
+        // Past the indirect block, two more levels.
+        let mut huge = Fs::new(1700, 40);
+        let octets: Vec<u8> = (0..1500 * BLOCK).map(|i| (i / BLOCK % 251) as u8).collect();
+        huge.add_file("/huge", &octets).unwrap();
+        let image = huge.image().unwrap();
+        assert_eq!(check(&image), [""; 0]);
+        let whole = read(&image, "/huge").unwrap() == octets;
+        assert!(whole, "the file reads as it was written");
         // No room for the journal; and a map that it could not hold.
         assert_eq!(Fs::new(50, 40).image(), Err(FsError::Full));
         assert_eq!(Fs::new(9 * BLOCK + 1, 40).image(), Err(FsError::Full));

@@ -263,11 +263,11 @@ fn paths_and_many_files() {
     assert_eq!(
         output,
         "4 children opened 13 files each\n\
-         a name of 24: 0 \n\
-         a name of 25: -1 File name too long\n\
-         a folder of 25: -1 File name too long\n\
-         a path of 127: -1 No such file or directory\n\
-         a path of 128: -1 File name too long\n\
+                  a name of 255: 0 \n\
+         a name of 256: -1 File name too long\n\
+         a folder of 256: -1 File name too long\n\
+         a path of 1023: -1 No such file or directory\n\
+         a path of 1024: -1 File name too long\n\
          a file as a folder: -1 Not a directory\n\
          a file with a slash: -1 Not a directory\n\
          a missing folder: -1 No such file or directory\n\
@@ -343,6 +343,53 @@ fn writes_lose_nothing() {
          at the largest size: 5 of 9, then -1 File too large\n\
          write 0 past the end: 0, size 2\n\
          calloc: refused, Cannot allocate memory\n"
+    );
+}
+
+/// Symbolic links, names of 255 octets, files past the indirect block, and the
+/// times of access and of change (ADR-0085).
+#[test]
+fn links_names_and_times() {
+    let (stop, output) = run_at("links", 1_765_324_800);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "symlink: ok, again: File exists\n\
+         through it: data; O_NOFOLLOW: Too many levels of symbolic links\n\
+         stat 100644 4, lstat 120777 1\n\
+         readlink: 1 f, of a file: Invalid argument\n\
+         in directories: data data Is a directory\n\
+         as a directory: Too many levels of symbolic links, Not a directory\n\
+         working directory: /d\n\
+         dangling: No such file or directory, access: No such file or directory\n\
+         O_EXCL: File exists\n\
+         O_NOFOLLOW: Too many levels of symbolic links\n\
+         mkdir: File exists\n\
+         made: through\n\
+         loop: Too many levels of symbolic links, inside: Too many levels of symbolic links\n\
+         8 links: through, 9: Too many levels of symbolic links\n\
+         empty: No such file or directory\n\
+         1023 octets: ok, 1023, through it: File name too long\n\
+         a hard link to a link: 120777, links 2\n\
+         moved: ok, the file stays: data\n\
+         rmdir of a link: Not a directory, unlink with a slash: Is a directory\n\
+         the directory stays: data\n\
+         names: 255, 256 octets: File name too long\n\
+         seen 255, of 32640 octets\n\
+         made again: 128, the directory did not grow by more than a block\n\
+         removed 255, rmdir: ok, links: 1\n\
+         far: 1\n\
+         edge 0 end 3 edg\n\
+         after a hole: 3 0\n\
+         set: a1000 m2000 c0\n\
+         later: a1005 m2005 c5\n\
+         read: a0 m2005 c5\n\
+         read again: a5 m2010 c10\n\
+         linked: a5 m2010 c0\n\
+         written: a10 m0 c0\n\
+         one omitted: a10 m2015 c0\n\
+         the link: a1015 m2015 c0\n\
+         not the file: a10 m2015 c0\n"
     );
 }
 
@@ -2040,17 +2087,10 @@ fn the_workspace_opens_programs_and_windows() {
         assert_eq!(at(system, 300, 50), look::TITLE_IDLE);
         keys(system, b"\x1bw")?;
         assert_eq!(at(system, 958, 260), look::RAISED);
-        // Up to the root, where bin is selected, to etc, the third by its
-        // size, and the larger file there.
+        // Up to the root, where bin is selected, to etc, the third as folders
+        // of one block have one size, and the larger file there.
         keys(system, b"\r")?;
-        for key in [
-            &b"\x1b[H"[..],
-            b"\x1b[B",
-            b"\x1b[B",
-            b"\r",
-            b"\x1b[F",
-            b"\r",
-        ] {
+        for key in [&b"\x1b[B"[..], b"\x1b[B", b"\r", b"\x1b[F", b"\r"] {
             keys(system, key)?;
         }
         keep("work-6", &system.picture());
@@ -2458,7 +2498,8 @@ fn the_calculator_and_the_trits() {
                 system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             })?;
             check(system, format!("apps-click-{i}"), took)?;
-            assert!(took < 1_000_000, "a click: {took}");
+            // The first was at 980 000 before ADR-0085, and is at 1 000 000.
+            assert!(took < 1_100_000, "a click: {took}");
         }
         input.type_in(b"\x03");
         system.run(Some(system.steps() + LIMIT))

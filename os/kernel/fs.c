@@ -1,6 +1,6 @@
 /* fs.c: the file system (ADR-0029), in the style of MINIX's and Unix v6's:
-   a superblock, inodes, a map of free blocks, directories that are files
-   of entries.
+   a superblock, inodes, a map of free blocks, directories that are blocks
+   of records, and symbolic links (ADR-0085).
 
    A block is one page, 2187 trytes. Block 0 is unused and block 1 holds
    the superblock. Blocks change only between begin_op and end_op, through
@@ -8,16 +8,23 @@
    octet in each tryte. */
 #include "kernel.h"
 
-#define FSMAGIC 20147243322       /* the trytes 84, 70, 52: "TF4" */
-#define IPB 38                    /* inodes per block: 38 × 57 trytes */
-#define INODE_TRYTES 57           /* 19 words */
+#define FSMAGIC 20534663811       /* the trytes 84, 70, 53: "TF5" */
+#define IPB 29                    /* inodes per block: 29 × 75 trytes */
+#define INODE_TRYTES 75           /* 25 words */
+#define I_ADDRS 11                /* the word of an inode where addrs begins */
+#define DAY 86400                 /* seconds */
+#define MAXLINKS 8                /* symbolic links that a path may go through */
 #define NMAP 9                    /* blocks of the map: a call may change them all */
-#define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */
 
-struct dirent_k {
+/* A record of a directory (ADR-0085): the inode number, 0 if no name uses the
+   record; its length; the length of the name; and the name. The records of a
+   block fill it. */
+struct record {
     word inum;
-    char name[DIRSIZ];
+    tryte len, n, zero;
+    char name[1];
 };
+#define RECORD 6                  /* trytes before the name */
 
 static word *dinode(word inum, struct buf **bp);
 
@@ -163,9 +170,14 @@ word ilock(struct inode *ip) {
     ip->minor = d[2];
     ip->nlink = d[3];
     ip->size = d[4];
-    for (word i = 0; i <= NDIRECT; i++)
-        ip->addrs[i] = d[5 + i];
-    ip->mtime = d[6 + NDIRECT];
+    ip->mode = d[5];
+    ip->uid = d[6];
+    ip->gid = d[7];
+    ip->atime = d[8];
+    ip->mtime = d[9];
+    ip->ctime = d[10];
+    for (word i = 0; i < NDIRECT + 2; i++)
+        ip->addrs[i] = d[I_ADDRS + i];
     brelse(b);
     if (ip->type == 0)
         return -EIO;
@@ -184,9 +196,14 @@ word iupdate(struct inode *ip) {
     d[2] = ip->minor;
     d[3] = ip->nlink;
     d[4] = ip->size;
-    for (word i = 0; i <= NDIRECT; i++)
-        d[5 + i] = ip->addrs[i];
-    d[6 + NDIRECT] = ip->mtime;
+    d[5] = ip->mode;
+    d[6] = ip->uid;
+    d[7] = ip->gid;
+    d[8] = ip->atime;
+    d[9] = ip->mtime;
+    d[10] = ip->ctime;
+    for (word i = 0; i < NDIRECT + 2; i++)
+        d[I_ADDRS + i] = ip->addrs[i];
     bwrite(b);
     brelse(b);
     return 0;
@@ -221,7 +238,10 @@ struct inode *ialloc(word type, word *err) {
         if (d[0] == 0) {
             memset_t((tryte *)d, 0, INODE_TRYTES);
             d[0] = type;
-            d[6 + NDIRECT] = now_seconds();
+            d[5] = type == T_DIR ? 493 : type == T_LINK ? 511 : 420;    /* 0755, 0777, 0644 */
+            d[8] = now_seconds();
+            d[9] = d[8];
+            d[10] = d[8];
             bwrite(b);
             brelse(b);
             struct inode *ip = iget(inum);
@@ -240,6 +260,33 @@ struct inode *ialloc(word type, word *err) {
     return NULL;
 }
 
+/* The entry i of the block of numbers *at, which is made if it is not there
+   and alloc is 1; and with alloc 1 the block that the entry names too. What is
+   made is written to *at. Returns the entry: 0 if there is none, or the disk is
+   full; or −EIO. */
+static word through(word *at, word i, word alloc) {
+    if (*at == 0) {
+        word made = alloc ? balloc() : 0;
+        if (made <= 0)
+            return made;
+        *at = made;
+    }
+    struct buf *b = bread(*at);
+    if (b == NULL)
+        return -EIO;
+    word *a = (word *)b->data;
+    word addr = a[i];
+    if (addr == 0 && alloc) {
+        addr = balloc();
+        if (addr > 0) {
+            a[i] = addr;
+            bwrite(b);
+        }
+    }
+    brelse(b);
+    return addr;
+}
+
 /* The disk block that holds block bn of the file, or −EIO. If the file has
    none there, a hole (ADR-0078): 0 without alloc; with it, a new block, or
    0 if the disk is full. */
@@ -254,34 +301,52 @@ static word bmap(struct inode *ip, word bn, word alloc) {
         return ip->addrs[bn];
     }
     bn = bn - NDIRECT;
-    if (bn >= NINDIRECT)
+    if (bn < NINDIRECT)
+        return through(&ip->addrs[NDIRECT], bn, alloc);
+    bn = bn - NINDIRECT;
+    if (bn >= NINDIRECT * NINDIRECT)
         return 0;
-    if (ip->addrs[NDIRECT] == 0) {
-        if (!alloc)
-            return 0;
-        word a = balloc();
-        if (a <= 0)
-            return a;
-        ip->addrs[NDIRECT] = a;
-    }
-    struct buf *b = bread(ip->addrs[NDIRECT]);
-    if (b == NULL)
-        return -EIO;
-    word *a = (word *)b->data;
-    word addr = a[bn];
-    if (addr == 0 && alloc) {
-        addr = balloc();
-        if (addr > 0) {
-            a[bn] = addr;
-            bwrite(b);
-        }
-    }
-    brelse(b);
-    return addr;
+    word middle = through(&ip->addrs[NDIRECT + 1], bn / NINDIRECT, alloc);
+    if (middle <= 0)
+        return middle;
+    return through(&middle, bn % NINDIRECT, alloc);
 }
 
-/* Frees the blocks of ip from block n on: with n = 0, all of them. If the
-   indirect block cannot be read, the blocks it names stay used. */
+/* Frees the blocks that the block of numbers *at names, from the file's block
+   n on, where the first that it names is block first, each number standing for
+   span blocks; and it too, if none is left. If it cannot be read, what it names
+   stays used. */
+static void free_numbers(word *at, word first, word span, word n) {
+    if (*at == 0 || n >= first + NINDIRECT * span)
+        return;
+    struct buf *b = bread(*at);
+    if (b != NULL) {
+        word *a = (word *)b->data;
+        word changed = 0;
+        for (word i = n > first ? (n - first) / span : 0; i < NINDIRECT; i++) {
+            if (a[i] == 0)
+                continue;
+            word old = a[i];
+            if (span > 1)
+                free_numbers(&a[i], first + i * span, 1, n);
+            else {
+                bfree(a[i]);
+                a[i] = 0;
+            }
+            if (a[i] != old)
+                changed = 1;
+        }
+        if (changed && n > first)
+            bwrite(b);
+        brelse(b);
+    }
+    if (n <= first) {
+        bfree(*at);
+        *at = 0;
+    }
+}
+
+/* Frees the blocks of ip from block n on: with n = 0, all of them. */
 static void ifree_from(struct inode *ip, word n) {
     for (word i = n; i < NDIRECT; i++) {
         if (ip->addrs[i] != 0) {
@@ -289,28 +354,27 @@ static void ifree_from(struct inode *ip, word n) {
             ip->addrs[i] = 0;
         }
     }
-    if (ip->addrs[NDIRECT] != 0) {
-        word first = n > NDIRECT ? n - NDIRECT : 0;
-        struct buf *b = bread(ip->addrs[NDIRECT]);
-        if (b != NULL) {
-            word *a = (word *)b->data;
-            word changed = 0;
-            for (word i = first; i < NINDIRECT; i++) {
-                if (a[i] != 0) {
-                    bfree(a[i]);
-                    a[i] = 0;
-                    changed = 1;
-                }
-            }
-            if (changed && first > 0)
-                bwrite(b);
-            brelse(b);
-        }
-        if (first == 0) {
-            bfree(ip->addrs[NDIRECT]);
-            ip->addrs[NDIRECT] = 0;
-        }
-    }
+    free_numbers(&ip->addrs[NDIRECT], NDIRECT, 1, n);
+    free_numbers(&ip->addrs[NDIRECT + 1], NDIRECT + NINDIRECT, NINDIRECT, n);
+}
+
+/* The data of ip changes now. */
+static void changed_now(struct inode *ip) {
+    ip->mtime = now_seconds();
+    ip->ctime = ip->mtime;
+}
+
+/* The data of ip was read now. The disk hears of it if the file changed since
+   it was last read, or a day has gone by (ADR-0085). */
+void iread(struct inode *ip) {
+    word t = now_seconds();
+    if (t == ip->atime || (ip->atime > ip->mtime && ip->atime > ip->ctime && t - ip->atime < DAY))
+        return;
+    if (begin_op() < 0)
+        return;
+    ip->atime = t;
+    iupdate(ip);
+    end_op();
 }
 
 void itrunc(struct inode *ip) {
@@ -318,7 +382,7 @@ void itrunc(struct inode *ip) {
     object_truncate(ip, 0);
     ifree_from(ip, 0);
     ip->size = 0;
-    ip->mtime = now_seconds();
+    changed_now(ip);
     iupdate(ip);
 }
 
@@ -360,7 +424,7 @@ word itruncate(struct inode *ip, word size) {
             return r;
     }
     ip->size = size;
-    ip->mtime = now_seconds();
+    changed_now(ip);
     return iupdate(ip);
 }
 
@@ -468,7 +532,7 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
             ip->size = off;
     }
     if (done > 0)
-        ip->mtime = now_seconds();
+        changed_now(ip);
     /* An error may leave a new block past the end of the file. */
     if (err != 0)
         ifree_from(ip, (ip->size + PAGE - 1) / PAGE);
@@ -516,7 +580,7 @@ word iwriteback(struct inode *ip, word k, const tryte *page, word n) {
     if (r == 0 && differ) {
         memmove_t((tryte *)b->data, page, n);
         bwrite(b);
-        ip->mtime = now_seconds();
+        changed_now(ip);
         r = iupdate(ip);
         end_op();
     }
@@ -524,91 +588,209 @@ word iwriteback(struct inode *ip, word k, const tryte *page, word n) {
     return r;
 }
 
-static word namecmp(const char *a, const char *b) {
-    return strncmp_k(a, b, DIRSIZ);
+/* Block k of directory dp, held; or NULL, with −EIO in *err. */
+static struct buf *dirblock(struct inode *dp, word k, word *err) {
+    word bn = bmap(dp, k, 0);
+    struct buf *b = bn > 0 ? bread(bn) : NULL;
+    if (b == NULL)
+        *err = -EIO;
+    return b;
 }
 
-/* Reads the entry at offset off of directory dp. Returns 0, or −EIO. */
-static word direntry(struct inode *dp, word off, struct dirent_k *de) {
-    return readi(dp, 0, (word)de, off, DIRENT_TRYTES) == DIRENT_TRYTES ? 0 : -EIO;
+/* The record at offset at of a block; NULL if none can be there, which only a
+   damaged disk holds. */
+static struct record *record_at(struct buf *b, word at) {
+    struct record *r = (struct record *)(b->data + at);
+    if (at > PAGE - RECORD || r->len < RECORD || r->len % 3 != 0 || at + r->len > PAGE
+        || r->n < 0 || RECORD + r->n > r->len)
+        return NULL;
+    return r;
+}
+
+/* The trytes that a record for a name of n octets needs. */
+static word needed(word n) {
+    return (RECORD + n + 2) / 3 * 3;
+}
+
+/* Whether record r is that of the name of n octets. */
+static word is_named(const struct record *r, const char *name, word n) {
+    if (r->inum == 0 || r->n != n)
+        return 0;
+    for (word i = 0; i < n; i++) {
+        if (r->name[i] != name[i])
+            return 0;
+    }
+    return 1;
 }
 
 /* Looks name up in directory dp. Returns its inode, read from the disk,
-   and, if poff is not NULL, the entry's offset; or NULL, with −ENOENT or
+   and, if poff is not NULL, the offset of its record; or NULL, with −ENOENT or
    −EIO in *err. */
 struct inode *dirlookup(struct inode *dp, const char *name, word *poff, word *err) {
-    struct dirent_k de;
-    for (word off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
-        if (readi(dp, 0, (word)&de, off, DIRENT_TRYTES) != DIRENT_TRYTES) {
-            *err = -EIO;
+    word n = strlen_k(name);
+    for (word k = 0; k * PAGE < dp->size; k++) {
+        struct buf *b = dirblock(dp, k, err);
+        if (b == NULL)
             return NULL;
-        }
-        if (de.inum == 0)
-            continue;
-        if (namecmp(name, de.name) == 0) {
-            if (poff != NULL)
-                *poff = off;
-            struct inode *ip = iget(de.inum);
-            if (ilock(ip) < 0) {
-                iput(ip);
+        for (word at = 0; at < PAGE;) {
+            const struct record *r = record_at(b, at);
+            if (r == NULL) {
+                brelse(b);
                 *err = -EIO;
                 return NULL;
             }
-            return ip;
+            if (is_named(r, name, n)) {
+                word inum = r->inum;
+                brelse(b);
+                if (poff != NULL)
+                    *poff = k * PAGE + at;
+                struct inode *ip = iget(inum);
+                if (ilock(ip) < 0) {
+                    iput(ip);
+                    *err = -EIO;
+                    return NULL;
+                }
+                return ip;
+            }
+            at = at + r->len;
         }
+        brelse(b);
     }
     *err = -ENOENT;
     return NULL;
 }
 
-/* Writes the entry (name, inum) at offset off of directory dp, over the
-   one there. Returns 0, or −errno. */
-word dirset(struct inode *dp, word off, const char *name, word inum) {
-    struct dirent_k de;
-    memset_t((tryte *)&de, 0, DIRENT_TRYTES);
-    strncpy_k(de.name, name, DIRSIZ);
-    de.inum = inum;
-    word r = writei(dp, 0, (word)&de, off, DIRENT_TRYTES);
-    if (r < 0)
-        return r;
-    return r == DIRENT_TRYTES ? 0 : -ENOSPC;
+static void fill(struct record *r, word inum, const char *name, word n) {
+    r->inum = inum;
+    r->n = (tryte)n;
+    r->zero = 0;
+    for (word i = 0; i < n; i++)
+        r->name[i] = name[i];
 }
 
-/* Adds the entry (name, inum) to directory dp. Returns 0, or −errno. */
-word dirlink(struct inode *dp, const char *name, word inum) {
-    word err;
-    struct inode *ip = dirlookup(dp, name, NULL, &err);
-    if (ip != NULL) {
-        iput(ip);
-        return -EEXIST;
+/* Adds a record (name, inum) to directory dp, which has none of that name.
+   Returns 0, or −errno. */
+word diradd(struct inode *dp, const char *name, word inum) {
+    word n = strlen_k(name);
+    word err = 0;
+    word blocks = dp->size / PAGE;
+    for (word k = 0; k < blocks; k++) {
+        struct buf *b = dirblock(dp, k, &err);
+        if (b == NULL)
+            return err;
+        for (word at = 0; at < PAGE;) {
+            struct record *r = record_at(b, at);
+            if (r == NULL) {
+                brelse(b);
+                return -EIO;
+            }
+            word used = r->inum == 0 ? 0 : needed(r->n);
+            if (r->len - used >= needed(n)) {
+                if (used > 0) {
+                    struct record *next = (struct record *)(b->data + at + used);
+                    next->len = (tryte)(r->len - used);
+                    r->len = (tryte)used;
+                    r = next;
+                }
+                fill(r, inum, name, n);
+                bwrite(b);
+                brelse(b);
+                changed_now(dp);
+                return iupdate(dp);
+            }
+            at = at + r->len;
+        }
+        brelse(b);
     }
-    if (err != -ENOENT)
-        return err;
-    struct dirent_k de;
-    word off;
-    for (off = 0; off < dp->size; off = off + DIRENT_TRYTES) {
-        if (direntry(dp, off, &de) < 0)
-            return -EIO;
-        if (de.inum == 0)
-            break;
+    word bn = bmap(dp, blocks, 1);
+    struct buf *b = bn > 0 ? bread(bn) : NULL;
+    if (b == NULL) {
+        /* An error may leave a new block past the end. */
+        ifree_from(dp, blocks);
+        iupdate(dp);
+        return bn == 0 ? -ENOSPC : -EIO;
     }
-    return dirset(dp, off, name, inum);
+    struct record *r = (struct record *)b->data;
+    r->len = PAGE;
+    fill(r, inum, name, n);
+    bwrite(b);
+    brelse(b);
+    dp->size = dp->size + PAGE;
+    changed_now(dp);
+    return iupdate(dp);
 }
 
-/* The entry at offset off: its inode number (0 for a free slot) and name,
-   with a 0 after it. Returns the offset of the next entry, −1 at the end,
+/* Makes the record at offset off of directory dp name inode inum. Returns 0,
    or −EIO. */
-word dirent_at(struct inode *dp, word off, word *inum, char *name) {
-    if (off >= dp->size)
-        return -1;
-    struct dirent_k de;
-    if (direntry(dp, off, &de) < 0)
+word dirset(struct inode *dp, word off, word inum) {
+    word err = 0;
+    struct buf *b = dirblock(dp, off / PAGE, &err);
+    if (b == NULL)
+        return err;
+    ((struct record *)(b->data + off % PAGE))->inum = inum;
+    bwrite(b);
+    brelse(b);
+    changed_now(dp);
+    return iupdate(dp);
+}
+
+/* Takes the record at offset off out of directory dp: the one before it in
+   the block gets its room. Returns 0, or −EIO. */
+word dirremove(struct inode *dp, word off) {
+    if (off % PAGE == 0)
+        return dirset(dp, off, 0);
+    word err = 0;
+    struct buf *b = dirblock(dp, off / PAGE, &err);
+    if (b == NULL)
+        return err;
+    struct record *r = record_at(b, 0);
+    word at = 0;
+    while (r != NULL && at + r->len < off % PAGE) {
+        at = at + r->len;
+        r = record_at(b, at);
+    }
+    struct record *gone = record_at(b, off % PAGE);
+    if (r == NULL || gone == NULL || at + r->len != off % PAGE) {
+        brelse(b);
         return -EIO;
-    *inum = de.inum;
-    for (word i = 0; i < DIRSIZ; i++)
-        name[i] = de.name[i];
-    name[DIRSIZ] = 0;
-    return off + DIRENT_TRYTES;
+    }
+    r->len = (tryte)(r->len + gone->len);
+    bwrite(b);
+    brelse(b);
+    changed_now(dp);
+    return iupdate(dp);
+}
+
+/* The first name whose record begins at offset off or after it: its inode
+   number and the name, with a 0 after it. sure says that a record begins at
+   off, as it does at 0 and at what this returned before if dp has not changed
+   since. Returns the offset after the record, −1 at the end, or −EIO. */
+word dirent_at(struct inode *dp, word off, word sure, word *inum, char *name) {
+    for (word k = off / PAGE; k * PAGE < dp->size; k++) {
+        word err = 0;
+        struct buf *b = dirblock(dp, k, &err);
+        if (b == NULL)
+            return err;
+        for (word at = sure && k == off / PAGE ? off % PAGE : 0; at < PAGE;) {
+            const struct record *r = record_at(b, at);
+            if (r == NULL) {
+                brelse(b);
+                return -EIO;
+            }
+            if (r->inum != 0 && k * PAGE + at >= off) {
+                *inum = r->inum;
+                for (word i = 0; i < r->n; i++)
+                    name[i] = r->name[i];
+                name[r->n] = 0;
+                word next = k * PAGE + at + r->len;
+                brelse(b);
+                return next;
+            }
+            at = at + r->len;
+        }
+        brelse(b);
+    }
+    return -1;
 }
 
 /* Copies the next element of path to name, its length to *len, and returns
@@ -628,24 +810,68 @@ static const char *skipelem(const char *path, char *name, word *len) {
         n = DIRSIZ;
     for (word i = 0; i < n; i++)
         name[i] = s[i];
-    if (n < DIRSIZ)
-        name[n] = 0;
+    name[n] = 0;
     while (*path == '/')
         path++;
     return path;
 }
 
-/* Walks path. With parent, stops one element early and puts the last
-   element in name. Returns NULL, with −errno in *err, if it cannot. */
-static struct inode *namex(const char *path, word parent, char *name, word *err) {
-    struct inode *ip;
-    if (*path == '/') {
-        ip = iget(ROOTINO);
+/* Copies the target of the symbolic link ip, with a 0 after it, to target,
+   which has room for MAXPATH octets. Returns its length, or −EIO. */
+word readtarget(struct inode *ip, char *target) {
+    word n = ip->size;
+    if (n <= 0 || n >= MAXPATH || readi(ip, 0, (word)target, 0, n) != n)
+        return -EIO;
+    target[n] = 0;
+    return n;
+}
+
+/* The path that is walked, and the target of a link in it. */
+static char walked[MAXPATH];
+static char target[MAXPATH];
+
+/* What is left of the path, at rest in walked, goes after the target of the
+   link ip. slash says whether a '/' followed the link. Returns 0, or
+   −errno. */
+static word expand(struct inode *ip, const char *rest, word slash) {
+    word n = readtarget(ip, target);
+    if (n < 0)
+        return n;
+    word left = strlen_k(rest);
+    if (n + slash + left >= MAXPATH)
+        return -ENAMETOOLONG;
+    /* The rest moves first: up or down, so that none is lost. */
+    word from = (word)(rest - walked);
+    word to = n + slash;
+    if (to <= from) {
+        for (word i = 0; i <= left; i++)
+            walked[to + i] = walked[from + i];
     } else {
-        ip = idup(myproc()->cwd);
+        for (word i = left; i >= 0; i--)
+            walked[to + i] = walked[from + i];
     }
+    for (word i = 0; i < n; i++)
+        walked[i] = target[i];
+    if (slash)
+        walked[n] = '/';
+    return 0;
+}
+
+/* Walks path. With parent, stops one element early and puts the last
+   element in name. A symbolic link in the last element is followed if follow
+   is 1 or a '/' comes after it. Returns NULL, with −errno in *err, if it
+   cannot. */
+static struct inode *namex(const char *path, word parent, word follow, char *name, word *err) {
+    struct inode *ip = *path == '/' ? iget(ROOTINO) : idup(myproc()->cwd);
     *err = ilock(ip);
+    word n = strlen_k(path);
+    if (n >= MAXPATH)
+        *err = -ENAMETOOLONG;
+    else
+        memmove_t((tryte *)walked, (const tryte *)path, n + 1);
+    path = walked;
     word len = 0;
+    word links = 0;
     word slash = 0;               /* whether a '/' follows the last element */
     while (*err == 0) {
         const char *rest = skipelem(path, name, &len);
@@ -653,21 +879,40 @@ static struct inode *namex(const char *path, word parent, char *name, word *err)
             break;
         slash = (word)(rest[-1] == '/');
         path = rest;
+        word last = (word)(*path == 0);
         if (ip->type != T_DIR)
             *err = -ENOTDIR;
         else if (len > DIRSIZ)
             *err = -ENAMETOOLONG;
-        else if (parent && *path == 0) {
-            /* Nothing can be added to a directory that was removed. */
-            if (ip->nlink > 0)
-                return ip;
-            *err = -ENOENT;
-        } else {
-            struct inode *next = dirlookup(ip, name, NULL, err);
-            if (next != NULL) {
+        else if (parent && last && ip->nlink == 0)
+            *err = -ENOENT;       /* nothing can be added to what was removed */
+        if (*err != 0)
+            break;
+        struct inode *next = dirlookup(ip, name, NULL, err);
+        if (next != NULL && next->type == T_LINK && (!last || follow || slash)) {
+            links++;
+            *err = links > MAXLINKS ? -ELOOP : expand(next, path, slash);
+            iput(next);
+            path = walked;
+            if (*err == 0 && *path == '/') {
                 iput(ip);
-                ip = next;
+                ip = iget(ROOTINO);
+                *err = ilock(ip);
             }
+            slash = 0;
+            continue;
+        }
+        if (parent && last) {
+            if (next != NULL)
+                iput(next);
+            if (*err != 0 && *err != -ENOENT)
+                break;
+            *err = 0;
+            return ip;
+        }
+        if (next != NULL) {
+            iput(ip);
+            ip = next;
         }
     }
     if (*err == 0 && parent)
@@ -681,11 +926,11 @@ static struct inode *namex(const char *path, word parent, char *name, word *err)
     return ip;
 }
 
-struct inode *namei(const char *path, word *err) {
+struct inode *namei(const char *path, word follow, word *err) {
     char name[DIRSIZ + 1];
-    return namex(path, 0, name, err);
+    return namex(path, 0, follow, name, err);
 }
 
-struct inode *nameiparent(const char *path, char *name, word *err) {
-    return namex(path, 1, name, err);
+struct inode *nameiparent(const char *path, word follow, char *name, word *err) {
+    return namex(path, 1, follow, name, err);
 }

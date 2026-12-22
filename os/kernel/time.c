@@ -130,11 +130,27 @@ word sys_nanosleep(void) {
     return 0;
 }
 
-/* utimensat(dirfd, path, times, flags): sets a file's time of last
-   change, times[1], to now if times is NULL or its tv_nsec is UTIME_NOW;
-   UTIME_OMIT leaves it. times[0], the time of last access, is not kept. */
+/* The time that struct timespec at addr asks utimensat for, in seconds: now
+   if its tv_nsec is UTIME_NOW. Returns 0; 1 for UTIME_OMIT, which leaves the
+   time; or −errno. */
+static word fetch_time(word addr, word *sec) {
+    word nsec;
+    word r = fetch_timespec(addr, sec, &nsec);
+    if (r < 0)
+        return r;
+    if (nsec == UTIME_OMIT)
+        return 1;
+    if (nsec == UTIME_NOW)
+        *sec = now_seconds();
+    else if (nsec < 0 || nsec >= BILLION)
+        return -EINVAL;
+    return 0;
+}
+
+/* utimensat(dirfd, path, times, flags): sets a file's times of last access,
+   times[0], and of last change, times[1]; to now if times is NULL. */
 word sys_utimensat(void) {
-    char path[MAXPATH];
+    static char path[MAXPATH];
     if (arg(1) == 0)
         return -EINVAL;
     word err = fetchstr(arg(1), path, MAXPATH);
@@ -142,23 +158,30 @@ word sys_utimensat(void) {
         return err;
     if (arg(0) != -100 && path[0] != '/')
         return -EINVAL;
-    word sec = now_seconds();
-    word nsec = 0;
+    if (arg(3) != 0 && arg(3) != AT_SYMLINK_NOFOLLOW)
+        return -EINVAL;
+    word asec = now_seconds();
+    word msec = asec;
+    word omit_a = 0;
+    word omit_m = 0;
     if (arg(2) != 0) {
-        word r = fetch_timespec(arg(2) + 16, &sec, &nsec);
-        if (r < 0)
-            return r;
-        if (nsec == UTIME_OMIT)
-            return 0;
-        if (nsec == UTIME_NOW)
-            sec = now_seconds();
-        else if (nsec < 0 || nsec >= BILLION)
-            return -EINVAL;
+        omit_a = fetch_time(arg(2), &asec);
+        omit_m = fetch_time(arg(2) + 16, &msec);
+        if (omit_a < 0 || omit_m < 0)
+            return omit_a < 0 ? omit_a : omit_m;
     }
-    struct inode *ip = namei(path, &err);
+    struct inode *ip = namei(path, (word)(arg(3) == 0), &err);
     if (ip == NULL)
         return err;
-    ip->mtime = sec;
+    if (omit_a && omit_m) {
+        iput(ip);
+        return 0;
+    }
+    if (!omit_a)
+        ip->atime = asec;
+    if (!omit_m)
+        ip->mtime = msec;
+    ip->ctime = now_seconds();
     err = iupdate(ip);
     iput(ip);
     return err;

@@ -1,39 +1,58 @@
-// rm: removes files; with -d, empty directories too.
+// rm: removes files; with -d, empty directories too; with -r, directories and
+// all that is in them. A symbolic link goes, not what it points to.
 module Rm;
 
 import System;
 
+private int status = 0;
+
+// Removes path, and before it, with -r, what is in it. Goes on after an error.
+func remove(_ path: TOString, _ dirs: bool, _ all: bool) {
+    // A path that cannot be read is removed as a file, which says why.
+    TOFileStatus? st = nil;
+    if (dirs) {
+        st = try? TOFileStatus.ofLink(path);
+    }
+    do {
+        if (!st?.isDirectory) {
+            try TOFile.remove(path);
+            return;
+        }
+        if (all) {
+            TOArray<TOString> names = try TODirectory.names(at: path);
+            for (int i = 0; i < names.count(); i++) {
+                TOString name = names.at(i);
+                if (!name.isEqual(".") && !name.isEqual("..")) {
+                    remove(TOPath.joining(path, name), true, true);
+                }
+            }
+        }
+        try TODirectory.remove(path);
+    } catch let e {
+        e.report(program: "rm");
+        status = 1;
+    }
+}
+
 func main(argc: int, argv: char **) -> int {
     TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
     bool dirs = false;
+    bool all = false;
     int i = 1;
-    if (args.count() > 1 && args.at(1).isEqual("-d")) {
+    for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
+        if (args.at(i).isEqual("-r")) {
+            all = true;
+        } else if (!args.at(i).isEqual("-d")) {
+            break;
+        }
         dirs = true;
-        i = 2;
     }
     if (i == args.count()) {
-        try? TOFile.standardError().write("usage: rm [-d] FILE...\n");
+        try? TOFile.standardError().write("usage: rm [-d] [-r] FILE...\n");
         return 2;
     }
-    int status = 0;
     for (; i < args.count(); i++) {
-        TOString name = args.at(i);
-        // With -d, a path that cannot be read is removed as a file, which
-        // says why.
-        TOFileStatus? st = nil;
-        if (dirs) {
-            st = try? TOFileStatus.of(name);
-        }
-        do {
-            if (dirs && st?.isDirectory) {
-                try TODirectory.remove(name);
-            } else {
-                try TOFile.remove(name);
-            }
-        } catch let e {
-            e.report(program: "rm");
-            status = 1;
-        }
+        remove(args.at(i), dirs, all);
     }
     return status;
 }

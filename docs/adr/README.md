@@ -94,3 +94,4 @@ Rules:
 | [0082](0082-mapped-memory-and-spawn.md) | Map files and shared memory, and start programs without copying the process | Proposed |
 | [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Proposed |
 | [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Proposed |
+| [0085](0085-names-links-and-times.md) | Keep longer names, larger files, symbolic links and three times | Proposed |
