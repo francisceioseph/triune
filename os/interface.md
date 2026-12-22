@@ -59,7 +59,11 @@ A program starts at its entry in mode U with:
 | `a2` | `envp`: the address just after `argv`'s last pointer, `envp` + 1 pointers of 8 octets each, the last 0 |
 | `sp` | a multiple of 24, at or below `argv` |
 
-The argument strings, and above them the environment's, each in the order of its array, are above `envp`, below `0h4000000`. Other registers are 0. Descriptors 0, 1 and 2 are those the parent left open.
+The argument strings, and above them the environment's, each in the order of its array, are above `envp`, below `0h4000000`. Other registers are 0, those of real numbers too ([spec §13.4](../spec/13-ternary-reals.md#134-registers)). Descriptors 0, 1 and 2 are those the parent left open.
+
+### Real numbers
+
+A process may use the registers of real numbers at any time. Its first instruction of extension "F" turns them on, and until then they cost nothing. They belong to the process: `fork` copies them, a system call leaves them as they are, and what other processes do does not change them.
 
 ## 2. System calls
 
@@ -184,6 +188,8 @@ Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending unt
 A **stopped** process does not run, and other signals wait, until `SIGCONT`, which continues it even if it ignores or blocks that signal, or `SIGKILL`, which ends it. `SIGCONT` takes away pending signals that stop, and they take it away. `SIGTSTP`, `SIGTTIN` and `SIGTTOU` do not stop an **orphaned** group: one where no process has a parent in another group of its session. When the end of a process orphans a group with a stopped process, that group gets `SIGHUP`, then `SIGCONT`. Process 1 never stops. The parent gets `SIGCHLD` when a child ends, stops or goes on; not for the last two with `SA_NOCLDSTOP` (1). If it ignores `SIGCHLD` or has `SA_NOCLDWAIT` (2) on it, its children go to process 1 when they end, and it does not wait for them.
 
 With `SA_SIGINFO` (4) the handler gets the address of a `siginfo_t` (§5) in `a1`, and that of the kernel's frame in `a2`.
+
+The frame holds every register, and `rt_sigreturn` brings them back. Those of real numbers are in it only if the process uses them: they take 156 trytes more on the stack. A handler that is the first to use them leaves the process as if it had not.
 
 A signal that acts wakes a call that waits. A `read` or a `write` that had moved something returns what it moved. Otherwise the call starts again if no handler ran, as after a stop: `nanosleep` and `ppoll` then end when they would have. After a handler, `read`, `write` and `wait4` start again if it has `SA_RESTART` (0x10000000), and return `EINTR` if not; `nanosleep`, `ppoll` and `rt_sigsuspend` always return `EINTR`. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set, the group and the session, and `execve` makes every handled signal default again, keeping ignored ones ignored; `fork` keeps the stack of `sigaltstack` too, and `execve` forgets it. The first process is in group 1 and session 1.
 

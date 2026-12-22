@@ -157,6 +157,87 @@ swtch:
         LW      s9, 33(a1)
         RET
 
+; ----- the registers of real numbers (spec §13.4, §13.7) -----
+
+        .equ    FS_UNCHANGED, -59049
+
+        .global reals_state, reals_store, reals_load, reals_drop
+; reals_state(): the field FS of sstatus, in trit t10.
+reals_state:
+        CSRR    a0, sstatus
+        SHL     a0, a0, 16
+        SHR     a0, a0, 26
+        RET
+
+; reals_store(at): writes f1 … f13 and g1 … g13 at a0; they are unchanged now.
+reals_store:
+        FSD     f1, 0(a0)
+        FSD     f2, 6(a0)
+        FSD     f3, 12(a0)
+        FSD     f4, 18(a0)
+        FSD     f5, 24(a0)
+        FSD     f6, 30(a0)
+        FSD     f7, 36(a0)
+        FSD     f8, 42(a0)
+        FSD     f9, 48(a0)
+        FSD     f10, 54(a0)
+        FSD     f11, 60(a0)
+        FSD     f12, 66(a0)
+        FSD     f13, 72(a0)
+        FSD     g1, 78(a0)
+        FSD     g2, 84(a0)
+        FSD     g3, 90(a0)
+        FSD     g4, 96(a0)
+        FSD     g5, 102(a0)
+        FSD     g6, 108(a0)
+        FSD     g7, 114(a0)
+        FSD     g8, 120(a0)
+        FSD     g9, 126(a0)
+        FSD     g10, 132(a0)
+        FSD     g11, 138(a0)
+        FSD     g12, 144(a0)
+        FSD     g13, 150(a0)
+        LI      t0, FS_UNCHANGED
+        CSRS    sstatus, t0
+        RET
+
+; reals_load(at): turns the registers on and reads them from a0.
+reals_load:
+        LI      t0, FS_UNCHANGED
+        CSRS    sstatus, t0
+        FLD     f1, 0(a0)
+        FLD     f2, 6(a0)
+        FLD     f3, 12(a0)
+        FLD     f4, 18(a0)
+        FLD     f5, 24(a0)
+        FLD     f6, 30(a0)
+        FLD     f7, 36(a0)
+        FLD     f8, 42(a0)
+        FLD     f9, 48(a0)
+        FLD     f10, 54(a0)
+        FLD     f11, 60(a0)
+        FLD     f12, 66(a0)
+        FLD     f13, 72(a0)
+        FLD     g1, 78(a0)
+        FLD     g2, 84(a0)
+        FLD     g3, 90(a0)
+        FLD     g4, 96(a0)
+        FLD     g5, 102(a0)
+        FLD     g6, 108(a0)
+        FLD     g7, 114(a0)
+        FLD     g8, 120(a0)
+        FLD     g9, 126(a0)
+        FLD     g10, 132(a0)
+        FLD     g11, 138(a0)
+        FLD     g12, 144(a0)
+        FLD     g13, 150(a0)
+        ; It goes on: loading them is no change.
+; reals_drop(): what the registers hold does not matter.
+reals_drop:
+        LI      t0, FS_UNCHANGED
+        CSRS    sstatus, t0
+        RET
+
 ; ----- control registers -----
 
         .global r_scause, r_stval, r_sepc, w_sepc, w_stvec, w_sscratch

@@ -241,6 +241,8 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         space_put(old);
     give_back(p);
     memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
+    reals_forget(p);
+    p->reals = 0;
     p->euid = euid;
     p->suid = euid;
     p->egid = egid;

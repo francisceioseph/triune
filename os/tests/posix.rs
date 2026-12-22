@@ -953,6 +953,25 @@ fn clocks_and_times() {
     );
 }
 
+/// The registers of real numbers belong to a process (ADR-0103).
+#[test]
+fn registers_of_real_numbers() {
+    let (stop, output) = run("reals");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "a handler uses them first: 0\n\
+         a bad instruction: 4\n\
+         at first: 0 wrong\n\
+         turns: 0 0 0 0 0 0\n\
+         a signal: 0\n\
+         interrupted: 0, by more than one: 1\n\
+         fork: 0, 0\n\
+         longjmp: 0\n\
+         execve: 0\n"
+    );
+}
+
 /// Handlers, masks, alarms, interrupted calls, `SIGPIPE`, process groups
 /// and the console's foreground group (ADR-0045).
 #[test]

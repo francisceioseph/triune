@@ -298,14 +298,17 @@ void signal_exec(struct proc *p) {
 }
 
 /* What a handler's frame on the user stack holds: the registers to go
-   back to and the blocked set before the handler. */
+   back to and the blocked set before the handler. If reals is 1, the
+   registers of real numbers are after it. */
 struct sigframe {
     word magic;
     word blocked;
+    word reals;
     struct trapframe tf;
 };
 
 #define FRAME_TRYTES ((word)sizeof(struct sigframe))
+#define REAL_TRYTES (REALS * (word)sizeof(word))
 
 /* Whether p runs on the stack that sigaltstack gave. */
 static word on_altstack(struct proc *p) {
@@ -406,8 +409,12 @@ void signal_deliver(struct proc *p) {
             if (put_info(p, info, s) < 0)
                 kexit(SIGSEGV);
         }
-        sp = (sp - FRAME_TRYTES) / 24 * 24;
-        if (copyout(p->space, sp, (tryte *)&f, FRAME_TRYTES) < 0)
+        f.reals = p->reals;
+        if (p->reals)
+            reals_leave(p);
+        sp = (sp - FRAME_TRYTES - p->reals * REAL_TRYTES) / 24 * 24;
+        if (copyout(p->space, sp, (tryte *)&f, FRAME_TRYTES) < 0
+            || (p->reals && copyout(p->space, sp + FRAME_TRYTES, (tryte *)p->real, REAL_TRYTES) < 0))
             kexit(SIGSEGV);
         p->tf.sp = sp;
         p->tf.epc = h;
@@ -580,6 +587,11 @@ word sys_rt_sigreturn(void) {
     struct proc *p = myproc();
     struct sigframe f;
     if (copyin(p->space, (tryte *)&f, p->tf.sp, FRAME_TRYTES) < 0 || f.magic != FRAME_MAGIC)
+        kexit(SIGSEGV);
+    reals_forget(p);
+    /* A process that had none before the handler has none again: they were 0. */
+    p->reals = (word)(f.reals != 0);
+    if (p->reals && copyin(p->space, (tryte *)p->real, p->tf.sp + FRAME_TRYTES, REAL_TRYTES) < 0)
         kexit(SIGSEGV);
     word ksp = p->tf.kernel_sp;
     p->tf = f.tf;

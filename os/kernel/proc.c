@@ -67,6 +67,8 @@ struct proc *allocproc(void) {
     p->stopped = 0;
     p->again = 0;
     p->resumed = 0;
+    p->reals = 0;
+    reals_forget(p);             /* the machine may have those of who was here */
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
     p->umask = 18;                /* 022 */
@@ -128,6 +130,8 @@ static void run(struct proc *p) {
     current = p;
     w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
     swtch(&scheduler_ctx, &p->ctx);
+    if (p->reals)
+        reals_leave(p);
     current = NULL;
     word now = sbi_time();
     p->cpu = p->cpu + now - mark;
@@ -257,6 +261,11 @@ word kfork(word borrow, word stack) {
     }
     np->tf = p->tf;
     np->tf.a0 = 0;
+    if (p->reals) {
+        reals_leave(p);
+        np->reals = 1;
+        memmove_t((tryte *)np->real, (tryte *)p->real, (word)sizeof(p->real));
+    }
     if (stack != 0)
         np->tf.sp = stack;
     for (word i = 0; i < NOFILE; i++) {

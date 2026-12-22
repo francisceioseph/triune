@@ -4,7 +4,8 @@
 #define PENDING ((volatile word *)(word)-8748)   /* interrupt controller (spec §9.8) */
 #define ENABLE ((volatile word *)(word)-8745)
 #define SIE_BITS 270                              /* S external (243) and S timer (27) */
-#define SSTATUS_TO_USER -702                      /* SPP = U (−729), SPIE = 1 (27), SIE = 0 */
+#define SSTATUS_TO_USER -702                      /* SPP = U (−729), SPIE = 1 (27), SIE = 0, FS = 0 */
+#define CAUSE_ILLEGAL 3
 #define CAUSE_ECALL_U 9
 #define CAUSE_TIMER -3
 #define CAUSE_EXTERNAL -5
@@ -74,7 +75,7 @@ static word devintr(word cause) {
 /* The signal of an exception (os/interface.md §2): a program that did what
    the machine cannot do, by its code (spec §7.4). */
 static word fault_signal(word cause) {
-    if (cause == 3)
+    if (cause == CAUSE_ILLEGAL)
         return SIGILL;
     if (cause == 4)
         return SIGTRAP;
@@ -112,7 +113,7 @@ static void report_fault(struct proc *p, word cause, word address) {
 void usertrap(void) {
     struct proc *p = myproc();
     word cause = r_scause();
-    word address = r_stval();     /* before another process traps */
+    word address = r_stval();     /* before another process traps; or the instruction */
     if (cause == CAUSE_ECALL_U) {
         enter_kernel();
         p->tf.epc = p->tf.epc + 3;
@@ -125,7 +126,7 @@ void usertrap(void) {
                 log_tick();
             yield();
         }
-    } else {
+    } else if (cause != CAUSE_ILLEGAL || !reals_begin(p, address)) {
         enter_kernel();
         word fault = -EFAULT;
         if (cause >= 14 && cause <= 16)
@@ -153,7 +154,7 @@ _Noreturn void usertrapret(void) {
     w_stvec((word)uservec);
     p->tf.kernel_sp = p->kstack_top;
     w_sscratch((word)&p->tf);
-    w_sstatus(SSTATUS_TO_USER);
+    w_sstatus(p->reals ? SSTATUS_TO_USER + reals_enter(p) : SSTATUS_TO_USER);
     w_sepc(p->tf.epc);
     userret(&p->tf);
     panic("userret returned");

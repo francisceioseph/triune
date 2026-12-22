@@ -474,6 +474,10 @@ pub fn objc_c_program(path: &Path) -> Result<Executable, Vec<String>> {
         objc_start()?,
         object_from(&path.display().to_string(), &text, &objc_include())?,
     ];
+    let assembly = path.with_extension("s");
+    if assembly.exists() {
+        inputs.push(object(&assembly, &[])?);
+    }
     inputs.extend(c_library()?);
     inputs.extend(objc_runtime()?);
     let mut selectors = runtime_selectors();

@@ -390,6 +390,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 
 - [x] A format of balanced ternary, as an extension of TISA with a chapter of its own ([spec chapter 13](../../spec/13-ternary-reals.md)). There is no sign trit, and a result is rounded by cutting trits off
 - [x] The instructions in `tisa`, `tvm` and `tas`, and in `tref`, which computes them independently; tests in `conformance/`
+- [x] The registers of each process, kept by the kernel, and by `setjmp`
 - [ ] Types of their own in Tri-C and TObjC, beside `float` and `double`, which stay binary ([ADR-0095](../adr/0095-floating-point-in-software.md)). A conversion between the two is a cast
 - [ ] Writing and reading them in decimal and in ternary
 

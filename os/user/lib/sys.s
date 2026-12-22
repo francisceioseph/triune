@@ -68,6 +68,19 @@ setjmp:
         SW      s7, 27(a0)
         SW      s8, 30(a0)
         SW      s9, 33(a0)
+        FSD     g1, 36(a0)
+        FSD     g2, 42(a0)
+        FSD     g3, 48(a0)
+        FSD     g4, 54(a0)
+        FSD     g5, 60(a0)
+        FSD     g6, 66(a0)
+        FSD     g7, 72(a0)
+        FSD     g8, 78(a0)
+        FSD     g9, 84(a0)
+        FSD     g10, 90(a0)
+        FSD     g11, 96(a0)
+        FSD     g12, 102(a0)
+        FSD     g13, 108(a0)
         LI      a0, 0
         RET
 
@@ -85,6 +98,19 @@ longjmp:
         LW      s7, 27(a0)
         LW      s8, 30(a0)
         LW      s9, 33(a0)
+        FLD     g1, 36(a0)
+        FLD     g2, 42(a0)
+        FLD     g3, 48(a0)
+        FLD     g4, 54(a0)
+        FLD     g5, 60(a0)
+        FLD     g6, 66(a0)
+        FLD     g7, 72(a0)
+        FLD     g8, 78(a0)
+        FLD     g9, 84(a0)
+        FLD     g10, 90(a0)
+        FLD     g11, 96(a0)
+        FLD     g12, 102(a0)
+        FLD     g13, 108(a0)
         MV      a0, a1
         BNE     a0, zero, longjmp_return
         LI      a0, 1

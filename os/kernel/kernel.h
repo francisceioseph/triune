@@ -34,6 +34,7 @@ typedef __tryte tryte;
 #define OPBLOCKS 27               /* the most that one step of a call changes */
 #define OPDATA 12                 /* of which a write fills with data */
 #define NBUF 81                   /* blocks in the cache: more than LOGSIZE */
+#define REALS 52                  /* words of the 26 registers of real numbers */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
                                      the pointers to them (ADR-0074) */
@@ -128,6 +129,10 @@ void swtch(struct context *old, struct context *new);
 void userret(struct trapframe *tf);
 void uservec(void);
 void kernelvec(void);
+word reals_state(void);
+void reals_store(word *at);
+void reals_load(const word *at);
+void reals_drop(void);
 word r_scause(void);
 word r_stval(void);
 word r_sepc(void);
@@ -266,6 +271,8 @@ struct proc {
     word kstack_top;
     struct trapframe tf;
     struct context ctx;
+    word reals;                   /* it uses the registers of real numbers, */
+    word real[REALS];             /* which are here when they are not in the machine */
     struct file *ofile[NOFILE];
     char cloexec[NOFILE];         /* close it when a program runs */
     struct inode *cwd;
@@ -309,6 +316,12 @@ word proc_ticks(struct proc *p);
 word proc_table(word dst, word n, word *off);
 word kkill(word pid, word sig);
 struct proc *proc_at(word i);
+
+/* reals.c */
+word reals_begin(struct proc *p, word w);
+void reals_leave(struct proc *p);
+void reals_forget(struct proc *p);
+word reals_enter(struct proc *p);
 
 /* signal.c */
 word interrupted(struct proc *p);
