@@ -22,7 +22,7 @@ use crate::ast::{BinOp, Const, Expr, ExprKind, FuncDef, Init, Stmt, Storage, UnO
 use crate::diag::{Diagnostic, Result};
 use crate::ir::{Alu, B, Block, Callee, Data, Function, Inst, Module, Operand, Phi, Slot, Term, V};
 use crate::parse::string_label;
-use crate::types::{Ty, Type, all_binary};
+use crate::types::{Bits, Ty, Type, all_binary};
 
 /// Lowers a translation unit to IR.
 ///
@@ -143,6 +143,8 @@ enum Loc {
 enum Place {
     Ssa(Vec<usize>),
     Mem(Operand, i64),
+    /// Bits of the storage unit at an address and offset.
+    Bits(Operand, i64, Bits),
 }
 
 const K0: Operand = Operand::K(0);
@@ -591,6 +593,106 @@ impl Gen {
         }
     }
 
+    /// Loads `n` bits, at most 32, that begin at bit `at` from `a`, eight to a
+    /// tryte. They are in at most 5 octets, which fit a word.
+    fn load_bits(&mut self, a: Operand, at: i64, n: u8, signed: bool) -> Operand {
+        let (off, shift) = (at.div_euclid(8), at.rem_euclid(8));
+        let octets = (shift + i64::from(n) + 7) / 8;
+        let first = match octets {
+            1 => LoadOp::Lo8u,
+            2 | 3 => LoadOp::Lo16u,
+            _ => LoadOp::Lo32u,
+        };
+        let mut v = self.load(first, a, off);
+        if octets == 3 || octets == 5 {
+            let last = self.load(LoadOp::Lo8u, a, off + octets - 1);
+            let last = self.r(RegOp::Bsh, last, Operand::K((8 * (octets - 1)).into()));
+            v = self.r(RegOp::Add, last, v);
+        }
+        if shift > 0 {
+            v = self.r(RegOp::Bsh, v, Operand::K((-shift).into()));
+        }
+        if signed || shift + i64::from(n) < 8 * octets {
+            v = self.wrap(v, n, signed);
+        }
+        v
+    }
+
+    /// Stores the low `n` bits, at most 32, of `v` at bit `at` from `a`. An
+    /// octet that keeps other bits is read as a tryte, for it may not have
+    /// been written yet, and be no octet (spec §6.9).
+    fn store_bits(&mut self, a: Operand, at: i64, n: u8, v: Operand) {
+        let (off, shift) = (at.div_euclid(8), at.rem_euclid(8));
+        let end = shift + i64::from(n);
+        if shift == 0 && n == 32 {
+            self.store(StoreOp::So32, v, a, off);
+            return;
+        }
+        for i in 0..(end + 7) / 8 {
+            // The bits of this octet: from `lo` to before `hi`.
+            let (lo, hi) = ((shift - 8 * i).max(0), (end - 8 * i).min(8));
+            let mut part = if shift == 8 * i {
+                v
+            } else {
+                self.r(RegOp::Bsh, v, Operand::K((shift - 8 * i).into()))
+            };
+            if hi - lo < 8 {
+                let mask = (1i128 << hi) - (1i128 << lo);
+                part = self.r(RegOp::Band, part, Operand::K(mask));
+                let old = self.load(LoadOp::Lt, a, off + i);
+                let kept = self.r(RegOp::Band, old, Operand::K(255 - mask));
+                part = self.r(RegOp::Bor, kept, part);
+            }
+            self.store(StoreOp::So8, part, a, off + i);
+        }
+    }
+
+    /// Splits a bit-field into pieces of at most 32 bits: how many are in the
+    /// first, and in the second.
+    fn halves(b: Bits) -> (u8, u8) {
+        (b.width.min(32), b.width.saturating_sub(32))
+    }
+
+    fn load_field(&mut self, a: Operand, off: i64, b: Bits, ty: &Type) -> Val {
+        let at = off * 8 + i64::from(b.shift);
+        let (low, high) = Self::halves(b);
+        let signed = ty.is_signed();
+        if high > 0 {
+            let lo = self.load_bits(a, at, low, false);
+            let hi = self.load_bits(a, at + 32, high, signed);
+            return Val::P(lo, hi);
+        }
+        let v = self.load_bits(a, at, low, signed);
+        if ty.is_pair() {
+            self.word_to_pair(v, signed, !signed)
+        } else {
+            Val::W(v)
+        }
+    }
+
+    /// Stores into a bit-field, and returns the value that it then has.
+    fn store_field(&mut self, a: Operand, off: i64, b: Bits, ty: &Type, v: Val) -> Val {
+        let at = off * 8 + i64::from(b.shift);
+        let (low, high) = Self::halves(b);
+        let signed = ty.is_signed();
+        let (lo, hi) = v.p();
+        self.store_bits(a, at, low, lo);
+        if high > 0 {
+            self.store_bits(a, at + 32, high, hi);
+            let hi = self.wrap(hi, high, signed);
+            return Val::P(lo, hi);
+        }
+        if matches!(ty, Type::Bool) {
+            return v;
+        }
+        let v = self.wrap(lo, low, signed);
+        if ty.is_pair() {
+            self.word_to_pair(v, signed, !signed)
+        } else {
+            Val::W(v)
+        }
+    }
+
     /// Copies `size` trytes with `LT` and `ST`, which copy any tryte (spec §11.1).
     fn copy(&mut self, dst: Operand, src: Operand, size: i64) {
         if size <= 24 {
@@ -629,30 +731,18 @@ impl Gen {
         let mut words = Vec::new();
         for start in (0..size).step_by(4) {
             let n = (size - start).min(4);
-            let full = (start..start + n).all(|o| data[o as usize]);
-            let w = if full && n != 3 {
-                let op = match n {
-                    1 => LoadOp::Lo8u,
-                    2 => LoadOp::Lo16u,
-                    _ => LoadOp::Lo32u,
-                };
-                self.load(op, addr, start)
-            } else {
-                let mut acc = K0;
-                for o in start..start + n {
-                    if !data[o as usize] {
-                        continue;
-                    }
-                    let b = self.load(LoadOp::Lo8u, addr, o);
-                    let b = self.r(RegOp::Bsh, b, Operand::K(i128::from(8 * (o - start))));
-                    acc = if acc == K0 {
-                        b
-                    } else {
-                        self.r(RegOp::Add, acc, b)
-                    };
+            let mut w = K0;
+            for o in start..start + n {
+                if !data[o as usize] {
+                    continue;
                 }
-                acc
-            };
+                // A tryte that nobody wrote may be no octet, and a structure
+                // is a value all the same (C11 §6.2.6.1p6): `LO8U` would fault.
+                let t = self.load(LoadOp::Lt, addr, o);
+                let b = self.r(RegOp::Band, t, Operand::K(255));
+                let b = self.r(RegOp::Bsh, b, Operand::K(i128::from(8 * (o - start))));
+                w = self.r(RegOp::Add, w, b);
+            }
             words.push(w);
         }
         words
@@ -709,15 +799,29 @@ impl Gen {
                 }
                 Place::Mem(self.expr(p)?.w(), 0)
             }
-            ExprKind::Member(s, off) => {
-                if s.is_lvalue() {
+            ExprKind::Member(s, f) => {
+                let (a, off) = if s.is_lvalue() {
                     match self.place(s)? {
-                        Place::Mem(a, o) => Place::Mem(a, o + off),
-                        Place::Ssa(_) => unreachable!("structures live in memory"),
+                        Place::Mem(a, o) => (a, o + f.offset),
+                        _ => unreachable!("structures live in memory"),
                     }
                 } else {
-                    let a = self.expr(s)?.w();
-                    Place::Mem(a, *off)
+                    (self.expr(s)?.w(), f.offset)
+                };
+                match f.bits {
+                    Some(b) => Place::Bits(a, off, b),
+                    None => Place::Mem(a, off),
+                }
+            }
+            ExprKind::Compound(v, init) => {
+                self.init(v, init)?;
+                let Storage::Local(i) = v.storage else {
+                    unreachable!("those of the file are variables")
+                };
+                match self.locs[i].clone() {
+                    Loc::Ssa(vars) => Place::Ssa(vars),
+                    Loc::Slot(s) => Place::Mem(self.frame(s), 0),
+                    Loc::Indirect(a) => Place::Mem(a, 0),
                 }
             }
             _ => return Err(Diagnostic::error(&e.pos, "internal error: not an lvalue")),
@@ -743,10 +847,12 @@ impl Gen {
                     self.load_scalar(*a, *off, ty)
                 }
             }
+            Place::Bits(a, off, b) => self.load_field(*a, *off, *b, ty),
         }
     }
 
-    fn store_place(&mut self, p: &Place, ty: &Type, v: Val) {
+    /// Stores `v`, and returns the value that the object then has.
+    fn store_place(&mut self, p: &Place, ty: &Type, v: Val) -> Val {
         match p {
             Place::Ssa(vars) => {
                 let cur = self.cur;
@@ -766,7 +872,9 @@ impl Gen {
                     self.store_scalar(*a, *off, ty, v);
                 }
             }
+            Place::Bits(a, off, b) => return self.store_field(*a, *off, *b, ty, v),
         }
+        v
     }
 
     fn address(&mut self, e: &Expr) -> Result<Operand> {
@@ -781,9 +889,9 @@ impl Gen {
         }
         match self.place(e)? {
             Place::Mem(a, off) => Ok(self.offset(a, off)),
-            Place::Ssa(_) => Err(Diagnostic::error(
+            Place::Ssa(_) | Place::Bits(..) => Err(Diagnostic::error(
                 &e.pos,
-                "internal error: address of a register variable",
+                "internal error: address of a register variable or a bit-field",
             )),
         }
     }
@@ -802,7 +910,11 @@ impl Gen {
                     Val::W(Operand::K(*v))
                 }
             }
-            ExprKind::Var(_) | ExprKind::Deref(_) | ExprKind::Member(..) | ExprKind::Str(_) => {
+            ExprKind::Var(_)
+            | ExprKind::Deref(_)
+            | ExprKind::Member(..)
+            | ExprKind::Compound(..)
+            | ExprKind::Str(_) => {
                 let p = self.place(e)?;
                 self.load_place(&p, ty)
             }
@@ -906,14 +1018,10 @@ impl Gen {
                     return Ok(Val::None);
                 }
                 let p = self.place(lhs)?;
-                self.store_place(&p, ty, v);
-                if ty.is_struct() {
-                    match p {
-                        Place::Mem(a, off) => Val::M(self.offset(a, off)),
-                        Place::Ssa(_) => v,
-                    }
-                } else {
-                    v
+                let v = self.store_place(&p, ty, v);
+                match p {
+                    Place::Mem(a, off) if ty.is_struct() => Val::M(self.offset(a, off)),
+                    _ => v,
                 }
             }
             ExprKind::OpAssign {
@@ -928,22 +1036,20 @@ impl Gen {
                 let b = self.expr(rhs)?;
                 let r = self.arith(*op, common, a, b);
                 let r = self.convert(r, common, ty);
-                self.store_place(&p, ty, r);
-                r
+                self.store_place(&p, ty, r)
             }
             ExprKind::PtrOpAssign { lhs, rhs, scale } => {
                 let p = self.place(lhs)?;
                 let old = self.load_place(&p, ty).w();
                 let iv = self.expr(rhs)?;
                 let new = Val::W(self.ptr_add(old, iv, *scale));
-                self.store_place(&p, ty, new);
-                new
+                self.store_place(&p, ty, new)
             }
             ExprKind::IncDec { lhs, delta, post } => {
                 let p = self.place(lhs)?;
                 let old = self.load_place(&p, ty);
                 let new = self.add_delta(old, ty, *delta);
-                self.store_place(&p, ty, new);
+                let new = self.store_place(&p, ty, new);
                 if *post { old } else { new }
             }
             ExprKind::Call(f, args) => self.call(f, args, ty)?,
@@ -1407,7 +1513,11 @@ impl Gen {
         }
         for it in &init.items {
             let val = self.expr(&it.value)?;
-            self.store_place(&Place::Mem(base, it.offset), &it.value.ty, val);
+            let place = match it.bits {
+                Some(b) => Place::Bits(base, it.offset, b),
+                None => Place::Mem(base, it.offset),
+            };
+            self.store_place(&place, &it.value.ty, val);
         }
         Ok(())
     }
@@ -1657,10 +1767,17 @@ fn from_range(t: &Type) -> (i128, i128) {
 /// For each tryte of `ty`, whether it holds data rather than padding.
 fn data_octets(ty: &Type) -> Vec<bool> {
     fn mark(ty: &Type, off: i64, out: &mut [bool]) {
-        match ty {
+        match ty.plain() {
             Type::Struct(_) => {
                 for m in ty.struct_def().expect("complete").members {
-                    mark(&m.ty, off + m.offset, out);
+                    match m.bits {
+                        Some(b) => {
+                            let first = off + m.offset + i64::from(b.shift) / 8;
+                            let last = off + m.offset + i64::from(b.shift + b.width - 1) / 8;
+                            out[first as usize..=last as usize].fill(true);
+                        }
+                        None => mark(&m.ty, off + m.offset, out),
+                    }
                 }
             }
             Type::Array(e, Some(n)) => {

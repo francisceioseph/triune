@@ -49,8 +49,12 @@ pub enum Type {
     Array(Ty, Option<i64>),
     /// A function.
     Func(FuncType),
-    /// A structure.
+    /// A structure or a union.
     Struct(Rc<StructType>),
+    /// A `const` type, as what a pointer points to, or the elements of an
+    /// array. The `const` of an object or a member is kept beside its type,
+    /// and the type of an expression is never `const`.
+    Const(Ty),
 }
 
 /// The type of a function.
@@ -66,10 +70,12 @@ pub struct FuncType {
     pub proto: bool,
 }
 
-/// A structure type. Two structure types are the same only if they are the
+/// A structure or union type. Two of them are the same only if they are the
 /// same declaration.
 #[derive(Debug)]
 pub struct StructType {
+    /// Whether it is a union.
+    pub is_union: bool,
     /// The tag, if any.
     pub tag: Option<String>,
     /// The members and layout, once the structure is complete.
@@ -84,10 +90,12 @@ impl PartialEq for StructType {
 
 impl Eq for StructType {}
 
-/// The layout of a complete structure (spec §11.3).
+/// The layout of a complete structure or union (spec §11.3).
 #[derive(Clone, Debug)]
 pub struct StructDef {
-    /// The members, in order.
+    /// Whether it is a union.
+    pub is_union: bool,
+    /// The members, in order. Bit-fields without a name are not members.
     pub members: Vec<Member>,
     /// The size in trytes.
     pub size: i64,
@@ -95,15 +103,61 @@ pub struct StructDef {
     pub align: i64,
 }
 
-/// A member of a structure.
+/// The bits of its storage unit that a bit-field takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bits {
+    /// The number of its lowest bit.
+    pub shift: u8,
+    /// How many there are.
+    pub width: u8,
+}
+
+/// A member of a structure or union.
 #[derive(Clone, Debug)]
 pub struct Member {
-    /// The name.
+    /// The name; empty for an anonymous structure or union (C11 §6.7.2.1p13).
     pub name: String,
     /// The type.
     pub ty: Ty,
-    /// The offset in trytes.
+    /// Whether it is `const`.
+    pub is_const: bool,
+    /// The offset in trytes; for a bit-field, that of its storage unit.
     pub offset: i64,
+    /// The bits, for a bit-field.
+    pub bits: Option<Bits>,
+}
+
+impl StructDef {
+    /// The member called `name`, looked for in anonymous members too, with
+    /// its offset in this structure.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<Member> {
+        self.members.iter().find_map(|m| {
+            if m.name == name {
+                return Some(m.clone());
+            }
+            if !m.name.is_empty() {
+                return None;
+            }
+            let mut inner = m.ty.struct_def()?.find(name)?;
+            inner.offset += m.offset;
+            inner.is_const |= m.is_const;
+            Some(inner)
+        })
+    }
+}
+
+/// A member as it is declared.
+#[derive(Clone, Debug)]
+pub struct MemberDecl {
+    /// The name; empty for an anonymous member, or a bit-field without one.
+    pub name: String,
+    /// The type.
+    pub ty: Ty,
+    /// Whether it is `const`.
+    pub is_const: bool,
+    /// The width of a bit-field.
+    pub width: Option<u8>,
 }
 
 /// Greatest common divisor.
@@ -124,26 +178,49 @@ pub const fn align_to(v: i64, align: i64) -> i64 {
     (v + align - 1) / align * align
 }
 
-/// Lays out a structure from its members' names and types (spec §11.3).
+/// Lays out a structure or union from its members (spec §11.3). Positions are
+/// counted in bits, eight to a tryte.
 #[must_use]
-pub fn layout(members: Vec<(String, Ty)>) -> StructDef {
-    let mut offset = 0;
-    let mut align = 1;
-    let mut out = Vec::new();
-    for (name, ty) in members {
-        let a = ty.align();
-        offset = align_to(offset, a);
-        out.push(Member {
-            name,
-            ty: ty.clone(),
-            offset,
+pub fn layout(decls: Vec<MemberDecl>, is_union: bool) -> StructDef {
+    let (mut at, mut end, mut align) = (0, 0, 1);
+    let mut members = Vec::new();
+    for d in decls {
+        if is_union {
+            at = 0;
+        }
+        let unit = d.ty.align() * 8;
+        let bits = d.width.map(|width| {
+            let last = at + i64::from(width) - 1;
+            if width == 0 || at / unit != last / unit {
+                at = align_to(at, unit);
+            }
+            Bits {
+                shift: u8::try_from(at % unit).expect("a unit has at most 64 bits"),
+                width,
+            }
         });
-        offset += ty.size();
-        align = lcm(align, a);
+        if bits.is_none() {
+            at = align_to(at, unit);
+        }
+        let offset = at / unit * d.ty.align();
+        at += bits.map_or(d.ty.size() * 8, |b| b.width.into());
+        end = end.max(at);
+        if bits.is_some() && d.name.is_empty() {
+            continue;
+        }
+        align = lcm(align, d.ty.align());
+        members.push(Member {
+            name: d.name,
+            ty: d.ty,
+            is_const: d.is_const,
+            offset,
+            bits,
+        });
     }
     StructDef {
-        members: out,
-        size: align_to(offset, align),
+        is_union,
+        members,
+        size: align_to(align_to(end, 8) / 8, align),
         align,
     }
 }
@@ -185,11 +262,62 @@ pub mod basic {
     }
 }
 
+/// `ty` without a `const` around it.
+#[must_use]
+pub fn unqual(ty: &Ty) -> Ty {
+    match &**ty {
+        Type::Const(t) => unqual(t),
+        _ => ty.clone(),
+    }
+}
+
+/// `ty` made `const`, if `is_const`. The `const` of an array is that of its
+/// elements (C11 §6.7.3p9), and a function has none.
+#[must_use]
+pub fn qualify(ty: &Ty, is_const: bool) -> Ty {
+    match &**ty {
+        Type::Array(t, n) if is_const => basic::array(qualify(t, true), *n),
+        Type::Const(_) | Type::Func(_) => ty.clone(),
+        _ if is_const => Rc::new(Type::Const(ty.clone())),
+        _ => ty.clone(),
+    }
+}
+
 impl Type {
+    /// The type without a `const` around it.
+    #[must_use]
+    pub fn plain(&self) -> &Self {
+        match self {
+            Self::Const(t) => t.plain(),
+            _ => self,
+        }
+    }
+
+    /// Whether the type is `const`, or an array whose elements are.
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        match self {
+            Self::Const(_) => true,
+            Self::Array(t, _) => t.is_const(),
+            _ => false,
+        }
+    }
+
+    /// Whether the type is a structure or union with a `const` member, so
+    /// that an object of it cannot be assigned to (C11 §6.3.2.1p1).
+    #[must_use]
+    pub fn has_const_member(&self) -> bool {
+        self.struct_def().is_some_and(|d| {
+            d.members
+                .iter()
+                .any(|m| m.is_const || m.ty.is_const() || m.ty.has_const_member())
+        })
+    }
+
     /// The size in trytes (`sizeof`). Incomplete types and functions have size 0.
     #[must_use]
     pub fn size(&self) -> i64 {
-        match self {
+        match self.plain() {
             Self::Void | Self::Func(_) => 0,
             Self::Bool | Self::Char | Self::SChar | Self::UChar | Self::Trit | Self::Tryte => 1,
             Self::Short | Self::UShort => 2,
@@ -197,6 +325,7 @@ impl Type {
             Self::Tword => 3,
             Self::Long | Self::ULong | Self::LongLong | Self::ULongLong | Self::Ptr(_) => 8,
             Self::Array(t, n) => t.size() * n.unwrap_or(0),
+            Self::Const(t) => t.size(),
             Self::Struct(s) => s.def.borrow().as_ref().map_or(0, |d| d.size),
         }
     }
@@ -204,7 +333,7 @@ impl Type {
     /// The alignment (`_Alignof`).
     #[must_use]
     pub fn align(&self) -> i64 {
-        match self {
+        match self.plain() {
             Self::Array(t, _) => t.align(),
             Self::Struct(s) => s.def.borrow().as_ref().map_or(1, |d| d.align),
             Self::Void | Self::Func(_) => 1,
@@ -215,7 +344,7 @@ impl Type {
     /// Whether the type is complete: its size is known.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        match self {
+        match self.plain() {
             Self::Void => false,
             Self::Array(t, n) => n.is_some() && t.is_complete(),
             Self::Struct(s) => s.def.borrow().is_some(),
@@ -225,9 +354,9 @@ impl Type {
 
     /// Whether the type is a binary integer type (including `_Bool` and enums).
     #[must_use]
-    pub const fn is_binary(&self) -> bool {
+    pub fn is_binary(&self) -> bool {
         matches!(
-            self,
+            self.plain(),
             Self::Bool
                 | Self::Char
                 | Self::SChar
@@ -245,62 +374,62 @@ impl Type {
 
     /// Whether the type is `__trit`, `__tryte` or `__tword`.
     #[must_use]
-    pub const fn is_ternary(&self) -> bool {
-        matches!(self, Self::Trit | Self::Tryte | Self::Tword)
+    pub fn is_ternary(&self) -> bool {
+        matches!(self.plain(), Self::Trit | Self::Tryte | Self::Tword)
     }
 
     /// Whether the type is an integer type, binary or ternary.
     #[must_use]
-    pub const fn is_integer(&self) -> bool {
+    pub fn is_integer(&self) -> bool {
         self.is_binary() || self.is_ternary()
     }
 
     /// Whether the type is a scalar: an integer or a pointer.
     #[must_use]
-    pub const fn is_scalar(&self) -> bool {
-        self.is_integer() || matches!(self, Self::Ptr(_))
+    pub fn is_scalar(&self) -> bool {
+        self.is_integer() || matches!(self.plain(), Self::Ptr(_))
     }
 
     /// Whether the type is a pointer.
     #[must_use]
-    pub const fn is_ptr(&self) -> bool {
-        matches!(self, Self::Ptr(_))
+    pub fn is_ptr(&self) -> bool {
+        matches!(self.plain(), Self::Ptr(_))
     }
 
     /// Whether the type is a structure.
     #[must_use]
-    pub const fn is_struct(&self) -> bool {
-        matches!(self, Self::Struct(_))
+    pub fn is_struct(&self) -> bool {
+        matches!(self.plain(), Self::Struct(_))
     }
 
     /// Whether the type is `void`.
     #[must_use]
-    pub const fn is_void(&self) -> bool {
-        matches!(self, Self::Void)
+    pub fn is_void(&self) -> bool {
+        matches!(self.plain(), Self::Void)
     }
 
     /// Whether a binary integer type is signed.
     #[must_use]
-    pub const fn is_signed(&self) -> bool {
+    pub fn is_signed(&self) -> bool {
         matches!(
-            self,
+            self.plain(),
             Self::SChar | Self::Short | Self::Int | Self::Long | Self::LongLong
         )
     }
 
     /// Whether values of the type are held in a register pair (spec §11.4).
     #[must_use]
-    pub const fn is_pair(&self) -> bool {
+    pub fn is_pair(&self) -> bool {
         matches!(
-            self,
+            self.plain(),
             Self::Long | Self::ULong | Self::LongLong | Self::ULongLong
         )
     }
 
     /// The width in bits of a binary integer type.
     #[must_use]
-    pub const fn bits(&self) -> u8 {
-        match self {
+    pub fn bits(&self) -> u8 {
+        match self.plain() {
             Self::Bool => 1,
             Self::Char | Self::SChar | Self::UChar => 8,
             Self::Short | Self::UShort => 16,
@@ -311,8 +440,8 @@ impl Type {
 
     /// The width in trits of a ternary type.
     #[must_use]
-    pub const fn trits(&self) -> u32 {
-        match self {
+    pub fn trits(&self) -> u32 {
+        match self.plain() {
             Self::Trit => 1,
             Self::Tryte => 9,
             _ => 27,
@@ -322,8 +451,8 @@ impl Type {
     /// The integer conversion rank (C11 §6.3.1.1), for binary types; for
     /// ternary types, their width order.
     #[must_use]
-    pub const fn rank(&self) -> u8 {
-        match self {
+    pub fn rank(&self) -> u8 {
+        match self.plain() {
             Self::Char | Self::SChar | Self::UChar | Self::Trit => 1,
             Self::Short | Self::UShort | Self::Tryte => 2,
             Self::Int | Self::UInt | Self::Tword => 3,
@@ -340,7 +469,7 @@ impl Type {
             let m = tisa::ternary::max_value(self.trits());
             return (-m, m);
         }
-        if matches!(self, Self::Bool) {
+        if matches!(self.plain(), Self::Bool) {
             return (0, 1);
         }
         let n = u32::from(self.bits());
@@ -354,7 +483,7 @@ impl Type {
     /// The type a pointer points to, or an array holds.
     #[must_use]
     pub fn base(&self) -> Option<&Ty> {
-        match self {
+        match self.plain() {
             Self::Ptr(t) | Self::Array(t, _) => Some(t),
             _ => None,
         }
@@ -362,8 +491,8 @@ impl Type {
 
     /// The function type, if this is one.
     #[must_use]
-    pub const fn func(&self) -> Option<&FuncType> {
-        match self {
+    pub fn func(&self) -> Option<&FuncType> {
+        match self.plain() {
             Self::Func(f) => Some(f),
             _ => None,
         }
@@ -372,7 +501,7 @@ impl Type {
     /// The members of a complete structure.
     #[must_use]
     pub fn struct_def(&self) -> Option<StructDef> {
-        match self {
+        match self.plain() {
             Self::Struct(s) => s.def.borrow().clone(),
             _ => None,
         }
@@ -416,7 +545,7 @@ impl Type {
 
     /// A copy of a type without children.
     fn clone_basic(&self) -> Self {
-        match self {
+        match self.plain() {
             Self::Void => Self::Void,
             Self::Bool => Self::Bool,
             Self::Char => Self::Char,
@@ -442,7 +571,7 @@ impl Type {
 /// octets, spec §11.2), and structures and arrays of them.
 #[must_use]
 pub fn all_binary(t: &Type) -> bool {
-    match t {
+    match t.plain() {
         Type::Struct(_) => t
             .struct_def()
             .is_some_and(|d| d.members.iter().all(|m| all_binary(&m.ty))),
@@ -455,7 +584,7 @@ pub fn all_binary(t: &Type) -> bool {
 #[must_use]
 pub fn same(a: &Type, b: &Type) -> bool {
     match (a, b) {
-        (Type::Ptr(x), Type::Ptr(y)) => same(x, y),
+        (Type::Ptr(x), Type::Ptr(y)) | (Type::Const(x), Type::Const(y)) => same(x, y),
         (Type::Array(x, n), Type::Array(y, m)) => {
             same(x, y) && (n == m || n.is_none() || m.is_none())
         }
@@ -507,10 +636,12 @@ impl fmt::Display for Type {
                 }
                 f.write_str(")")
             }
-            Self::Struct(s) => match &s.tag {
-                Some(t) => write!(f, "struct {t}"),
-                None => f.write_str("struct <anonymous>"),
-            },
+            Self::Struct(s) => {
+                let word = if s.is_union { "union" } else { "struct" };
+                write!(f, "{word} {}", s.tag.as_deref().unwrap_or("<anonymous>"))
+            }
+            Self::Const(t) if t.is_ptr() => write!(f, "{t}const"),
+            Self::Const(t) => write!(f, "const {t}"),
         }
     }
 }
@@ -522,15 +653,20 @@ mod tests {
 
     #[test]
     fn the_layout_example_of_section_11_3() {
-        let d = layout(vec![
-            ("c".into(), char_()),
-            ("i".into(), int()),
-            ("w".into(), tword()),
-        ]);
+        let of = |members: &[(&str, Ty)]| {
+            let decls = members.iter().map(|(name, ty)| MemberDecl {
+                name: (*name).into(),
+                ty: ty.clone(),
+                is_const: false,
+                width: None,
+            });
+            layout(decls.collect(), false)
+        };
+        let d = of(&[("c", char_()), ("i", int()), ("w", tword())]);
         let offsets: Vec<i64> = d.members.iter().map(|m| m.offset).collect();
         assert_eq!(offsets, [0, 4, 9]);
         assert_eq!((d.size, d.align), (12, 12));
-        let d = layout(vec![("l".into(), long()), ("w".into(), tword())]);
+        let d = of(&[("l", long()), ("w", tword())]);
         assert_eq!((d.size, d.align), (24, 24));
     }
 

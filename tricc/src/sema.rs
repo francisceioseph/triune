@@ -7,7 +7,7 @@
 use crate::ast::{BinOp, Const, Expr, ExprKind, Storage, UnOp};
 use crate::diag::{Diagnostic, Pos, Result};
 use crate::parse::Parser;
-use crate::types::{Ty, Type, basic, same};
+use crate::types::{Ty, Type, basic, qualify, same, unqual};
 
 /// `v` reduced to the range of the integer or pointer type `ty`, as a
 /// conversion to it does (C11 §6.3.1.3, spec §11.7).
@@ -44,7 +44,7 @@ impl Parser {
     pub(crate) fn decay(e: Expr) -> Expr {
         match &*e.ty {
             Type::Array(t, _) => {
-                let ty = basic::ptr(t.clone());
+                let ty = basic::ptr(qualify(t, e.is_const()));
                 let pos = e.pos.clone();
                 Expr::new(ExprKind::Decay(Box::new(e)), ty, pos)
             }
@@ -77,6 +77,12 @@ impl Parser {
     /// The integer promotions (C11 §6.3.1.1): binary types narrower than
     /// `int` become `int`. Ternary types are not promoted.
     pub(crate) fn promote(e: Expr) -> Expr {
+        // A bit-field whose values all fit an `int` is one.
+        if let (Some(b), true) = (e.bits(), e.ty.rank() <= Type::Int.rank()) {
+            if e.ty.is_signed() || b.width < 32 {
+                return Self::convert(e, &basic::int());
+            }
+        }
         if e.ty.is_binary() && e.ty.rank() < Type::Int.rank() {
             Self::convert(e, &basic::int())
         } else {
@@ -195,10 +201,16 @@ impl Parser {
                 return Ok(Self::convert(e, ty));
             }
             if let Type::Ptr(source) = &*e.ty {
-                if !(target.is_void() || source.is_void() || same(target, source)) {
+                let (to, from) = (unqual(target), unqual(source));
+                if !(to.is_void() || from.is_void() || same(&to, &from)) {
                     self.warnings.push(Diagnostic::warning(
                         &pos,
                         format!("{what}: converting {} to {ty}", e.ty),
+                    ));
+                } else if source.is_const() && !target.is_const() {
+                    self.warnings.push(Diagnostic::warning(
+                        &pos,
+                        format!("{what}: converting {} to {ty} loses const", e.ty),
                     ));
                 }
                 return Ok(Self::convert(e, ty));
@@ -246,6 +258,10 @@ impl Parser {
         }
         let mut e = Self::convert(e, ty);
         e.pos = pos.clone();
+        // An address that is a number, as in `offsetof`, is a constant.
+        if let (true, Some(Const::Int(v))) = (ty.is_integer(), const_value(&e)) {
+            e.kind = ExprKind::Int(v);
+        }
         Ok(e)
     }
 
@@ -312,7 +328,7 @@ impl Parser {
                     let (Type::Ptr(x), Type::Ptr(y)) = (&*a.ty, &*b.ty) else {
                         unreachable!()
                     };
-                    if !(x.is_void() || y.is_void() || same(x, y)) {
+                    if !(x.is_void() || y.is_void() || same(&unqual(x), &unqual(y))) {
                         self.warnings.push(Diagnostic::warning(
                             pos,
                             format!("comparing {} with {}", a.ty, b.ty),
@@ -449,6 +465,10 @@ impl Parser {
             } else {
                 a.ty.clone()
             };
+            // It points to const if either does (C11 §6.5.15p6).
+            let points_to_const = |e: &Expr| e.ty.base().is_some_and(|t| t.is_const());
+            let is_const = points_to_const(&a) || points_to_const(&b);
+            let ty = basic::ptr(qualify(ty.base().expect("a pointer"), is_const));
             (Self::convert(a, &ty), Self::convert(b, &ty), ty)
         } else if b.ty.is_ptr() && is_null(&a) {
             let ty = b.ty.clone();
@@ -634,9 +654,9 @@ fn address(e: &Expr) -> Option<Const> {
             Storage::Local(_) => None,
         },
         ExprKind::Str(i) => Some(Const::Addr(crate::parse::string_label(*i), 0)),
-        ExprKind::Member(s, off) => match address(s)? {
-            Const::Addr(l, o) => Some(Const::Addr(l, o + off)),
-            Const::Int(a) => Some(Const::Int(a + i128::from(*off))),
+        ExprKind::Member(s, f) => match address(s)? {
+            Const::Addr(l, o) => Some(Const::Addr(l, o + f.offset)),
+            Const::Int(a) => Some(Const::Int(a + i128::from(f.offset))),
         },
         ExprKind::Deref(p) => const_value(p),
         _ => None,

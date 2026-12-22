@@ -320,10 +320,12 @@ impl Pp<'_> {
                 ))
             }
             "line" => self.line_directive(&name_tok),
-            "pragma" => Err(Diagnostic::error(
-                &name_tok.pos,
-                format!("#{name} is not supported by this version of tricc"),
-            )),
+            // None is known here, and one that is not known is ignored
+            // (C11 §6.10.6).
+            "pragma" => {
+                self.line();
+                Ok(())
+            }
             _ => Err(Diagnostic::error(
                 &name_tok.pos,
                 format!("unknown directive #{}", name_tok.spelling()),
@@ -1282,7 +1284,7 @@ mod tests {
             pp("#define c(a, b) a ## b\nc(+, /)").unwrap_err().message,
             "'+' and '/' do not make one token with ##"
         );
-        assert!(pp("#pragma once\n").is_err());
+        assert_eq!(pp("#pragma once\na\n").unwrap(), "a");
         assert!(pp("#define f(a) a\nf(1,2)").is_err());
         assert!(pp("#include \"nothing.h\"").is_err());
     }

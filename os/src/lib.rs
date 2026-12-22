@@ -79,9 +79,12 @@ fn object_from(name: &str, text: &str, include: &[PathBuf]) -> Result<tld::Input
         let options = Options {
             include_dirs: include.to_vec(),
         };
-        tricc::compile(&name, &text, &options, Stage::Asm)
-            .map_err(|e| vec![e.to_string()])?
-            .text
+        let out =
+            tricc::compile(&name, &text, &options, Stage::Asm).map_err(|e| vec![e.to_string()])?;
+        for w in &out.warnings {
+            eprintln!("{w}");
+        }
+        out.text
     } else {
         text
     };

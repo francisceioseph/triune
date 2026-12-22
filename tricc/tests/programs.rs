@@ -821,3 +821,197 @@ int main(void) {
 ";
     assert_eq!(status(src), 0);
 }
+
+#[test]
+fn unions_and_anonymous_members() {
+    let body = r#"
+    union u { int i; char c[4]; struct { unsigned char lo, hi; } b; };
+    static union u g = { .c = { 1, 2, 3, 4 } };
+    struct shape { int kind; union { long l; struct { int x, y; }; }; int z; };
+    static const struct shape s = { .kind = 1, .x = 5, .y = 6, .z = 3 };
+    static union u next(union u v) { v.b.lo++; return v; }
+    int main(void) {
+        print("%d %d %d %d\n", g.i, g.b.hi, (int)sizeof(union u), (int)sizeof(struct shape));
+        print("%d %d %d %ld %d\n", s.kind, s.x, s.z, s.l, (int)offsetof(struct shape, y));
+        // Only one octet of w has a value when it is passed and returned.
+        union u w;
+        w.c[0] = 7;
+        w = next(w);
+        print("%d\n", w.c[0]);
+        return 0;
+    }"#;
+    assert_eq!(
+        output(&format!("#include <stddef.h>\n{body}")),
+        "67305985 2 4 24\n1 5 3 25769803781 12\n8\n"
+    );
+}
+
+/// The values are those of GCC and Clang for x86-64, whose layout this is.
+#[test]
+fn bit_fields() {
+    let body = r#"
+    struct f { int a:3; unsigned b:5; int :0; long c:40; _Bool d:1; char e; unsigned f:32; };
+    static struct f g = { -2, 17, .c = -123456789012, 1, 'e', 4000000000u };
+    static void octets(const void *p, int n) {
+        const unsigned char *c = p;
+        while (n--) print("%d ", *c++);
+        print("\n");
+    }
+    int main(void) {
+        print("%d %u %ld %d %c %u\n", g.a, g.b, (long)g.c, g.d, g.e, g.f);
+        octets(&g, sizeof g);
+        struct f v;
+        v.a = 5; v.b = 40; v.c = -1; v.c--; v.d = 2;
+        print("%d %u %ld %d\n", v.a, v.b, (long)v.c, v.d);
+        print("%d %u %u %u\n", v.a = 9, ++v.b, v.b++, v.b);
+        v.b -= 11;
+        print("%u %d\n", v.b, v.b - 32 < 0);
+        return (int)sizeof(struct f);
+    }"#;
+    let (status, out) = run(&format!("{PRINT}\n{body}"));
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            24,
+            "-2 17 -123456789012 1 e 4000000000\n\
+             142 0 0 0 0 0 0 0 236 229 102 65 227 1 101 0 0 40 107 238 0 0 0 0 \n\
+             -3 8 -2 1\n1 9 9 10\n31 1\n"
+        )
+    );
+}
+
+#[test]
+fn designated_initializers() {
+    let body = r#"
+    static int a[] = { [3] = 7, 8, [1] = 2, [3] = 9 };
+    static struct { int a[3]; struct { char s[4]; int t; } b[2]; } deep =
+        { 1, 2, 3, "abc", 5, { "de", 6 } };
+    struct p { int x, y; };
+    union u { struct p p; char c[8]; };
+    struct flex { int n; char d[]; };
+    int main(void) {
+        for (int i = 0; i < (int)(sizeof a / sizeof *a); i++) print("%d ", a[i]);
+        print("\n%d %s %d %s %d\n", deep.a[2], deep.b[0].s, deep.b[0].t, deep.b[1].s, deep.b[1].t);
+        struct p b[3] = { [1] = { 5, 6 }, { .y = 1 } }, c[2] = { [0].y = 3, 4, [0].x = 1 };
+        print("%d %d %d %d\n", b[0].x, b[1].y, b[2].x, b[2].y);
+        print("%d %d %d %d\n", c[0].x, c[0].y, c[1].x, c[1].y);
+        // The last value counts, and the other member of a union goes away.
+        union u v = { .p.x = 1, .p.y = 2, .c[1] = 1 };
+        print("%d %d %d\n", v.p.x, v.p.y, (int)sizeof(struct flex));
+        return 0;
+    }"#;
+    assert_eq!(
+        output(body),
+        "0 2 0 9 8 \n3 abc 5 de 6\n0 6 0 1\n1 3 4 0\n256 0 4\n"
+    );
+}
+
+#[test]
+fn compound_literals() {
+    let body = r#"
+    struct p { int x, y; };
+    static int *table = (int []){ 4, 5, 6 };
+    static struct p at = (struct p){ 8, 9 };
+    static int sum(const struct p *p) { return p->x + p->y; }
+    static struct p swap(struct p p) { return (struct p){ p.y, p.x }; }
+    int main(void) {
+        print("%d %d %d\n", table[2], at.y, sum(&(struct p){ .y = 4, .x = 3 }));
+        print("%d %d\n", (struct p){ 1, 2 }.y, (int)sizeof (int []){ 1, 2, 3 });
+        int s = 0;
+        for (int i = 0; i < 4; i++) {
+            int *r = &(int){ i };
+            (*r)++;
+            s += *r;
+        }
+        struct p q = swap((struct p){ s, 1 });
+        q = (struct p){ q.y, .y = q.x };
+        print("%d %d %s\n", q.x, q.y, (char []){ "word" });
+        return 0;
+    }"#;
+    assert_eq!(output(body), "6 9 7\n2 12\n10 1 word\n");
+}
+
+/// The first message that the compiler has about `src`.
+fn complaint(src: &str) -> String {
+    match build(&[Input::C("t.c".into(), src.into())], &Options::default()) {
+        Ok((_, warnings)) => warnings
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        Err(e) => e[0].clone(),
+    }
+}
+
+#[test]
+fn const_is_checked() {
+    for change in [
+        "void f(const int *p) { *p = 1; }",
+        "void f(void) { const int k = 1; k++; }",
+        "void f(void) { char *const p = 0; p = 0; }",
+        "void f(const struct { char s[3]; } *p) { p->s[0] = 1; }",
+        "struct s { const int a; }; void f(struct s *a, struct s *b) { *a = *b; }",
+        "typedef const int c; c n[2]; void f(void) { n[1] = 2; }",
+        "const char *const n[] = { \"a\" }; void f(void) { n[0] = 0; }",
+    ] {
+        let said = complaint(&format!("{change} int main(void) {{ return 0; }}"));
+        assert!(
+            said.contains("a const object cannot be changed"),
+            "{change}: {said}"
+        );
+    }
+    for lost in [
+        "char *f(const char *s) { return s; }",
+        "const int n[3]; int *f(void) { return n; }",
+        "const int k = 1; int *f(void) { return &k; }",
+        "void g(int *p) { *p = 0; } void f(const int *p) { g(p); }",
+    ] {
+        let said = complaint(&format!("{lost} int main(void) {{ return 0; }}"));
+        assert!(said.contains("loses const"), "{lost}: {said}");
+    }
+    for fine in [
+        "const char *f(char *s) { return s; }",
+        "void f(const char *s) { s++; } const char *t; void h(void) { t = \"x\"; }",
+        "int f(const int x); int f(int x) { return x; }",
+        "char *f(const char *s) { return (char *)s; }",
+    ] {
+        assert_eq!(
+            complaint(&format!("{fine} int main(void) {{ return 0; }}")),
+            "",
+            "{fine}"
+        );
+    }
+}
+
+#[test]
+fn what_structures_and_initializers_cannot_be() {
+    for (src, message) in [
+        (
+            "struct s { int a:3; }; int *f(struct s *p) { return &p->a; }",
+            "bit-field",
+        ),
+        ("struct s { int a:33; };", "a bit-field of 33 bits"),
+        ("struct s { __tword a:3; };", "binary integer type"),
+        (
+            "struct s { int a; struct { int a; }; };",
+            "duplicate member a",
+        ),
+        (
+            "union u { int a; }; struct u x;",
+            "u is not the tag of a struct",
+        ),
+        ("int a[2] = { 1, 2, 3 };", "too many initializers"),
+        ("int a[2] = { [2] = 1 };", "index 2 is outside"),
+        ("struct s { int a; } x = { .b = 1 };", "has no member b"),
+        (
+            "struct s { int n; char d[]; } x = { 1, \"a\" };",
+            "too many initializers",
+        ),
+        (
+            "int f(void) { static int *p = (int []){ 1 }; return *p; }",
+            "must be a constant",
+        ),
+    ] {
+        let said = complaint(&format!("{src} int main(void) {{ return 0; }}"));
+        assert!(said.contains(message), "{src}: {said}");
+    }
+}

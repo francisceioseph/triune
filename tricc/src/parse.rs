@@ -5,17 +5,19 @@
 //! typedef name changes what `(a)*b` means), and it calls the semantic
 //! functions of [`crate::sema`] as it builds each expression.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
-    BinOp, Const, Expr, ExprKind, FuncDef, GlobalDef, Init, InitItem, Stmt, Storage, UnOp, Unit,
-    Var,
+    BinOp, Const, Expr, ExprKind, Field, FuncDef, GlobalDef, Init, InitItem, Stmt, Storage, UnOp,
+    Unit, Var,
 };
 use crate::diag::{Diagnostic, Pos, Result};
 use crate::lex::{Kind, Token};
 use crate::sema::{const_value, wrap};
-use crate::types::{FuncType, StructType, Ty, Type, basic, layout, same};
+use crate::types::{
+    Bits, FuncType, Member, MemberDecl, StructType, Ty, Type, basic, layout, qualify, same, unqual,
+};
 
 /// The label of string literal number `i`.
 #[must_use]
@@ -154,6 +156,8 @@ impl Specs {
 struct Declarator {
     name: Option<(String, Pos)>,
     ty: Ty,
+    /// Whether what is declared is itself `const`.
+    is_const: bool,
     /// For a pointer, whether the pointer itself is `volatile`.
     is_volatile: bool,
 }
@@ -163,6 +167,183 @@ struct Declarator {
 struct Param {
     name: Option<(String, Pos)>,
     ty: Ty,
+    is_const: bool,
+}
+
+/// Where an initializer goes: the type and place of an object, and its bits
+/// if it is a bit-field.
+#[derive(Clone, Debug)]
+struct Spot {
+    ty: Ty,
+    offset: i64,
+    bits: Option<Bits>,
+}
+
+impl Spot {
+    /// The first bit, and the one after the last.
+    fn extent(&self) -> (i64, i64) {
+        let at = self.offset * 8;
+        match self.bits {
+            Some(b) => (
+                at + i64::from(b.shift),
+                at + i64::from(b.shift) + i64::from(b.width),
+            ),
+            None => (at, at + self.ty.size() * 8),
+        }
+    }
+}
+
+/// An array, structure or union that a braced list is filling, and the
+/// number of the element or member that comes next.
+#[derive(Debug)]
+struct Level {
+    ty: Ty,
+    offset: i64,
+    next: Option<i64>,
+}
+
+impl Level {
+    fn new(ty: Ty, offset: i64) -> Self {
+        let mut level = Self {
+            ty,
+            offset,
+            next: None,
+        };
+        level.go_to(0);
+        level
+    }
+
+    /// Makes `i` the next one, if there is such a one.
+    fn go_to(&mut self, i: i64) {
+        let some = match &*self.ty {
+            Type::Array(_, n) => n.is_none_or(|n| i < n),
+            // The last member may be an array without a length, which has no
+            // initializer.
+            _ => self.ty.struct_def().is_some_and(|d| {
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|i| d.members.get(i))
+                    .is_some_and(|m| m.ty.is_complete())
+            }),
+        };
+        self.next = some.then_some(i);
+    }
+
+    /// Goes on to the next one. Only one member of a union has a value.
+    fn advance(&mut self) {
+        if let Some(i) = self.next {
+            if self.ty.struct_def().is_some_and(|d| d.is_union) {
+                self.next = None;
+            } else {
+                self.go_to(i + 1);
+            }
+        }
+    }
+
+    /// The place of the next one.
+    fn spot(&self) -> Option<Spot> {
+        let i = self.next?;
+        if let Type::Array(elem, _) = &*self.ty {
+            return Some(Spot {
+                ty: unqual(elem),
+                offset: self.offset + i * elem.size(),
+                bits: None,
+            });
+        }
+        let m = self.ty.struct_def()?.members[usize::try_from(i).ok()?].clone();
+        Some(Spot {
+            ty: m.ty,
+            offset: self.offset + m.offset,
+            bits: m.bits,
+        })
+    }
+}
+
+/// The values that an initializer has given so far.
+#[derive(Debug, Default)]
+struct Items {
+    list: Vec<InitItem>,
+    /// The bit after the last one that has a value.
+    end: i64,
+    /// The member in use of each union, by its offset and type.
+    unions: Vec<(i64, Ty, i64)>,
+}
+
+impl Items {
+    /// Takes away the values inside `spot`, which is to have others
+    /// (C11 §6.7.9p19).
+    fn clear(&mut self, spot: &Spot) {
+        let (from, to) = spot.extent();
+        if from < self.end {
+            self.list.retain(|i| {
+                let (a, b) = i.spot().extent();
+                a < from || b > to
+            });
+        }
+    }
+
+    /// Empties the object at `spot` for a braced list: what the list does not
+    /// name is 0, also when a structure value gave it something else.
+    fn empty(&mut self, spot: &Spot, pos: &Pos) {
+        self.clear(spot);
+        let (from, to) = spot.extent();
+        let inside = |i: &InitItem| {
+            let (a, b) = i.spot().extent();
+            a <= from && b >= to
+        };
+        if from < self.end && self.list.iter().any(inside) {
+            for i in 0..spot.ty.size() {
+                let ty = basic::tryte();
+                let place = Spot {
+                    ty: ty.clone(),
+                    offset: spot.offset + i,
+                    bits: None,
+                };
+                self.put(&place, Expr::new(ExprKind::Int(0), ty, pos.clone()));
+            }
+        }
+    }
+
+    fn put(&mut self, spot: &Spot, value: Expr) {
+        self.clear(spot);
+        self.end = self.end.max(spot.extent().1);
+        self.list.push(InitItem {
+            offset: spot.offset,
+            bits: spot.bits,
+            value,
+        });
+    }
+
+    /// Notes that member `i` of the union at `offset` gets a value: those of
+    /// another member go away.
+    fn choose(&mut self, ty: &Ty, offset: i64, i: i64) {
+        let old = self
+            .unions
+            .iter_mut()
+            .find(|(o, t, _)| *o == offset && same(t, ty));
+        match old {
+            Some((_, _, member)) if *member == i => {}
+            Some((_, _, member)) => {
+                *member = i;
+                self.clear(&Spot {
+                    ty: ty.clone(),
+                    offset,
+                    bits: None,
+                });
+            }
+            None => self.unions.push((offset, ty.clone(), i)),
+        }
+    }
+}
+
+impl InitItem {
+    fn spot(&self) -> Spot {
+        Spot {
+            ty: self.value.ty.clone(),
+            offset: self.offset,
+            bits: self.bits,
+        }
+    }
 }
 
 /// The state of a `switch` being parsed.
@@ -200,6 +381,7 @@ pub struct Parser {
     /// The parameters of the last function declarator read.
     last_params: Option<Vec<Param>>,
     statics: usize,
+    literals: usize,
     /// Index in `unit.globals` of each object defined at file scope.
     defined: HashMap<String, usize>,
     /// Whether each global object has an explicit initializer.
@@ -232,6 +414,7 @@ pub fn parse(toks: Vec<Token>, file: &str) -> Result<(Unit, Vec<Diagnostic>)> {
         func: None,
         last_params: None,
         statics: 0,
+        literals: 0,
         defined: HashMap::new(),
         initialized: HashSet::new(),
         defined_funcs: HashSet::new(),
@@ -418,20 +601,20 @@ impl Parser {
         }
         let mut first = true;
         loop {
-            let d = self.declarator(base.clone())?;
+            let d = self.declarator(base.clone(), specs.is_const)?;
             let params = self.last_params.take();
             let Some((name, npos)) = d.name.clone() else {
                 return Err(Diagnostic::error(&pos, "a declaration needs a name"));
             };
             if specs.typedef() {
-                self.declare(&name, Ordinary::Typedef(d.ty), &npos)?;
+                self.declare(&name, Ordinary::Typedef(qualify(&d.ty, d.is_const)), &npos)?;
             } else if d.ty.func().is_some() {
                 if first && self.is("{") {
                     return self.function(&name, &npos, &d.ty, params, specs);
                 }
-                self.declare_global(&name, &npos, &d.ty, specs)?;
+                self.declare_global(&name, &npos, &d.ty, d.is_const)?;
             } else {
-                self.global_object(&name, &npos, d.ty, specs)?;
+                self.global_object(&name, &npos, d.ty, d.is_const, specs)?;
             }
             first = false;
             if !self.eat(",") {
@@ -476,9 +659,14 @@ impl Parser {
         Ok(())
     }
 
-    fn declare_global(&mut self, name: &str, pos: &Pos, ty: &Ty, specs: Specs) -> Result<Rc<Var>> {
+    fn declare_global(
+        &mut self,
+        name: &str,
+        pos: &Pos,
+        ty: &Ty,
+        is_const: bool,
+    ) -> Result<Rc<Var>> {
         Self::check_symbol(name, pos)?;
-        let _ = specs;
         if let Some(Ordinary::Var(v)) = self.scopes[0].names.get(name) {
             if !same(&v.ty, ty) {
                 return Err(Diagnostic::error(
@@ -494,6 +682,7 @@ impl Parser {
             name: name.to_string(),
             ty: ty.clone(),
             storage: Storage::Global(name.to_string()),
+            is_const,
             addr_taken: false.into(),
         });
         self.scopes[0]
@@ -509,7 +698,14 @@ impl Parser {
         Ok(v)
     }
 
-    fn global_object(&mut self, name: &str, pos: &Pos, ty: Ty, specs: Specs) -> Result<()> {
+    fn global_object(
+        &mut self,
+        name: &str,
+        pos: &Pos,
+        ty: Ty,
+        is_const: bool,
+        specs: Specs,
+    ) -> Result<()> {
         let has_init = self.is("=");
         let mut ty = ty;
         let mut init = None;
@@ -517,9 +713,9 @@ impl Parser {
             self.at += 1;
             let (items, t) = self.initializer(&ty)?;
             ty = t;
-            init = Some(Self::static_init(&items)?);
+            init = Some(self.static_init(&items)?);
         }
-        let v = self.declare_global(name, pos, &ty, specs)?;
+        let v = self.declare_global(name, pos, &ty, is_const)?;
         if specs.is_extern() && !has_init {
             return Ok(());
         }
@@ -543,7 +739,7 @@ impl Parser {
         }
         let def = GlobalDef {
             label: name.to_string(),
-            is_const: specs.is_const && !ty.is_ptr(),
+            is_const: is_const || ty.is_const(),
             ty,
             init,
             is_static: specs.is_static(),
@@ -560,25 +756,62 @@ impl Parser {
         Ok(())
     }
 
-    fn static_init(items: &[InitItem]) -> Result<Vec<(i64, Ty, Const)>> {
-        items
-            .iter()
-            .map(|it| {
-                if it.value.ty.is_struct() {
+    fn static_init(&self, items: &[InitItem]) -> Result<Vec<(i64, Ty, Const)>> {
+        let mut out = Vec::new();
+        // Bit-fields share octets: these gather what each octet holds.
+        let mut octets: BTreeMap<i64, u8> = BTreeMap::new();
+        // Where the last structure given by a literal is.
+        let mut literal = (0, 0);
+        for it in items {
+            let (ty, pos) = (&it.value.ty, &it.value.pos);
+            let (from, to) = it.spot().extent();
+            if from < literal.1 && to > literal.0 {
+                return Err(Diagnostic::error(
+                    pos,
+                    "a static object cannot change part of a structure value",
+                ));
+            }
+            if ty.is_struct() {
+                // Only a literal, as in GNU C: its values are ours.
+                let values = match &it.value.kind {
+                    ExprKind::Compound(_, init) => self.static_init(&init.items)?,
+                    ExprKind::Var(v) if v.name.starts_with("__C") => {
+                        let literal = self.unit.globals.iter().find(|g| g.label == v.name);
+                        literal.and_then(|g| g.init.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        return Err(Diagnostic::error(
+                            pos,
+                            "a structure value cannot initialize a static object",
+                        ));
+                    }
+                };
+                literal = (from, to);
+                out.extend(values.into_iter().map(|(o, t, c)| (it.offset + o, t, c)));
+                continue;
+            }
+            let value = const_value(&it.value);
+            match (value, it.bits) {
+                (Some(c), None) => out.push((it.offset, ty.clone(), c)),
+                (Some(Const::Int(v)), Some(bits)) => {
+                    for k in 0..i64::from(bits.width) {
+                        let at = i64::from(bits.shift) + k;
+                        let bit = u8::try_from(v >> k & 1).expect("a bit");
+                        *octets.entry(it.offset + at / 8).or_default() |= bit << (at % 8);
+                    }
+                }
+                _ => {
                     return Err(Diagnostic::error(
-                        &it.value.pos,
-                        "a structure value cannot initialize a static object",
+                        pos,
+                        "a static initializer must be a constant",
                     ));
                 }
-                match const_value(&it.value) {
-                    Some(c) => Ok((it.offset, it.value.ty.clone(), c)),
-                    None => Err(Diagnostic::error(
-                        &it.value.pos,
-                        "a static initializer must be a constant",
-                    )),
-                }
-            })
-            .collect()
+            }
+        }
+        for (offset, v) in octets {
+            out.push((offset, basic::uchar(), Const::Int(v.into())));
+        }
+        Ok(out)
     }
 
     fn function(
@@ -589,7 +822,7 @@ impl Parser {
         params: Option<Vec<Param>>,
         specs: Specs,
     ) -> Result<()> {
-        let v = self.declare_global(name, pos, ty, specs)?;
+        let v = self.declare_global(name, pos, ty, false)?;
         let _ = v;
         if !self.defined_funcs.insert(name.to_string()) {
             return Err(Diagnostic::error(pos, format!("{name} is defined twice")));
@@ -627,7 +860,7 @@ impl Parser {
                     format!("parameter {param_name} has incomplete type"),
                 ));
             }
-            let var = self.local(&param_name, &param_pos, p.ty)?;
+            let var = self.local(&param_name, &param_pos, p.ty, p.is_const)?;
             vars.push(var);
             self.func.as_mut().expect("in a function").last_param = Some(param_name);
         }
@@ -654,12 +887,13 @@ impl Parser {
         Ok(())
     }
 
-    fn local(&mut self, name: &str, pos: &Pos, ty: Ty) -> Result<Rc<Var>> {
+    fn local(&mut self, name: &str, pos: &Pos, ty: Ty, is_const: bool) -> Result<Rc<Var>> {
         let f = self.func.as_mut().expect("in a function");
         let v = Rc::new(Var {
             name: name.to_string(),
             ty,
             storage: Storage::Local(f.locals.len()),
+            is_const,
             addr_taken: false.into(),
         });
         f.locals.push(v.clone());
@@ -690,7 +924,8 @@ impl Parser {
             let Some(&word) = TYPE_WORDS.iter().find(|w| **w == id) else {
                 if named.is_none() && counts.is_empty() {
                     if let Some(Ordinary::Typedef(t)) = self.lookup(&id) {
-                        named = Some(t.clone());
+                        specs.is_const |= matches!(**t, Type::Const(_));
+                        named = Some(unqual(t));
                         self.at += 1;
                         continue;
                     }
@@ -714,21 +949,14 @@ impl Parser {
                 "const" => specs.is_const = true,
                 "volatile" => specs.is_volatile = true,
                 "restrict" | "inline" | "_Noreturn" | "auto" | "register" => {}
-                "struct" | "enum" => {
+                "struct" | "union" | "enum" => {
                     if named.is_some() || !counts.is_empty() {
                         return Err(Diagnostic::error(&wpos, "too many type specifiers"));
                     }
-                    named = Some(if word == "struct" {
-                        self.struct_spec()?
-                    } else {
-                        self.enum_spec()?
+                    named = Some(match word {
+                        "enum" => self.enum_spec()?,
+                        w => self.struct_spec(w == "union")?,
                     });
-                }
-                "union" => {
-                    return Err(Diagnostic::error(
-                        &wpos,
-                        "unions are not supported by this version of tricc",
-                    ));
                 }
                 "float" | "double" => {
                     return Err(Diagnostic::error(
@@ -818,7 +1046,9 @@ impl Parser {
         Ok((ty, specs))
     }
 
-    fn struct_spec(&mut self) -> Result<Ty> {
+    /// A structure or union specifier, after its keyword (C11 §6.7.2.1).
+    fn struct_spec(&mut self, is_union: bool) -> Result<Ty> {
+        let word = if is_union { "union" } else { "struct" };
         let tag = if self
             .peek()
             .and_then(Token::ident)
@@ -828,20 +1058,27 @@ impl Parser {
         } else {
             None
         };
+        let is_ours = |t: &Ty| matches!(&**t, Type::Struct(s) if s.is_union == is_union);
         if !self.is("{") {
             let Some((tag, tpos)) = tag else {
-                return Err(self.unexpected("a structure tag or '{'"));
+                return Err(self.unexpected("a tag or '{'"));
             };
-            if let Some(t) = self.lookup_tag(&tag) {
-                if !t.is_struct() {
+            // `struct tag;` alone declares a tag of this scope (§6.7.2.3p7).
+            let known = if self.is(";") {
+                self.scopes.last().expect("a scope").tags.get(&tag)
+            } else {
+                self.lookup_tag(&tag)
+            };
+            if let Some(t) = known {
+                if !is_ours(t) {
                     return Err(Diagnostic::error(
                         &tpos,
-                        format!("{tag} is not a structure tag"),
+                        format!("{tag} is not the tag of a {word}"),
                     ));
                 }
                 return Ok(t.clone());
             }
-            let t = new_struct(Some(tag.clone()));
+            let t = new_struct(Some(tag.clone()), is_union);
             self.scopes
                 .last_mut()
                 .expect("a scope")
@@ -853,10 +1090,10 @@ impl Parser {
         // Reuse a forward declaration in this scope, or make a new type.
         let ty = match &tag {
             Some((name, tpos)) => match self.scopes.last().expect("a scope").tags.get(name) {
-                Some(t) if t.is_struct() && !t.is_complete() => t.clone(),
-                Some(_) => return Err(Diagnostic::error(tpos, format!("struct {name} redefined"))),
+                Some(t) if is_ours(t) && !t.is_complete() => t.clone(),
+                Some(_) => return Err(Diagnostic::error(tpos, format!("{word} {name} redefined"))),
                 None => {
-                    let t = new_struct(Some(name.clone()));
+                    let t = new_struct(Some(name.clone()), is_union);
                     self.scopes
                         .last_mut()
                         .expect("a scope")
@@ -865,56 +1102,106 @@ impl Parser {
                     t
                 }
             },
-            None => new_struct(None),
+            None => new_struct(None, is_union),
         };
-        let mut members: Vec<(String, Ty)> = Vec::new();
+        let mut members: Vec<MemberDecl> = Vec::new();
         while !self.eat("}") {
-            let (base, specs) = self.specifiers()?;
-            if specs.typedef() || specs.is_static() || specs.is_extern() {
-                return Err(self.unexpected("a member declaration"));
+            if self.is("_Static_assert") {
+                self.static_assert()?;
+                continue;
             }
-            loop {
-                let mpos = self.pos();
-                let d = self.declarator(base.clone())?;
-                let Some((name, npos)) = d.name else {
-                    return Err(Diagnostic::error(
-                        &mpos,
-                        "unnamed members are not supported",
-                    ));
-                };
-                if self.is(":") {
-                    return Err(Diagnostic::error(
-                        &npos,
-                        "bit-fields are not supported by this version of tricc",
-                    ));
-                }
-                if !d.ty.is_complete() || d.ty.func().is_some() {
-                    return Err(Diagnostic::error(
-                        &npos,
-                        format!("member {name} has incomplete type {}", d.ty),
-                    ));
-                }
-                if members.iter().any(|(m, _)| *m == name) {
-                    return Err(Diagnostic::error(&npos, format!("duplicate member {name}")));
-                }
-                members.push((name, d.ty));
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            self.expect(";")?;
+            self.member_decl(&mut members, is_union)?;
         }
-        if members.is_empty() {
+        let def = layout(members, is_union);
+        if def.members.is_empty() {
             return Err(Diagnostic::error(
                 &self.pos(),
-                "a structure needs at least one member",
+                format!("a {word} needs at least one member"),
             ));
         }
+        let mut names = HashSet::new();
+        member_names(&def.members, &mut names)
+            .map_err(|name| Diagnostic::error(&self.pos(), format!("duplicate member {name}")))?;
         let Type::Struct(s) = &*ty else {
             unreachable!()
         };
-        *s.def.borrow_mut() = Some(layout(members));
+        *s.def.borrow_mut() = Some(def);
         Ok(ty)
+    }
+
+    /// One declaration inside a structure or union.
+    fn member_decl(&mut self, members: &mut Vec<MemberDecl>, is_union: bool) -> Result<()> {
+        let (base, specs) = self.specifiers()?;
+        if specs.typedef() || specs.is_static() || specs.is_extern() {
+            return Err(self.unexpected("a member declaration"));
+        }
+        // An anonymous structure or union: its members are ours (§6.7.2.1p13).
+        if self.is(";") && matches!(&*base, Type::Struct(s) if s.tag.is_none()) {
+            self.at += 1;
+            members.push(MemberDecl {
+                name: String::new(),
+                ty: base,
+                is_const: specs.is_const,
+                width: None,
+            });
+            return Ok(());
+        }
+        loop {
+            let mpos = self.pos();
+            let d = self.declarator(base.clone(), specs.is_const)?;
+            let width = if self.eat(":") {
+                Some(self.bit_width(&d, &mpos)?)
+            } else {
+                None
+            };
+            let name = match d.name {
+                Some((name, _)) => name,
+                None if width.is_some() => String::new(),
+                None => return Err(Diagnostic::error(&mpos, "a member needs a name")),
+            };
+            // An array without a length, of any number of elements: the last
+            // member, and not the only one (§6.7.2.1p18).
+            let flexible = matches!(&*d.ty, Type::Array(_, None))
+                && !is_union
+                && !members.is_empty()
+                && self.is(";")
+                && self.is_at(1, "}");
+            if !d.ty.is_complete() && !flexible || d.ty.func().is_some() {
+                return Err(Diagnostic::error(
+                    &mpos,
+                    format!("member {name} has incomplete type {}", d.ty),
+                ));
+            }
+            members.push(MemberDecl {
+                name,
+                ty: d.ty,
+                is_const: d.is_const,
+                width,
+            });
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect(";")
+    }
+
+    /// The width of a bit-field, after its colon.
+    fn bit_width(&mut self, d: &Declarator, pos: &Pos) -> Result<u8> {
+        let e = self.conditional()?;
+        let n = Self::const_int(&e)?;
+        if !d.ty.is_binary() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("a bit-field needs a binary integer type, not {}", d.ty),
+            ));
+        }
+        if n < 0 || n > d.ty.bits().into() || n == 0 && d.name.is_some() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("a bit-field of {n} bits in {}", d.ty),
+            ));
+        }
+        Ok(u8::try_from(n).expect("at most 64"))
     }
 
     fn enum_spec(&mut self) -> Result<Ty> {
@@ -975,24 +1262,27 @@ impl Parser {
         Ok(ty)
     }
 
-    /// The qualifiers of a pointer; returns whether `volatile` is one.
-    fn qualifiers(&mut self) -> bool {
-        let mut volatile = false;
+    /// The qualifiers of a pointer: whether `const` and `volatile` are there.
+    fn qualifiers(&mut self) -> (bool, bool) {
+        let (mut is_const, mut is_volatile) = (false, false);
         loop {
             if self.eat("volatile") {
-                volatile = true;
-            } else if !self.eat("const") && !self.eat("restrict") {
-                return volatile;
+                is_volatile = true;
+            } else if self.eat("const") {
+                is_const = true;
+            } else if !self.eat("restrict") {
+                return (is_const, is_volatile);
             }
         }
     }
 
-    /// A declarator, possibly abstract (C11 §6.7.6).
-    fn declarator(&mut self, mut ty: Ty) -> Result<Declarator> {
+    /// A declarator, possibly abstract (C11 §6.7.6), of the type `ty`, which
+    /// is `const` or not.
+    fn declarator(&mut self, mut ty: Ty, mut is_const: bool) -> Result<Declarator> {
         let mut is_volatile = false;
         while self.eat("*") {
-            ty = basic::ptr(ty);
-            is_volatile = self.qualifiers();
+            ty = basic::ptr(qualify(&ty, is_const));
+            (is_const, is_volatile) = self.qualifiers();
         }
         let nested = self.is("(")
             && (self.is_at(1, "*")
@@ -1007,11 +1297,12 @@ impl Parser {
         if nested {
             let start = self.at;
             self.skip_parens()?;
-            let ty = self.suffix(ty)?;
+            let ty = self.suffix(ty, is_const)?;
+            let is_const = is_const && ty.func().is_none();
             let end = self.at;
             let saved = self.last_params.take();
             self.at = start + 1;
-            let d = self.declarator(ty)?;
+            let d = self.declarator(ty, is_const)?;
             self.expect(")")?;
             self.at = end;
             if self.last_params.is_none() {
@@ -1023,9 +1314,10 @@ impl Parser {
             Some(t) if t.ident().is_some_and(|s| !is_keyword(s)) => Some(self.ident()?),
             _ => None,
         };
-        let ty = self.suffix(ty)?;
+        let ty = self.suffix(ty, is_const)?;
         Ok(Declarator {
             name,
+            is_const: is_const && ty.func().is_none(),
             ty,
             is_volatile,
         })
@@ -1051,7 +1343,7 @@ impl Parser {
     }
 
     /// Array and function suffixes of a declarator.
-    fn suffix(&mut self, ty: Ty) -> Result<Ty> {
+    fn suffix(&mut self, ty: Ty, is_const: bool) -> Result<Ty> {
         if self.eat("[") {
             self.qualifiers();
             let pos = self.pos();
@@ -1069,14 +1361,14 @@ impl Parser {
                 }
                 Some(i64::try_from(n).map_err(|_| Diagnostic::error(&pos, "array too large"))?)
             };
-            let elem = self.suffix(ty)?;
+            let elem = self.suffix(ty, is_const)?;
             if !elem.is_complete() || elem.func().is_some() {
                 return Err(Diagnostic::error(
                     &pos,
                     format!("array of incomplete type {elem}"),
                 ));
             }
-            return Ok(basic::array(elem, len));
+            return Ok(basic::array(qualify(&elem, is_const), len));
         }
         if self.eat("(") {
             let pos = self.pos();
@@ -1095,8 +1387,8 @@ impl Parser {
                         variadic = true;
                         break;
                     }
-                    let (base, _) = self.specifiers()?;
-                    let d = self.declarator(base)?;
+                    let (base, specs) = self.specifiers()?;
+                    let d = self.declarator(base, specs.is_const)?;
                     let ty = match &*d.ty {
                         Type::Array(e, _) => basic::ptr(e.clone()),
                         Type::Func(_) => basic::ptr(d.ty.clone()),
@@ -1105,7 +1397,11 @@ impl Parser {
                     if ty.is_void() {
                         return Err(Diagnostic::error(&pos, "a parameter cannot have type void"));
                     }
-                    params.push(Param { name: d.name, ty });
+                    params.push(Param {
+                        name: d.name,
+                        is_const: d.is_const && same(&d.ty, &ty),
+                        ty,
+                    });
                     if !self.eat(",") {
                         break;
                     }
@@ -1131,157 +1427,299 @@ impl Parser {
     }
 
     /// A type name, as in casts and `sizeof` (C11 §6.7.7).
-    fn type_name(&mut self) -> Result<Ty> {
+    fn type_name(&mut self) -> Result<Declarator> {
         let (base, specs) = self.specifiers()?;
         if specs.typedef() || specs.is_static() || specs.is_extern() {
             return Err(self.unexpected("a type name"));
         }
         let saved = self.last_params.take();
-        let d = self.declarator(base)?;
+        let d = self.declarator(base, specs.is_const)?;
         self.last_params = saved;
-        if let Some((n, p)) = d.name {
+        if let Some((n, p)) = &d.name {
             return Err(Diagnostic::error(
-                &p,
+                p,
                 format!("unexpected name {n} in a type name"),
             ));
         }
-        Ok(d.ty)
+        Ok(d)
     }
 
     /// An initializer for an object of type `ty`: the items to store, and
-    /// the type completed if it was an array of unknown length.
+    /// the type completed if it was an array of unknown length
+    /// (C11 §6.7.9).
     fn initializer(&mut self, ty: &Ty) -> Result<(Vec<InitItem>, Ty)> {
-        let mut items = Vec::new();
-        let ty = if let Type::Array(e, None) = &**ty {
-            let n = self.init_value(ty, 0, &mut items, true)?;
-            basic::array(e.clone(), Some(n))
-        } else {
-            self.init_value(ty, 0, &mut items, true)?;
-            ty.clone()
+        let mut items = Items::default();
+        let spot = Spot {
+            ty: unqual(ty),
+            offset: 0,
+            bits: None,
         };
-        Ok((items, ty))
+        let count = if self.is("{") || self.starts_string(&spot.ty) {
+            self.init_object(&spot, &mut items)?
+        } else if matches!(*spot.ty, Type::Array(..)) {
+            return Err(self.unexpected("'{' to initialize an array"));
+        } else {
+            let e = self.assign()?;
+            let e = self.assign_convert(e, &spot.ty, "initialization")?;
+            items.put(&spot, e);
+            1
+        };
+        let ty = match &**ty {
+            Type::Array(e, None) => basic::array(e.clone(), Some(count)),
+            _ => ty.clone(),
+        };
+        Ok((items.list, ty))
     }
 
-    /// Reads the initializer of one object at `offset`. For arrays, returns
-    /// the number of elements read. `top` is true when braces or a string
-    /// are expected to start here.
-    #[allow(clippy::too_many_lines)]
-    fn init_value(
-        &mut self,
-        ty: &Ty,
-        offset: i64,
-        items: &mut Vec<InitItem>,
-        top: bool,
-    ) -> Result<i64> {
-        match &**ty {
-            Type::Array(elem, len) => {
-                // A string literal initializes a character array.
-                let braced_string = self.is("{")
-                    && matches!(
-                        self.toks.get(self.at + 1).map(|t| &t.kind),
-                        Some(Kind::Str(_))
-                    )
-                    && self.is_at(2, "}");
-                if matches!(**elem, Type::Char | Type::SChar | Type::UChar)
-                    && (matches!(self.peek().map(|t| &t.kind), Some(Kind::Str(_))) || braced_string)
-                {
-                    if braced_string {
-                        self.at += 1;
-                    }
-                    let pos = self.pos();
-                    let s = self.string_octets()?;
-                    if braced_string {
-                        self.expect("}")?;
-                    }
-                    let n = len.unwrap_or(s.len() as i64 + 1);
-                    if s.len() as i64 > n {
-                        return Err(Diagnostic::error(&pos, "string too long for the array"));
-                    }
-                    for (i, &o) in s.iter().enumerate() {
-                        items.push(InitItem {
-                            offset: offset + i as i64,
-                            value: Expr::new(ExprKind::Int(o.into()), elem.clone(), pos.clone()),
-                        });
-                    }
-                    return Ok(n);
-                }
-                let braced = self.eat("{");
-                if !braced && top {
-                    return Err(self.unexpected("'{' to initialize an array"));
-                }
-                let mut i = 0;
-                while !(self.is("}") || len.is_some_and(|n| i >= n) && !braced) {
-                    if len.is_some_and(|n| i >= n) {
+    /// Whether a string literal comes next, and initializes an object of type
+    /// `ty`: an array of characters.
+    fn starts_string(&self, ty: &Type) -> bool {
+        matches!(self.peek().map(|t| &t.kind), Some(Kind::Str(_)))
+            && matches!(ty, Type::Array(e, _)
+                if matches!(e.plain(), Type::Char | Type::SChar | Type::UChar))
+    }
+
+    /// Reads a braced list, or a string, for the object at `spot`. For an
+    /// array, returns the number of elements that it gives.
+    fn init_object(&mut self, spot: &Spot, items: &mut Items) -> Result<i64> {
+        items.empty(spot, &self.pos());
+        if self.starts_string(&spot.ty) {
+            return self.init_string(spot, items);
+        }
+        if !spot.ty.is_struct() && !matches!(*spot.ty, Type::Array(..)) {
+            self.expect("{")?;
+            let e = self.assign()?;
+            let e = self.assign_convert(e, &spot.ty, "initialization")?;
+            items.put(spot, e);
+            self.eat(",");
+            self.expect("}")?;
+            return Ok(1);
+        }
+        self.expect("{")?;
+        if self.starts_string(&spot.ty) {
+            let n = self.init_string(spot, items)?;
+            self.eat(",");
+            self.expect("}")?;
+            return Ok(n);
+        }
+        // From the object of the braces to the one that holds the next value.
+        let mut path = vec![Level::new(spot.ty.clone(), spot.offset)];
+        let mut count = 0;
+        while !self.is("}") {
+            if self.is(".") || self.is("[") {
+                path.truncate(1);
+                self.designators(&mut path)?;
+            }
+            while path.last().is_some_and(|l| l.next.is_none()) {
+                path.pop();
+                match path.last_mut() {
+                    Some(outer) => outer.advance(),
+                    None => {
                         return Err(Diagnostic::error(&self.pos(), "too many initializers"));
                     }
-                    self.init_value(elem, offset + i * elem.size(), items, false)?;
-                    i += 1;
-                    if !self.eat(",") {
-                        break;
-                    }
-                    if !braced && self.is("}") {
-                        break;
-                    }
                 }
-                if braced {
-                    self.expect("}")?;
-                }
-                Ok(len.unwrap_or(i))
             }
-            Type::Struct(_) if !self.is("{") && !top => {
-                // Brace elision, or a structure value.
-                let save = self.at;
-                let e = self.assign()?;
-                if same(&e.ty, ty) {
-                    items.push(InitItem { offset, value: e });
-                    return Ok(1);
-                }
-                self.at = save;
-                let def = ty.struct_def().expect("complete");
-                for (k, m) in def.members.iter().enumerate() {
-                    if k > 0 && (self.is("}") || !self.eat(",")) {
-                        break;
-                    }
-                    self.init_value(&m.ty, offset + m.offset, items, false)?;
-                }
-                Ok(1)
-            }
-            Type::Struct(_) => {
-                if !self.eat("{") {
-                    let e = self.assign()?;
-                    let e = self.assign_convert(e, ty, "initialization")?;
-                    items.push(InitItem { offset, value: e });
-                    return Ok(1);
-                }
-                let def = ty.struct_def().expect("complete");
-                for (k, m) in def.members.iter().enumerate() {
-                    if self.is("}") {
-                        break;
-                    }
-                    if k > 0 {
-                        self.expect(",")?;
-                        if self.is("}") {
-                            break;
-                        }
-                    }
-                    self.init_value(&m.ty, offset + m.offset, items, false)?;
-                }
-                self.eat(",");
-                self.expect("}")?;
-                Ok(1)
-            }
-            _ => {
-                let braced = self.eat("{");
-                let e = self.assign()?;
-                let e = self.assign_convert(e, ty, "initialization")?;
-                items.push(InitItem { offset, value: e });
-                if braced {
-                    self.eat(",");
-                    self.expect("}")?;
-                }
-                Ok(1)
+            self.init_item(&mut path, items)?;
+            count = count.max(path[0].next.map_or(0, |i| i + 1));
+            path.last_mut().expect("a level").advance();
+            if !self.eat(",") {
+                break;
             }
         }
+        self.expect("}")?;
+        Ok(count)
+    }
+
+    /// The designators before a value, `.name` and `[index]`, and their `=`:
+    /// leaves in `path` the way to the object they name.
+    fn designators(&mut self, path: &mut Vec<Level>) -> Result<()> {
+        loop {
+            let pos = self.pos();
+            let level = path.last_mut().expect("a level");
+            if self.eat("[") {
+                let e = self.conditional()?;
+                let i = Self::const_int(&e)?;
+                self.expect("]")?;
+                if !matches!(*level.ty, Type::Array(..)) {
+                    return Err(Diagnostic::error(
+                        &pos,
+                        format!("an index into {}, which is not an array", level.ty),
+                    ));
+                }
+                level.next = None;
+                if let Ok(i @ 0..) = i64::try_from(i) {
+                    level.go_to(i);
+                }
+                if level.next.is_none() {
+                    return Err(Diagnostic::error(
+                        &pos,
+                        format!("index {i} is outside {}", level.ty),
+                    ));
+                }
+            } else {
+                self.expect(".")?;
+                let (name, npos) = self.ident()?;
+                Self::go_to_member(path, &name, &npos)?;
+            }
+            if self.eat("=") {
+                return Ok(());
+            }
+            let spot = path.last().and_then(Level::spot).expect("just found");
+            path.push(Level::new(spot.ty, spot.offset));
+        }
+    }
+
+    /// Makes the member `name` the next one of the last level of `path`,
+    /// going into anonymous members that have it.
+    fn go_to_member(path: &mut Vec<Level>, name: &str, pos: &Pos) -> Result<()> {
+        loop {
+            let level = path.last_mut().expect("a level");
+            let def = level.ty.struct_def();
+            let found = def.as_ref().and_then(|d| {
+                d.members.iter().position(|m| {
+                    m.name == name
+                        || m.name.is_empty()
+                            && m.ty.struct_def().is_some_and(|d| d.find(name).is_some())
+                })
+            });
+            let (Some(def), Some(i)) = (def, found) else {
+                return Err(Diagnostic::error(
+                    pos,
+                    format!("{} has no member {name}", level.ty),
+                ));
+            };
+            let index = i64::try_from(i).expect("few members");
+            level.go_to(index);
+            let Some(spot) = level.spot() else {
+                return Err(Diagnostic::error(
+                    pos,
+                    format!("{name} has no length, and cannot be initialized"),
+                ));
+            };
+            if !def.members[i].name.is_empty() {
+                return Ok(());
+            }
+            path.push(Level::new(spot.ty, spot.offset));
+        }
+    }
+
+    /// Reads one value of a braced list, for the next object of `path` or,
+    /// when the braces of an inner one are left out, for its first scalar
+    /// (C11 §6.7.9p20).
+    fn init_item(&mut self, path: &mut Vec<Level>, items: &mut Items) -> Result<()> {
+        let mut value: Option<Expr> = None;
+        loop {
+            let level = path.last().expect("a level");
+            let Some(spot) = level.spot() else {
+                return Err(Diagnostic::error(
+                    &self.pos(),
+                    format!("{} has no place for a value", level.ty),
+                ));
+            };
+            for l in path.iter() {
+                if let (Some(i), true) = (l.next, l.ty.struct_def().is_some_and(|d| d.is_union)) {
+                    items.choose(&l.ty, l.offset, i);
+                }
+            }
+            if value.is_none() && (self.is("{") || self.starts_string(&spot.ty)) {
+                self.init_object(&spot, items)?;
+                return Ok(());
+            }
+            let is_array = matches!(*spot.ty, Type::Array(..));
+            let string = matches!(self.peek().map(|t| &t.kind), Some(Kind::Str(_)));
+            if value.is_none() && !is_array && !(spot.ty.is_struct() && string) {
+                value = Some(self.assign()?);
+            }
+            if let Some(v) =
+                value.take_if(|v| !is_array && !spot.ty.is_struct() || same(&v.ty, &spot.ty))
+            {
+                let v = self.assign_convert(v, &spot.ty, "initialization")?;
+                items.put(&spot, v);
+                return Ok(());
+            }
+            path.push(Level::new(spot.ty, spot.offset));
+        }
+    }
+
+    /// A string that initializes the array of characters at `spot`.
+    fn init_string(&mut self, spot: &Spot, items: &mut Items) -> Result<i64> {
+        let pos = self.pos();
+        let s = self.string_octets()?;
+        let Type::Array(elem, len) = &*spot.ty else {
+            unreachable!("checked")
+        };
+        let n = len.unwrap_or(s.len() as i64 + 1);
+        if s.len() as i64 > n {
+            return Err(Diagnostic::error(&pos, "string too long for the array"));
+        }
+        let ty = unqual(elem);
+        for (i, &o) in s.iter().enumerate() {
+            let spot = Spot {
+                ty: ty.clone(),
+                offset: spot.offset + i as i64,
+                bits: None,
+            };
+            let value = Expr::new(ExprKind::Int(o.into()), ty.clone(), pos.clone());
+            items.put(&spot, value);
+        }
+        Ok(n)
+    }
+
+    /// The initializer of a local object of type `ty`, from its values.
+    fn local_init(items: Vec<InitItem>, ty: &Ty) -> Init {
+        let whole = items.len() == 1
+            && items[0].offset == 0
+            && items[0].bits.is_none()
+            && same(&items[0].value.ty, ty);
+        Init {
+            zero: !whole,
+            items,
+        }
+    }
+
+    /// A compound literal, `(T){ ... }`, from its `{` (C11 §6.5.2.5): an
+    /// object without a name, of the function or of the file.
+    fn compound_literal(&mut self, d: &Declarator, pos: &Pos) -> Result<Expr> {
+        let (items, ty) = self.initializer(&d.ty)?;
+        if !ty.is_complete() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("a literal of incomplete type {ty}"),
+            ));
+        }
+        self.literals += 1;
+        let name = format!("__C{}", self.literals);
+        let init = if self.func.is_some() {
+            Some(Self::local_init(items, &ty))
+        } else {
+            self.unit.globals.push(GlobalDef {
+                label: name.clone(),
+                is_const: d.is_const || ty.is_const(),
+                ty: ty.clone(),
+                init: Some(self.static_init(&items)?),
+                is_static: true,
+            });
+            None
+        };
+        let storage = match &self.func {
+            Some(f) => Storage::Local(f.locals.len()),
+            None => Storage::Global(name.clone()),
+        };
+        let v = Rc::new(Var {
+            name,
+            ty: ty.clone(),
+            storage,
+            is_const: d.is_const,
+            addr_taken: false.into(),
+        });
+        let kind = match init {
+            Some(init) => {
+                self.ctx().locals.push(v.clone());
+                ExprKind::Compound(v, init)
+            }
+            None => ExprKind::Var(v),
+        };
+        Ok(Expr::new(kind, ty, pos.clone()))
     }
 
     fn string_octets(&mut self) -> Result<Vec<u8>> {
@@ -1335,13 +1773,13 @@ impl Parser {
             return Ok(());
         }
         loop {
-            let d = self.declarator(base.clone())?;
+            let d = self.declarator(base.clone(), specs.is_const)?;
             self.last_params = None;
             let Some((name, npos)) = d.name else {
                 return Err(Diagnostic::error(&pos, "a declaration needs a name"));
             };
             if specs.typedef() {
-                self.declare(&name, Ordinary::Typedef(d.ty), &npos)?;
+                self.declare(&name, Ordinary::Typedef(qualify(&d.ty, d.is_const)), &npos)?;
             } else if d.ty.func().is_some() || specs.is_extern() {
                 if self.is("=") {
                     return Err(Diagnostic::error(
@@ -1349,19 +1787,16 @@ impl Parser {
                         "a block-scope extern cannot be initialized",
                     ));
                 }
-                self.declare_global(&name, &npos, &d.ty, specs)?;
+                self.declare_global(&name, &npos, &d.ty, d.is_const)?;
             } else if specs.is_static() {
-                self.static_local(&name, &npos, d.ty, specs)?;
+                self.static_local(&name, &npos, d.ty, d.is_const)?;
             } else {
                 let mut ty = d.ty;
                 let mut init = None;
                 if self.eat("=") {
                     let (items, t) = self.initializer(&ty)?;
                     ty = t;
-                    let zero = !(items.len() == 1
-                        && items[0].offset == 0
-                        && same(&items[0].value.ty, &ty));
-                    init = Some(Init { zero, items });
+                    init = Some(Self::local_init(items, &ty));
                 }
                 if !ty.is_complete() {
                     return Err(Diagnostic::error(
@@ -1374,7 +1809,7 @@ impl Parser {
                 } else {
                     specs.is_volatile
                 };
-                let v = self.local(&name, &npos, ty)?;
+                let v = self.local(&name, &npos, ty, d.is_const)?;
                 // In memory, where its value outlives a `longjmp`
                 // (C11 §7.13.2.1) and every access is one (§6.7.3).
                 if volatile {
@@ -1389,7 +1824,7 @@ impl Parser {
         self.expect(";")
     }
 
-    fn static_local(&mut self, name: &str, pos: &Pos, ty: Ty, specs: Specs) -> Result<()> {
+    fn static_local(&mut self, name: &str, pos: &Pos, ty: Ty, is_const: bool) -> Result<()> {
         self.statics += 1;
         let label = format!("__S{}_{name}", self.statics);
         let mut ty = ty;
@@ -1397,7 +1832,7 @@ impl Parser {
         if self.eat("=") {
             let (items, t) = self.initializer(&ty)?;
             ty = t;
-            init = Some(Self::static_init(&items)?);
+            init = Some(self.static_init(&items)?);
         }
         if !ty.is_complete() {
             return Err(Diagnostic::error(
@@ -1409,12 +1844,13 @@ impl Parser {
             name: name.to_string(),
             ty: ty.clone(),
             storage: Storage::Global(label.clone()),
+            is_const,
             addr_taken: false.into(),
         });
         self.declare(name, Ordinary::Var(v), pos)?;
         self.unit.globals.push(GlobalDef {
             label,
-            is_const: specs.is_const && !ty.is_ptr(),
+            is_const: is_const || ty.is_const(),
             ty,
             init,
             is_static: true,
@@ -1666,6 +2102,7 @@ impl Parser {
                 format!("the left side of {sym} must be a modifiable lvalue"),
             ));
         }
+        lhs.check_modifiable(&pos)?;
         let ty = lhs.ty.clone();
         let Some(op) = op else {
             let rhs = self.assign_convert(rhs, &ty, "assignment")?;
@@ -1829,16 +2266,14 @@ impl Parser {
         if self.is("(") && self.is_typename(1) {
             let pos = self.pos();
             self.at += 1;
-            let ty = self.type_name()?;
+            let d = self.type_name()?;
             self.expect(")")?;
             if self.is("{") {
-                return Err(Diagnostic::error(
-                    &pos,
-                    "compound literals are not supported by this version of tricc",
-                ));
+                let e = self.compound_literal(&d, &pos)?;
+                return self.postfix(e);
             }
             let e = self.cast_expr()?;
-            return Self::cast(e, &ty, &pos);
+            return Self::cast(e, &d.ty, &pos);
         }
         self.unary_expr()
     }
@@ -1881,11 +2316,18 @@ impl Parser {
             let align = self.toks[self.at - 1].ident() == Some("_Alignof");
             let ty = if self.is("(") && self.is_typename(1) {
                 self.at += 1;
-                let t = self.type_name()?;
+                let d = self.type_name()?;
                 self.expect(")")?;
-                t
+                if self.is("{") {
+                    let e = self.compound_literal(&d, &pos)?;
+                    self.postfix(e)?.ty
+                } else {
+                    d.ty
+                }
             } else {
-                self.unary_expr()?.ty
+                let e = self.unary_expr()?;
+                e.check_no_bits("sizeof", &pos)?;
+                e.ty
             };
             if !ty.is_complete() {
                 return Err(Diagnostic::error(
@@ -1897,7 +2339,8 @@ impl Parser {
             // `size_t` is `unsigned int` (spec §11.1, ADR-0050).
             return Ok(Expr::new(ExprKind::Int(v.into()), basic::uint(), pos));
         }
-        self.postfix()
+        let e = self.primary()?;
+        self.postfix(e)
     }
 
     pub(crate) fn address_of(e: Expr, pos: &Pos) -> Result<Expr> {
@@ -1908,8 +2351,9 @@ impl Parser {
         if !e.is_lvalue() && !is_func {
             return Err(Diagnostic::error(pos, "& needs an lvalue"));
         }
+        e.check_no_bits("&", pos)?;
         mark_addr_taken(&e);
-        let ty = basic::ptr(e.ty.clone());
+        let ty = basic::ptr(qualify(&e.ty, e.is_const()));
         Ok(Expr::new(ExprKind::Addr(Box::new(e)), ty, pos.clone()))
     }
 
@@ -1923,7 +2367,7 @@ impl Parser {
         if t.is_void() {
             return Err(Diagnostic::error(pos, "cannot dereference void *"));
         }
-        let t = t.clone();
+        let t = unqual(t);
         if let ExprKind::Decay(inner) = &e.kind {
             if t.func().is_some() {
                 return Ok((**inner).clone());
@@ -1936,6 +2380,7 @@ impl Parser {
         if !e.is_lvalue() || !e.ty.is_scalar() {
             return Err(Diagnostic::error(pos, "++ and -- need a scalar lvalue"));
         }
+        e.check_modifiable(pos)?;
         let step = if e.ty.is_ptr() {
             let base = e.ty.base().expect("pointer");
             if !base.is_complete() && !base.is_void() {
@@ -1960,8 +2405,8 @@ impl Parser {
         ))
     }
 
-    fn postfix(&mut self) -> Result<Expr> {
-        let mut e = self.primary()?;
+    /// The postfix operators after `e`.
+    fn postfix(&mut self, mut e: Expr) -> Result<Expr> {
         loop {
             let pos = self.pos();
             if self.eat("[") {
@@ -1991,18 +2436,25 @@ impl Parser {
         let Some(def) = e.ty.struct_def() else {
             return Err(Diagnostic::error(
                 pos,
-                format!("{} is not a complete structure", e.ty),
+                format!("{} is not a complete structure or union", e.ty),
             ));
         };
-        let Some(m) = def.members.iter().find(|m| m.name == name) else {
+        let Some(m) = def.find(name) else {
             return Err(Diagnostic::error(
                 pos,
                 format!("{} has no member {name}", e.ty),
             ));
         };
         Ok(Expr::new(
-            ExprKind::Member(Box::new(e), m.offset),
-            m.ty.clone(),
+            ExprKind::Member(
+                Box::new(e),
+                Field {
+                    offset: m.offset,
+                    bits: m.bits,
+                    is_const: m.is_const,
+                },
+            ),
+            m.ty,
             pos.clone(),
         ))
     }
@@ -2165,6 +2617,7 @@ impl Parser {
                             name: name.clone(),
                             ty: basic::void(),
                             storage: Storage::Global(name.clone()),
+                            is_const: false,
                             addr_taken: false.into(),
                         });
                         if !self.is("(") {
@@ -2251,7 +2704,7 @@ impl Parser {
         self.expect("(")?;
         let ap = self.assign()?;
         self.expect(",")?;
-        let ty = self.type_name()?;
+        let ty = self.type_name()?.ty;
         self.expect(")")?;
         Self::check_va_list(&ap)?;
         if !ty.is_scalar() {
@@ -2282,8 +2735,25 @@ fn tritwise_builtin(name: &str) -> Option<BinOp> {
     })
 }
 
-fn new_struct(tag: Option<String>) -> Ty {
+/// Adds the names of `members`, with those of anonymous ones, to `names`, or
+/// returns one that is there twice.
+fn member_names(
+    members: &[Member],
+    names: &mut HashSet<String>,
+) -> std::result::Result<(), String> {
+    for m in members {
+        if m.name.is_empty() {
+            member_names(&m.ty.struct_def().expect("complete").members, names)?;
+        } else if !names.insert(m.name.clone()) {
+            return Err(m.name.clone());
+        }
+    }
+    Ok(())
+}
+
+fn new_struct(tag: Option<String>, is_union: bool) -> Ty {
     Rc::new(Type::Struct(Rc::new(StructType {
+        is_union,
         tag,
         def: None.into(),
     })))
@@ -2292,7 +2762,7 @@ fn new_struct(tag: Option<String>) -> Ty {
 /// Marks the variable under an lvalue as having its address taken.
 fn mark_addr_taken(e: &Expr) {
     match &e.kind {
-        ExprKind::Var(v) => v.addr_taken.set(true),
+        ExprKind::Var(v) | ExprKind::Compound(v, _) => v.addr_taken.set(true),
         ExprKind::Member(s, _) => mark_addr_taken(s),
         _ => {}
     }
@@ -2464,7 +2934,7 @@ mod tests {
         let e = ast("int f(void) {\n  return x;\n}").unwrap_err();
         assert_eq!(e.to_string(), "t.c:2:10: error: x is not declared");
         assert!(ast("int a0;").unwrap_err().message.contains("register"));
-        assert!(ast("union U { int a; };").is_err());
+        assert!(ast("union U { int a; int a; };").is_err());
         assert!(ast("int f(void) { break; }").is_err());
     }
 }

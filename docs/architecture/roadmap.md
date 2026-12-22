@@ -361,7 +361,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 
 ### M26: C and text for the world
 
-- [ ] The rest of C11 that programs use: unions, bit-fields, designated initializers, compound literals, checked `const`
+- [x] The rest of C11 that programs use: unions, bit-fields, designated initializers, compound literals, checked `const` ([ADR-0094](../adr/0094-the-rest-of-c.md))
 - [ ] Floating point: `float` and `double` in Tri-C, `<math.h>`, and `printf` and `scanf` with them
 - [ ] UTF-8 in the console, the kit, the editor and the shell, and a font with the Latin letters with accents; `<wchar.h>` and a locale
 - [ ] Lua, from its own source, and an `awk`

@@ -103,3 +103,4 @@ Rules:
 | [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Proposed |
 | [0092](0092-utilities-regex-and-processes.md) | Utilities, regular expressions, and how ps learns of processes | Proposed |
 | [0093](0093-init-sessions-and-passwords.md) | init, sessions and passwords | Proposed |
+| [0094](0094-the-rest-of-c.md) | Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked `const` | Proposed |

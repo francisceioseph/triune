@@ -69,7 +69,16 @@ A structure is laid out as in C: members in order, each at the lowest offset tha
 - Its size is rounded up to a multiple of its alignment.
 - A union's size is that of its largest member, rounded the same way.
 
+**Bit-fields** may have any binary integer type ([ADR-0094](../docs/adr/0094-the-rest-of-c.md)). The bits of a structure are numbered from 0, eight to a tryte, and in each tryte from the low bit of its octet.
+
+- A bit-field of type *T* and *w* > 0 bits takes the next *w* bits. If these would lie on both sides of a multiple of 8 × `sizeof(T)`, it begins at that multiple.
+- After a bit-field, a member that is not one begins at the next tryte that its alignment allows.
+- A bit-field without a name takes its bits, but does not count for the alignment of the structure. One of width 0 moves the next bit-field to a multiple of 8 × `sizeof(T)`.
+- Writing a bit-field MUST NOT write a tryte that holds none of its bits.
+
 **Example.** `struct { char c; int i; __tword w; }` places `c` at 0, `i` at 4 and `w` at 9, the first multiple of 3 after 8. Its alignment is lcm(1, 4, 3) = 12, and its size is 12.
+
+**Example.** `struct { int a:3; unsigned b:5; int :0; long c:40; }` has `a` in bits 0 – 2 and `b` in bits 3 – 7. The width 0 moves `c` to bits 32 – 71, but these cross bit 64, so `c` takes bits 64 – 103. The alignment is 8 and the size is 16.
 
 > **Rationale.** With power-of-two alignments alone, the least common multiple is the largest member's alignment, as on other platforms. `__tword` adds a factor of 3: a structure holding a `long` and a `__tword` is aligned to 24, so that both members stay aligned wherever the structure is placed.
 
@@ -98,7 +107,7 @@ Arguments are assigned in order, from left to right, to `a0` … `a5`:
 
 - A scalar or pointer takes the next register.
 - A 64-bit value takes the next two registers, low half first, with no alignment to an even register. If only `a5` is left, the low half goes in `a5` and the high half is the first stack argument.
-- A structure or union of at most 8 octets whose members all have binary types is passed as the unsigned integer formed by its octets, with padding octets taken as 0. It takes one register if it has at most 4 octets, otherwise a pair.
+- A structure or union of at most 8 octets whose members all have binary types is passed as the unsigned integer formed by its octets, with padding octets taken as 0. It takes one register if it has at most 4 octets, otherwise a pair. Members without a value yet MUST NOT make the call fail: a tryte that holds no octet gives unspecified bits.
 - Any other structure or union is copied by the caller, and the copy's address is passed as a pointer.
 
 Arguments that do not fit in the registers are **stack arguments**. Each takes one word per register it would have taken, holding the value that register would have held, stored as by `SW`. The first stack argument is at the `sp` of the call, the next at `sp + 3`, and so on.

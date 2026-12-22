@@ -9,8 +9,8 @@ use core::cell::Cell;
 use core::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::diag::Pos;
-use crate::types::Ty;
+use crate::diag::{Diagnostic, Pos, Result};
+use crate::types::{Bits, Ty, Type};
 
 /// Where an object lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub struct Var {
     pub ty: Ty,
     /// Where it lives.
     pub storage: Storage,
+    /// Whether it is `const`.
+    pub is_const: bool,
     /// Whether its address is taken, so it must live in memory.
     pub addr_taken: Cell<bool>,
 }
@@ -131,6 +133,17 @@ impl BinOp {
     }
 }
 
+/// The member that an expression names.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// Its offset in trytes; for a bit-field, that of its storage unit.
+    pub offset: i64,
+    /// Its bits, for a bit-field.
+    pub bits: Option<Bits>,
+    /// Whether it is `const`.
+    pub is_const: bool,
+}
+
 /// A typed expression.
 #[derive(Clone, Debug)]
 pub struct Expr {
@@ -158,9 +171,12 @@ pub enum ExprKind {
     Addr(Box<Expr>),
     /// `*p`. An lvalue.
     Deref(Box<Expr>),
-    /// A member at an offset within a structure lvalue or value. An lvalue if
-    /// the structure is one.
-    Member(Box<Expr>, i64),
+    /// A member of a structure or union, lvalue or value. An lvalue if the
+    /// structure is one.
+    Member(Box<Expr>, Field),
+    /// A compound literal in a function: an object without a name, given its
+    /// value when control gets here. An lvalue.
+    Compound(Rc<Var>, Init),
     /// A conversion of the operand to the expression's type.
     Cast(Box<Expr>),
     /// A unary operator.
@@ -251,10 +267,57 @@ impl Expr {
     pub fn is_lvalue(&self) -> bool {
         match &self.kind {
             ExprKind::Var(v) => v.ty.func().is_none(),
-            ExprKind::Deref(_) | ExprKind::Str(_) => true,
+            ExprKind::Deref(_) | ExprKind::Str(_) | ExprKind::Compound(..) => true,
             ExprKind::Member(s, _) => s.is_lvalue(),
             _ => false,
         }
+    }
+
+    /// Whether the object that an lvalue designates is `const`.
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        match &self.kind {
+            ExprKind::Var(v) | ExprKind::Compound(v, _) => v.is_const,
+            ExprKind::Deref(p) => matches!(&*p.ty, Type::Ptr(t) if t.is_const()),
+            ExprKind::Member(s, f) => f.is_const || s.is_const(),
+            _ => false,
+        }
+    }
+
+    /// The bits of the expression, if it is a bit-field.
+    #[must_use]
+    pub const fn bits(&self) -> Option<Bits> {
+        match &self.kind {
+            ExprKind::Member(_, f) => f.bits,
+            _ => None,
+        }
+    }
+
+    /// Checks that the lvalue may be assigned to (C11 §6.3.2.1p1).
+    ///
+    /// # Errors
+    ///
+    /// If it is `const`, or has a member that is.
+    pub fn check_modifiable(&self, pos: &Pos) -> Result<()> {
+        if self.is_const() || self.ty.has_const_member() {
+            return Err(Diagnostic::error(pos, "a const object cannot be changed"));
+        }
+        Ok(())
+    }
+
+    /// Checks that the expression is not a bit-field, which `what` cannot have.
+    ///
+    /// # Errors
+    ///
+    /// If it is one.
+    pub fn check_no_bits(&self, what: &str, pos: &Pos) -> Result<()> {
+        if self.bits().is_some() {
+            return Err(Diagnostic::error(
+                pos,
+                format!("{what} cannot have a bit-field as its operand"),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -263,6 +326,8 @@ impl Expr {
 pub struct InitItem {
     /// Offset in trytes.
     pub offset: i64,
+    /// The bits, if the place is a bit-field.
+    pub bits: Option<Bits>,
     /// The value, converted to the type of the place it initializes.
     pub value: Expr,
 }
@@ -423,9 +488,7 @@ fn stmt(s: &mut String, st: &Stmt, d: usize) {
             let _ = write!(s, "decl {}: {}", v.name, v.ty);
             if let Some(init) = init {
                 s.push_str(if init.zero { " = zero" } else { " =" });
-                for it in &init.items {
-                    let _ = write!(s, " [{}] {}", it.offset, expr(&it.value));
-                }
+                s.push_str(&items(init));
             }
             s.push('\n');
         }
@@ -500,6 +563,20 @@ fn stmt(s: &mut String, st: &Stmt, d: usize) {
     }
 }
 
+/// The values of an initializer, each after its offset and bits.
+fn items(init: &Init) -> String {
+    let mut s = String::new();
+    for it in &init.items {
+        let _ = write!(s, " [{}{}] {}", it.offset, bits(it.bits), expr(&it.value));
+    }
+    s
+}
+
+/// `:first+width` for a bit-field, else nothing.
+fn bits(b: Option<Bits>) -> String {
+    b.map_or(String::new(), |b| format!(":{}+{}", b.shift, b.width))
+}
+
 /// An expression as a compact S-expression with types.
 #[must_use]
 pub fn expr(e: &Expr) -> String {
@@ -510,7 +587,8 @@ pub fn expr(e: &Expr) -> String {
         ExprKind::Decay(a) => format!("decay {}", expr(a)),
         ExprKind::Addr(a) => format!("& {}", expr(a)),
         ExprKind::Deref(a) => format!("* {}", expr(a)),
-        ExprKind::Member(a, off) => format!("member {} +{off}", expr(a)),
+        ExprKind::Member(a, f) => format!("member {} +{}{}", expr(a), f.offset, bits(f.bits)),
+        ExprKind::Compound(v, init) => format!("literal {}{}", v.name, items(init)),
         ExprKind::Cast(a) => format!("cast {}", expr(a)),
         ExprKind::Unary(op, a) => format!("{op:?} {}", expr(a)),
         ExprKind::Binary(op, a, b) => format!("{} {} {}", op.symbol(), expr(a), expr(b)),

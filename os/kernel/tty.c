@@ -103,7 +103,7 @@ static void decode_flags(struct tty *t) {
 }
 
 static void set_up(struct tty *t) {
-    memset_t(t, 0, sizeof(struct tty));
+    memset_t((__tryte *)t, 0, sizeof(struct tty));
     t->rows = 24;
     t->columns = 80;
     /* Linux's defaults: ICRNL|IXON; OPOST|ONLCR; CS8|CREAD|B38400;
