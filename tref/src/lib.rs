@@ -11,6 +11,7 @@
 //! |--------|------|
 //! | [`trits`] | exact balanced-ternary integers: add, multiply, compare, shift, wrap |
 //! | [`alu`] | the computations of §5.3–§5.6: arithmetic, division, comparison, tritwise logic, shifts |
+//! | [`real`] | real numbers (spec chapter 13): exact results, and what is left after a cut |
 //! | [`machine`] | registers, `pc` and memory as trits; one instruction per step |
 //!
 //! Extension "B" (spec chapter 6) and the privileged architecture (spec
@@ -35,4 +36,5 @@
 
 pub mod alu;
 pub mod machine;
+pub mod real;
 pub mod trits;

@@ -21,6 +21,7 @@ This directory is the **normative** definition of TISA. An implementation (such 
 | 10 | [Assembly language](10-assembly-language.md) | Draft |
 | 11 | [C application binary interface](11-c-abi.md) | Draft |
 | 12 | [Objects and linking](12-objects-and-linking.md) | Draft |
+| 13 | [Real numbers in balanced ternary ("F")](13-ternary-reals.md) | Draft |
 
 ## Conventions
 

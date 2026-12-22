@@ -23,7 +23,8 @@ There is no separate signed and unsigned interpretation at the architectural lev
 
 - The **tryte** is the smallest addressable unit of memory.
 - The **word** is the width of general-purpose registers, addresses and instructions.
-- The **doubleword** exists for multiply-high results (the high and low words of a product).
+- The **doubleword** exists for multiply-high results (the high and low words of a product), and as the wide format of real numbers.
+- Extension "F" ([chapter 13](13-ternary-reals.md)) gives words and doublewords a second meaning, as real numbers.
 
 The rationale for these sizes is recorded in [ADR-0002](../docs/adr/0002-tryte-and-word-size.md).
 
@@ -92,4 +93,4 @@ Extension "B" ([chapter 6](06-binary-extension.md)) defines this model normative
 
 ## 1.6 Open questions
 
-- Floating point: a balanced-ternary format (no sign trit, round-to-nearest by truncation) is attractive but is deferred to a future extension.
+None. Real numbers, once listed here, are the subject of [chapter 13](13-ternary-reals.md).

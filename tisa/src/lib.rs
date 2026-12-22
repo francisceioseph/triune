@@ -14,6 +14,7 @@
 //! | [`opcode`] | §5.2 and §6.4: the opcode map |
 //! | [`instruction`], [`codec`] | chapter 4: formats, encoding, strict decoding |
 //! | [`semantics`] | chapters 5 and 6: what each computation produces |
+//! | [`real`] | chapter 13: real numbers in balanced ternary |
 //! | [`privileged`] | chapter 7: modes, control and status registers, trap codes |
 //! | [`paging`] | chapter 8: pages, page tables and address translation |
 //! | [`image`] | §9.5: the `TRIUNE-IMAGE 1` text format |
@@ -39,6 +40,7 @@ pub mod object;
 pub mod opcode;
 pub mod paging;
 pub mod privileged;
+pub mod real;
 pub mod reg;
 pub mod semantics;
 pub mod ternary;

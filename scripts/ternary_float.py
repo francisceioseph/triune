@@ -3,6 +3,9 @@
 
 Run from anywhere:   python3 scripts/ternary_float.py
 
+With --cases it writes operations on random and special numbers instead, one on each
+line, with their results: tref/tests/real.txt, which tests `tisa` and `tref`.
+
 A format has K trits of exponent above F trits of fraction. Its claims are checked
 for every word, and every pair of words, of small formats, and on random operands of
 the two formats that the ADR proposes. The arithmetic is exact, with fractions.
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 from fractions import Fraction as Q
 
 NAN = "nan"
@@ -165,7 +169,120 @@ def sums() -> None:
     print(f"0.1 x 10000, binary32: off by {a - 1000:.3g}; binary64: {float(Q(b) - 1000):.3g}")
 
 
+F27, F54 = Format(6, 21), Format(9, 45)
+
+
+def result(fmt: Format, x) -> int:
+    """The integer of an F54 that holds x cut to fmt."""
+    if x is NAN:
+        return F54.max_word
+    if x in (INF, -INF):
+        return F54.infinity if x > 0 else -F54.infinity
+    v = fmt.value(fmt.encode(x))
+    return F54.infinity * (1 if v > 0 else -1) if v in (INF, -INF) else F54.encode(v)
+
+
+def compute(op: str, a, b, c):
+    """The exact result of an operation, or a root with many trits."""
+    if NAN in (a, b, c):
+        return NAN
+    inf = (INF, -INF)
+    if op in ("add", "sub"):
+        b = -b if op == "sub" else b
+        if a in inf or b in inf:
+            return NAN if a in inf and b in inf and a != b else a if a in inf else b
+        return a + b
+    if op in ("mul", "fma"):
+        if a in inf or b in inf:
+            if a == 0 or b == 0:
+                return NAN
+            p = INF if (a > 0) == (b > 0) else -INF
+        else:
+            p = a * b
+        return p if op == "mul" else compute("add", p, c, 0)
+    if op == "div":
+        if a in inf:
+            return NAN if b in inf else a if b >= 0 else -a
+        if b in inf:
+            return Q(0)
+        if b == 0:
+            return NAN if a == 0 else INF if a > 0 else -INF
+        return a / b
+    if op == "sqrt":
+        if a == INF or a == 0:
+            return a
+        if a < 0:
+            return NAN
+        # A power of 9 makes an integer of it, with some 60 trits of root.
+        n, d = a.numerator, a.denominator
+        k = max(0, 60 - math.floor((math.log(n) - math.log(d)) / math.log(9)))
+        scaled = n * 9**k // d
+        root = math.isqrt(scaled)
+        exact = root * root == scaled and n * 9**k % d == 0
+        # If it is not exact it lies between two integers, and at no half.
+        return Q(4 * root + (0 if exact else 1 if scaled - root * root <= root else 3), 4 * 3**k)
+    raise ValueError(op)
+
+
+def operand(rng: random.Random) -> int:
+    """The integer of an F54: special ones, F27s, small ones, any."""
+    kind = rng.randrange(8)
+    if kind == 0:
+        n = rng.choice((0, 1, 2, F54.unit - F54.half, F54.unit - F54.half - 1, F54.largest, F54.infinity,
+                        F54.max_word, F54.infinity + 5))
+    elif kind == 1:
+        n = F54.encode(Q(rng.randint(0, 30)))
+    elif kind == 2:
+        n = result(F27, F27.value(rng.randint(0, F27.infinity)))
+    elif kind == 3:                         # few trits, next to a gap
+        n = F54.encode(Q(3) ** rng.randint(-60, 60) * rng.choice((1, 2, 4, Q(3, 2), Q(1, 2))))
+        n += rng.randint(-2, 2)
+    elif kind == 4:
+        n = rng.randint(0, 100 * F54.unit) if rng.random() < 0.5 else F54.infinity - rng.randint(0, 100 * F54.unit)
+    else:                                   # of a size with the others
+        n = (4921 + rng.randint(-50, 50)) * F54.unit + rng.randint(-F54.half, F54.half)
+    return n if rng.random() < 0.5 else -n
+
+
+def cases() -> None:
+    rng = random.Random(102)
+    print("# scripts/ternary_float.py --cases: OPERATION FORMAT A B C RESULT, as the integers of F54.")
+    for i in range(6000):
+        op = ("add", "sub", "mul", "fma", "div", "sqrt", "cmp", "int", "from")[i % 9]
+        name, fmt = rng.choice((("W", F27), ("D", F54)))
+        a, b, c = (operand(rng) for _ in range(3))
+        if op == "fma" and rng.random() < 0.5:      # what is left of a product
+            v = compute("mul", F54.value(a), F54.value(b), 0)
+            if v is not NAN and v not in (INF, -INF):
+                c = -F54.encode(v)
+        if op == "add" and rng.random() < 0.3:
+            b = -a + rng.randint(-3, 3) if abs(a) < F54.largest - 3 else b
+        x, y, z = (F54.value(v) for v in (a, b, c))
+        if op == "cmp":
+            name, c = "D", 0
+            r = 2 if NAN in (x, y) else (x > y) - (x < y)
+        elif op == "int":                           # B is the mode of DIV
+            name, b, c = "D", rng.choice((-1, 0, 1)), 0
+            most = (3**27 - 1) // 2
+            if x is NAN or x in (INF, -INF):
+                r = most if x is NAN or x > 0 else -most
+            else:
+                r = math.trunc(x) if b == 0 else math.floor(x) if b < 0 else (x > 0) * Format.round(abs(x)) - (x < 0) * Format.round(abs(x))
+                r = max(-most, min(most, r))
+        elif op == "from":
+            a = rng.randint(-(3**27 // 2), 3**27 // 2) // 3 ** rng.randint(0, 20)
+            b = c = 0
+            r = result(fmt, Q(a))
+        else:
+            b, c = (0 if op == "sqrt" else b), (c if op == "fma" else 0)
+            r = result(fmt, compute(op, x, y if op != "sqrt" else 0, z if op == "fma" else 0))
+        print(op, name, a, b, c, r)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--cases"]:
+        cases()
+        sys.exit()
     for k, f in ((2, 1), (2, 2), (2, 3), (3, 1), (3, 2)):
         small(k, f)
     large("27 trits", 6, 21)
