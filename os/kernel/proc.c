@@ -116,6 +116,7 @@ _Noreturn void scheduler(void) {
             current = NULL;
         }
         if (!found) {
+            log_commit();         /* an error waits for fsync */
             intr_on();
             wfi();
             intr_off();
@@ -219,6 +220,7 @@ static void reparent(struct proc *p) {
 _Noreturn void kexit(word status) {
     struct proc *p = myproc();
     if (p == initproc) {
+        log_commit();
         /* A signal shows as 128 + its number, as shells report it. */
         sbi_exit(status % 256 != 0 ? 128 + status % 256 : status / 256 % 256);
     }

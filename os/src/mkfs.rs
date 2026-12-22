@@ -19,10 +19,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Trytes in a block: one page.
 pub const BLOCK: usize = 2187;
-/// The superblock's `magic`: the trytes 84, 70, 51, `TF3` in ASCII, the
-/// format since ADR-0083: that of `TF2`, on disks whose programs use shared
-/// libraries.
-pub const MAGIC: i64 = 19_759_822_833;
+/// The superblock's `magic`: the trytes 84, 70, 52, `TF4` in ASCII, the
+/// format with a journal (ADR-0084).
+pub const MAGIC: i64 = 20_147_243_322;
+/// Blocks of the journal, without its header.
+pub const LOG_BLOCKS: usize = 54;
+/// Blocks of the map at most: one call of the kernel may change them all.
+pub const MAP_BLOCKS: usize = 9;
 /// The root directory's inode.
 pub const ROOT: usize = 1;
 /// Inodes in a block.
@@ -264,14 +267,18 @@ impl Fs {
     ///
     /// # Errors
     ///
-    /// Returns [`FsError::Full`] if the data does not fit, or a file is
-    /// larger than 741 blocks.
+    /// Returns [`FsError::Full`] if the data does not fit, a file is larger
+    /// than 741 blocks, or the disk is too large for the journal.
     pub fn image(&self) -> Result<Vec<u8>, FsError> {
         let inode_blocks = self.ninodes.div_ceil(IPB);
         let bmap_blocks = self.size.div_ceil(BLOCK);
-        let inodestart = 2;
+        let logstart = 2;
+        let inodestart = logstart + 1 + LOG_BLOCKS;
         let bmapstart = inodestart + inode_blocks;
         let datastart = bmapstart + bmap_blocks;
+        if bmap_blocks > MAP_BLOCKS || datastart > self.size {
+            return Err(FsError::Full);
+        }
         let mut trytes = vec![0_i16; self.size * BLOCK];
         let mut next = datastart;
         let put_word = |trytes: &mut [i16], at: usize, v: i64| {
@@ -344,6 +351,7 @@ impl Fs {
             inodestart as i64,
             bmapstart as i64,
             datastart as i64,
+            logstart as i64,
         ];
         for (i, v) in superblock.iter().enumerate() {
             put_word(&mut trytes, BLOCK + 3 * i, *v);
@@ -385,6 +393,59 @@ pub fn blocks_of(image: &[u8]) -> Option<usize> {
         return None;
     }
     usize::try_from(word_at(image, BLOCK + 3)).ok()
+}
+
+/// How [`check`] ends its words on an inode that no entry names, as a file
+/// that is open when its last name goes. The kernel frees it when it starts.
+pub const NO_NAME: &str = "has no name";
+
+/// What the journal of `image` holds that its machine must still put in
+/// place, if it holds anything: the blocks' numbers, in the order of the log
+/// (ADR-0084).
+fn journal(image: &[u8]) -> Option<(usize, Vec<usize>)> {
+    let size = blocks_of(image).filter(|s| s * 2 * BLOCK <= image.len())?;
+    let start = usize::try_from(word_at(image, BLOCK + 18)).ok()?;
+    if start == 0 || start + LOG_BLOCKS >= size {
+        return None;
+    }
+    let word = |n: usize| word_at(image, start * BLOCK + 3 * n);
+    let count = usize::try_from(word(0))
+        .ok()
+        .filter(|n| (1..=LOG_BLOCKS).contains(n))?;
+    let check = (2..3 + count).fold(word(0), |sum, n| {
+        // A word keeps the remainder by 3^27 nearest to 0.
+        const WORDS: i128 = 7_625_597_484_987;
+        let v = i128::from(sum) * 1_000_001 + i128::from(word(n));
+        let half = WORDS / 2;
+        i64::try_from((v + half).rem_euclid(WORDS) - half).expect("a word")
+    });
+    if check != word(1) {
+        return None;
+    }
+    let blocks: Option<Vec<usize>> = (0..count)
+        .map(|n| {
+            usize::try_from(word(3 + n))
+                .ok()
+                .filter(|b| (1..size).contains(b))
+        })
+        .collect();
+    Some((start, blocks?))
+}
+
+/// Does to `image` what the kernel does when it starts, before it frees the
+/// inodes without a name: puts what the journal holds in place, and empties
+/// it. Returns the number of blocks.
+pub fn recover(image: &mut [u8]) -> usize {
+    let Some((start, blocks)) = journal(image) else {
+        return 0;
+    };
+    let octets = 2 * BLOCK;
+    for (n, block) in blocks.iter().enumerate() {
+        let from = (start + 1 + n) * octets;
+        image.copy_within(from..from + octets, block * octets);
+    }
+    image[start * octets..][..octets].fill(0);
+    blocks.len()
 }
 
 /// The inodes in use of an image: the type, major, minor, `nlink` and size of
@@ -452,16 +513,56 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
     inodes
 }
 
+/// What the file or directory `path` of `image` holds, one octet for each
+/// tryte; or `None` if it is not there. The image must be a right one.
+#[must_use]
+pub fn read(image: &[u8], path: &str) -> Option<Vec<u8>> {
+    let inodes = check_blocks(image, &mut Vec::new());
+    let data = |inum: usize| -> Option<(i64, Vec<i16>)> {
+        let (words, blocks) = inodes.get(&inum)?;
+        let trytes = (0..usize::try_from(words[4]).ok()?)
+            .map(|i| {
+                let block = blocks.get(i / BLOCK).copied().flatten();
+                block.map_or(0, |b| tryte_at(image, b * BLOCK + i % BLOCK))
+            })
+            .collect();
+        Some((words[0], trytes))
+    };
+    let mut inum = ROOT;
+    for name in path.split('/').filter(|n| !n.is_empty()) {
+        let (1, entries) = data(inum)? else {
+            return None;
+        };
+        let entry = entries.chunks_exact(DIRENT_TRYTES).find(|e| {
+            let named = e[3..].iter().take_while(|&&t| t != 0);
+            e[..3] != [0; 3] && named.map(|&t| i64::from(t)).eq(name.bytes().map(i64::from))
+        })?;
+        inum = usize::try_from(
+            entry[..3]
+                .iter()
+                .rev()
+                .fold(0, |acc, &t| acc * 19_683 + i64::from(t)),
+        )
+        .ok()?;
+    }
+    let (_, trytes) = data(inum)?;
+    trytes.into_iter().map(|t| u8::try_from(t).ok()).collect()
+}
+
 /// What is wrong with the file system in `image`, in words; empty if every
 /// rule of ADR-0029 holds:
 ///
 /// - each block belongs to one file at most, and the map says which are used;
+/// - the journal is empty (ADR-0084): [`recover`] empties it;
 /// - each inode in use is reached from the root, and its `nlink` is how many
 ///   entries name it;
 /// - each directory starts with `.` and `..`, and has no name twice.
 #[must_use]
 pub fn check(image: &[u8]) -> Vec<String> {
     let mut wrong = Vec::new();
+    if journal(image).is_some() {
+        wrong.push("the journal holds changes that are not in place".to_owned());
+    }
     let Some(size) = blocks_of(image).filter(|s| s * 2 * BLOCK <= image.len()) else {
         return vec!["no file system of this format".to_owned()];
     };
@@ -530,6 +631,8 @@ pub fn check(image: &[u8]) -> Vec<String> {
                 "inode {inum} has {} links and {found} names",
                 words[3]
             ));
+        } else if found == 0 {
+            wrong.push(format!("inode {inum} {NO_NAME}"));
         }
     }
     wrong
@@ -551,7 +654,7 @@ mod tests {
         assert_eq!(check(&good), [""; 0]);
 
         // Inodes: 1 the root, 2 /d, 3 /d/a, 4 /d/b, 5 /null.
-        let inode = |inum: usize, word: usize| 2 * BLOCK + inum * INODE_TRYTES + 3 * word;
+        let inode = |inum: usize, word: usize| 57 * BLOCK + inum * INODE_TRYTES + 3 * word;
         let with = |at: usize, v: i64| {
             let mut image = good.clone();
             for (i, t) in word_trytes(v).iter().enumerate() {
@@ -587,13 +690,13 @@ mod tests {
         assert_eq!(blocks_of(&image[..SIZE_END - 1]), None);
         assert!(!holds_this_format(&image[..2 * BLOCK]));
         let mut old = image.clone();
-        old[2 * BLOCK + 4] = 50; // `TF2`: the format before ADR-0083
+        old[2 * BLOCK + 4] = 51; // `TF3`: the format before ADR-0084
         assert!(!holds_this_format(&old));
     }
 
     #[test]
-    fn the_magic_spells_tf3() {
-        assert_eq!(word_trytes(MAGIC), [84, 70, 51]);
+    fn the_magic_spells_tf4() {
+        assert_eq!(word_trytes(MAGIC), [84, 70, 52]);
     }
 
     #[test]
@@ -605,19 +708,21 @@ mod tests {
         let image = fs.image().unwrap();
         assert_eq!(image.len(), 100 * BLOCK * 2);
         assert_eq!(word_at(&image, BLOCK), MAGIC);
-        // 80 inodes take 3 blocks: the map is block 5, data starts at 6.
-        assert_eq!(word_at(&image, BLOCK + 9), 2);
-        assert_eq!(word_at(&image, BLOCK + 12), 5);
-        assert_eq!(word_at(&image, BLOCK + 15), 6);
+        // The journal is at 2 … 56 and 80 inodes take 3 blocks: the map is
+        // block 60, data starts at 61.
+        assert_eq!(word_at(&image, BLOCK + 18), 2);
+        assert_eq!(word_at(&image, BLOCK + 9), 57);
+        assert_eq!(word_at(&image, BLOCK + 12), 60);
+        assert_eq!(word_at(&image, BLOCK + 15), 61);
         // The root is inode 1: a directory with 4 entries (., .., etc, dev)
         // and 4 links (., .. and the two subdirectories).
-        let root = 2 * BLOCK + INODE_TRYTES;
+        let root = 57 * BLOCK + INODE_TRYTES;
         assert_eq!(word_at(&image, root), 1);
         assert_eq!(word_at(&image, root + 9), 4);
         assert_eq!(word_at(&image, root + 12), 4 * 27);
         assert_eq!(word_at(&image, root + 3 * 18), 1_765_324_800);
         let root_block = word_at(&image, root + 15) as usize;
-        assert_eq!(root_block, 6);
+        assert_eq!(root_block, 61);
         // Its third entry is "etc": an inode number, then the name.
         assert_eq!(word_at(&image, root_block * BLOCK + 2 * 27), 2);
         assert_eq!(
@@ -639,19 +744,55 @@ mod tests {
 
     #[test]
     fn large_files_use_the_indirect_block() {
-        let mut fs = Fs::new(40, 40);
+        let mut fs = Fs::new(100, 40);
         let big = vec![7_u8; 13 * BLOCK + 1];
         fs.add_file("/big", &big).unwrap();
         let image = fs.image().unwrap();
-        let ino = 2 * BLOCK + 2 * INODE_TRYTES;
+        let ino = 57 * BLOCK + 2 * INODE_TRYTES;
         assert_eq!(word_at(&image, ino + 12), (13 * BLOCK + 1) as i64);
         let indirect = word_at(&image, ino + 15 + 3 * NDIRECT) as usize;
         assert_ne!(indirect, 0);
         let thirteenth = word_at(&image, indirect * BLOCK + 3) as usize;
         assert_eq!(tryte_at(&image, thirteenth * BLOCK), 7);
-        assert_eq!(Fs::new(10, 40).add_file("/x", b"").map(|_| ()), Ok(()));
-        let mut small = Fs::new(8, 40);
+        let mut small = Fs::new(70, 40);
         small.add_file("/big", &big).unwrap();
         assert_eq!(small.image(), Err(FsError::Full));
+        // No room for the journal; and a map that it could not hold.
+        assert_eq!(Fs::new(50, 40).image(), Err(FsError::Full));
+        assert_eq!(Fs::new(9 * BLOCK + 1, 40).image(), Err(FsError::Full));
+        let mut deep = Fs::new(100, 40);
+        deep.add_file("/a/b/c", b"found").unwrap();
+        let image = deep.image().unwrap();
+        assert_eq!(read(&image, "/a/b/c").unwrap(), b"found");
+        assert_eq!(read(&image, "/a/c"), None);
+        assert_eq!(read(&image, "/a/b/c/d"), None);
+    }
+
+    /// A journal is done again only if its header is whole.
+    #[test]
+    fn a_journal_is_recovered() {
+        let mut image = Fs::new(100, 80).image().unwrap();
+        let put = |image: &mut [u8], at: usize, v: i64| {
+            for (i, t) in word_trytes(v).iter().enumerate() {
+                image[2 * (at + i)..][..2].copy_from_slice(&t.to_le_bytes());
+            }
+        };
+        // Block 90 becomes ones: one block, the sequence 5, its number, and
+        // the check that log.c computes: (1 × 1 000 001 + 5) × 1 000 001 + 90.
+        for (n, v) in [1, 1_000_007_000_096, 5, 90].iter().enumerate() {
+            put(&mut image, 2 * BLOCK + 3 * n, *v);
+        }
+        for i in 0..BLOCK {
+            image[2 * (3 * BLOCK + i)] = 1;
+        }
+        assert_eq!(check(&image).len(), 1);
+        let mut torn = image.clone();
+        put(&mut torn, 2 * BLOCK + 9, 91);
+        assert_eq!(recover(&mut torn), 0);
+        assert_eq!(recover(&mut image), 1);
+        assert_eq!(tryte_at(&image, 90 * BLOCK), 1);
+        assert_eq!(tryte_at(&image, 91 * BLOCK - 1), 1);
+        assert_eq!(recover(&mut image), 0);
+        assert_eq!(check(&image), [""; 0]);
     }
 }

@@ -3,13 +3,15 @@
    of entries.
 
    A block is one page, 2187 trytes. Block 0 is unused and block 1 holds
-   the superblock. Metadata is made of words; a file's data holds one
+   the superblock. Blocks change only between begin_op and end_op, through
+   the journal (ADR-0084). Metadata is made of words; a file's data holds one
    octet in each tryte. */
 #include "kernel.h"
 
-#define FSMAGIC 19759822833       /* the trytes 84, 70, 51: "TF3" */
+#define FSMAGIC 20147243322       /* the trytes 84, 70, 52: "TF4" */
 #define IPB 38                    /* inodes per block: 38 × 57 trytes */
 #define INODE_TRYTES 57           /* 19 words */
+#define NMAP 9                    /* blocks of the map: a call may change them all */
 #define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */
 
 struct dirent_k {
@@ -17,8 +19,30 @@ struct dirent_k {
     char name[DIRSIZ];
 };
 
+static word *dinode(word inum, struct buf **bp);
+
 static word sb_size, sb_ninodes, sb_inodestart, sb_bmapstart;
 static struct inode itable[NINODE];
+
+/* Frees the inodes that no entry names: files that were removed while a
+   program had them open, when the machine stopped. */
+static void reclaim(void) {
+    for (word first = 0; first < sb_ninodes; first = first + IPB) {
+        struct buf *b = bread(sb_inodestart + first / IPB);
+        if (b == NULL)
+            continue;
+        const word *d = (const word *)b->data;
+        for (word i = first; i < first + IPB && i < sb_ninodes; i++) {
+            if (d[0] != 0 && d[3] == 0) {
+                struct inode *ip = iget(i);
+                ilock(ip);
+                iput(ip);
+            }
+            d = d + INODE_TRYTES / 3;
+        }
+        brelse(b);
+    }
+}
 
 void fsinit(void) {
     struct buf *b = bread(1);
@@ -31,9 +55,14 @@ void fsinit(void) {
     sb_ninodes = w[2];
     sb_inodestart = w[3];
     sb_bmapstart = w[4];
+    word logstart = w[6];
     brelse(b);
+    if (sb_size > disk_blocks() || sb_size > NMAP * PAGE)
+        panic("the file system does not fit its disk or the journal");
+    loginit(logstart, sb_size);
     for (word i = 0; i < NINODE; i++)
         itable[i].ref = 0;
+    reclaim();
 }
 
 /* Fills block bn with zeros. Returns 0, or −EIO. */
@@ -42,9 +71,9 @@ static word bzero_block(word bn) {
     if (b == NULL)
         return -EIO;
     memset_t((tryte *)b->data, 0, PAGE);
-    word r = bwrite(b);
+    bwrite(b);
     brelse(b);
-    return r;
+    return 0;
 }
 
 /* A free block, zeroed and marked used; 0 if the disk is full, or −EIO.
@@ -57,11 +86,12 @@ static word balloc(void) {
         tryte *map = (tryte *)b->data;
         for (word i = 0; i < PAGE && base + i < sb_size; i++) {
             if (map[i] == 0) {
-                map[i] = 1;
-                word r = bwrite(b);
+                word r = bzero_block(base + i);
+                if (r == 0) {
+                    map[i] = 1;
+                    bwrite(b);
+                }
                 brelse(b);
-                if (r == 0)
-                    r = bzero_block(base + i);
                 return r < 0 ? r : base + i;
             }
         }
@@ -157,18 +187,22 @@ word iupdate(struct inode *ip) {
     for (word i = 0; i <= NDIRECT; i++)
         d[5 + i] = ip->addrs[i];
     d[6 + NDIRECT] = ip->mtime;
-    word r = bwrite(b);
+    bwrite(b);
     brelse(b);
-    return r;
+    return 0;
 }
 
 /* Drops a reference. The last reference to an inode with no links frees
-   it and its blocks. */
+   it and its blocks; if the disk lets nothing change, the next start of the
+   machine does. */
 void iput(struct inode *ip) {
     if (ip->ref == 1 && ip->valid && ip->nlink == 0) {
-        itrunc(ip);
-        ip->type = 0;
-        iupdate(ip);
+        if (begin_op() == 0) {
+            itrunc(ip);
+            ip->type = 0;
+            iupdate(ip);
+            end_op();
+        }
         ip->valid = 0;
     }
     ip->ref--;
@@ -188,15 +222,11 @@ struct inode *ialloc(word type, word *err) {
             memset_t((tryte *)d, 0, INODE_TRYTES);
             d[0] = type;
             d[6 + NDIRECT] = now_seconds();
-            word r = bwrite(b);
+            bwrite(b);
             brelse(b);
-            if (r < 0) {
-                *err = r;
-                return NULL;
-            }
             struct inode *ip = iget(inum);
             ip->valid = 0;
-            r = ilock(ip);
+            word r = ilock(ip);
             if (r < 0) {
                 iput(ip);
                 *err = r;
@@ -243,8 +273,7 @@ static word bmap(struct inode *ip, word bn, word alloc) {
         addr = balloc();
         if (addr > 0) {
             a[bn] = addr;
-            if (bwrite(b) < 0)
-                addr = -EIO;
+            bwrite(b);
         }
     }
     brelse(b);
@@ -310,9 +339,9 @@ static word zero_tail(struct inode *ip) {
     if (b == NULL)
         return -EIO;
     memset_t((tryte *)(b->data + at), 0, PAGE - at);
-    word r = bwrite(b);
+    bwrite(b);
     brelse(b);
-    return r;
+    return 0;
 }
 
 /* Makes the file ip size trytes long: frees the blocks past the end, or
@@ -378,7 +407,8 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
 
 /* Writes n trytes from src at offset off, growing the file; between its end
    and off, if off is past it, is a hole. Data from a process must be octets.
-   Returns the number written, or, if there is none, −errno. */
+   Inside begin_op and end_op, n must end within OPDATA blocks. Returns the
+   number written, or, if there is none, −errno. */
 word writei(struct inode *ip, word user, word src, word off, word n) {
     if (n < 0)
         return -EINVAL;
@@ -427,7 +457,7 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
         if (held != 0)
             memmove_t((tryte *)(held + off % PAGE), dst, m);
         if (err == 0)
-            err = bwrite(b);
+            bwrite(b);
         brelse(b);
         if (err != 0)
             break;
@@ -453,10 +483,13 @@ word iblock(struct inode *ip, word k) {
     word bn = bmap(ip, k, 0);
     if (bn != 0)
         return bn < 0 ? bn : 0;
+    if (begin_op() < 0)
+        return -EIO;
     bn = bmap(ip, k, 1);
-    if (bn <= 0)
-        return bn == 0 ? -ENOSPC : bn;
-    return iupdate(ip);
+    /* An error may leave an indirect block, which the inode must name. */
+    word r = iupdate(ip);
+    end_op();
+    return bn == 0 ? -ENOSPC : bn < 0 ? bn : r;
 }
 
 /* Writes the first n trytes of page, which must be octets, to the block of
@@ -478,15 +511,16 @@ word iwriteback(struct inode *ip, word k, const tryte *page, word n) {
         if (page[i] < 0 || page[i] > 255)
             r = -EINVAL;
     }
+    if (r == 0 && differ)
+        r = begin_op();
     if (r == 0 && differ) {
         memmove_t((tryte *)b->data, page, n);
-        r = bwrite(b);
-    }
-    brelse(b);
-    if (r == 0 && differ) {
+        bwrite(b);
         ip->mtime = now_seconds();
         r = iupdate(ip);
+        end_op();
     }
+    brelse(b);
     return r;
 }
 

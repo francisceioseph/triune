@@ -335,11 +335,11 @@ No program can stop the machine or lose data without an error. It comes first be
 
 ### M24: A file system that survives
 
-- [ ] A journal, so that each call happens whole or not at all; `fsync` and `sync`; `fsck`
+- [x] A journal, so that each call happens whole or not at all; `fsync` and `sync`; `fsck`, as `tos fsck` on the host
 - [ ] Larger files, names of 255 octets, symbolic links, and the times of access and of change of status
 - [ ] Owners, groups, modes and `umask`, with users in `/etc/passwd`
 - [ ] A disk that takes time, by interrupt, so that other programs run meanwhile ([spec §9.11](../../spec/09-platform.md#911-open-questions)); the kernel gains locks that sleep
-- [ ] A test that stops the machine after each write to the disk in a session, and checks the file system every time
+- [x] A test that stops the machine after each write to the disk in a session, and checks the file system every time
 
 *Open:* a journal, as in xv6 and ext3, or copy-on-write, as in ZFS. A journal is smaller and changes less; copy-on-write gives snapshots. The journal is recommended.
 

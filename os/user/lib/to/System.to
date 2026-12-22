@@ -339,6 +339,18 @@ public class TOFile {
         fd = -1;
     }
 
+    // Waits until the disk holds what was written to the file (ADR-0084).
+    public func synchronize() throws {
+        if (fsync(fd) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
+    // Waits until the disk holds every change made so far, of any file.
+    public class func synchronizeAll() {
+        sync();
+    }
+
     // Writes out what the C library holds for standard output or error.
     public func flush() {
         if (fd == 1) {

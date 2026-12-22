@@ -182,11 +182,8 @@ static struct inode *create(const char *pth, word type, word excl, word *err) {
     return ip;
 }
 
-word sys_openat(void) {
-    word r = argpath(0, 1);
-    if (r < 0)
-        return r;
-    int flags = (int)arg(2);
+/* Opens path, which argpath has copied. */
+static word open_path(int flags) {
     int mode = flags & O_ACCMODE;
     struct inode *ip;
     if (flags & O_CREAT) {
@@ -236,6 +233,40 @@ word sys_openat(void) {
         itrunc(ip);
     f->append = (word)((flags & O_APPEND) != 0);
     return fd;
+}
+
+word sys_openat(void) {
+    word r = argpath(0, 1);
+    if (r < 0)
+        return r;
+    int flags = (int)arg(2);
+    if ((flags & (O_CREAT | O_TRUNC)) == 0)
+        return open_path(flags);
+    r = begin_op();
+    if (r == 0) {
+        r = open_path(flags);
+        end_op();
+    }
+    return r;
+}
+
+word sys_sync(void) {
+    log_commit();                 /* sync has no way to fail */
+    return 0;
+}
+
+/* fsync(fd) and fdatasync(fd): a file or a directory. What mappings wrote to
+   the file goes too. All that changed before the call goes to the disk. */
+word sys_fsync(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != FD_INODE)
+        return -EINVAL;
+    struct object *o = f->ip->mapped;
+    word r = o != NULL ? object_sync(o, 0, (f->ip->size + PAGE - 1) / PAGE) : 0;
+    word err = log_commit();
+    return r < 0 ? r : err;
 }
 
 word sys_mkdirat(void) {

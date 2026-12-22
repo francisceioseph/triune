@@ -13,8 +13,8 @@ void kmain(word hart, word base, word ram_end) {
     trapinit();
     binit();
     screeninit();
+    clockinit();                  /* before fsinit, which may date files */
     fsinit();
-    clockinit();
     kseal();
     kputs("memory: ");
     kputnum(kfree_pages());

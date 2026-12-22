@@ -93,3 +93,4 @@ Rules:
 | [0081](0081-growing-stack.md) | Let the stack grow, and give signal handlers a stack of their own | Proposed |
 | [0082](0082-mapped-memory-and-spawn.md) | Map files and shared memory, and start programs without copying the process | Proposed |
 | [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Proposed |
+| [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Proposed |

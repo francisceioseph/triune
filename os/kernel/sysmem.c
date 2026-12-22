@@ -139,12 +139,14 @@ word sys_mprotect(void) {
     return space_protect(myproc()->space, start, end, flags);
 }
 
-/* msync writes at once, with MS_ASYNC too. */
+/* msync puts the pages in the open transaction; MS_SYNC commits it. */
 word sys_msync(void) {
     word start, end;
     word flags = arg(2);
     if (flags < 0 || flags > MS_ASYNC + MS_INVALIDATE + MS_SYNC
         || (flags % 2 == MS_ASYNC && flags >= MS_SYNC) || argrange(&start, &end) < 0)
         return -EINVAL;
-    return space_sync(myproc()->space, start, end);
+    word r = space_sync(myproc()->space, start, end);
+    word err = flags >= MS_SYNC ? log_commit() : 0;
+    return r < 0 ? r : err;
 }

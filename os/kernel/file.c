@@ -92,10 +92,26 @@ word filewrite(struct file *f, word src, word n) {
     if (f->type == FD_INODE) {
         if (f->append)
             f->off = f->ip->size;
-        word r = writei(f->ip, 1, src, f->off, n);
-        if (r > 0)
-            f->off = f->off + r;
-        return r;
+        word done = 0;
+        word r;
+        /* In steps that the journal has room for (ADR-0084). */
+        do {
+            word m = OPDATA * PAGE - f->off % PAGE;
+            if (m > n - done)
+                m = n - done;
+            r = begin_op();
+            if (r == 0) {
+                r = writei(f->ip, 1, src + done, f->off, m);
+                end_op();
+            }
+            if (r > 0) {
+                f->off = f->off + r;
+                done = done + r;
+            }
+            if (r < m)
+                break;
+        } while (done < n);
+        return done > 0 ? done : r;
     }
     return -EBADF;
 }

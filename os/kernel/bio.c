@@ -1,6 +1,7 @@
 /* bio.c: the block cache. Each buffer is one page of RAM, so the disk moves
    a block straight into it. The buffers form a list from the most to the
-   least recently used; bread reuses the last one that nobody holds. */
+   least recently used; bread reuses the last one that nobody holds. The
+   journal holds those that changed until they are on the disk (log.c). */
 #include "kernel.h"
 
 static struct buf bufs[NBUF];
@@ -11,11 +12,12 @@ void binit(void) {
     head.prev = &head;
     for (word i = 0; i < NBUF; i++) {
         struct buf *b = &bufs[i];
-        b->data = kalloc();
+        b->data = kalloc_raw();
         if (b->data == 0)
             panic("binit");
         b->valid = 0;
         b->refcnt = 0;
+        b->logged = 0;
         b->blockno = -1;
         b->next = head.next;
         b->prev = &head;
@@ -48,11 +50,6 @@ struct buf *bread(word blockno) {
         }
     }
     panic("bread: no buffers");
-}
-
-/* Writes a buffer through to the disk. Returns 0, or −EIO. */
-word bwrite(struct buf *b) {
-    return disk_rw(b->blockno, b->data, 1);
 }
 
 /* Releases a buffer and moves it to the front of the list. */

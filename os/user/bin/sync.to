@@ -1,0 +1,24 @@
+// sync: puts on the disk every change made so far; or, with names, the
+// changes of those files and directories, and tells whether it could.
+module Sync;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    if (args.count() == 1) {
+        TOFile.synchronizeAll();
+        return 0;
+    }
+    int status = 0;
+    for (int i = 1; i < args.count(); i++) {
+        do {
+            TOFile f = try TOFile.reading(args.at(i));
+            try f.synchronize();
+        } catch let e {
+            e.report(program: "sync");
+            status = 1;
+        }
+    }
+    return status;
+}

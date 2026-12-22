@@ -27,7 +27,10 @@ typedef __tryte tryte;
                                      processes share */
 #define EXEC_HEADER 168           /* octets of an executable's header (spec §12.6) */
 #define SEGMENTS 3                /* of an executable: text, constants and data */
-#define NBUF 32                   /* blocks in the cache */
+#define LOGSIZE 54                /* blocks of the journal, without its header */
+#define OPBLOCKS 27               /* the most that one step of a call changes */
+#define OPDATA 12                 /* of which a write fills with data */
+#define NBUF 81                   /* blocks in the cache: more than LOGSIZE */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
                                      the pointers to them (ADR-0074) */
@@ -332,13 +335,21 @@ word disk_blocks(void);
 /* bio.c */
 struct buf {
     word valid, refcnt, blockno;
+    word logged;                  /* whether the open transaction has it */
     word data;                    /* the address of the buffer's page */
     struct buf *prev, *next;
 };
 void binit(void);
 struct buf *bread(word blockno);
-word bwrite(struct buf *b);
 void brelse(struct buf *b);
+
+/* log.c */
+void loginit(word logstart, word size);
+word begin_op(void);
+void end_op(void);
+void bwrite(struct buf *b);
+word log_commit(void);
+void log_tick(void);
 
 /* time.c */
 void clockinit(void);

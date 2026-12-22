@@ -240,6 +240,18 @@ int ftruncate(int fd, off_t length) {
     return (int)ret(__syscall(46, fd, (word)length, 0, 0, 0));
 }
 
+int fsync(int fd) {
+    return (int)ret(__syscall(82, fd, 0, 0, 0, 0));
+}
+
+int fdatasync(int fd) {
+    return (int)ret(__syscall(83, fd, 0, 0, 0, 0));
+}
+
+void sync(void) {
+    __syscall(81, 0, 0, 0, 0, 0);
+}
+
 int truncate(const char *path, off_t length) {
     int fd = open(path, O_WRONLY);
     if (fd < 0)

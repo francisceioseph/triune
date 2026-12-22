@@ -106,8 +106,10 @@ void usertrap(void) {
         p->tf.epc = p->tf.epc + 3;
         syscall();
     } else if (cause < 0) {
-        if (devintr(cause) == 2)
+        if (devintr(cause) == 2) {
+            log_tick();
             yield();
+        }
     } else {
         word fault = -EFAULT;
         if (cause >= 14 && cause <= 16)

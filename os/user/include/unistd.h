@@ -34,6 +34,9 @@ int link(const char *old, const char *new);
 #define R_OK 4
 int access(const char *path, int mode);
 int ftruncate(int fd, off_t length);
+int fsync(int fd);
+int fdatasync(int fd);
+void sync(void);
 int truncate(const char *path, off_t length);
 void *sbrk(long inc);
 int brk(void *addr);

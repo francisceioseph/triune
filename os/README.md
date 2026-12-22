@@ -19,6 +19,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
 | [tests/sh.rs](tests/sh.rs), [tests/ports.rs](tests/ports.rs) | tests that compare the shell with `dash`, and the programs of `ports/` with the same on Linux |
+| [tests/journal.rs](tests/journal.rs) | stops the machine after each write to the disk, and checks the file system each time |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
 ## The programs
@@ -27,7 +28,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `rm`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `TUI` and `Canvas` | the window of Paint alone on the screen: it draws pictures with the mouse, and `workspace` shows the same window among its others (milestones M14 and M20, [ADR-0075](../docs/adr/0075-pictures-in-windows.md)) |
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery` and `paint`, a menu for the window in front, and windows that move and overlap (milestones M15 to M19, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
@@ -58,6 +59,8 @@ cargo run --release -p tos -- run
 
 `exit`, or Ctrl-D on an empty line, stops the machine, and `tos` exits with its status. Ctrl-C interrupts the program in the foreground, not the shell. Since Ctrl-C goes to Triune OS, a machine that no longer answers is stopped from another terminal, by killing `tos`.
 
+`tos fsck IMAGE` says what is wrong with the file system of a disk image, and changes nothing. A machine that was stopped at any moment leaves nothing wrong.
+
 `tos DIR` only builds, and `tvm` runs what it built:
 
 ```bash
@@ -83,7 +86,7 @@ cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/d
 | `time.c` | the clocks: `clock_gettime`, `nanosleep` and `utimensat` |
 | `screen.c`, `poll.c` | `/dev/screen` and `/dev/pointer` (ADR-0055), and `ppoll` |
 | `console.c`, `disk.c` | the console's line discipline and the disk driver |
-| `bio.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the file system, open files, pipes |
+| `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes |
 | `printf.c`, `string.c` | output and memory routines |
 
 Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):

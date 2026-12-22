@@ -20,6 +20,7 @@ use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 const USAGE: &str = "\
 Usage: tos [DIR]
        tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
+       tos fsck IMAGE
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 (firmware.tim), the kernel (kernel.tim) and the system disk (disk.img).
@@ -31,6 +32,10 @@ as does a disk of an older format, with a warning.
 The shell's exit, or Ctrl-D on an empty line, stops the machine, and tos
 exits with its status. The machine's clock follows this computer's, and
 the console shows the size of this terminal.
+
+tos fsck says what is wrong with the file system of a disk image, and
+changes nothing. What the journal holds counts as done, as it will be at
+the next boot.
 
 Options of run:
   --fresh            build a new disk.img even if one exists
@@ -379,6 +384,39 @@ fn paint(mut window: Window, shared: &Shared) {
     }
 }
 
+/// `tos fsck`: checks the disk image `path`. The status is 1 if something is
+/// wrong with it.
+fn fsck(path: &str) -> ExitCode {
+    let mut image = match fs::read(path) {
+        Ok(image) => image,
+        Err(e) => {
+            eprintln!("tos: {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let blocks = tos::mkfs::recover(&mut image);
+    if blocks > 0 {
+        println!("{path}: the journal holds {blocks} blocks, for the next boot");
+    }
+    // Files that were open without a name are no error: the kernel frees them.
+    let (orphans, wrong): (Vec<_>, Vec<_>) = tos::mkfs::check(&image)
+        .into_iter()
+        .partition(|w| w.ends_with(tos::mkfs::NO_NAME));
+    if !orphans.is_empty() {
+        let n = orphans.len();
+        println!("{path}: {n} files without a name, which the next boot frees");
+    }
+    for w in &wrong {
+        println!("{path}: {w}");
+    }
+    if wrong.is_empty() {
+        println!("{path}: right");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -402,6 +440,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if args.first().is_some_and(|a| a == "fsck") {
+        let [_, image] = args.as_slice() else {
+            eprintln!("tos: fsck takes one image\n\n{USAGE}");
+            return ExitCode::from(USAGE_ERROR);
+        };
+        return fsck(image);
     }
     if args.len() > 1 {
         eprintln!("tos: too many arguments\n\n{USAGE}");

@@ -71,6 +71,30 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
     let kept = std::fs::read(dir.join("disk.old1.img")).expect("the old disk is kept");
     assert_eq!(kept, b"not a disk");
 
+    let image = dir.join("disk.img");
+    let fsck = || {
+        Command::new(env!("CARGO_BIN_EXE_tos"))
+            .arg("fsck")
+            .arg(&image)
+            .output()
+            .expect("runs")
+    };
+    let right = fsck();
+    assert_eq!(right.status.code(), Some(0), "{right:?}");
+    assert!(right.stdout.ends_with(b"disk.img: right\n"), "{right:?}");
+    let mut octets = std::fs::read(&image).expect("the disk");
+    // The map says that the disk's last block is used.
+    let map = 77 * 4374;
+    assert_eq!(octets[map], 1, "block 0 is used: the map is at 77");
+    octets[map + 2 * 6560] = 1;
+    std::fs::write(&image, octets).expect("written");
+    let wrong = fsck();
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong.stdout).contains("block 6560 is marked 1"),
+        "{wrong:?}"
+    );
+
     let bad = tos_run(&["--nope"], "");
     assert_eq!(bad.status.code(), Some(64));
     let _ = std::fs::remove_dir_all(&dir);

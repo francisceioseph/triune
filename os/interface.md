@@ -92,6 +92,9 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
 | 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 80 | `fstat` | fd, address | 0; writes `struct stat` (§5) |
+| 81 | `sync` | | 0, once the disk holds every change made before the call |
+| 82 | `fsync` | fd | 0, once the disk holds every change made before the call, what mappings wrote to the file included; `EINVAL` for a pipe or a device; `EIO` |
+| 83 | `fdatasync` | fd | as `fsync` |
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of the last change to `times[1]`, or to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; the time of access is not kept; path MUST NOT be 0; flags are ignored |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
@@ -187,6 +190,14 @@ A `read` or a `write` that something stops on the way, such as an error, a full 
 A `write` past the end of a file, after `lseek`, leaves a **hole** between them: it reads as zeros, and whole blocks of it take no room on the disk.
 
 A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
+
+### The disk when the machine stops
+
+The machine may stop at any moment ([ADR-0084](../docs/adr/0084-a-journal.md)). When it starts again, the file system is as it was after some call: each call before that one has happened whole, and nothing after it.
+
+- What a `write` of more than 26 244 octets writes may be there in part, up to one of its blocks.
+- After `fsync`, `fdatasync`, `sync` or `msync` with `MS_SYNC` has returned 0, nothing before it is lost. The kernel also puts changes on the disk when no process can run, when the machine stops because the first process ended, and once a change is 5 seconds old.
+- An error of the disk on writing shows as `EIO` from `fsync`. While the disk takes no changes, calls that change files may fail with `EIO`.
 
 ### The console
 

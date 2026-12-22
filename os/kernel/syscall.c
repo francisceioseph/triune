@@ -51,6 +51,9 @@ word sys_nanosleep(void);
 word sys_utimensat(void);
 word sys_wait4(void);
 
+word sys_sync(void);
+word sys_fsync(void);
+
 /* Argument n, in 0 … 4. */
 word arg(word n) {
     struct trapframe *tf = &myproc()->tf;
@@ -75,6 +78,15 @@ word fetchstr(word addr, char *buf, word max) {
     return n;
 }
 
+/* A call that changes files, as one step of the journal. */
+static word changing(word (*call)(void)) {
+    if (begin_op() < 0)
+        return -EIO;
+    word r = call();
+    end_op();
+    return r;
+}
+
 void syscall(void) {
     struct proc *p = myproc();
     word r;
@@ -83,11 +95,11 @@ void syscall(void) {
     case 23: r = sys_dup(); break;
     case 24: r = sys_dup3(); break;
     case 29: r = sys_ioctl(); break;
-    case 34: r = sys_mkdirat(); break;
-    case 35: r = sys_unlinkat(); break;
-    case 37: r = sys_linkat(); break;
-    case 38: r = sys_renameat(); break;
-    case 46: r = sys_ftruncate(); break;
+    case 34: r = changing(sys_mkdirat); break;
+    case 35: r = changing(sys_unlinkat); break;
+    case 37: r = changing(sys_linkat); break;
+    case 38: r = changing(sys_renameat); break;
+    case 46: r = changing(sys_ftruncate); break;
     case 48: r = sys_faccessat(); break;
     case 49: r = sys_chdir(); break;
     case 56: r = sys_openat(); break;
@@ -99,7 +111,10 @@ void syscall(void) {
     case 73: r = sys_ppoll(); break;
     case 64: r = sys_write(); break;
     case 80: r = sys_fstat(); break;
-    case 88: r = sys_utimensat(); break;
+    case 81: r = sys_sync(); break;
+    case 82: r = sys_fsync(); break;
+    case 83: r = sys_fsync(); break;
+    case 88: r = changing(sys_utimensat); break;
     case 93: r = sys_exit(); break;
     case 94: r = sys_exit(); break;
     case 101: r = sys_nanosleep(); break;
