@@ -194,12 +194,18 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
     if (ip == NULL)
         return err;
     word h[HEADER_WORDS];
-    err = read_header(ip, h, USER_BASE, BRK_TOP);
-    word text = h[H_SEGMENT];
-    word entry = h[H_ENTRY];
-    if (err == 0 && (h[H_STAMP] != 0 || entry % 3 != 0 || entry < text
-                     || entry >= text + h[H_SEGMENT + 1]))
-        err = -ENOEXEC;
+    word euid = (int)ip->mode & S_ISUID ? ip->uid : p->euid;
+    word egid = (int)ip->mode & S_ISGID ? ip->gid : p->egid;
+    err = ip->type == T_FILE ? allowed(ip, MAY_EXEC) : -EACCES;
+    if (err == 0)
+        err = read_header(ip, h, USER_BASE, BRK_TOP);
+    word entry = 0;
+    if (err == 0) {
+        word text = h[H_SEGMENT];
+        entry = h[H_ENTRY];
+        if (h[H_STAMP] != 0 || entry % 3 != 0 || entry < text || entry >= text + h[H_SEGMENT + 1])
+            err = -ENOEXEC;
+    }
     if (err != 0) {
         iput(ip);
         return err;
@@ -235,6 +241,10 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         space_put(old);
     give_back(p);
     memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
+    p->euid = euid;
+    p->suid = euid;
+    p->egid = egid;
+    p->sgid = egid;
     p->tf.epc = entry;
     p->tf.sp = sp;
     p->tf.a0 = argc;

@@ -55,8 +55,9 @@ static const char *const paths[] = {
 
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
-    17, 23, 24, 29, 34, 35, 37, 38, 46, 48, 49, 56, 57, 59, 61, 62, 63, 64, 73, 80, 88, 101,
-    103, 113, 124, 129, 132, 133, 134, 135, 139, 154, 155, 160, 165, 172, 173, 179, 214, 215,
+    17, 23, 24, 29, 34, 35, 36, 37, 38, 46, 48, 49, 52, 53, 54, 55, 56, 57, 59, 61, 62, 63,
+    64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 139, 143, 144,
+    145, 146, 154, 155, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
     220, 221, 222, 226, 227, 260,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
@@ -147,7 +148,7 @@ static void handle(int s) {
 static long tally(long more) {
     char text[10] = "";
     close(15);                    /* so that there is one to open */
-    int fd = open("/tally", O_RDWR | O_CREAT);
+    int fd = open("/tally", O_RDWR | O_CREAT, 0666);
     read(fd, text, 9);
     long n = atol(text) + more;
     if (more > 0) {
@@ -166,6 +167,12 @@ static word mapped(void) {
 
 static word length(void) {
     return pick(9) == 0 ? odd_number() : 1 + pick(5 * 2187);
+}
+
+/* A user or a group. */
+static word owner(void) {
+    word k = pick(6);
+    return k == 0 ? -1 : k == 1 ? odd_number() : k < 4 ? 1000 : 0;
 }
 
 /* One call. Those that may wait for ever get an alarm first. */
@@ -208,6 +215,50 @@ static void call(word depth) {
         b = n == 35 ? path_to_lose() : path();
         c = pick(2) * 512;
         break;
+    case 36:
+        a = pick(2) == 0 ? path() : address();
+        b = -100;
+        c = path();
+        break;
+    case 53:
+    case 54:
+        a = -100;
+        b = path_to_lose();
+        c = n == 53 ? pick(4096) : owner();
+        d = owner();
+        e = pick(2) * 256;
+        break;
+    case 52:
+    case 55:
+        /* The console and the null device stay as they are. */
+        a = descriptor();
+        if (a >= 0 && a < 3)
+            return;
+        b = n == 52 ? pick(4096) : owner();
+        c = owner();
+        break;
+    case 82:
+        if (pick(9) != 0)
+            return;               /* it writes to the disk */
+        a = descriptor();
+        break;
+    case 143:
+    case 144:
+    case 145:
+    case 146:
+        /* A child that is no longer root gets little done. */
+        if (pick(9) != 0)
+            return;
+        a = owner();
+        b = owner();
+        break;
+    case 78:
+    case 79:
+        a = -100;
+        b = path();
+        c = address();
+        d = n == 78 ? count() : pick(2) * 256;
+        break;
     case 37:
     case 38:
         a = -100;
@@ -221,7 +272,9 @@ static void call(word depth) {
     case 56:
         a = -100;
         b = path();
-        c = pick(3) + pick(2) * 64 + pick(2) * 512 + pick(2) * 1024 + (pick(9) == 0 ? 128 : 0);
+        c = pick(3) + pick(2) * 64 + pick(2) * 512 + pick(2) * 1024 + (pick(9) == 0 ? 128 : 0)
+            + (pick(9) == 0 ? 131072 : 0);
+        d = pick(4096);
         break;
     case 59:
         a = address();
@@ -368,6 +421,11 @@ static void child(void) {
     dup(0);
     dup(0);
     chdir("/w");
+    /* One in three is no root, and the files of the others may be closed. */
+    if (pick(3) == 0) {
+        setgid(1000);
+        setuid(1000);
+    }
     for (int s = 1; s < NSIG; s++)
         handle(s);
     vector[0] = "fuzz";
@@ -473,7 +531,8 @@ int main(void) {
     setpgid(0, 0);
     for (int s = 1; s < NSIG; s++)
         signal(s, SIG_IGN);
-    mkdir("/w", 0755);
+    umask(0);
+    mkdir("/w", 0777);
     pid_t last = getpid();
     tally(1);
     int i;
@@ -499,7 +558,8 @@ int main(void) {
         waitpid(next, NULL, 0);
         last = next;
         if (i % 20 == 19) {
-            mkdir("/w", 0755);
+            mkdir("/w", 0777);
+            chmod("/w", 0777);
             if (chdir("/w") == 0)
                 clear();
             chdir("/");
@@ -507,7 +567,7 @@ int main(void) {
     }
     sleep(1);
     /* The system still works. */
-    int fd = open("/after", O_RDWR | O_CREAT);
+    int fd = open("/after", O_RDWR | O_CREAT, 0644);
     char buf[6] = "";
     write(fd, "still", 5);
     lseek(fd, 0, SEEK_SET);

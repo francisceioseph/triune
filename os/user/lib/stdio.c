@@ -59,7 +59,7 @@ FILE *fopen(const char *path, const char *mode) {
         errno = EINVAL;
         return NULL;
     }
-    int fd = open(path, flags);
+    int fd = open(path, flags, 0666);
     if (fd < 0)
         return NULL;
     FILE *f = malloc(sizeof(FILE));

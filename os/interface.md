@@ -76,15 +76,19 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 23 | `dup` | fd | the lowest free descriptor |
 | 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
 | 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on the console: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
-| 34 | `mkdirat` | dirfd, path, mode | 0; mode is ignored |
+| 34 | `mkdirat` | dirfd, path, mode | 0; the directory gets mode, without the bits of the `umask` |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 36 | `symlinkat` | target, newdirfd, new | 0; makes a symbolic link that holds the target, 1 … 1023 octets, which need not exist |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; a symbolic link gets the name itself, unless flags is 1024 (`AT_SYMLINK_FOLLOW`); other flags are `EINVAL` |
 | 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
 | 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
-| 48 | `faccessat` | dirfd, path, mode | 0 if the path exists: there are no permissions; `EINVAL` for a mode outside 0 … 7 |
+| 48 | `faccessat` | dirfd, path, mode | 0 if the path exists and the *real* user may read (4), write (2) or run (1) it, a sum of these in mode, or 0; `EACCES`; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
-| 56 | `openat` | dirfd, path, flags | a descriptor; see §3; `ETXTBSY` for writing to a program that a process runs |
+| 52 | `fchmod` | fd, mode | 0; as `fchmodat` for an open file |
+| 53 | `fchmodat` | dirfd, path, mode | 0; sets the 12 bits of the mode (*Owners and modes*, §3), following links; `EPERM` for a file of another user |
+| 54 | `fchownat` | dirfd, path, uid, gid, flags | 0; sets the owner and the group, each unless it is −1, and takes the set-ID bits of a file away; only user 0 may, but an owner may give its file to its own effective group; else `EPERM`; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
+| 55 | `fchown` | fd, uid, gid | 0; as `fchownat` for an open file |
+| 56 | `openat` | dirfd, path, flags, mode | a descriptor; see §3; a file that it makes gets mode, without the bits of the `umask`; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
 | 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
@@ -98,29 +102,36 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 81 | `sync` | | 0, once the disk holds every change made before the call |
 | 82 | `fsync` | fd | 0, once the disk holds every change made before the call, what mappings wrote to the file included; `EINVAL` for a pipe or a device; `EIO` |
 | 83 | `fdatasync` | fd | as `fsync` |
-| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); `UTIME_OMIT` (1 073 741 822) leaves it; path MUST NOT be 0; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
+| 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); the caller MUST own the file, else `EPERM`, or, for now only, be allowed to write to it, else `EACCES`; `UTIME_OMIT` (1 073 741 822) leaves it; path MUST NOT be 0; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
 | 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, or 1 (`CLOCK_MONOTONIC`), the time since the machine started; `EINVAL` for any other clock |
 | 124 | `sched_yield` | | 0 |
-| 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31 |
+| 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31, `EPERM` if none of them may get it: a process may signal those whose real or saved user is its real or effective one, and user 0 all |
 | 132 | `sigaltstack` | new, old | 0; writes the `stack_t` (§5) at old and sets it from new, each unless it is 0; `EPERM` while a handler runs on it, `ENOMEM` for a size under 2048 (`MINSIGSTKSZ`), `EINVAL` for flags other than 0 and `SS_DISABLE` (2) |
 | 133 | `rt_sigsuspend` | set, size | `EINTR`, once a signal acts, with set blocked meanwhile; size MUST be 8 |
 | 134 | `rt_sigaction` | signal, act, oldact, size | 0; `struct sigaction` (§5); a handler MUST come with `SA_RESTORER` (0x04000000) and a restorer that calls `rt_sigreturn`; `EINVAL` for `SIGKILL` and `SIGSTOP`; size MUST be 8 |
 | 135 | `rt_sigprocmask` | how, set, oldset, size | 0; how 0 blocks, 1 unblocks, 2 sets; `SIGKILL` and `SIGSTOP` cannot be blocked; size MUST be 8 |
 | 139 | `rt_sigreturn` | | returns from a handler, through the frame the kernel left at `sp` |
+| 143 | `setregid` | gid, egid | 0; as `setreuid`, for the groups |
+| 144 | `setgid` | gid | 0; as `setuid`, for the groups; it is the effective user 0 that may set any |
+| 145 | `setreuid` | uid, euid | 0; sets the real and the effective user, each unless it is −1: the real one to the real or the effective one, and the effective one to any of the three, unless the effective user is 0; else `EPERM`. The saved user becomes the effective one if the real one is set, or if the effective one is set to another than the real one |
+| 146 | `setuid` | uid | 0; user 0 sets all three; others the effective one, to the real or the saved one, else `EPERM` |
 | 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid, 0 for its own id; `EPERM` if no process is in group pgid |
 | 155 | `getpgid` | pid | the group of pid, 0 for the caller |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
 | 165 | `getrusage` | who, address | 0; writes `struct rusage` (§5) for the process, who 0, or for the children it waited for and theirs, −1 |
+| 166 | `umask` | mask | the last one; the bits of mask in 0777 are taken from the mode of what the process makes |
 | 172 | `getpid` | | the process's id |
 | 173 | `getppid` | | its parent's id, or 0 |
+| 174, 175 | `getuid`, `geteuid` | | the real user, the effective user |
+| 176, 177 | `getgid`, `getegid` | | the real group, the effective group |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 215 | `munmap` | address, length | 0; takes away the pages from the address, a multiple of 2187, on; those that are not there are no error |
 | 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. Other flags are `EINVAL` |
-| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6; `ETXTBSY` for a file that is open for writing |
+| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6; `ETXTBSY` for a file that is open for writing; `EACCES` for one that the caller may not run |
 | 222 | `mmap` | address, length, protection, flags, fd, offset | the address of the mapping; see *Mapped memory* |
 | 226 | `mprotect` | address, length, protection | 0; `ENOMEM` if some page is not there, `EACCES` to write to a shared file that was not open for writing |
 | 227 | `msync` | address, length, flags | 0, once the shared files in the range are on the disk; `EINVAL` if a page of one holds a tryte outside 0 … 255; `MS_ASYNC` (1), `MS_INVALIDATE` (2) and `MS_SYNC` (4) do the same, and 1 and 4 together are `EINVAL` |
@@ -193,7 +204,30 @@ A `read` or a `write` that something stops on the way, such as an error, a full 
 
 A `write` past the end of a file, after `lseek`, leaves a **hole** between them: it reads as zeros, and whole blocks of it take no room on the disk.
 
-A directory can be opened only for reading. Files have no owners or permissions: every process may read and write every file.
+A directory can be opened only for reading.
+
+### Owners and modes
+
+Each file has an owner, a group and a mode of 12 bits ([ADR-0086](../docs/adr/0086-owners-and-modes.md)). A process has a real, an effective and a saved user, the same three for groups, and a `umask`, which `fork` and `execve` keep. The first process has user 0, group 0 and `umask` 022. A user or a group is a number in 0 … 4 294 967 294.
+
+| Octal | Bit |
+|------:|-----|
+| `0400`, `0200`, `0100` | the owner may read, write, execute |
+| `0040`, `0020`, `0010` | so may the group |
+| `0004`, `0002`, `0001` | so may the others |
+| `4000` | a program runs with the file's owner as its effective and saved user |
+| `2000` | the same for the group; in a directory, what is made there gets the group of the directory, and a new directory also this bit |
+| `1000` | in a directory, a name can be removed or renamed only by the owner of the file, that of the directory, or user 0: else `EPERM` |
+
+The effective user has the owner's three bits if the file is its own; else, if the file has its effective group, the group's; else the others'. User 0 may do everything, but executes only a file that somebody may. What the bits do not allow is `EACCES`:
+
+- reading, writing or both, when `openat` opens a file that is there; a descriptor keeps what it was opened for;
+- executing a directory, to go through it in a path or to make it the working directory;
+- writing and executing a directory, to make, remove or rename what is in it;
+- writing a directory that moves to another one;
+- executing a file, for `execve`.
+
+A new file belongs to the effective user and group of its maker, but for the bit `2000` above. The mode of a symbolic link is `0777`, and nothing asks for it. A `write`, `ftruncate` or `O_TRUNC` by any user but 0 takes the bits `4000` and `2000` of a file away.
 
 ### Symbolic links
 
@@ -320,12 +354,12 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 |-------:|-------|------|-------|
 | 0–7 | `st_dev` | `unsigned long` | 1, or 0 for a pipe |
 | 8–15 | `st_ino` | `unsigned long` | the inode number |
-| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe; and the mode: `0755` for a directory, `0644` for a file, `0777` for a link, `0666` for a device |
+| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe; and the mode of §3; a pipe has `0600` |
 | 20–23 | `st_nlink` | `unsigned int` | the links |
 | 24–31 | `st_size` | `long` | the size in octets |
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
-| 40–43 | `st_uid` | `unsigned int` | 0 |
-| 44–47 | `st_gid` | `unsigned int` | 0 |
+| 40–43 | `st_uid` | `unsigned int` | the owner; of a pipe, the effective user that asks |
+| 44–47 | `st_gid` | `unsigned int` | the group, in the same way |
 | 48–55 | `st_atime` | `long` | the last time that it was read (§3) |
 | 56–63 | `st_ctime` | `long` | the last change of anything about the file |
 

@@ -19,9 +19,9 @@ const LIMIT: u64 = 400_000_000;
 const RAM: usize = 9_565_938;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 13] = [
-    "init", "sh", "echo", "cat", "test", "true", "false", "sort", "grep", "ls", "env", "printf",
-    "wc",
+const PROGRAMS: [&str; 14] = [
+    "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "env",
+    "printf", "wc",
 ];
 
 /// Boots with `files` on the disk, types `input` at the shell, and returns how
@@ -177,7 +177,7 @@ fn scripts_run_by_name_and_functions_at_the_prompt() {
         ("/bin/tool", "#!/bin/sh\necho \"$0: $# of $1\"\nexit 5\n"),
         ("/w/mine", "tool \"$@\"\necho \"mine $?\"\n"),
     ];
-    let input = "tool a b\necho $?\ncd /w\n./mine 'x y'\nenv ./mine z\n./mine | cat\n\
+    let input = "tool a b\necho $?\ncd /w\n./mine\nchmod +x mine\n./mine 'x y'\nenv ./mine z\n./mine | cat\n\
                  hi() {\necho \"hi $1\"\n}\nhi Ada\n\
                  case $# in\n0) echo none\nesac\nreturn\n/w\necho $?\nexit 3\n";
     let (stop, output) = boot(&files, input);
@@ -187,6 +187,7 @@ fn scripts_run_by_name_and_functions_at_the_prompt() {
         "/ $ tool a b\n/bin/tool: 2 of a\n\
          / $ echo $?\n5\n\
          / $ cd /w\n\
+         /w $ ./mine\nsh: ./mine: Permission denied\n/w $ chmod +x mine\n\
          /w $ ./mine 'x y'\n/bin/tool: 1 of x y\nmine 5\n\
          /w $ env ./mine z\n/bin/tool: 1 of z\nmine 5\n\
          /w $ ./mine | cat\n/bin/tool: 0 of \nmine 5\n\

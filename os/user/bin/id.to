@@ -1,0 +1,63 @@
+// id: who runs it: the real user and group, and the effective ones if they
+// differ. With a name, that user. -u and -g give one number, and -n its name.
+module Id;
+
+cimport "unistd.h";
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOFile out = TOFile.standardOutput();
+    bool user = false;
+    bool group = false;
+    bool name = false;
+    int i = 1;
+    for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
+        TOString flags = args.at(i);
+        for (int k = 1; k < flags.length(); k++) {
+            int f = flags.octet(at: k);
+            user = user || f == 'u';
+            group = group || f == 'g';
+            name = name || f == 'n';
+            if (f != 'u' && f != 'g' && f != 'n') {
+                user = group = true;
+            }
+        }
+    }
+    if ((user && group) || (name && !user && !group) || i + 1 < args.count()) {
+        try? TOFile.standardError().write("usage: id [-u | -g] [-n] [USER]\n");
+        return 2;
+    }
+    int uid = (int)getuid();
+    int gid = (int)getgid();
+    int euid = (int)geteuid();
+    int egid = (int)getegid();
+    if (i < args.count()) {
+        TOUser? found = TOUser.named(args.at(i));
+        guard let who = found else {
+            try? TOFile.standardError().write("id: \(args.at(i)): no such user\n");
+            return 1;
+        }
+        uid = euid = who.identifier;
+        gid = egid = who.group;
+    }
+    if (user) {
+        TOString line = name ? TOUser.name(ofUser: euid) : #(euid).description();
+        try? out.write("\(line)\n");
+        return 0;
+    }
+    if (group) {
+        TOString line = name ? TOUser.name(ofGroup: egid) : #(egid).description();
+        try? out.write("\(line)\n");
+        return 0;
+    }
+    TOString line = "uid=\(uid)(\(TOUser.name(ofUser: uid))) gid=\(gid)(\(TOUser.name(ofGroup: gid)))";
+    if (euid != uid) {
+        line = line.appending(" euid=\(euid)(\(TOUser.name(ofUser: euid)))");
+    }
+    if (egid != gid) {
+        line = line.appending(" egid=\(egid)(\(TOUser.name(ofGroup: egid)))");
+    }
+    try? out.write("\(line)\n");
+    return 0;
+}

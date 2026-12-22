@@ -24,7 +24,7 @@ static void show_cwd(const char *what, size_t size) {
 
 /* Opens path, made if missing, and closes it. */
 static int make(const char *path) {
-    int fd = open(path, O_WRONLY | O_CREAT);
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
     if (fd < 0)
         return -1;
     close(fd);
@@ -44,7 +44,7 @@ int main(void) {
             for (int i = 0; i < FILES; i++) {
                 char name[16];
                 sprintf(name, "/f%d_%d", c, i);
-                n += open(name, O_RDWR | O_CREAT) >= 0;
+                n += open(name, O_RDWR | O_CREAT, 0644) >= 0;
             }
             write(ready[1], n == FILES ? "y" : "n", 1);
             sleep(1);             /* with every file open */

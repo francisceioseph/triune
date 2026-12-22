@@ -121,8 +121,8 @@ fn init_runs_the_shell_with_its_arguments() {
 fn the_m4_demo_boots_to_a_shell() {
     let input = "uname -a\n\
                  ls /bin\n\
-                 mkdir /home\n\
-                 cd /home\n\
+                 mkdir w\n\
+                 cd w\n\
                  echo 'ternary is balanced' > notes.txt\n\
                  echo 'binary is not' >> notes.txt\n\
                  cat notes.txt\n\
@@ -142,37 +142,37 @@ fn the_m4_demo_boots_to_a_shell() {
     assert_eq!(stop, Stop::Exit(7), "{output}");
     let expected = format!(
         "{MOTD}\
-         / $ uname -a\n\
+         /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
-         / $ ls /bin\n\
-         [\ncalc\ncat\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\ninit\nkill\nkilo\nln\nls\nmkdir\nmore\nmv\npaint\nprintf\npwd\nreadlink\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsync\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzforth\nzoo\n\
-         / $ mkdir /home\n\
-         / $ cd /home\n\
-         /home $ echo 'ternary is balanced' > notes.txt\n\
-         /home $ echo 'binary is not' >> notes.txt\n\
-         /home $ cat notes.txt\n\
+         /home/me $ ls /bin\n\
+         [\ncalc\ncat\nchmod\nchown\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\nid\ninit\nkill\nkilo\nln\nls\nmkdir\nmore\nmv\npaint\nprintf\npwd\nreadlink\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzforth\nzoo\n\
+         /home/me $ mkdir w\n\
+         /home/me $ cd w\n\
+         /home/me/w $ echo 'ternary is balanced' > notes.txt\n\
+         /home/me/w $ echo 'binary is not' >> notes.txt\n\
+         /home/me/w $ cat notes.txt\n\
          ternary is balanced\n\
          binary is not\n\
-         /home $ grep balanced notes.txt | wc -c\n     20\n\
-         /home $ ls -l\n\
-         -   1       34 1970-01-01 notes.txt\n\
-         /home $ cp notes.txt copy.txt\n\
-         /home $ rm copy.txt\n\
-         /home $ ls\n\
+         /home/me/w $ grep balanced notes.txt | wc -c\n     20\n\
+         /home/me/w $ ls -l\n\
+         -rw-r--r--   1 me    me          34 1970-01-01 notes.txt\n\
+         /home/me/w $ cp notes.txt copy.txt\n\
+         /home/me/w $ rm copy.txt\n\
+         /home/me/w $ ls\n\
          notes.txt\n\
-         /home $ spin &\n\
+         /home/me/w $ spin &\n\
          [15]\n\
-         /home $ echo the shell runs while spin computes\n\
+         /home/me/w $ echo the shell runs while spin computes\n\
          the shell runs while spin computes\n\
-         /home $ kill -9 15\n\
+         /home/me/w $ kill -9 15\n\
          [15] done\n\
-         /home $ fault\n\
+         /home/me/w $ fault\n\
          writing to address 0...\n\
          [kernel] pid 18 (fault): store-page-fault at address 0\n\
          sh: process 18: segmentation fault\n\
-         /home $ cat /nonexistent\n\
+         /home/me/w $ cat /nonexistent\n\
          cat: /nonexistent: No such file or directory\n\
-         /home $ cd /\n\
+         /home/me/w $ cd /\n\
          / $ exit 7\n"
     );
     assert_eq!(output, expected);
@@ -187,7 +187,9 @@ fn files_outlive_a_boot() {
     assert_eq!(stop, Stop::Exit(0));
     assert_eq!(
         output,
-        format!("{MOTD}/ $ cat /tmp/note\nkept\n/ $ ls /tmp\ndir\nnote\n/ $ \n")
+        format!(
+            "{MOTD}/home/me $ cat /tmp/note\nkept\n/home/me $ ls /tmp\ndir\nnote\n/home/me $ \n"
+        )
     );
 }
 
@@ -198,7 +200,7 @@ fn a_pipe_carries_a_whole_program() {
     assert_eq!(stop, Stop::Exit(0));
     assert_eq!(
         output,
-        format!("{MOTD}/ $ cat /bin/sh | wc -c\n{size:7}\n/ $ \n")
+        format!("{MOTD}/home/me $ cat /bin/sh | wc -c\n{size:7}\n/home/me $ \n")
     );
 }
 
@@ -211,12 +213,12 @@ fn errors_come_back_as_errno() {
         output,
         format!(
             "{MOTD}\
-             / $ cd /bin/sh\nsh: cd: /bin/sh: Not a directory\n\
-             / $ rm -d /bin\nrm: /bin: Directory not empty\n\
-             / $ mkdir /tmp\nmkdir: /tmp: File exists\n\
-             / $ rm /tmp\nrm: /tmp: Is a directory\n\
-             / $ nosuch\nsh: nosuch: command not found\n\
-             / $ exit\n"
+             /home/me $ cd /bin/sh\nsh: cd: /bin/sh: Not a directory\n\
+             /home/me $ rm -d /bin\nrm: /bin: Permission denied\n\
+             /home/me $ mkdir /tmp\nmkdir: /tmp: File exists\n\
+             /home/me $ rm /tmp\nrm: /tmp: Permission denied\n\
+             /home/me $ nosuch\nsh: nosuch: command not found\n\
+             /home/me $ exit\n"
         )
     );
 }
@@ -263,8 +265,8 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ echo hidden > /tmp/.b\n\
          / $ ls /tmp\na\n\
          / $ ls -a /tmp\n.\n..\n.b\na\n\
-         / $ ls -l /tmp /dev\n-   1       27 1970-01-01 a\nc   1        0 1970-01-01 console\n\
-         / $ ls -al /tmp/a\n-   1       27 1970-01-01 /tmp/a\n\
+         / $ ls -l /tmp /dev\n-rw-r--r--   1 0     0           27 1970-01-01 a\ncrw-rw-rw-   1 0     0            0 1970-01-01 console\n\
+         / $ ls -al /tmp/a\n-rw-r--r--   1 0     0           27 1970-01-01 /tmp/a\n\
          / $ ls /\nbin\ndev\nlib\ntmp\n\
          / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\
          / $ ls -z\nls: unknown option -z\n\
@@ -581,9 +583,9 @@ fn files_move_link_and_sort() {
          /w $ ln m l\n\
          /w $ touch t\n\
          /w $ ls -l\n\
-         -   2        7 1970-01-01 l\n\
-         -   2        7 1970-01-01 m\n\
-         -   1        0 1970-01-01 t\n\
+         -rw-r--r--   2 0     0            7 1970-01-01 l\n\
+         -rw-r--r--   2 0     0            7 1970-01-01 m\n\
+         -rw-r--r--   1 0     0            0 1970-01-01 t\n\
          /w $ ln m l\n\
          ln: l: File exists\n\
          /w $ mkdir d\n\
@@ -678,11 +680,11 @@ fn links_and_trees() {
             "/a/b",
             "readlink: /a/f: Invalid argument",
             "two",
-            "d   2     2187 1970-01-01 b",
-            "l   1        4 1970-01-01 dir -> /a/b",
-            "-   1        4 1970-01-01 f",
-            "l   1        7 1970-01-01 none -> nothing",
-            "l   1        4 1970-01-01 /a/dir -> /a/b",
+            "drwxr-xr-x   2 0     0         2187 1970-01-01 b",
+            "lrwxrwxrwx   1 0     0            4 1970-01-01 dir -> /a/b",
+            "-rw-r--r--   1 0     0            4 1970-01-01 f",
+            "lrwxrwxrwx   1 0     0            7 1970-01-01 none -> nothing",
+            "lrwxrwxrwx   1 0     0            4 1970-01-01 /a/dir -> /a/b",
             "g",
             "a link to a folder",
             "a link to nothing",
@@ -849,7 +851,7 @@ fn the_clock_dates_files() {
          / $ mkdir /w\n\
          / $ touch /w/a\n\
          / $ ls -l /w\n\
-         -   1        0 2025-12-10 a\n\
+         -rw-r--r--   1 0     0            0 2025-12-10 a\n\
          / $ sleep 1 && date +%F\n\
          2025-12-10\n\
          / $ date -x\n\

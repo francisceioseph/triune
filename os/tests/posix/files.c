@@ -83,7 +83,7 @@ static int started(int argc, char *argv[]) {
 
 /* /dev/null is empty, and takes everything (ADR-0074). */
 static void device(void) {
-    int fd = open("/dev/null", O_RDWR | O_CREAT | O_TRUNC);
+    int fd = open("/dev/null", O_RDWR | O_CREAT | O_TRUNC, 0644);
     char buf[4] = "abc";
     printf("null: write %d, ", (int)write(fd, buf, 3));
     printf("read %d, ", (int)read(fd, buf, 3));

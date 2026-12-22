@@ -16,7 +16,7 @@ static const char *why(int failed) {
 }
 
 static void make(const char *path, const char *text) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     write(fd, text, strlen(text));
     close(fd);
 }
@@ -59,8 +59,8 @@ static void links(void) {
     /* Links to nothing, and round and round. */
     symlink("/made", "/dangling");
     printf("dangling: %s, access: %s\n", shown("/dangling", 0), why(access("/dangling", 0) < 0));
-    printf("O_EXCL: %s\n", why(open("/dangling", O_WRONLY | O_CREAT | O_EXCL) < 0));
-    printf("O_NOFOLLOW: %s\n", why(open("/dangling", O_WRONLY | O_CREAT | O_NOFOLLOW) < 0));
+    printf("O_EXCL: %s\n", why(open("/dangling", O_WRONLY | O_CREAT | O_EXCL, 0644) < 0));
+    printf("O_NOFOLLOW: %s\n", why(open("/dangling", O_WRONLY | O_CREAT | O_NOFOLLOW, 0644) < 0));
     printf("mkdir: %s\n", why(mkdir("/dangling", 0755) < 0));
     make("/dangling", "through");
     printf("made: %s\n", shown("/made", 0));
@@ -112,7 +112,7 @@ static void names(void) {
     memset(name, 'x', 256);
     name[256] = 0;
     sprintf(path, "/n/%s", name);
-    printf("256 octets: %s\n", why(open(path, O_WRONLY | O_CREAT) < 0));
+    printf("256 octets: %s\n", why(open(path, O_WRONLY | O_CREAT, 0644) < 0));
     struct stat st;
     stat("/n", &st);
     int before = (int)st.st_size;
@@ -161,7 +161,7 @@ static void names(void) {
 
 /* A file past the indirect block, with holes. */
 static void large(void) {
-    int fd = open("/large", O_RDWR | O_CREAT);
+    int fd = open("/large", O_RDWR | O_CREAT, 0644);
     long far = 2187l * (12 + 729 + 729 * 5 + 3) + 7;
     printf("far: %d\n", (int)(lseek(fd, far, SEEK_SET) == far && write(fd, "end", 3) == 3));
     lseek(fd, 2187l * (12 + 729) - 2, SEEK_SET);

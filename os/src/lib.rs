@@ -707,15 +707,23 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_device("/dev/screen", 2).map_err(err)?;
     fs.add_device("/dev/pointer", 3).map_err(err)?;
     fs.add_device("/dev/null", 4).map_err(err)?;
-    fs.mkdir("/tmp").map_err(err)?;
+    let tmp = fs.mkdir("/tmp").map_err(err)?;
+    fs.set_mode(tmp, 0o1777);
+    // The user of the session, whose line is in /etc/passwd (ADR-0086).
+    let home = fs.mkdir("/home/me").map_err(err)?;
+    fs.set_owner(home, 1000, 1000);
     add_libraries(&mut fs)?;
     for name in program_names()? {
         let exec = program(&name).map_err(|mut e| {
             e.insert(0, format!("program {name}:"));
             e
         })?;
-        fs.add_file(&format!("/bin/{name}"), &exec.to_octets())
+        let file = fs
+            .add_file(&format!("/bin/{name}"), &exec.to_octets())
             .map_err(err)?;
+        if name == "su" {
+            fs.set_mode(file, 0o4755);
+        }
     }
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;

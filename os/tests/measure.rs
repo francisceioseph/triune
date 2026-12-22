@@ -94,7 +94,8 @@ fn instructions() {
         "/bin in columns, beyond the table: {}",
         deep("\x1b1") - deep("")
     );
-    let sort = |keys: &str| steps(&disk, &format!("files /bin\n{keys}\x1bq"));
+    // As root, to whom /bin belongs.
+    let sort = |keys: &str| steps(&disk, &format!("su -c 'files /bin'\n{keys}\x1bq"));
     eprintln!("sorting /bin in files: {}", sort("\x1b4") - sort(""));
     eprintln!(
         "copying the largest program: {}",

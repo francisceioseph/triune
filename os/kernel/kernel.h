@@ -250,6 +250,9 @@ struct proc {
     word altstack, altsize;       /* where handlers with SA_ONSTACK run; altsize 0 for none */
     word sighandler[NSIG], sigflags[NSIG], sigrestorer[NSIG], sigmask[NSIG];
     word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
+    word uid, euid, suid;         /* the real, effective and saved user */
+    word gid, egid, sgid;
+    word umask;
 };
 struct proc *myproc(void);
 void procinit(void);
@@ -402,6 +405,24 @@ word dirent_at(struct inode *dp, word off, word sure, word *inum, char *name);
 #define AT_SYMLINK_NOFOLLOW 256
 struct inode *namei(const char *path, word follow, word *err);
 struct inode *nameiparent(const char *path, word follow, char *name, word *err);
+
+/* cred.c */
+#define MAY_EXEC 1                /* go through, for a directory */
+#define MAY_WRITE 2
+#define MAY_READ 4
+#define S_ISUID 2048              /* 04000 */
+#define S_ISGID 1024              /* 02000 */
+#define S_ISVTX 512               /* 01000 */
+word allowed(struct inode *ip, word want);
+word allowed_to(struct inode *ip, word uid, word gid, word want);
+word owns(struct inode *ip);
+word may_change(struct inode *dp, struct inode *ip);
+word may_signal(struct proc *p);
+void own_new(struct inode *ip, struct inode *dp, word mode);
+void written(struct inode *ip);
+word change_mode(struct inode *ip, word mode);
+word change_owner(struct inode *ip, word uid, word gid);
+void cred_fork(struct proc *p, struct proc *np);
 
 /* file.c */
 #define FD_NONE 0

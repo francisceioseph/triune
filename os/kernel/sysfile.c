@@ -130,9 +130,12 @@ static word isdots(const char *name) {
     return (word)(name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)));
 }
 
-/* A new inode named by path, or the existing file when type is T_FILE.
-   With follow, the file is made where a symbolic link there points. Returns NULL and sets *err on failure. */
-static struct inode *create(const char *pth, word type, word excl, word follow, word *err) {
+/* A new inode named by path, with mode less the umask, or the existing file
+   when type is T_FILE; *made says which, if it is not NULL. With follow, the
+   file is made where a symbolic link there points. Returns NULL and sets *err
+   on failure. */
+static struct inode *create(const char *pth, word type, word mode, word excl, word follow,
+                            word *made, word *err) {
     char name[DIRSIZ + 1];
     struct inode *dp = nameiparent(pth, follow, name, err);
     if (dp == NULL)
@@ -149,12 +152,18 @@ static struct inode *create(const char *pth, word type, word excl, word follow, 
         iput(ip);
         return NULL;
     }
-    if (*err == -ENOENT)
-        ip = ialloc(type, err);
+    if (*err == -ENOENT) {
+        *err = may_change(dp, NULL);
+        if (*err == 0)
+            ip = ialloc(type, err);
+    }
     if (ip == NULL) {
         iput(dp);
         return NULL;
     }
+    own_new(ip, dp, mode);
+    if (made != NULL)
+        *made = 1;
     ip->nlink = 1;
     /* The disk may fill up at any of these: dp counts the link of ".." only
        when all are there. */
@@ -190,13 +199,15 @@ static struct inode *create(const char *pth, word type, word excl, word follow, 
 }
 
 /* Opens path, which argpath has copied. */
-static word open_path(int flags) {
+static word open_path(int flags, word perm) {
     int mode = flags & O_ACCMODE;
+    word made = 0;
     struct inode *ip;
     if (flags & O_CREAT) {
         word err = 0;
         word excl = (word)((flags & O_EXCL) != 0);
-        ip = create(path, T_FILE, excl, (word)(!excl && (flags & O_NOFOLLOW) == 0), &err);
+        ip = create(path, T_FILE, perm, excl, (word)(!excl && (flags & O_NOFOLLOW) == 0),
+                    &made, &err);
         if (ip == NULL)
             return err;
     } else {
@@ -216,6 +227,12 @@ static word open_path(int flags) {
     if ((flags & O_DIRECTORY) && ip->type != T_DIR) {
         iput(ip);
         return -ENOTDIR;
+    }
+    word may = made ? 0 : allowed(ip, mode == O_RDWR ? MAY_READ + MAY_WRITE
+                                      : mode == O_WRONLY ? MAY_WRITE : MAY_READ);
+    if (may < 0) {
+        iput(ip);
+        return may;
     }
     if (mode != 0 && ip->type == T_FILE) {
         if (object_busy(ip->inum)) {
@@ -241,8 +258,10 @@ static word open_path(int flags) {
     f->ip = ip;
     f->readable = (word)(mode != O_WRONLY);
     f->writable = (word)(mode == O_WRONLY || mode == O_RDWR);
-    if ((flags & O_TRUNC) && ip->type == T_FILE && f->writable)
+    if ((flags & O_TRUNC) && ip->type == T_FILE && f->writable) {
+        written(ip);
         itrunc(ip);
+    }
     f->append = (word)((flags & O_APPEND) != 0);
     return fd;
 }
@@ -253,10 +272,10 @@ word sys_openat(void) {
         return r;
     int flags = (int)arg(2);
     if ((flags & (O_CREAT | O_TRUNC)) == 0)
-        return open_path(flags);
+        return open_path(flags, 0);
     r = begin_op();
     if (r == 0) {
-        r = open_path(flags);
+        r = open_path(flags, arg(3));
         end_op();
     }
     return r;
@@ -286,7 +305,7 @@ word sys_mkdirat(void) {
     if (r < 0)
         return r;
     word err = 0;
-    struct inode *ip = create(path, T_DIR, 1, 0, &err);
+    struct inode *ip = create(path, T_DIR, (word)((int)arg(2) & 1023), 1, 0, NULL, &err);
     if (ip == NULL)
         return err;
     iput(ip);
@@ -336,8 +355,10 @@ word sys_unlinkat(void) {
         iput(dp);
         return err;
     }
-    err = 0;
-    if (ip->type == T_DIR && !rmdir)
+    err = may_change(dp, ip);
+    if (err != 0)
+        ;
+    else if (ip->type == T_DIR && !rmdir)
         err = -EISDIR;
     else if (ip->type != T_DIR && rmdir)
         err = -ENOTDIR;
@@ -431,6 +452,11 @@ word sys_renameat(void) {
             word in = inside(ndp, ip->inum);
             err = in == 1 ? -EINVAL : in;
         }
+        if (err == 0)
+            err = may_change(odp, ip);
+        /* A directory that moves gets another "..". */
+        if (err == 0 && ip->type == T_DIR && odp->inum != ndp->inum)
+            err = allowed(ip, MAY_WRITE);
     }
     word noff = 0;
     struct inode *target = NULL;
@@ -438,6 +464,8 @@ word sys_renameat(void) {
         target = dirlookup(ndp, nname, &noff, &err);
         if (err == -ENOENT)
             err = 0;
+        if (err == 0)
+            err = may_change(ndp, target != NULL && target->inum != ip->inum ? target : NULL);
     }
     if (err == 0 && target != NULL && target->inum != ip->inum)
         err = replace(ndp, ip, target);
@@ -477,7 +505,7 @@ word sys_renameat(void) {
     return err;
 }
 
-/* Whether name may be added to directory dp: 0, or −EEXIST or −EIO. */
+/* Whether name may be added to directory dp: 0, or −errno. */
 static word addition(struct inode *dp, const char *name) {
     word err = 0;
     struct inode *there = dirlookup(dp, name, NULL, &err);
@@ -485,7 +513,7 @@ static word addition(struct inode *dp, const char *name) {
         iput(there);
         return -EEXIST;
     }
-    return err == -ENOENT ? 0 : err;
+    return err == -ENOENT ? may_change(dp, NULL) : err;
 }
 
 /* symlinkat(target, newdirfd, path): a symbolic link, which may point to
@@ -498,7 +526,7 @@ word sys_symlinkat(void) {
     if (n <= 0)
         return n == 0 ? -ENOENT : n;
     word err = 0;
-    struct inode *ip = create(path, T_LINK, 1, 0, &err);
+    struct inode *ip = create(path, T_LINK, 0, 1, 0, NULL, &err);
     if (ip == NULL)
         return err;
     r = writei(ip, 0, (word)path2, 0, n);
@@ -579,8 +607,8 @@ word sys_linkat(void) {
     return err;
 }
 
-/* faccessat(dirfd, path, mode): files have no permissions, so every
-   process may do anything with a file that exists. */
+/* faccessat(dirfd, path, mode): whether the real user may use the file so,
+   which only a set-user-ID program tells from the effective one. */
 word sys_faccessat(void) {
     word r = argpath(0, 1);
     if (r < 0)
@@ -591,8 +619,54 @@ word sys_faccessat(void) {
     struct inode *ip = namei(path, 1, &err);
     if (ip == NULL)
         return err;
+    struct proc *p = myproc();
+    err = allowed_to(ip, p->uid, p->gid, arg(2));
     iput(ip);
-    return 0;
+    return err;
+}
+
+/* fchmodat(dirfd, path, mode) and fchmod(fd, mode). */
+word sys_fchmodat(void) {
+    word r = argpath(0, 1);
+    if (r < 0)
+        return r;
+    word err;
+    struct inode *ip = namei(path, 1, &err);
+    if (ip == NULL)
+        return err;
+    r = change_mode(ip, arg(2));
+    iput(ip);
+    return r;
+}
+
+word sys_fchmod(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    return f->ip == NULL ? -EINVAL : change_mode(f->ip, arg(1));
+}
+
+/* fchownat(dirfd, path, uid, gid, flags) and fchown(fd, uid, gid). */
+word sys_fchownat(void) {
+    word r = argpath(0, 1);
+    if (r < 0)
+        return r;
+    if (arg(4) != 0 && arg(4) != AT_SYMLINK_NOFOLLOW)
+        return -EINVAL;
+    word err;
+    struct inode *ip = namei(path, (word)(arg(4) == 0), &err);
+    if (ip == NULL)
+        return err;
+    r = change_owner(ip, arg(2), arg(3));
+    iput(ip);
+    return r;
+}
+
+word sys_fchown(void) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL)
+        return -EBADF;
+    return f->ip == NULL ? -EINVAL : change_owner(f->ip, arg(1), arg(2));
 }
 
 /* ftruncate(fd, length): a file open for writing. */
@@ -602,6 +676,7 @@ word sys_ftruncate(void) {
         return -EBADF;
     if (f->type != FD_INODE || f->ip->type != T_FILE || !f->writable)
         return -EINVAL;
+    written(f->ip);
     return itruncate(f->ip, arg(1));
 }
 
@@ -613,9 +688,10 @@ word sys_chdir(void) {
     struct inode *ip = namei(path, 1, &err);
     if (ip == NULL)
         return err;
-    if (ip->type != T_DIR) {
+    err = ip->type == T_DIR ? allowed(ip, MAY_EXEC) : -ENOTDIR;
+    if (err < 0) {
         iput(ip);
-        return -ENOTDIR;
+        return err;
     }
     struct proc *p = myproc();
     iput(p->cwd);

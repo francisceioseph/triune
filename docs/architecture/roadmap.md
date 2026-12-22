@@ -337,7 +337,7 @@ No program can stop the machine or lose data without an error. It comes first be
 
 - [x] A journal, so that each call happens whole or not at all; `fsync` and `sync`; `fsck`, as `tos fsck` on the host
 - [x] Larger files, names of 255 octets, symbolic links, and the times of access and of change of status
-- [ ] Owners, groups, modes and `umask`, with users in `/etc/passwd`
+- [x] Owners, groups, modes and `umask`, with users in `/etc/passwd` ([ADR-0086](../adr/0086-owners-and-modes.md))
 - [ ] A disk that takes time, by interrupt, so that other programs run meanwhile ([spec §9.11](../../spec/09-platform.md#911-open-questions)); the kernel gains locks that sleep
 - [x] A test that stops the machine after each write to the disk in a session, and checks the file system every time
 

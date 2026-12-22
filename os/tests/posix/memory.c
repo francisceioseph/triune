@@ -97,7 +97,7 @@ static void copies(void) {
 
 /* The kernel writes to pages not touched yet, and to shared ones. */
 static void calls(void) {
-    int fd = open("/file", O_RDWR | O_CREAT);
+    int fd = open("/file", O_RDWR | O_CREAT, 0644);
     char *heap = pages(3);
     memset(heap, 'a', 3 * PAGE);
     write(fd, heap, 3 * PAGE);
@@ -164,7 +164,7 @@ static long most(void) {
 static void copy(const char *from, const char *to) {
     char buf[500];
     int in = open(from, O_RDONLY);
-    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC);
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0755);
     long n;
     while ((n = read(in, buf, sizeof buf)) > 0)
         write(out, buf, (size_t)n);

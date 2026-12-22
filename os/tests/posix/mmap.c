@@ -68,7 +68,7 @@ static void memory(void) {
 }
 
 static void files(void) {
-    int fd = open("/f", O_RDWR | O_CREAT);
+    int fd = open("/f", O_RDWR | O_CREAT, 0644);
     static char text[2 * PAGE + 10];
     memset(text, 'x', sizeof text);
     write(fd, text, sizeof text);
@@ -100,7 +100,7 @@ static void files(void) {
     wait(NULL);
     close(fd);
     unlink("/hole");
-    fd = open("/hole", O_RDWR | O_CREAT);
+    fd = open("/hole", O_RDWR | O_CREAT, 0644);
     ftruncate(fd, 2 * PAGE);
     char *hole = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
@@ -200,7 +200,7 @@ static void spawning(void) {
     posix_spawn_file_actions_destroy(&fa);
 
     /* A script, which the shell runs: the shell is this very program. */
-    fd = open("/script", O_WRONLY | O_CREAT);
+    fd = open("/script", O_WRONLY | O_CREAT, 0755);
     write(fd, "echo", 4);
     close(fd);
     char *script[] = {"script", "arg", NULL};

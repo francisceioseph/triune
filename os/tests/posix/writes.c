@@ -39,7 +39,7 @@ static void show(const char *what, const char *path) {
 }
 
 static void append(void) {
-    int a = open("/ap", O_WRONLY | O_CREAT | O_APPEND);
+    int a = open("/ap", O_WRONLY | O_CREAT | O_APPEND, 0644);
     int b = open("/ap", O_WRONLY | O_APPEND);
     write(a, "11111", 5);
     write(b, "222", 3);
@@ -90,7 +90,7 @@ static void holes(void) {
     for (int i = 0; i < 3; i++) {
         char name[8];
         sprintf(name, "/hole%d", i);
-        int fd = open(name, O_RDWR | O_CREAT);
+        int fd = open(name, O_RDWR | O_CREAT, 0644);
         lseek(fd, 1500000, SEEK_SET);
         made += write(fd, "x", 1) == 1 && size_of(name) == 1500001;
         close(fd);
@@ -106,7 +106,7 @@ static void holes(void) {
     printf("the hole: %d %d %d, then %c\n", buf[0], buf[1], buf[2], buf[3]);
     close(fd);
 
-    fd = open("/short", O_RDWR | O_CREAT);
+    fd = open("/short", O_RDWR | O_CREAT, 0644);
     write(fd, "abcdefghij", 10);
     ftruncate(fd, 3);
     lseek(fd, 6, SEEK_SET);
@@ -122,13 +122,13 @@ static void holes(void) {
     printf(", size %ld\n", size_of("/short"));
     close(fd);
 
-    fd = open("/large", O_RDWR | O_CREAT);
+    fd = open("/large", O_RDWR | O_CREAT, 0644);
     lseek(fd, LARGEST - 5, SEEK_SET);
     printf("at the largest size: %ld of 9, ", (long)write(fd, "123456789", 9));
     long r = write(fd, "6", 1);
     printf("then %ld %s\n", r, strerror(errno));
     close(fd);
-    fd = open("/two", O_RDWR | O_CREAT);
+    fd = open("/two", O_RDWR | O_CREAT, 0644);
     write(fd, "ab", 2);
     lseek(fd, 50, SEEK_SET);
     r = write(fd, "", 0);

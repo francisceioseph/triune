@@ -103,6 +103,8 @@ word filewrite(struct file *f, word src, word n) {
                 m = n - done;
             r = begin_op();
             if (r == 0) {
+                /* What anyone but root writes does not run as its owner. */
+                written(f->ip);
                 r = writei(f->ip, 1, src + done, f->off, m);
                 end_op();
             }

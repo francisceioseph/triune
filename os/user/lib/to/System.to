@@ -12,6 +12,8 @@ cimport "stdio.h";
 cimport "stdlib.h";
 cimport "string.h";
 cimport "unistd.h";
+cimport "pwd.h";
+cimport "grp.h";
 cimport "dirent.h";
 cimport "sys/stat.h";
 cimport "sys/utsname.h";
@@ -136,13 +138,22 @@ public class TOFile {
         return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_TRUNC);
     }
 
+    // The same, and a file that this creates has the mode, less the umask.
+    public class func writing(_ path: TOString, mode: int) throws -> TOFile {
+        return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_TRUNC, mode: mode);
+    }
+
     // Opens path for writing at its end: creates it if it is missing.
     public class func appending(_ path: TOString) throws -> TOFile {
         return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_APPEND);
     }
 
     class func open(_ path: TOString, flags: int) throws -> TOFile {
-        int fd = open(path.cString(), flags);
+        return try TOFile.open(path, flags: flags, mode: 0666);
+    }
+
+    class func open(_ path: TOString, flags: int, mode: int) throws -> TOFile {
+        int fd = open(path.cString(), flags, (mode_t)mode);
         if (fd < 0) {
             throw TOSystemError(code: errno, name: path);
         }
@@ -388,6 +399,23 @@ public class TOFile {
         }
     }
 
+    // Sets the mode of what path names: the twelve bits of chmod.
+    public class func setMode(_ mode: int, of path: TOString) throws {
+        if (chmod(path.cString(), (mode_t)mode) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
+    // Gives what path names to a user and a group, each unless it is -1. With
+    // link, a symbolic link itself.
+    public class func setOwner(_ uid: int, group gid: int, of path: TOString, link: bool) throws {
+        int r = link ? lchown(path.cString(), (uid_t)uid, (gid_t)gid)
+                     : chown(path.cString(), (uid_t)uid, (gid_t)gid);
+        if (r < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
     // Gives the file at path a second name, target. An error names target
     // when it exists, else path.
     public class func link(_ path: TOString, to target: TOString) throws {
@@ -527,6 +555,61 @@ public class TOFileStatus {
             throw TOSystemError(code: errno, name: path);
         }
         return TOFileStatus(stat: &st);
+    }
+}
+
+// A user of /etc/passwd, and what a process may ask about users and groups
+// (ADR-0086).
+public class TOUser {
+    public readonly TOString name;
+    public readonly int identifier;
+    public readonly int group;
+    public readonly TOString home;
+    public readonly TOString shell;
+    // Whether the user has a password, or anything else in its place.
+    public readonly bool isLocked;
+
+    init(entry p: const struct passwd *) {
+        super.init();
+        _name = TOString(cString: p->pw_name);
+        _identifier = (int)p->pw_uid;
+        _group = (int)p->pw_gid;
+        _home = TOString(cString: p->pw_dir);
+        _shell = TOString(cString: p->pw_shell);
+        _isLocked = p->pw_passwd[0] != 0;
+    }
+
+    public class func named(_ name: TOString) -> TOUser? {
+        struct passwd *p = getpwnam(name.cString());
+        if (!p) {
+            return nil;
+        }
+        return TOUser(entry: p);
+    }
+
+    public class func with(identifier uid: int) -> TOUser? {
+        struct passwd *p = getpwuid((uid_t)uid);
+        if (!p) {
+            return nil;
+        }
+        return TOUser(entry: p);
+    }
+
+    // The name of a user or of a group, or its number if it has none.
+    public class func name(ofUser uid: int) -> TOString {
+        struct passwd *p = getpwuid((uid_t)uid);
+        return p ? TOString(cString: p->pw_name) : #(uid).description();
+    }
+
+    public class func name(ofGroup gid: int) -> TOString {
+        struct group *g = getgrgid((gid_t)gid);
+        return g ? TOString(cString: g->gr_name) : #(gid).description();
+    }
+
+    // The number of the group called name, or -1.
+    public class func group(named name: TOString) -> int {
+        struct group *g = getgrnam(name.cString());
+        return g ? (int)g->gr_gid : -1;
     }
 }
 

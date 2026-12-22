@@ -109,12 +109,13 @@ word signal_group(word pgid, word s) {
 }
 
 /* kill(pid, sig): pid > 0 a process, 0 the caller's group, −1 every
-   process but init, −pgid a group. sig 0 only checks that there is one. */
+   process but init, −pgid a group. sig 0 only checks that there is one. It goes to those that the
+   caller may signal, and fails if there is none. */
 word kkill(word pid, word sig) {
     if (sig < 0 || sig >= NSIG)
         return -EINVAL;
     struct proc *me = myproc();
-    word found = 0;
+    word err = -ESRCH;
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
         if (p->state == UNUSED || p->state == ZOMBIE)
@@ -130,13 +131,16 @@ word kkill(word pid, word sig) {
             match = (word)(p->pgid == -pid);
         if (!match)
             continue;
-        found = 1;
+        if (!may_signal(p)) {
+            if (err != 0)
+                err = -EPERM;
+            continue;
+        }
+        err = 0;
         if (sig != 0)
             signal_send(p, sig);
     }
-    if (!found)
-        return -ESRCH;
-    return 0;
+    return err;
 }
 
 /* A fault of p, which s stands for. Returns 1 if a handler of p takes it:

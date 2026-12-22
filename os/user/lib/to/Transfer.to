@@ -100,10 +100,12 @@ public class TOTransfer {
                                          TOTransfer.joining(target, name));
                 }
             }
+            // Last, as it may refuse what was just put there.
+            try TOFile.setMode(st.mode & 0777, of: target);
             return;
         }
         TOFile input = try TOFile.reading(source);
-        TOFile output = try TOFile.writing(target);
+        TOFile output = try TOFile.writing(target, mode: st.mode & 0777);
         while (true) {
             TOData d = try input.read(max: 4096);
             if (d.count() == 0) {

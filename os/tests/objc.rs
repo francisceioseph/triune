@@ -132,7 +132,7 @@ fn the_demos_run_from_the_shell() {
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     assert_eq!(stop, Stop::Exit(0), "{output}");
-    let session = output.split_once("/ $ ").map_or("", |(_, s)| s);
+    let session = output.split_once("/home/me $ ").map_or("", |(_, s)| s);
     assert_eq!(
         session,
         "zoo\n\
@@ -160,8 +160,8 @@ fn the_demos_run_from_the_shell() {
          Kiwi leaves the zoo\n\
          Rex leaves the zoo\n\
          0 animals, 0 objects alive\n\
-         / $ zoo | wc -l\n     24\n\
-         / $ shapes\n\
+         /home/me $ zoo | wc -l\n     24\n\
+         /home/me $ shapes\n\
          dot #1: area 1 units\n\
          square #2: area 9 units\n\
          doubled: 2 18\n\
@@ -173,7 +173,7 @@ fn the_demos_run_from_the_shell() {
          square #2: area 9 units\n\
          none has area 0\n\
          dot #1: area 1 units\n\
-         / $ \n"
+         /home/me $ \n"
     );
 }
 

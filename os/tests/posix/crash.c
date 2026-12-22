@@ -23,7 +23,7 @@ static void must(int ok, const char *what) {
 
 static void write_whole(const char *path, int letter) {
     memset(page, letter, SIZE);
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     must(fd >= 0, path);
     must(write(fd, page, SIZE) == SIZE, "write");
     must(close(fd) == 0, "close");
@@ -65,7 +65,7 @@ static void change(int round) {
     must(lseek(fd, 90000, SEEK_SET) == 90000 && write(fd, "x", 1) == 1, "a hole");
     /* A long file, through the indirect block, and shorter. */
     sprintf(a, "/long%d", round % 2);
-    int longer = open(a, O_WRONLY | O_CREAT | O_APPEND);
+    int longer = open(a, O_WRONLY | O_CREAT | O_APPEND, 0644);
     for (int i = 0; i < 5; i++)
         must(write(longer, page, SIZE) == SIZE, "write");
     must(ftruncate(longer, 7000 * (round % 4)) == 0, "ftruncate");

@@ -7,7 +7,7 @@
 #include <unistd.h>
 
 static void fail(const char *name, long at, const void *from) {
-    int fd = open(name, O_WRONLY | O_CREAT);
+    int fd = open(name, O_WRONLY | O_CREAT, 0644);
     lseek(fd, at, SEEK_SET);
     long n = write(fd, from, 1);
     printf("%s: %ld %s\n", name, n, strerror(errno));

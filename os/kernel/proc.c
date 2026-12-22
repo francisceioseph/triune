@@ -50,6 +50,9 @@ struct proc *allocproc(void) {
     nextpid++;
     p->state = USED;
     p->pgid = 0;
+    p->uid = p->euid = p->suid = 0;
+    p->gid = p->egid = p->sgid = 0;
+    p->umask = 18;                /* 022 */
     signal_reset(p);
     p->xstate = 0;
     p->chan = NULL;
@@ -196,6 +199,7 @@ word kfork(word borrow, word stack) {
     strncpy_k(np->name, p->name, 16);
     np->parent = p;
     signal_fork(p, np);
+    cred_fork(p, np);
     np->state = RUNNABLE;
     word pid = np->pid;
     np->borrows = borrow;

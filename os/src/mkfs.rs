@@ -21,6 +21,8 @@ pub const BLOCK: usize = 2187;
 /// The superblock's `magic`: the trytes 84, 70, 53, `TF5` in ASCII, the
 /// format of ADR-0085.
 pub const MAGIC: i64 = 20_534_663_811;
+/// What an executable begins with, `TXE` (spec §12.6).
+const PROGRAM: [u8; 6] = [84, 0, 88, 0, 69, 0];
 /// Blocks of the journal, without its header.
 pub const LOG_BLOCKS: usize = 54;
 /// Blocks of the map at most: one call of the kernel may change them all.
@@ -63,6 +65,8 @@ struct Inode {
     major: i64,
     nlink: i64,
     mode: i64,
+    uid: i64,
+    gid: i64,
     data: Vec<i16>,
     entries: BTreeMap<String, usize>,
     order: Vec<String>,
@@ -203,6 +207,8 @@ impl Fs {
             major: 0,
             nlink: 2,
             mode: 0o755,
+            uid: 0,
+            gid: 0,
             data: Vec::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
@@ -242,6 +248,8 @@ impl Fs {
                 Kind::Device => 0o666,
                 Kind::Link => 0o777,
             },
+            uid: 0,
+            gid: 0,
             data: Vec::new(),
             entries: BTreeMap::new(),
             order: Vec::new(),
@@ -296,7 +304,8 @@ impl Fs {
         self.subdir(dir, name)
     }
 
-    /// Adds a file holding `octets`, one per tryte.
+    /// Adds a file holding `octets`, one per tryte. Its mode is 0755 if it is
+    /// a program or a script that begins with `#!`, else 0644.
     ///
     /// # Errors
     ///
@@ -307,7 +316,11 @@ impl Fs {
             return Err(FsError::Path(path.to_owned()));
         }
         let inum = self.alloc(Kind::File)?;
-        self.inode(inum).data = octets.iter().map(|&o| i16::from(o)).collect();
+        let file = self.inode(inum);
+        file.data = octets.iter().map(|&o| i16::from(o)).collect();
+        if octets.starts_with(b"#!") || octets.starts_with(&PROGRAM) {
+            file.mode = 0o755;
+        }
         self.link(dir, name, inum);
         Ok(inum)
     }
@@ -361,6 +374,14 @@ impl Fs {
     /// returned.
     pub fn set_mode(&mut self, inum: usize, mode: i64) {
         self.inode(inum).mode = mode;
+    }
+
+    /// Gives a file that one of the other functions returned to a user and a
+    /// group; without this it is of user 0 and group 0.
+    pub fn set_owner(&mut self, inum: usize, uid: i64, gid: i64) {
+        let file = self.inode(inum);
+        file.uid = uid;
+        file.gid = gid;
     }
 
     /// Adds a device file with the given major number.
@@ -441,8 +462,8 @@ impl Fs {
                 inode.nlink,
                 data.len() as i64,
                 inode.mode,
-                0,
-                0,
+                inode.uid,
+                inode.gid,
                 self.time,
                 self.time,
                 self.time,
@@ -630,6 +651,13 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
             wrong.push(format!(
                 "inode {inum} of size {} has {last} blocks",
                 words[4]
+            ));
+        }
+        let [mode, uid, gid] = core::array::from_fn(|i| word_at(image, at + 3 * (5 + i)));
+        let id = 0..=0xFFFF_FFFE;
+        if !(0..=0o7777).contains(&mode) || !id.contains(&uid) || !id.contains(&gid) {
+            wrong.push(format!(
+                "inode {inum} has mode {mode}, user {uid}, group {gid}"
             ));
         }
         inodes.insert(inum, (words, blocks));

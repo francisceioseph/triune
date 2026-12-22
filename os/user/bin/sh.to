@@ -1582,7 +1582,7 @@ func isSpecial(_ name: TOString) -> bool {
 
 // Whether name is another built-in.
 func isBuiltin(_ name: TOString) -> bool {
-    return name.isEqual("cd") || name.isEqual("wait") || name.isEqual("read");
+    return name.isEqual("cd") || name.isEqual("wait") || name.isEqual("read") || name.isEqual("umask");
 }
 
 // The number that the built-in in fields takes, or otherwise if it has none;
@@ -1596,6 +1596,32 @@ func count(_ sh: Shell, _ fields: TOArray<TOString>, _ otherwise: int) -> int {
         return -1;
     }
     return (int)fields.at(1).longValue();
+}
+
+// umask: shows the mask of new files, or sets it to what is given in octal.
+func mask(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    if (fields.count() < 2) {
+        int old = (int)umask(0);
+        umask((mode_t)old);
+        TOString digits = "0";
+        for (int i = 6; i >= 0; i = i - 3) {
+            digits = digits.appending(#((old >> i) & 7).description());
+        }
+        try? TOFile.standardOutput().write("\(digits)\n");
+        return 0;
+    }
+    TOString text = fields.at(1);
+    int v = text.length() == 0 ? -1 : 0;
+    for (int i = 0; i < text.length() && v >= 0; i++) {
+        int o = text.octet(at: i);
+        v = o < '0' || o > '7' || v > 0777 ? -1 : v * 8 + o - '0';
+    }
+    if (v < 0 || v > 0777) {
+        say("\(sh.place()): umask: \(text): not a mask in octal\n");
+        return 1;
+    }
+    umask((mode_t)v);
+    return 0;
 }
 
 // Runs the built-in fields.at(0); returns its status.
@@ -1615,6 +1641,9 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         TOString? cwd = try? TOPath.current();
         sh.set("PWD", to: cwd ?? dir);
         return 0;
+    }
+    if (name.isEqual("umask")) {
+        return mask(sh, fields);
     }
     if (name.isEqual("exit")) {
         TOProcess.exit(fields.count() > 1 ? (int)fields.at(1).longValue() : sh.status);

@@ -250,13 +250,14 @@ fn a_script_runs_zforth_and_kilo_changes_the_script() {
     let (stop, output) = boot_typing(
         disk,
         &[
-            ("$ ", b"/etc/demo.sh\r"),
-            ("$ ", b"kilo /etc/demo.sh\r"),
+            ("$ ", b"cp /etc/demo.sh .\r"),
+            ("$ ", b"./demo.sh\r"),
+            ("$ ", b"kilo demo.sh\r"),
             ("find", b"\x06limit=\r"),
             ("\x1b[1;1H\x1b[?25h", right.as_bytes()),
             ("\x1b[1;8H\x1b[?25h", b"\x7f2\x13"),
             ("bytes written", b"\x11"),
-            ("$ ", b"/etc/demo.sh\r"),
+            ("$ ", b"./demo.sh\r"),
             ("$ ", b"exit\r"),
         ],
         |_, _| (),
@@ -267,12 +268,12 @@ fn a_script_runs_zforth_and_kilo_changes_the_script() {
                    3 squared is 9 and odd\n\
                    4 squared is 16 and even\n\
                    5 squared is 25 and odd\n";
-    let (first, rest) = output.split_once("kilo /etc/demo.sh").expect("kilo");
+    let (first, rest) = output.split_once("kilo demo.sh").expect("kilo");
     assert!(first.contains(squares), "{first}");
     let again = rest.rsplit_once("\x1b[?25h").expect("a screen").1;
     let two = squares.split_inclusive('\n').take(2).collect::<String>();
     assert!(
-        again.contains(&format!("/etc/demo.sh\n{two}/ $")),
+        again.contains(&format!("./demo.sh\n{two}/home/me $")),
         "{again}"
     );
 }

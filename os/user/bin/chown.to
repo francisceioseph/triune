@@ -1,0 +1,85 @@
+// chown: gives files to a user, to a group, or both: USER, USER:GROUP or
+// :GROUP, by names or numbers. -R goes through directories, and gives the
+// symbolic links in them themselves.
+module Chown;
+
+import System;
+
+private int status = 0;
+private bool all = false;
+
+func complain(_ text: TOString) -> int {
+    try? TOFile.standardError().write("chown: \(text)\n");
+    return -2;
+}
+
+// The number that text is, or -2.
+func number(_ text: TOString) -> int {
+    int n = text.length();
+    if (n == 0 || n > 9) {
+        return -2;
+    }
+    for (int i = 0; i < n; i++) {
+        if (text.octet(at: i) < '0' || text.octet(at: i) > '9') {
+            return -2;
+        }
+    }
+    return (int)text.longValue();
+}
+
+func change(_ path: TOString, _ uid: int, _ gid: int, _ named: bool) {
+    do {
+        TOFileStatus st = named ? try TOFileStatus.of(path) : try TOFileStatus.ofLink(path);
+        try TOFile.setOwner(uid, group: gid, of: path, link: !named);
+        if (st.isDirectory && all) {
+            TOArray<TOString> names = try TODirectory.names(at: path);
+            for (int i = 0; i < names.count(); i++) {
+                TOString name = names.at(i);
+                if (!name.isEqual(".") && !name.isEqual("..")) {
+                    change(TOPath.joining(path, name), uid, gid, false);
+                }
+            }
+        }
+    } catch let e {
+        e.report(program: "chown");
+        status = 1;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    int i = 1;
+    if (i < args.count() && args.at(i).isEqual("-R")) {
+        all = true;
+        i++;
+    }
+    if (i + 1 >= args.count()) {
+        try? TOFile.standardError().write("usage: chown [-R] [USER][:GROUP] FILE...\n");
+        return 2;
+    }
+    TOArray<TOString> parts = args.at(i).components(separatedBy: ":");
+    int uid = -1;
+    int gid = -1;
+    if (parts.at(0).length() > 0) {
+        TOUser? user = TOUser.named(parts.at(0));
+        uid = user != nil ? user?.identifier : number(parts.at(0));
+        if (uid < 0) {
+            complain("\(parts.at(0)): no such user");
+            return 1;
+        }
+    }
+    if (parts.count() > 1 && parts.at(1).length() > 0) {
+        gid = TOUser.group(named: parts.at(1));
+        if (gid < 0) {
+            gid = number(parts.at(1));
+        }
+        if (gid < 0) {
+            complain("\(parts.at(1)): no such group");
+            return 1;
+        }
+    }
+    for (int k = i + 1; k < args.count(); k++) {
+        change(args.at(k), uid, gid, true);
+    }
+    return status;
+}

@@ -56,6 +56,19 @@ word sys_symlinkat(void);
 word sys_readlinkat(void);
 word sys_newfstatat(void);
 word sys_fsync(void);
+word sys_fchmod(void);
+word sys_fchmodat(void);
+word sys_fchownat(void);
+word sys_fchown(void);
+word sys_setregid(void);
+word sys_setgid(void);
+word sys_setreuid(void);
+word sys_setuid(void);
+word sys_umask(void);
+word sys_getuid(void);
+word sys_geteuid(void);
+word sys_getgid(void);
+word sys_getegid(void);
 
 /* Argument n, in 0 … 4. */
 word arg(word n) {
@@ -106,6 +119,10 @@ void syscall(void) {
     case 46: r = changing(sys_ftruncate); break;
     case 48: r = sys_faccessat(); break;
     case 49: r = sys_chdir(); break;
+    case 52: r = changing(sys_fchmod); break;
+    case 53: r = changing(sys_fchmodat); break;
+    case 54: r = changing(sys_fchownat); break;
+    case 55: r = changing(sys_fchown); break;
     case 56: r = sys_openat(); break;
     case 57: r = sys_close(); break;
     case 59: r = sys_pipe2(); break;
@@ -133,12 +150,21 @@ void syscall(void) {
     case 134: r = sys_rt_sigaction(); break;
     case 135: r = sys_rt_sigprocmask(); break;
     case 139: r = sys_rt_sigreturn(); break;
+    case 143: r = sys_setregid(); break;
+    case 144: r = sys_setgid(); break;
+    case 145: r = sys_setreuid(); break;
+    case 146: r = sys_setuid(); break;
     case 154: r = sys_setpgid(); break;
     case 155: r = sys_getpgid(); break;
     case 160: r = sys_uname(); break;
     case 165: r = sys_getrusage(); break;
+    case 166: r = sys_umask(); break;
     case 172: r = sys_getpid(); break;
     case 173: r = sys_getppid(); break;
+    case 174: r = sys_getuid(); break;
+    case 175: r = sys_geteuid(); break;
+    case 176: r = sys_getgid(); break;
+    case 177: r = sys_getegid(); break;
     case 179: r = sys_sysinfo(); break;
     case 214: r = sys_brk(); break;
     case 215: r = sys_munmap(); break;

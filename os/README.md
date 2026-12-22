@@ -28,10 +28,11 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `readlink`, `rm`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `cat`, `chmod`, `chown`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `readlink`, `rm`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `TUI` and `Canvas` | the window of Paint alone on the screen: it draws pictures with the mouse, and `workspace` shows the same window among its others (milestones M14 and M20, [ADR-0075](../docs/adr/0075-pictures-in-windows.md)) |
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery` and `paint`, a menu for the window in front, and windows that move and overlap (milestones M15 to M19, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
+| `su` | Tri-C | it runs as `root` for whoever starts it, so it holds as little as it can ([ADR-0086](../docs/adr/0086-owners-and-modes.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
@@ -39,7 +40,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-A TObjC utility is about 50 000 to 80 000 octets, and `sh` 245 154, against 1 706 for `true`. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+The libraries `libc`, `libtobjc` and `libkit` take 54 282, 75 440 and 780 812 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 17 000 octets and `sh` 206 902; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 ## Running it
 
@@ -68,6 +69,8 @@ cargo run --release -p tos
 cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim
 ```
 
+The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. The rest of the disk belongs to `root`: `su` starts a shell of `root`, and `su -c 'COMMAND'` runs one command. There are no passwords, so this keeps mistakes from the system, and not people.
+
 ## The kernel
 
 | Module | Role |
@@ -84,6 +87,7 @@ cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/d
 | `exec.c` | starting an executable |
 | `signal.c` | signals: delivery, handlers, masks, alarms, process groups |
 | `time.c` | the clocks: `clock_gettime`, `nanosleep` and `utimensat` |
+| `cred.c` | users, groups and modes ([ADR-0086](../docs/adr/0086-owners-and-modes.md)) |
 | `screen.c`, `poll.c` | `/dev/screen` and `/dev/pointer` (ADR-0055), and `ppoll` |
 | `console.c`, `disk.c` | the console's line discipline and the disk driver |
 | `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes |

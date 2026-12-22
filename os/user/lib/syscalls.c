@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -41,12 +42,18 @@ ssize_t write(int fd, const void *buf, size_t n) {
 }
 
 int open(const char *path, int flags, ...) {
-    return (int)ret(__syscall(56, -100, (word)path, flags, 0, 0));
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return (int)ret(__syscall(56, -100, (word)path, flags, mode, 0));
 }
 
 int creat(const char *path, mode_t mode) {
-    (void)mode;
-    return open(path, O_WRONLY | O_CREAT | O_TRUNC);
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
 }
 
 int close(int fd) {
@@ -281,6 +288,71 @@ int symlink(const char *target, const char *path) {
 
 ssize_t readlink(const char *path, char *buf, size_t n) {
     return (ssize_t)ret(__syscall(78, -100, (word)path, (word)buf, (word)n, 0));
+}
+
+int chmod(const char *path, mode_t mode) {
+    return (int)ret(__syscall(53, -100, (word)path, mode, 0, 0));
+}
+
+int fchmod(int fd, mode_t mode) {
+    return (int)ret(__syscall(52, fd, mode, 0, 0, 0));
+}
+
+int chown(const char *path, uid_t uid, gid_t gid) {
+    return (int)ret(__syscall(54, -100, (word)path, uid, gid, 0));
+}
+
+int lchown(const char *path, uid_t uid, gid_t gid) {
+    return (int)ret(__syscall(54, -100, (word)path, uid, gid, AT_SYMLINK_NOFOLLOW));
+}
+
+int fchown(int fd, uid_t uid, gid_t gid) {
+    return (int)ret(__syscall(55, fd, uid, gid, 0, 0));
+}
+
+mode_t umask(mode_t mask) {
+    return (mode_t)__syscall(166, mask, 0, 0, 0, 0);
+}
+
+uid_t getuid(void) {
+    return (uid_t)__syscall(174, 0, 0, 0, 0, 0);
+}
+
+uid_t geteuid(void) {
+    return (uid_t)__syscall(175, 0, 0, 0, 0, 0);
+}
+
+gid_t getgid(void) {
+    return (gid_t)__syscall(176, 0, 0, 0, 0, 0);
+}
+
+gid_t getegid(void) {
+    return (gid_t)__syscall(177, 0, 0, 0, 0, 0);
+}
+
+int setuid(uid_t uid) {
+    return (int)ret(__syscall(146, uid, 0, 0, 0, 0));
+}
+
+int setgid(gid_t gid) {
+    return (int)ret(__syscall(144, gid, 0, 0, 0, 0));
+}
+
+int setreuid(uid_t real, uid_t effective) {
+    return (int)ret(__syscall(145, real, effective, 0, 0, 0));
+}
+
+int setregid(gid_t real, gid_t effective) {
+    return (int)ret(__syscall(143, real, effective, 0, 0, 0));
+}
+
+/* Unlike setuid, it never changes the real or the saved user. */
+int seteuid(uid_t uid) {
+    return setreuid((uid_t)-1, uid);
+}
+
+int setegid(gid_t gid) {
+    return setregid((gid_t)-1, gid);
 }
 
 int uname(struct utsname *u) {

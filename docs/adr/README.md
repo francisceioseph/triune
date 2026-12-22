@@ -95,3 +95,4 @@ Rules:
 | [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Proposed |
 | [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Proposed |
 | [0085](0085-names-links-and-times.md) | Keep longer names, larger files, symbolic links and three times | Proposed |
+| [0086](0086-owners-and-modes.md) | Give files owners, groups and modes, and the session a user of its own | Proposed |

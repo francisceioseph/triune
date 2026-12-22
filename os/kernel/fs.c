@@ -238,7 +238,6 @@ struct inode *ialloc(word type, word *err) {
         if (d[0] == 0) {
             memset_t((tryte *)d, 0, INODE_TRYTES);
             d[0] = type;
-            d[5] = type == T_DIR ? 493 : type == T_LINK ? 511 : 420;    /* 0755, 0777, 0644 */
             d[8] = now_seconds();
             d[9] = d[8];
             d[10] = d[8];
@@ -886,6 +885,8 @@ static struct inode *namex(const char *path, word parent, word follow, char *nam
             *err = -ENAMETOOLONG;
         else if (parent && last && ip->nlink == 0)
             *err = -ENOENT;       /* nothing can be added to what was removed */
+        else
+            *err = allowed(ip, MAY_EXEC);
         if (*err != 0)
             break;
         struct inode *next = dirlookup(ip, name, NULL, err);

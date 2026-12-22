@@ -132,7 +132,7 @@ word sys_nanosleep(void) {
 
 /* The time that struct timespec at addr asks utimensat for, in seconds: now
    if its tv_nsec is UTIME_NOW. Returns 0; 1 for UTIME_OMIT, which leaves the
-   time; or −errno. */
+   time; 2 for UTIME_NOW; or −errno. */
 static word fetch_time(word addr, word *sec) {
     word nsec;
     word r = fetch_timespec(addr, sec, &nsec);
@@ -140,11 +140,11 @@ static word fetch_time(word addr, word *sec) {
         return r;
     if (nsec == UTIME_OMIT)
         return 1;
-    if (nsec == UTIME_NOW)
+    if (nsec == UTIME_NOW) {
         *sec = now_seconds();
-    else if (nsec < 0 || nsec >= BILLION)
-        return -EINVAL;
-    return 0;
+        return 2;
+    }
+    return nsec < 0 || nsec >= BILLION ? -EINVAL : 0;
 }
 
 /* utimensat(dirfd, path, times, flags): sets a file's times of last access,
@@ -164,11 +164,15 @@ word sys_utimensat(void) {
     word msec = asec;
     word omit_a = 0;
     word omit_m = 0;
+    word now = 1;                 /* whether both times are UTIME_NOW */
     if (arg(2) != 0) {
         omit_a = fetch_time(arg(2), &asec);
         omit_m = fetch_time(arg(2) + 16, &msec);
         if (omit_a < 0 || omit_m < 0)
             return omit_a < 0 ? omit_a : omit_m;
+        now = (word)(omit_a == 2 && omit_m == 2);
+        omit_a = (word)(omit_a == 1);
+        omit_m = (word)(omit_m == 1);
     }
     struct inode *ip = namei(path, (word)(arg(3) == 0), &err);
     if (ip == NULL)
@@ -176,6 +180,14 @@ word sys_utimensat(void) {
     if (omit_a && omit_m) {
         iput(ip);
         return 0;
+    }
+    /* Now is for who may write, any other time for the owner. */
+    if (!owns(ip)) {
+        err = now ? allowed(ip, MAY_WRITE) : -EPERM;
+        if (err < 0) {
+            iput(ip);
+            return err;
+        }
     }
     if (!omit_a)
         ip->atime = asec;

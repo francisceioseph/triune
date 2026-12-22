@@ -142,6 +142,7 @@ The value of an assignment and the file of a redirection are expanded without sp
 | `return [N]` | leaves a function or a file that `.` runs, with N or the status of the last command; special |
 | `set -- [ARG…]` | makes the words the arguments `$1`, `$2` …; special |
 | `shift [N]` | drops the first N arguments, or one; special |
+| `umask [MODE]` | sets the bits, in octal, that new files do not get, or writes them |
 | `wait` | waits for every background job |
 | `export [NAME[=value]…]` | see *Variables*; special |
 | `unset NAME…`, `unset -f NAME…` | removes variables, or functions; special |

@@ -15,9 +15,10 @@ func base(_ path: TOString) -> TOString {
     return parts.at(parts.count() - 1);
 }
 
-func copyFile(_ from: TOString, _ to: TOString) throws {
+// A file that this makes has the mode of from, less the umask.
+func copyFile(_ from: TOString, _ to: TOString, _ mode: int) throws {
     TOFile input = try TOFile.reading(from);
-    TOFile output = try TOFile.writing(to);
+    TOFile output = try TOFile.writing(to, mode: mode & 0777);
     for (;;) {
         TOData d = try input.read(max: 4096);
         if (d.count() == 0) {
@@ -46,7 +47,7 @@ func copy(_ from: TOString, _ to: TOString, _ all: bool) {
                 status = 1;
                 return;
             }
-            try copyFile(from, to);
+            try copyFile(from, to, st.mode);
             return;
         }
         if (st.identifier == top) {

@@ -346,6 +346,94 @@ fn writes_lose_nothing() {
     );
 }
 
+/// Owners, groups and modes (ADR-0086): what a user may do with the files of
+/// root and with its own.
+#[test]
+fn owners_and_modes() {
+    let (stop, output) = run("owners");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "/tmp: 41777 0:0\n\
+         /set: 42777 0:50\n\
+         root reads mode 0: ok\n\
+         root runs mode 0644: Permission denied\n\
+         read 0644: ok\n\
+         write 0644: Permission denied\n\
+         read 0600: Permission denied\n\
+         empty 0600: Permission denied\n\
+         0604 as the group: Permission denied\n\
+         create in /: Permission denied\n\
+         open what is there, with O_CREAT: ok\n\
+         remove from /: Permission denied\n\
+         rename in /: Permission denied\n\
+         link in /: Permission denied\n\
+         symlink in /: Permission denied\n\
+         mkdir in /: Permission denied\n\
+         chmod: Operation not permitted\n\
+         chown: Operation not permitted\n\
+         times: Permission denied\n\
+         through 0700: Permission denied\n\
+         chdir 0700: Permission denied\n\
+         list 0711: Permission denied\n\
+         through 0711: ok\n\
+         chdir 0711: ok\n\
+         access read: ok\n\
+         access write: Permission denied\n\
+         run without x: Permission denied\n\
+         mine: ok\n\
+         /tmp/mine: 100644 1000:1000\n\
+         remove another's in /tmp: Operation not permitted\n\
+         rename another's in /tmp: Operation not permitted\n\
+         replace another's in /tmp: Operation not permitted\n\
+         rename mine in /tmp: ok\n\
+         give mine away: Operation not permitted\n\
+         give mine to my group: ok\n\
+         give mine to another group: Operation not permitted\n\
+         chmod mine: ok\n\
+         read mine of mode 0: Permission denied\n\
+         a mode without write, for a new file: ok\n\
+         /tmp/ro: 100444 1000:1000\n\
+         /tmp/private: 100600 1000:1000\n\
+         /tmp/dir: 40700 1000:1000\n\
+         /tmp/link: 120777 1000:1000\n\
+         /set/f: 100600 1000:50\n\
+         /set/d: 42700 1000:50\n\
+         setuid 0: Operation not permitted\n\
+         setgid 0: Operation not permitted\n\
+         setuid 1000: ok\n\
+         seteuid 7: Operation not permitted\n\
+         setreuid -1 -1: ok\n\
+         kill 1: Operation not permitted\n\
+         kill the parent: Operation not permitted\n\
+         kill -1: ok\n\
+         kill myself: ok\n\
+         copy: ok\n\
+         /suid: 106755 0:0\n\
+         real 1000:1000, effective 0:0\n\
+           opens the file of its owner: ok\n\
+           access asks for the real user: Permission denied\n\
+           drops to the real user: ok\n\
+           no longer opens it: Permission denied\n\
+           comes back: ok\n\
+           gives it up: ok\n\
+           real 1000, effective 1000\n\
+           and is still root behind: Operation not permitted\n\
+         /suid: 100755 7:8\n\
+         real 1000:1000, effective 7:1000\n\
+           opens the file of its owner: Permission denied\n\
+           access asks for the real user: Permission denied\n\
+           drops to the real user: ok\n\
+           no longer opens it: Permission denied\n\
+           comes back: Operation not permitted\n\
+           gives it up: ok\n\
+           real 1000, effective 1000\n\
+           and is still root behind: Operation not permitted\n\
+         /mysuid: 100755 1000:1000\n\
+         /mysuid: 100755 1000:1000\n"
+    );
+}
+
 /// Symbolic links, names of 255 octets, files past the indirect block, and the
 /// times of access and of change (ADR-0085).
 #[test]
@@ -700,7 +788,10 @@ fn fuzz(calls: u64, seed: u64) {
         output.ends_with(" stuck, lost 0 pages and 0 promises: still here\n"),
         "seed {seed}: {end:#?}"
     );
-    let wrong = tos::mkfs::check(&disk);
+    let mut wrong = tos::mkfs::check(&disk);
+    // A call may find the path of the console, the third inode of this disk, in
+    // the memory, and take its name away. Init has it open to the end.
+    wrong.retain(|w| *w != format!("inode 3 {}", tos::mkfs::NO_NAME));
     assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
 }
 
@@ -2136,7 +2227,10 @@ fn the_workspace_opens_programs_and_windows() {
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(left, Some(0), "the screen is left gray");
-    assert!(output.ends_with("echo back\nback\n/ $ exit\n"), "{output}");
+    assert!(
+        output.ends_with("echo back\nback\n/home/me $ exit\n"),
+        "{output}"
+    );
 }
 
 /// Files move between folders with the mouse (ADR-0062): the folder under it
@@ -2146,7 +2240,7 @@ fn the_workspace_opens_programs_and_windows() {
 fn the_mouse_moves_files_between_folders() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let start = b"mkdir /a\nmkdir /b\necho hello > /a/f\nworkspace\n";
+    let start = b"su -c 'mkdir /a /b; echo hello > /a/f; workspace'\n";
     let (stop, output) = run_on(disk, 0, start, |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
@@ -2211,7 +2305,7 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-3", &system.picture());
         let line = |s: &System<Typed, Vec<u8>>, y| (205..225).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 360) && !line(system, 382),
+            line(system, 382) && !line(system, 404),
             "w is in the first window"
         );
         // Log Out.
@@ -2223,7 +2317,7 @@ fn the_mouse_moves_files_between_folders() {
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert!(
-        output.ends_with("/ $ ls /a\n/ $ cat /b/f\nhello\n/ $ exit\n"),
+        output.ends_with("/home/me $ ls /a\n/home/me $ cat /b/f\nhello\n/home/me $ exit\n"),
         "{output}"
     );
 }
@@ -2542,8 +2636,8 @@ fn log_out_stops_the_machine() {
 fn nothing_is_lost_in_a_session() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let session = b"mkdir /t; echo first >/t/a; echo second >/t/b; workspace && \
-        cat /t/a /t/b && cat /home/.edit/*; exit\n";
+    let session = b"su -c 'mkdir /t; echo first >/t/a; echo second >/t/b; workspace && \
+        cat /t/a /t/b && cat /home/.edit/*'; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
         let at = (760 * WIDTH_PIXELS + 630) as usize;
         while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
@@ -2598,8 +2692,8 @@ fn nothing_is_lost_in_a_session() {
 fn files_opens_pictures_in_paint() {
     use tvm::screen::{PointerEvent, pixel};
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let session = b"mkdir /t; printf 'P3 2 1 26 26 0 0 0 0 26\\n' >/t/p.ppm; workspace && \
-        wc -c /t/p.ppm; exit\n";
+    let session = b"su -c \"mkdir /t; printf 'P3 2 1 26 26 0 0 0 0 26\\n' >/t/p.ppm; \
+        workspace && wc -c /t/p.ppm\"; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
         let at = (760 * WIDTH_PIXELS + 630) as usize;
         while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
@@ -2648,7 +2742,7 @@ fn the_workspace_saves_a_drawing() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert_eq!(tos::mkfs::check(&disk), [""; 0]);
-    let session = b"workspace && wc -c /home/Untitled.ppm; exit\n";
+    let session = b"workspace && wc -c /home/me/Untitled.ppm; exit\n";
     let (stop, output, disk) = run_keeping(disk, 0, session, |system, input| {
         let at = (760 * WIDTH_PIXELS + 630) as usize;
         while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
@@ -2699,7 +2793,7 @@ fn the_workspace_saves_a_drawing() {
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
     // Three octets for each pixel, and 14 before them.
-    assert!(output.contains("540686 /home/Untitled.ppm"), "{output}");
+    assert!(output.contains("540686 /home/me/Untitled.ppm"), "{output}");
     assert_eq!(tos::mkfs::check(&disk), [""; 0]);
 }
 
@@ -2772,7 +2866,7 @@ fn the_night_is_kept() {
         // Log Out, in the same menu; and the Workspace again.
         click(system, 982, 40)?;
         click(system, 900, 72)?;
-        input.type_in(b"cat /home/.workspace\nworkspace\n");
+        input.type_in(b"cat /home/me/.workspace\nworkspace\n");
         until(system, 0)?;
         until(system, look::NIGHT_DESKTOP)?;
         // Day, and out.
@@ -2781,7 +2875,7 @@ fn the_night_is_kept() {
         until(system, look::DESKTOP)?;
         click(system, 982, 40)?;
         click(system, 900, 72)?;
-        input.type_in(b"cat /home/.workspace\nexit\n");
+        input.type_in(b"cat /home/me/.workspace\nexit\n");
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");

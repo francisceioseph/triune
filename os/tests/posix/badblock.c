@@ -17,9 +17,9 @@ int main(void) {
     show("read on", read(fd, buf, sizeof buf));
     close(fd);
     show("open in a bad folder", open("/bad/inside", O_RDONLY));
-    show("make in a bad folder", open("/bad/new", O_WRONLY | O_CREAT));
+    show("make in a bad folder", open("/bad/new", O_WRONLY | O_CREAT, 0644));
     show("remove a bad folder", rmdir("/bad"));
-    fd = open("/new", O_WRONLY | O_CREAT);
+    fd = open("/new", O_WRONLY | O_CREAT, 0644);
     show("a new file", write(fd, "ok", 2));
     return 0;
 }

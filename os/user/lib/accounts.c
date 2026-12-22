@@ -1,0 +1,166 @@
+/* accounts.c: <pwd.h> and <grp.h>. The users are the lines of /etc/passwd,
+   name:password:uid:gid:about:home:shell, and the groups those of /etc/group,
+   name:password:gid:members. A line that is not so is passed over. */
+#include <grp.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FIELDS 7
+#define MEMBERS 32
+
+static FILE *users, *groups;
+static char user_line[512], group_line[512];
+static struct passwd user;
+static struct group group;
+static char *members[MEMBERS + 1];
+
+/* Cuts the next line of f with n fields into field, and gives 1; or gives 0 at
+   the end of the file. */
+static int fields_of(FILE *f, char *line, int size, char **field, int n) {
+    while (fgets(line, size, f) != NULL) {
+        size_t len = strlen(line);
+        if (len == 0 || line[len - 1] != '\n') {
+            /* Too long, or the last without its end: the rest goes with it. */
+            int c = 0;
+            while (len + 1 == (size_t)size && (c = fgetc(f)) != EOF && c != '\n') {
+            }
+            if (len + 1 == (size_t)size)
+                continue;
+        } else {
+            line[len - 1] = 0;
+        }
+        int k = 0;
+        field[k++] = line;
+        for (char *s = line; *s != 0; s++) {
+            if (*s == ':') {
+                *s = 0;
+                if (k < n)
+                    field[k] = s + 1;
+                k++;
+            }
+        }
+        if (k == n && field[0][0] != 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* The number that s holds and nothing else: 1 if it is one. */
+static int number(const char *s, unsigned int *out) {
+    unsigned long v = 0;
+    if (*s == 0)
+        return 0;
+    for (; *s != 0; s++) {
+        if (*s < '0' || *s > '9')
+            return 0;
+        v = v * 10 + (unsigned long)(*s - '0');
+        if (v > 4294967294ul)
+            return 0;
+    }
+    *out = (unsigned int)v;
+    return 1;
+}
+
+void setpwent(void) {
+    endpwent();
+}
+
+void endpwent(void) {
+    if (users != NULL)
+        fclose(users);
+    users = NULL;
+}
+
+struct passwd *getpwent(void) {
+    char *f[FIELDS];
+    if (users == NULL)
+        users = fopen("/etc/passwd", "r");
+    if (users == NULL)
+        return NULL;
+    while (fields_of(users, user_line, sizeof user_line, f, 7)) {
+        if (!number(f[2], &user.pw_uid) || !number(f[3], &user.pw_gid))
+            continue;
+        user.pw_name = f[0];
+        user.pw_passwd = f[1];
+        user.pw_gecos = f[4];
+        user.pw_dir = f[5];
+        user.pw_shell = f[6];
+        return &user;
+    }
+    return NULL;
+}
+
+struct passwd *getpwnam(const char *name) {
+    struct passwd *p;
+    setpwent();
+    while ((p = getpwent()) != NULL && strcmp(p->pw_name, name) != 0) {
+    }
+    endpwent();
+    return p;
+}
+
+struct passwd *getpwuid(uid_t uid) {
+    struct passwd *p;
+    setpwent();
+    while ((p = getpwent()) != NULL && p->pw_uid != uid) {
+    }
+    endpwent();
+    return p;
+}
+
+void setgrent(void) {
+    endgrent();
+}
+
+void endgrent(void) {
+    if (groups != NULL)
+        fclose(groups);
+    groups = NULL;
+}
+
+struct group *getgrent(void) {
+    char *f[FIELDS];
+    if (groups == NULL)
+        groups = fopen("/etc/group", "r");
+    if (groups == NULL)
+        return NULL;
+    while (fields_of(groups, group_line, sizeof group_line, f, 4)) {
+        if (!number(f[2], &group.gr_gid))
+            continue;
+        group.gr_name = f[0];
+        group.gr_passwd = f[1];
+        group.gr_mem = members;
+        int n = 0;
+        for (char *s = f[3]; *s != 0 && n < MEMBERS;) {
+            members[n++] = s;
+            char *end = strchr(s, ',');
+            if (end == NULL)
+                break;
+            *end = 0;
+            s = end + 1;
+        }
+        members[n] = NULL;
+        return &group;
+    }
+    return NULL;
+}
+
+struct group *getgrnam(const char *name) {
+    struct group *g;
+    setgrent();
+    while ((g = getgrent()) != NULL && strcmp(g->gr_name, name) != 0) {
+    }
+    endgrent();
+    return g;
+}
+
+struct group *getgrgid(gid_t gid) {
+    struct group *g;
+    setgrent();
+    while ((g = getgrent()) != NULL && g->gr_gid != gid) {
+    }
+    endgrent();
+    return g;
+}
