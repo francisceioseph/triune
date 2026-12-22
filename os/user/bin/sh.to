@@ -94,6 +94,101 @@ private int returning = 3;
 // that point to expand words and start programs.
 private long stackRoom = 4200;
 
+// A job: the processes of one command, a group of their own if the shell
+// manages groups.
+class Job {
+    readonly int number;
+    // The command, a Node, whose text names the job.
+    id? command;
+    // The group, whose number is that of the first process.
+    int group;
+    // The processes that have not ended, and the last of the command, whose
+    // status is the job's.
+    readonly TOArray<TONumber> running;
+    int last;
+    TOProcessStatus? ended;
+    // Whether a signal ended a process of it.
+    bool killed;
+    // The signal that stopped it, or 0.
+    int stop;
+    // Whether the user knows its state.
+    bool told;
+    // The modes of the terminal when it stopped.
+    TOTerminal? modes;
+
+    init(_ n: int, _ c: id?) {
+        super.init();
+        _number = n;
+        _command = c;
+        _running = TOArray();
+        _told = true;
+    }
+
+    // Adds the process pid, the last so far.
+    func add(_ pid: int) {
+        if (_running.count() == 0) {
+            _group = pid;
+        }
+        _running.add(#(pid));
+        _last = pid;
+    }
+
+    // Takes in what st tells of a process; false if it is not of this job.
+    func note(_ st: TOProcessStatus) -> bool {
+        for (int i = 0; i < _running.count(); i++) {
+            if (_running.at(i).longValue != st.identifier) {
+                continue;
+            }
+            if (st.stop != 0) {
+                _told = _stop != 0 && _told;
+                _stop = st.stop;
+            } else if (st.continued) {
+                _stop = 0;
+            } else {
+                _running.remove(at: i);
+                if (st.signal != 0) {
+                    _killed = true;
+                }
+                if (st.identifier == _last) {
+                    _ended = st;
+                }
+                if (_running.count() == 0) {
+                    _stop = 0;
+                    _told = false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    func isDone() -> bool {
+        return _running.count() == 0;
+    }
+
+    // Its state in a word or two.
+    func state() -> TOString {
+        if (!self.isDone()) {
+            return _stop != 0 ? "stopped" : "running";
+        }
+        guard let st = _ended else {
+            return "done";
+        }
+        if (st.signal != 0) {
+            return "signal \(st.signal)";
+        }
+        return st.exitStatus == 0 ? "done" : "exit \(st.exitStatus)";
+    }
+
+    // The status of the command, once it has ended.
+    func status() -> int {
+        guard let st = _ended else {
+            return 127;
+        }
+        return st.signal != 0 ? 128 + st.signal : st.exitStatus;
+    }
+}
+
 // The state of the shell: its variables, which of them are exported, and
 // the values of $?, $$ and $!.
 class Shell {
@@ -108,6 +203,12 @@ class Shell {
     int status;
     int background;
     readonly int identifier;
+    // The jobs: commands in the background, or stopped (ADR-0088); and the
+    // command being run, which names them.
+    TOArray<Job> jobs;
+    id? command;
+    // Whether exit has just said that there are stopped jobs.
+    bool warned;
     // The terminal, whose modes the shell keeps between jobs.
     TOTerminal terminal;
     // Whether it takes its commands from a terminal.
@@ -144,6 +245,7 @@ class Shell {
         functions = TOArray();
         bodies = TOArray();
         _kept = TOArray();
+        _jobs = TOArray();
         _arguments = TOArray();
         _name = "sh";
         _interactive = yes;
@@ -156,7 +258,7 @@ class Shell {
             _terminal.save();
         }
         _group = TOProcess.group();
-        _jobControl = yes;
+        _jobControl = yes && TOProcess.foreground() == _group;
         TOArray<TOString> env = TOProcess.variables();
         for (int i = 0; i < env.count(); i++) {
             TOString v = env.at(i);
@@ -165,6 +267,103 @@ class Shell {
             values.add(v.substring(from: name.length() + 1));
             exported.add(#(1));
         }
+    }
+
+    // A new job of the command being run, without processes yet.
+    func startJob() -> Job {
+        int n = _jobs.count();
+        Job job = Job(n == 0 ? 1 : _jobs.at(n - 1).number + 1, _command);
+        _jobs.add(job);
+        return job;
+    }
+
+    func forgetJob(_ job: Job) {
+        for (int i = 0; i < _jobs.count(); i++) {
+            if (_jobs.at(i) == job) {
+                _jobs.remove(at: i);
+                return;
+            }
+        }
+    }
+
+    // Gives the job of a process what st tells of it.
+    func note(_ st: TOProcessStatus) {
+        for (int i = 0; i < _jobs.count(); i++) {
+            if (_jobs.at(i).note(st)) {
+                return;
+            }
+        }
+    }
+
+    // The job that fg and bg mean without a name: the last that stopped, or
+    // else the last; or, before it, the one that would come next.
+    func currentJob(_ before: Job?) -> Job? {
+        for (int stopped = 1; stopped >= 0; stopped--) {
+            for (int i = _jobs.count() - 1; i >= 0; i--) {
+                Job job = _jobs.at(i);
+                if (job != before && !job.isDone() && (job.stop != 0) == (stopped == 1)) {
+                    return job;
+                }
+            }
+        }
+        return nil;
+    }
+
+    // The job that name means: %N, %+ or %% the current one, %- the one before
+    // it, or the number of its last process.
+    func job(named name: TOString) -> Job? {
+        if (!name.hasPrefix("%")) {
+            for (int i = 0; i < _jobs.count(); i++) {
+                if (isNumber(name) && _jobs.at(i).last == (int)name.longValue()) {
+                    return _jobs.at(i);
+                }
+            }
+            return nil;
+        }
+        TOString rest = name.substring(from: 1);
+        if (rest.length() == 0 || rest.isEqual("%") || rest.isEqual("+")) {
+            return self.currentJob(nil);
+        }
+        if (rest.isEqual("-")) {
+            return self.currentJob(self.currentJob(nil));
+        }
+        for (int i = 0; i < _jobs.count(); i++) {
+            if (isNumber(rest) && _jobs.at(i).number == (int)rest.longValue()) {
+                return _jobs.at(i);
+            }
+        }
+        return nil;
+    }
+
+    // Says which jobs ended or stopped since the last time, or with all, how
+    // every job is, and forgets those that ended.
+    func tellJobs(_ all: bool) {
+        Job? current = all ? self.currentJob(nil) : nil;
+        Job? next = all ? self.currentJob(current) : nil;
+        int i = 0;
+        while (i < _jobs.count()) {
+            Job job = _jobs.at(i);
+            if (all || !job.told) {
+                TOString mark = !all ? "" : job == current ? "+" : job == next ? "-" : " ";
+                try? TOFile.standardOutput().write("[\(job.number)]\(mark) \(job.state())  \(textOf(job))\n");
+                job.told = true;
+            }
+            if (job.isDone()) {
+                _jobs.remove(at: i);
+            } else {
+                i++;
+            }
+        }
+    }
+
+    // Whether a job is stopped.
+    func hasStopped() -> bool {
+        for (int i = 0; i < _jobs.count(); i++) {
+            if (_jobs.at(i).stop != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Where name is among the variables, or −1.
@@ -376,10 +575,14 @@ func report(_ st: TOProcessStatus) -> int {
 }
 
 // In a child the shell starts: joins group leader, 0 for a group of its
-// own, unless the shell does not manage groups, and takes back Ctrl-C.
-func enter(_ sh: Shell, _ leader: int) {
+// own, unless the shell does not manage groups, takes the terminal if it is
+// for the foreground, and takes back Ctrl-C and Ctrl-Z.
+func enter(_ sh: Shell, _ leader: int, _ foreground: bool) {
     if (sh.jobControl) {
         TOProcess.setGroup(of: 0, to: leader);
+        if (foreground) {
+            TOProcess.setForeground(TOProcess.group());
+        }
     }
     sh.jobControl = false;
     TOProcess.setInterruptible(true);
@@ -400,6 +603,33 @@ func adopt(_ sh: Shell, _ pid: int, _ leader: int, _ foreground: bool) {
     if (foreground) {
         TOProcess.setForeground(leader);
     }
+}
+
+// Waits for the foreground job to end or to stop, takes the terminal back, and
+// returns its status: 128 + the signal if it stopped.
+func finish(_ sh: Shell, _ job: Job) -> int {
+    while (!job.isDone() && job.stop == 0) {
+        TOProcessStatus? st = sh.jobControl ? TOProcess.waitAnyOrStopped() : TOProcess.waitAny();
+        guard let change = st else {
+            break;
+        }
+        sh.note(change);
+    }
+    if (job.stop != 0) {
+        TOTerminal modes = TOTerminal.standardInput();
+        modes.save();
+        job.modes = modes;
+        resume(sh, true);
+        job.told = true;
+        try? TOFile.standardOutput().write("[\(job.number)] stopped  \(textOf(job))\n");
+        return 128 + job.stop;
+    }
+    sh.forgetJob(job);
+    resume(sh, job.killed);
+    guard let ended = job.ended else {
+        return 1;
+    }
+    return report(ended);
 }
 
 // Takes the terminal back after a foreground job. If a signal killed
@@ -1152,6 +1382,24 @@ func glob(_ pattern: TOString) -> TOArray<TOString> {
 
 // A command: run in the shell, or in a child of a pipeline.
 class Node {
+    // The text of the program that it is in, and where in it, if the parser
+    // keeps that: only of the items of a list.
+    TOString? source;
+    int begins;
+    int ends;
+
+    // The command as it was written.
+    func asWritten() -> TOString {
+        guard let text = _source else {
+            return "";
+        }
+        int end = _ends;
+        while (end > _begins && (text.octet(at: end - 1) == ' ' || text.octet(at: end - 1) == '\n')) {
+            end--;
+        }
+        return text.substring(from: _begins, to: end);
+    }
+
     // Runs the command and returns its status.
     func run(_ sh: Shell) -> int {
         return 0;
@@ -1173,12 +1421,14 @@ class Node {
             return;
         }
         if (pid == 0) {
-            enter(sh, 0);
+            enter(sh, 0, false);
             self.spawn(sh);
         }
+        Job job = sh.startJob();
+        job.add(pid);
         adopt(sh, pid, pid, false);
         sh.background = pid;
-        announce(sh, pid);
+        announce(sh, job);
     }
 
     // Runs the command in a child, and waits for it.
@@ -1191,24 +1441,28 @@ class Node {
             return 1;
         }
         if (pid == 0) {
-            enter(sh, 0);
+            enter(sh, 0, true);
             self.spawn(sh);
         }
+        Job job = sh.startJob();
+        job.add(pid);
         adopt(sh, pid, pid, true);
-        TOProcessStatus? st = try? TOProcess.wait(for: pid);
-        guard let ended = st else {
-            resume(sh, false);
-            return 1;
-        }
-        resume(sh, ended.signal != 0);
-        return report(ended);
+        return finish(sh, job);
     }
 }
 
-// Says the process id of a job in the background.
-func announce(_ sh: Shell, _ pid: int) {
-    if (sh.interactive) {
-        try? TOFile.standardOutput().write("[\(pid)]\n");
+// The command of a job, as it was written.
+func textOf(_ job: Job) -> TOString {
+    guard let command = job.command else {
+        return "";
+    }
+    return ((Node)command).asWritten();
+}
+
+// Says the number of a job in the background, and its last process.
+func announce(_ sh: Shell, _ job: Job) {
+    if (sh.interactive && sh.jobControl) {
+        try? TOFile.standardOutput().write("[\(job.number)] \(job.last)\n");
     }
 }
 
@@ -1458,7 +1712,7 @@ class Simple : Node {
     // exec: the redirections last, and a program takes the place of the shell.
     private func become(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         if (fields.count() > 1) {
-            enter(sh, 0);
+            enter(sh, 0, false);
             self.execute(sh, from(fields, 1));
         }
         self.assign(sh);
@@ -1472,17 +1726,22 @@ class Simple : Node {
     }
 
     // Runs a program in a child, and waits for it.
-    private func start(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    private func start(_ sh: Shell, _ words: TOArray<TOString>) -> int {
+        TOArray<TOString> fields = words;
+        if (words.at(0).isEqual("kill") && sh.jobs.count() > 0) {
+            fields = groupsOf(sh, words);
+        }
         int pid = 0;
         // Most commands need no copy of the shell: the others change what the
         // child has first.
         if (_assignments.count() == 0 && _redirections.count() == 0 && sh.kept.count() == 0) {
             do {
-                pid = try TOProcess.spawn(fields, inGroup: sh.jobControl ? 0 : -1);
+                pid = try TOProcess.spawn(fields, inGroup: sh.jobControl ? 0 : -1, foreground: sh.jobControl);
             } catch let e {
+                resume(sh, false);
                 return cannotRun(sh, fields, e);
             }
-            return self.finish(sh, pid);
+            return self.await(sh, pid);
         }
         do {
             pid = try TOProcess.fork();
@@ -1491,22 +1750,18 @@ class Simple : Node {
             return 1;
         }
         if (pid == 0) {
-            enter(sh, 0);
+            enter(sh, 0, true);
             self.execute(sh, fields);
         }
-        return self.finish(sh, pid);
+        return self.await(sh, pid);
     }
 
     // Waits for the child pid, which has the terminal.
-    private func finish(_ sh: Shell, _ pid: int) -> int {
+    private func await(_ sh: Shell, _ pid: int) -> int {
+        Job job = sh.startJob();
+        job.add(pid);
         adopt(sh, pid, pid, true);
-        TOProcessStatus? st = try? TOProcess.wait(for: pid);
-        guard let ended = st else {
-            resume(sh, false);
-            return 1;
-        }
-        resume(sh, ended.signal != 0);
-        return report(ended);
+        return finish(sh, job);
     }
 
     func spawn(_ sh: Shell) {
@@ -1582,7 +1837,108 @@ func isSpecial(_ name: TOString) -> bool {
 
 // Whether name is another built-in.
 func isBuiltin(_ name: TOString) -> bool {
-    return name.isEqual("cd") || name.isEqual("wait") || name.isEqual("read") || name.isEqual("umask");
+    return name.isEqual("cd") || name.isEqual("wait") || name.isEqual("read") || name.isEqual("umask")
+        || name.isEqual("jobs") || name.isEqual("fg") || name.isEqual("bg");
+}
+
+// The words of kill with the group of each job named %N in the place of its
+// name.
+func groupsOf(_ sh: Shell, _ words: TOArray<TOString>) -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    for (int i = 0; i < words.count(); i++) {
+        TOString w = words.at(i);
+        guard let job = w.hasPrefix("%") ? sh.job(named: w) : nil else {
+            out.add(w);
+            continue;
+        }
+        if (i == 1) {
+            out.add("--");
+        }
+        out.add("-\(job.group)");
+    }
+    return out;
+}
+
+// jobs, fg and bg: shows the jobs, or continues one in the foreground or in the
+// background.
+func manage(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    TOString name = fields.at(0);
+    if (name.isEqual("jobs")) {
+        sh.tellJobs(true);
+        return 0;
+    }
+    if (!sh.jobControl) {
+        say("\(sh.place()): \(name): there is no job control\n");
+        return 1;
+    }
+    TOString what = fields.count() > 1 ? fields.at(1) : "%+";
+    guard let job = sh.job(named: what) else {
+        say("\(sh.place()): \(name): \(what): no such job\n");
+        return 1;
+    }
+    if (job.isDone()) {
+        say("\(sh.place()): \(name): \(what): it has ended\n");
+        return 1;
+    }
+    bool front = name.isEqual("fg");
+    try? TOFile.standardOutput().write(front ? "\(textOf(job))\n" : "[\(job.number)] \(textOf(job))\n");
+    TOFile.standardOutput().flush();
+    if (front) {
+        TOProcess.setForeground(job.group);
+        job.modes?.restore();
+    }
+    job.stop = 0;
+    TOProcess.continueGroup(job.group);
+    return front ? finish(sh, job) : 0;
+}
+
+// wait [JOB | PROCESS]...: waits for all jobs that run, or for those, and gives
+// the status of the last one named. It does not wait for one that is stopped.
+func waitJobs(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
+    if (fields.count() == 1) {
+        for (;;) {
+            bool runs = false;
+            for (int i = 0; i < sh.jobs.count(); i++) {
+                runs = runs || (!sh.jobs.at(i).isDone() && sh.jobs.at(i).stop == 0);
+            }
+            if (!runs) {
+                break;
+            }
+            guard let st = TOProcess.waitAnyOrStopped() else {
+                break;
+            }
+            sh.note(st);
+        }
+        for (int i = 0; !sh.interactive && i < sh.jobs.count(); i++) {
+            guard let ended = sh.jobs.at(i).ended else {
+                continue;
+            }
+            report(ended);
+        }
+        if (!sh.interactive) {
+            sh.jobs = TOArray();
+        }
+        return 0;
+    }
+    int status = 0;
+    for (int i = 1; i < fields.count(); i++) {
+        guard let job = sh.job(named: fields.at(i)) else {
+            say("\(sh.place()): wait: \(fields.at(i)): no such job\n");
+            status = 127;
+            continue;
+        }
+        while (!job.isDone() && job.stop == 0) {
+            guard let st = TOProcess.waitAnyOrStopped() else {
+                break;
+            }
+            sh.note(st);
+        }
+        status = job.stop != 0 ? 128 + job.stop : job.status();
+        if (job.isDone()) {
+            sh.forgetJob(job);
+        }
+    }
+    return status;
 }
 
 // The number that the built-in in fields takes, or otherwise if it has none;
@@ -1645,7 +2001,15 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
     if (name.isEqual("umask")) {
         return mask(sh, fields);
     }
+    if (name.isEqual("jobs") || name.isEqual("fg") || name.isEqual("bg")) {
+        return manage(sh, fields);
+    }
     if (name.isEqual("exit")) {
+        if (sh.interactive && sh.jobControl && !sh.warned && sh.hasStopped()) {
+            say("sh: there are stopped jobs\n");
+            sh.warned = true;
+            return 1;
+        }
         TOProcess.exit(fields.count() > 1 ? (int)fields.at(1).longValue() : sh.status);
     }
     if (name.isEqual("return")) {
@@ -1691,13 +2055,7 @@ func builtin(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         return readFields(sh, fields);
     }
     if (name.isEqual("wait")) {
-        for (;;) {
-            guard let st = TOProcess.waitAny() else {
-                break;
-            }
-            report(st);
-        }
-        return 0;
+        return waitJobs(sh, fields);
     }
     if (name.isEqual(".")) {
         if (fields.count() < 2) {
@@ -1895,7 +2253,10 @@ func outputOf(_ sh: Shell, _ commands: id) -> TOString {
         TOPipe p = try TOPipe.open();
         int pid = try TOProcess.fork();
         if (pid == 0) {
-            enter(sh, 0);
+            enter(sh, 0, true);
+            /* The shell reads its output, and would wait forever if it
+               stopped. */
+            TOProcess.setStoppable(false);
             p.reading.close();
             attach(p.writing, 1);
             ((Node)commands).spawn(sh);
@@ -1956,7 +2317,8 @@ class Pipeline : Node {
     // the last.
     func join(_ sh: Shell, _ background: bool) -> int {
         int n = _commands.count();
-        int pids[8];
+        Job? started = nil;
+        int group = 0;
         TOFile? input = nil;
         for (int i = 0; i < n; i++) {
             TOFile? readEnd = nil;
@@ -1979,39 +2341,30 @@ class Pipeline : Node {
                 return 1;
             }
             if (pid == 0) {
-                enter(sh, i == 0 ? 0 : pids[0]);
+                enter(sh, group, !background);
                 attach(input, 0);
                 attach(writeEnd, 1);
                 shut(readEnd);
                 _commands.at(i).spawn(sh);
             }
-            pids[i] = pid;
-            adopt(sh, pid, pids[0], !background && i == 0);
+            Job job = started ?? sh.startJob();
+            started = job;
+            job.add(pid);
+            group = job.group;
+            adopt(sh, pid, group, !background && i == 0);
             shut(input);
             shut(writeEnd);
             input = readEnd;
         }
+        guard let job = started else {
+            return 1;
+        }
         if (background) {
-            int last = pids[n - 1];
-            sh.background = last;
-            announce(sh, last);
+            sh.background = job.last;
+            announce(sh, job);
             return 0;
         }
-        int status = 0;
-        bool killed = false;
-        for (int i = 0; i < n; i++) {
-            guard let st = try? TOProcess.wait(for: pids[i]) else {
-                continue;
-            }
-            if (st.signal != 0) {
-                killed = true;
-            }
-            if (i == n - 1) {
-                status = report(st);
-            }
-        }
-        resume(sh, killed);
-        return status;
+        return finish(sh, job);
     }
 }
 
@@ -2065,6 +2418,9 @@ class List : Node {
     func run(_ sh: Shell) -> int {
         int status = sh.status;
         for (int i = 0; i < _items.count(); i++) {
+            if (sh.interactive) {
+                sh.command = _items.at(i);
+            }
             if (_backgrounds.at(i).longValue != 0) {
                 _items.at(i).detach(sh);
                 status = 0;
@@ -2276,6 +2632,8 @@ class Lexer {
     private TOString text;
     private const char *octets;
     private int at;
+    // Where the token read last begins.
+    readonly int begins;
     // The token read last: its kind, the word if it is one, which reserved
     // word that is, or 0, and the line it is on.
     readonly int kind;
@@ -2300,6 +2658,11 @@ class Lexer {
         _line = first;
         _word = Word();
         _pending = TOArray();
+    }
+
+    // The text whose tokens these are.
+    func whole() -> TOString {
+        return text;
     }
 
     // Where the token after this one is looked for.
@@ -2337,6 +2700,7 @@ class Lexer {
             }
             c = octets[at];
         }
+        _begins = at;
         if (c == 0) {
             self.add(endToken);
             return;
@@ -2755,10 +3119,14 @@ class Parser {
             if (self.closes()) {
                 break;
             }
+            int begins = tokens.begins;
             Node a = self.andOr();
             if (self.failed()) {
                 return l;
             }
+            a.source = tokens.whole();
+            a.begins = begins;
+            a.ends = tokens.begins;
             l.items.add(a);
             int k = tokens.kind;
             l.backgrounds.add(#(k == backgroundToken ? 1 : 0));
@@ -3555,8 +3923,13 @@ func main(argc: int, argv: char **) -> int {
             Node? program = parser.program(alone: false);
             if (!parser.needsMore()) {
                 guard let problem = parser.what() else {
+                    bool warned = sh.warned;
                     if (program != nil) {
+                        sh.command = program;
                         sh.status = program?.run(sh);
+                    }
+                    if (warned) {
+                        sh.warned = false;
                     }
                     break;
                 }
@@ -3582,12 +3955,13 @@ func main(argc: int, argv: char **) -> int {
         }
         sh.leaving = 0;
         for (;;) {
-            guard let st = TOProcess.finished() else {
+            guard let st = TOProcess.change() else {
                 break;
             }
-            if (sh.interactive) {
-                try? out.write("[\(st.identifier)] done\n");
-            }
+            sh.note(st);
+        }
+        if (sh.interactive) {
+            sh.tellJobs(false);
         }
     }
 }

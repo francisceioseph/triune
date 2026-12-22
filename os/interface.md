@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (sessions and job control) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -110,16 +110,19 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31, `EPERM` if none of them may get it: a process may signal those whose real or saved user is its real or effective one, and user 0 all |
 | 132 | `sigaltstack` | new, old | 0; writes the `stack_t` (§5) at old and sets it from new, each unless it is 0; `EPERM` while a handler runs on it, `ENOMEM` for a size under 2048 (`MINSIGSTKSZ`), `EINVAL` for flags other than 0 and `SS_DISABLE` (2) |
-| 133 | `rt_sigsuspend` | set, size | `EINTR`, once a signal acts, with set blocked meanwhile; size MUST be 8 |
+| 133 | `rt_sigsuspend` | set, size | `EINTR`, once a handler has run, with set blocked meanwhile; size MUST be 8 |
 | 134 | `rt_sigaction` | signal, act, oldact, size | 0; `struct sigaction` (§5); a handler MUST come with `SA_RESTORER` (0x04000000) and a restorer that calls `rt_sigreturn`; `EINVAL` for `SIGKILL` and `SIGSTOP`; size MUST be 8 |
 | 135 | `rt_sigprocmask` | how, set, oldset, size | 0; how 0 blocks, 1 unblocks, 2 sets; `SIGKILL` and `SIGSTOP` cannot be blocked; size MUST be 8 |
+| 136 | `rt_sigpending` | set, size | 0; writes the signals that wait because the process blocks them; size MUST be 8 |
 | 139 | `rt_sigreturn` | | returns from a handler, through the frame the kernel left at `sp` |
 | 143 | `setregid` | gid, egid | 0; as `setreuid`, for the groups |
 | 144 | `setgid` | gid | 0; as `setuid`, for the groups; it is the effective user 0 that may set any |
 | 145 | `setreuid` | uid, euid | 0; sets the real and the effective user, each unless it is −1: the real one to the real or the effective one, and the effective one to any of the three, unless the effective user is 0; else `EPERM`. The saved user becomes the effective one if the real one is set, or if the effective one is set to another than the real one |
 | 146 | `setuid` | uid | 0; user 0 sets all three; others the effective one, to the real or the saved one, else `EPERM` |
-| 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid, 0 for its own id; `EPERM` if no process is in group pgid |
+| 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid of its session, 0 for its own id; `EPERM` if that session has no such group, or if the process leads a session or is in another; `EACCES` for a child that has run a program |
 | 155 | `getpgid` | pid | the group of pid, 0 for the caller |
+| 156 | `getsid` | pid | the session of pid, 0 for the caller |
+| 157 | `setsid` | | the caller's id, which becomes that of a new session and a new group, without a terminal; `EPERM` if it is that of a group already |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
 | 165 | `getrusage` | who, address | 0; writes `struct rusage` (§5) for the process, who 0, or for the children it waited for and theirs, −1 |
 | 166 | `umask` | mask | the last one; the bits of mask in 0777 are taken from the mode of what the process makes |
@@ -135,7 +138,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 222 | `mmap` | address, length, protection, flags, fd, offset | the address of the mapping; see *Mapped memory* |
 | 226 | `mprotect` | address, length, protection | 0; `ENOMEM` if some page is not there, `EACCES` to write to a shared file that was not open for writing |
 | 227 | `msync` | address, length, flags | 0, once the shared files in the range are on the disk; `EINVAL` if a page of one holds a tryte outside 0 … 255; `MS_ASYNC` (1), `MS_INVALIDATE` (2) and `MS_SYNC` (4) do the same, and 1 and 4 together are `EINVAL` |
-| 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
+| 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, 0 one of the caller's group, −*g* one of group *g*; options add 1 (`WNOHANG`), which returns 0 if there is no news, 2 (`WUNTRACED`) and 8 (`WCONTINUED`), which tell once of a child that stopped or went on; rusage MUST be 0 |
 
 Any other number returns `ENOSYS`.
 
@@ -162,9 +165,13 @@ Touching a page past the end of the file, or one that the disk cannot read or ha
 Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending until the process returns to mode U without blocking it, and then acts:
 
 - its handler runs, on the process's stack, or with `SA_ONSTACK` (0x08000000) on the one of `sigaltstack` if there is one, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
-- or its default action ends the process, except for `SIGCHLD`, `SIGURG` and `SIGWINCH`, and for `SIGCONT`, `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which do nothing: there is no job control.
+- or its default action ends the process, except for `SIGCHLD`, `SIGURG`, `SIGWINCH` and `SIGCONT`, which do nothing more, and for `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which stop it.
 
-A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored; `fork` keeps the stack of `sigaltstack` too, and `execve` forgets it. The first process is in group 1.
+A **stopped** process does not run, and other signals wait, until `SIGCONT`, which continues it even if it ignores or blocks that signal, or `SIGKILL`, which ends it. `SIGCONT` takes away pending signals that stop, and they take it away. `SIGTSTP`, `SIGTTIN` and `SIGTTOU` do not stop an **orphaned** group: one where no process has a parent in another group of its session. When the end of a process orphans a group with a stopped process, that group gets `SIGHUP`, then `SIGCONT`. Process 1 never stops. The parent gets `SIGCHLD` when a child ends, stops or goes on; not for the last two with `SA_NOCLDSTOP` (1). If it ignores `SIGCHLD` or has `SA_NOCLDWAIT` (2) on it, its children go to process 1 when they end, and it does not wait for them.
+
+With `SA_SIGINFO` (4) the handler gets the address of a `siginfo_t` (§5) in `a1`, and that of the kernel's frame in `a2`.
+
+A signal that acts wakes a call that waits. A `read` or a `write` that had moved something returns what it moved. Otherwise the call starts again if no handler ran, as after a stop: `nanosleep` and `ppoll` then end when they would have. After a handler, `read`, `write` and `wait4` start again if it has `SA_RESTART` (0x10000000), and return `EINTR` if not; `nanosleep`, `ppoll` and `rt_sigsuspend` always return `EINTR`. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set, the group and the session, and `execve` makes every handled signal default again, keeping ignored ones ignored; `fork` keeps the stack of `sigaltstack` too, and `execve` forgets it. The first process is in group 1 and session 1.
 
 A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privileged.md#74-traps-and-causes)), other than `ECALL`. It is a signal of that process:
 
@@ -180,7 +187,7 @@ If the process has a handler for it and does not block it, the handler runs; whe
 
 ### Wait status
 
-`wait4` writes the status as Linux does: (*code* mod 256) × 256 for a process that called `exit(code)`, or the signal's number for one that a signal ended.
+`wait4` writes the status as Linux does: (*code* mod 256) × 256 for a process that called `exit(code)`, or the signal's number for one that a signal ended. For one that stopped it is *signal* × 256 + 127, and 65 535 for one that went on.
 
 ## 3. Files
 
@@ -260,14 +267,14 @@ The machine may stop at any moment ([ADR-0084](../docs/adr/0084-a-journal.md)). 
 | 8–11 | `c_cflag` | kept, and changes nothing |
 | 12–15 | `c_lflag` | `ISIG` (1), `ICANON` (2), `ECHO` (0o10); `ECHOE`, `ECHOK`, `ECHONL` and `IEXTEN` are kept, and change nothing |
 | 16 | `c_line` | 0 |
-| 17–35 | `c_cc[19]` | `VINTR` 0, `VQUIT` 1, `VERASE` 2, `VKILL` 3, `VEOF` 4, `VTIME` 5, `VMIN` 6; a character of 0 is disabled |
+| 17–35 | `c_cc[19]` | `VINTR` 0, `VQUIT` 1, `VERASE` 2, `VKILL` 3, `VEOF` 4, `VTIME` 5, `VMIN` 6, `VSUSP` 10; a character of 0 is disabled |
 
-At boot, `c_iflag` is `ICRNL|IXON`, `c_oflag` is `OPOST|ONLCR`, `c_cflag` is `CS8|CREAD|B38400`, and `c_lflag` is `ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN`. The characters are Ctrl-C (3), Ctrl-\\ (28), delete (127), Ctrl-U (21) and Ctrl-D (4), with `VTIME` 0 and `VMIN` 1.
+At boot, `c_iflag` is `ICRNL|IXON`, `c_oflag` is `OPOST|ONLCR`, `c_cflag` is `CS8|CREAD|B38400`, and `c_lflag` is `ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN`. The characters are Ctrl-C (3), Ctrl-\\ (28), delete (127), Ctrl-U (21), Ctrl-D (4) and Ctrl-Z (26), with `VTIME` 0 and `VMIN` 1.
 
 The line discipline takes each octet as it arrives:
 
 - with `ICRNL`, a carriage return (13) becomes a new line (10);
-- with `ISIG`, `VINTR` or `VQUIT` drops the line being typed, echoes `^C` or `^\` and a new line if `ECHO` is set, and sends `SIGINT` or `SIGQUIT` to the **foreground group**, which `TIOCSPGRP` sets; none at first;
+- with `ISIG`, `VINTR`, `VQUIT` or `VSUSP` drops the line being typed, echoes `^C`, `^\` or `^Z` and a new line if `ECHO` is set, and sends `SIGINT`, `SIGQUIT` or `SIGTSTP` to the **foreground group**, which `TIOCSPGRP` sets;
 - with `ICANON`, `VERASE` or backspace (8) erases a character, and `VKILL` the line; `VEOF` on an empty line is the end of input, and the end of the host's input is the same.
 
 With `ECHO`, input is echoed when a program waits for it, and input typed ahead when it is read.
@@ -281,7 +288,19 @@ A read in **canonical** mode (`ICANON`) returns at most one line, up to and incl
 | *m* | 0 | once *m* octets arrive, or the size asked if smaller |
 | *m* | *t* | once *m* octets arrive, or *t* tenths after the last one; it waits for the first without a limit |
 
-Every read returns early at the end of the host's input, and with `EINTR` for a signal if nothing was read.
+Every read returns early at the end of the host's input, or when a signal acts (§2).
+
+The console is the terminal of one **session** at a time (ADR-0088), or of none, as at first:
+
+| Request | Value | Does |
+|---------|------:|------|
+| `TIOCSCTTY` | 0x540E | gives a free console to the session that the caller leads, with the caller's group in the foreground; else `EPERM` |
+| `TIOCNOTTY` | 0x5422 | the leader gives it up |
+| `TIOCGSID` | 0x5429 | writes the session, an `int` |
+
+`TIOCGPGRP`, `TIOCSPGRP`, `TIOCNOTTY` and `TIOCGSID` are `ENOTTY` for a process of another session, and `TIOCSPGRP` is `EPERM` for a group that is not in the session. When the leader ends or gives the console up, the foreground group gets `SIGHUP`, then `SIGCONT`.
+
+A process of the session that is not in the foreground group is in the **background**. If it reads, its group gets `SIGTTIN`; `EIO` if it ignores or blocks that signal. If it sets the modes or the foreground group, drops the input, or writes while `c_lflag` has `TOSTOP` (0400), its group gets `SIGTTOU`; it may go on if it ignores or blocks that signal. In an orphaned group both are `EIO`.
 
 The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
 
@@ -366,6 +385,17 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 `struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 10 symbolic link, 2 device, 0 if the inode cannot be read), then the name and a 0.
 
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
+
+`siginfo_t`, 128 octets, which a handler with `SA_SIGINFO` gets; what is not named is 0:
+
+| Octets | Field | Content |
+|-------:|-------|---------|
+| 0–3 | `si_signo` | the signal |
+| 8–11 | `si_code` | 0 (`SI_USER`) from `kill`, 128 (`SI_KERNEL`) from the kernel; for `SIGCHLD`, 1 the child called `exit`, 2 a signal ended it, 5 it stopped, 6 it went on; 1 for a fault |
+| 16–19 | `si_pid` | who sent it, or the child |
+| 20–23 | `si_uid` | the real user of that process |
+| 24–27 | `si_status` | for `SIGCHLD`: the code of `exit`, or the signal |
+| 32–39 | `si_addr` | for a fault: the address |
 
 `stack_t`, 16 octets: the lowest address (8), the flags (4: 1 `SS_ONSTACK` while a handler runs on it, 2 `SS_DISABLE` if there is none) and the size in trytes (4).
 

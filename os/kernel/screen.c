@@ -421,7 +421,7 @@ word pointerread(word dst, word n) {
         return -EINVAL;
     while (er == ew) {
         if (interrupted(p))
-            return -EINTR;
+            return -ERESTART;
         sleep(&er);
     }
     word done = 0;

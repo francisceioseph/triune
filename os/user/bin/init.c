@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -76,6 +77,11 @@ int main(void) {
         return 1;
     }
     if (pid == 0) {
+        /* A session of its own, whose terminal is the console. */
+        setsid();
+        ioctl(0, TIOCSCTTY, NULL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
         if (p != NULL && (setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0)) {
             perror("init: setuid");
             _exit(126);

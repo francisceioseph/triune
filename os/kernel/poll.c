@@ -67,7 +67,7 @@ word sys_ppoll(void) {
         word r = timespec_ticks(arg(2), &ticks);
         if (r < 0)
             return r;
-        deadline = sbi_time() + ticks;
+        deadline = start_again(myproc(), sbi_time() + ticks);
     }
     struct proc *p = myproc();
     tryte rec[8 * NPOLL];
@@ -88,7 +88,7 @@ word sys_ppoll(void) {
             return count;
         }
         if (interrupted(p))
-            return -EINTR;
+            return -ERESTARTNOHAND;
         sleep(&poll_chan);
     }
 }

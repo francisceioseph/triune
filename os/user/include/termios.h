@@ -2,6 +2,7 @@
    ADR-0047). The layout and the numbers are Linux's. */
 #ifndef _TERMIOS_H
 #define _TERMIOS_H
+#include <sys/types.h>
 typedef unsigned int tcflag_t;
 typedef unsigned char cc_t;
 typedef unsigned int speed_t;
@@ -24,6 +25,7 @@ struct termios {
 #define VEOF 4
 #define VTIME 5
 #define VMIN 6
+#define VSUSP 10
 
 /* c_iflag */
 #define BRKINT 0000002
@@ -51,6 +53,7 @@ struct termios {
 #define ECHOE 0000020
 #define ECHOK 0000040
 #define ECHONL 0000100
+#define TOSTOP 0000400
 #define IEXTEN 0100000
 
 /* tcsetattr */
@@ -68,6 +71,7 @@ struct termios {
 int tcgetattr(int fd, struct termios *t);
 int tcsetattr(int fd, int when, const struct termios *t);
 int tcflush(int fd, int queue);
+pid_t tcgetsid(int fd);
 void cfmakeraw(struct termios *t);
 speed_t cfgetispeed(const struct termios *t);
 speed_t cfgetospeed(const struct termios *t);

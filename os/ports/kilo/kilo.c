@@ -253,7 +253,7 @@ fatal:
 int editorReadKey(int fd) {
     int nread;
     char c, seq[3];
-    while ((nread = read(fd,&c,1)) == 0 || (nread == -1 && errno == EINTR));
+    while ((nread = read(fd,&c,1)) == 0);
     if (nread == -1) exit(1);
 
     while(1) {

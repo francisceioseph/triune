@@ -1,4 +1,4 @@
-/* signal.c: signals and process groups (ADR-0045). */
+/* signal.c: signals and process groups (ADR-0045), and sessions (ADR-0088). */
 #include <errno.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -47,10 +47,14 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
     return ret(__syscall(134, sig, (word)give, (word)old, 8, 0));
 }
 
+/* The signals that siginterrupt lets stop a call for good. */
+static unsigned int interrupting;
+
+/* As in BSD and glibc, a call that the handler interrupts starts again. */
 sighandler_t signal(int sig, sighandler_t handler) {
     struct sigaction act, old;
     act.sa_handler = handler;
-    act.sa_flags = 0;
+    act.sa_flags = sig > 0 && sig < NSIG && ((interrupting >> (sig - 1)) & 1) != 0 ? 0 : SA_RESTART;
     act.sa_restorer = NULL;
     act.sa_mask = 0;
     if (sigaction(sig, &act, &old) < 0)
@@ -64,6 +68,24 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *old) {
 
 int sigsuspend(const sigset_t *set) {
     return ret(__syscall(133, (word)set, 8, 0, 0, 0));
+}
+
+int siginterrupt(int sig, int flag) {
+    struct sigaction act;
+    if (sigaction(sig, NULL, &act) < 0)
+        return -1;
+    if (flag) {
+        interrupting = interrupting | (1U << (sig - 1));
+        act.sa_flags = act.sa_flags & ~(unsigned long)SA_RESTART;
+    } else {
+        interrupting = interrupting & ~(1U << (sig - 1));
+        act.sa_flags = act.sa_flags | SA_RESTART;
+    }
+    return sigaction(sig, &act, NULL);
+}
+
+int sigpending(sigset_t *set) {
+    return ret(__syscall(136, (word)set, 8, 0, 0, 0));
 }
 
 int pause(void) {
@@ -134,6 +156,14 @@ pid_t getpgid(pid_t pid) {
     return (pid_t)ret(__syscall(155, pid, 0, 0, 0, 0));
 }
 
+pid_t getsid(pid_t pid) {
+    return (pid_t)ret(__syscall(156, pid, 0, 0, 0, 0));
+}
+
+pid_t setsid(void) {
+    return (pid_t)ret(__syscall(157, 0, 0, 0, 0, 0));
+}
+
 pid_t getpgrp(void) {
     return getpgid(0);
 }
@@ -148,4 +178,11 @@ pid_t tcgetpgrp(int fd) {
 int tcsetpgrp(int fd, pid_t pgid) {
     int v = (int)pgid;
     return ret(__syscall(29, fd, TIOCSPGRP, (word)&v, 0, 0));
+}
+
+pid_t tcgetsid(int fd) {
+    int sid = 0;
+    if (ret(__syscall(29, fd, TIOCGSID, (word)&sid, 0, 0)) < 0)
+        return -1;
+    return (pid_t)sid;
 }

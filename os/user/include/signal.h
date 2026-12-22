@@ -1,6 +1,5 @@
-/* <signal.h>: signals, with Linux's numbers (ADR-0045). Signals 1 … 31
-   exist; those that would stop or continue a process do nothing, since
-   Triune OS has no job control. */
+/* <signal.h>: signals, with Linux's numbers (ADR-0045, ADR-0088). Signals
+   1 … 31 exist. */
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 #include <sys/types.h>
@@ -33,6 +32,10 @@ typedef void (*sighandler_t)(int);
 #define SIG_DFL ((sighandler_t)0)
 #define SIG_IGN ((sighandler_t)1)
 #define SIG_ERR ((sighandler_t)-1)
+#define SA_NOCLDSTOP 1
+#define SA_NOCLDWAIT 2
+#define SA_SIGINFO 4
+#define SA_RESTART 0x10000000
 #define SA_RESTORER 0x04000000
 #define SA_ONSTACK 0x08000000
 #define SA_NODEFER 0x40000000
@@ -47,6 +50,28 @@ struct sigaction {
     void (*sa_restorer)(void);
     sigset_t sa_mask;
 };
+/* With SA_SIGINFO the handler takes three arguments. Tri-C has no unions, so
+   sa_sigaction is sa_handler by another name. */
+#define sa_sigaction sa_handler
+/* What a handler with SA_SIGINFO gets: 128 octets (os/interface.md). */
+typedef struct {
+    int si_signo;
+    int si_errno;
+    int si_code;
+    int __pad;
+    pid_t si_pid;                 /* who sent it, or the child */
+    uid_t si_uid;
+    int si_status;                /* of SIGCHLD: the exit status or the signal */
+    int __pad2;
+    void *si_addr;                /* of a fault */
+    char __rest[88];
+} siginfo_t;
+#define SI_USER 0
+#define SI_KERNEL 128
+#define CLD_EXITED 1
+#define CLD_KILLED 2
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
 /* The stack that sigaltstack gives to handlers with SA_ONSTACK (ADR-0081). */
 typedef struct {
     void *ss_sp;
@@ -65,6 +90,8 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old);
 sighandler_t signal(int sig, sighandler_t handler);
 int sigprocmask(int how, const sigset_t *set, sigset_t *old);
 int sigsuspend(const sigset_t *set);
+int sigpending(sigset_t *set);
+int siginterrupt(int sig, int flag);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);

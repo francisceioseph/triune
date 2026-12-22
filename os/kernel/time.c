@@ -109,8 +109,8 @@ word timespec_ticks(word addr, word *ticks) {
 }
 
 /* nanosleep(req, rem): sleeps for at least req, in steps of the timer's
-   interrupts. A signal that acts ends it early with EINTR; rem is not
-   written. */
+   interrupts. A signal with a handler ends it early with EINTR;
+   rem is not written. */
 word sys_nanosleep(void) {
     word sec, nsec;
     word r = fetch_timespec(arg(0), &sec, &nsec);
@@ -120,11 +120,11 @@ word sys_nanosleep(void) {
         return -EINVAL;
     if (sec > 3000000)
         sec = 3000000;            /* 34 days: the ticks still fit a word */
-    word deadline = sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick;
     struct proc *p = myproc();
+    word deadline = start_again(p, sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick);
     while (sbi_time() < deadline) {
         if (interrupted(p))
-            return -EINTR;
+            return -ERESTARTNOHAND;
         sleep(&clock_chan);
     }
     return 0;

@@ -56,8 +56,8 @@ static const char *const paths[] = {
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
     17, 23, 24, 29, 34, 35, 36, 37, 38, 46, 48, 49, 52, 53, 54, 55, 56, 57, 59, 61, 62, 63,
-    64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 139, 143, 144,
-    145, 146, 154, 155, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
+    64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 136, 139, 143, 144,
+    145, 146, 154, 155, 156, 157, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
     220, 221, 222, 226, 227, 260,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
@@ -381,8 +381,19 @@ static void call(word depth) {
     case 260:
         a = pick(2) == 0 ? -1 : small();
         b = pick(2) == 0 ? 0 : address();
-        c = pick(3);
+        c = pick(12);
         d = pick(9) == 0;
+        break;
+    case 136:
+        a = address();
+        b = pick(5) == 0 ? small() : 8;
+        break;
+    case 156:
+        a = pick(2) == 0 ? 0 : small();
+        break;
+    case 157:
+        if (pick(5) != 0)
+            return;               /* it leaves the terminal */
         break;
     default:
         break;
@@ -531,6 +542,7 @@ int main(void) {
     setpgid(0, 0);
     for (int s = 1; s < NSIG; s++)
         signal(s, SIG_IGN);
+    signal(SIGCHLD, SIG_DFL);     /* ignored, it would leave no child to wait for */
     umask(0);
     mkdir("/w", 0777);
     pid_t last = getpid();

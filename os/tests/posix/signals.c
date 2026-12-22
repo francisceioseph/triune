@@ -52,6 +52,7 @@ int main(void) {
     int fds[2];
     pipe(fds);
     got = 0;
+    siginterrupt(SIGALRM, 1);
     alarm(1);
     char c;
     long n = read(fds[0], &c, 1);
@@ -106,7 +107,7 @@ int main(void) {
     reap("group b", b);
     printf("no such group: %d %s\n", killpg(999, SIGINT), strerror(errno));
     printf("setpgid of a stranger: %d %s\n", setpgid(1, 1), strerror(errno));
-    printf("foreground: %d\n", tcgetpgrp(0));
+    printf("foreground: %d\n", tcgetpgrp(0) == getpid());
     printf("set foreground: %d, now %d\n", tcsetpgrp(0, getpgrp()), tcgetpgrp(0) == getpgrp());
     return 0;
 }

@@ -161,11 +161,11 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me/w $ ls\n\
          notes.txt\n\
          /home/me/w $ spin &\n\
-         [15]\n\
+         [1] 15\n\
          /home/me/w $ echo the shell runs while spin computes\n\
          the shell runs while spin computes\n\
          /home/me/w $ kill -9 15\n\
-         [15] done\n\
+         [1] signal 9  spin\n\
          /home/me/w $ fault\n\
          writing to address 0...\n\
          [kernel] pid 18 (fault): store-page-fault at address 0\n\
@@ -482,9 +482,9 @@ fn the_process_utilities_in_tobjc_behave_as_in_c() {
          kill: 99: No such process\n\
          kill: 98: No such process\n\
          / $ spin &\n\
-         [10]\n\
+         [1] 10\n\
          / $ kill 10\n\
-         [10] done\n\
+         [1] signal 15  spin\n\
          / $ wait\n\
          / $ exit\n"
     );
@@ -983,9 +983,9 @@ fn ctrl_c_interrupts_the_foreground_job() {
          / $ echo back $?\n\
          back 130\n\
          / $ spin &\n\
-         [5]\n\
+         [1] 5\n\
          / $ kill -s INT -- -$!\n\
-         [5] done\n\
+         [1] signal 2  spin\n\
          / $ wait\n\
          / $ yes | head -n 2\n\
          y\n\
@@ -999,6 +999,99 @@ fn ctrl_c_interrupts_the_foreground_job() {
          / $ kill -NOPE 1\n\
          kill: unknown signal\n\
          / $ exit\n"
+    );
+}
+
+/// Ctrl-Z stops the foreground job, which `jobs`, `bg`, `fg`, `kill` and `wait`
+/// then know by its number (ADR-0088).
+#[test]
+fn ctrl_z_stops_a_job_that_goes_on() {
+    let disk = disk(&[
+        ("/bin/init", "init"),
+        ("/bin/sh", "sh"),
+        ("/bin/spin", "spin"),
+        ("/bin/cat", "cat"),
+        ("/bin/echo", "echo"),
+        ("/bin/kill", "kill"),
+        ("/bin/sleep", "sleep"),
+        ("/bin/true", "true"),
+    ]);
+    let parts: [(&str, &[u8]); 24] = [
+        ("$ ", b"cat\n"),
+        ("cat\n", b"one\n"),
+        ("\none\n", b"\x1a"),
+        ("$ ", b"echo $?; (echo go; spin) | cat\n"),
+        ("go\n", b"\x1a"),
+        ("$ ", b"sleep 1000 &\n"),
+        ("$ ", b"jobs\n"),
+        ("$ ", b"bg %2\n"),
+        ("$ ", b"kill %2; wait %2; echo $?\n"),
+        ("$ ", b"exit\n"),
+        ("$ ", b"fg\n"),
+        ("cat\n", b"two\n"),
+        ("\ntwo\n", b"\x04"),
+        ("$ ", b"kill -STOP %3\n"),
+        ("$ ", b"jobs\n"),
+        ("$ ", b"kill -CONT %3; kill -9 %3; wait $!; echo $?\n"),
+        ("$ ", b"cat &\n"),
+        ("$ ", b"\n"),
+        ("$ ", b"kill %1\n"),
+        ("$ ", b"fg\n"),
+        ("$ ", b"(true; exit 4) & wait $!; echo $?\n"),
+        ("$ ", b"nothing; cat\n"),
+        ("cat\n", b"\x04"),
+        ("$ ", b"exit 6\n"),
+    ];
+    let (stop, output) = boot_typing(&disk, &parts);
+    assert_eq!(stop, Stop::Exit(6), "{output}");
+    assert_eq!(
+        output,
+        "/ $ cat\n\
+         one\n\
+         one\n\
+         ^Z\n\
+         [1] stopped  cat\n\
+         / $ echo $?; (echo go; spin) | cat\n\
+         148\n\
+         go\n\
+         ^Z\n\
+         [2] stopped  (echo go; spin) | cat\n\
+         / $ sleep 1000 &\n\
+         [3] 9\n\
+         / $ jobs\n\
+         [1]- stopped  cat\n\
+         [2]+ stopped  (echo go; spin) | cat\n\
+         [3]  running  sleep 1000\n\
+         / $ bg %2\n\
+         [2] (echo go; spin) | cat\n\
+         / $ kill %2; wait %2; echo $?\n\
+         143\n\
+         / $ exit\n\
+         sh: there are stopped jobs\n\
+         / $ fg\n\
+         cat\n\
+         two\n\
+         two\n\
+         / $ kill -STOP %3\n\
+         [3] stopped  sleep 1000\n\
+         / $ jobs\n\
+         [3]+ stopped  sleep 1000\n\
+         / $ kill -CONT %3; kill -9 %3; wait $!; echo $?\n\
+         137\n\
+         / $ cat &\n\
+         [1] 16\n\
+         / $ \n\
+         [1] stopped  cat\n\
+         / $ kill %1\n\
+         / $ fg\n\
+         cat\n\
+         sh: process 16: killed by signal 15\n\
+         / $ (true; exit 4) & wait $!; echo $?\n\
+         [1] 18\n\
+         4\n\
+         / $ nothing; cat\n\
+         sh: nothing: command not found\n\
+         / $ exit 6\n"
     );
 }
 
@@ -1032,8 +1125,8 @@ fn stty_shows_and_changes_the_terminal() {
         output,
         "/ $ stty\n\
          rows 24; columns 80;\n\
-         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr isig icanon echo echoe echok iexten\n\
+         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr isig icanon echo echoe echok iexten -tostop\n\
          / $ stty size\n\
          24 80\n\
          / $ stty -echo\n\
@@ -1041,13 +1134,13 @@ fn stty_shows_and_changes_the_terminal() {
          / $ / $ stty rows 30 cols 100 intr ^x -isig\n\
          / $ stty -a\n\
          rows 30; columns 100;\n\
-         intr = ^X; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr -isig icanon echo echoe echok iexten\n\
+         intr = ^X; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr -isig icanon echo echoe echok iexten -tostop\n\
          / $ stty sane\n\
          / $ stty -a\n\
          rows 30; columns 100;\n\
-         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr isig icanon echo echoe echok iexten\n\
+         intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
+         icrnl ixon opost onlcr isig icanon echo echoe echok iexten -tostop\n\
          / $ stty bogus\n\
          stty: invalid argument 'bogus'\n\
          / $ stty min\n\

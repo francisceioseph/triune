@@ -972,8 +972,62 @@ fn signals_and_groups() {
          group b: signal 15\n\
          no such group: -1 No such process\n\
          setpgid of a stranger: -1 No such process\n\
-         foreground: 0\n\
+         foreground: 1\n\
          set foreground: 0, now 1\n"
+    );
+}
+
+/// Stopping and continuing, what starts a call again, `siginfo_t`, sessions and
+/// the background (ADR-0088).
+#[test]
+fn jobs_and_sessions() {
+    let (stop, output) = run_typing("jobs", 0, b"z\n", |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "SIGSTOP: stopped by 19\n\
+         told once: 0\n\
+         a stopped one waits: 0\n\
+         then: signal 15\n\
+         SIGTSTP: stopped by 20\n\
+         SIGCONT: continued\n\
+         SIGTTIN: stopped by 21\n\
+         SIGKILL: signal 9\n\
+         orphan: went on\n\
+         orphan: exit 0\n\
+         left behind: hup 1\n\
+         SA_RESTART: read 1 'x', 1 signal\n\
+         without: Interrupted system call\n\
+         nanosleep: Interrupted system call\n\
+         poll: Interrupted system call\n\
+         asleep: stopped by 19\n\
+         slept its time: exit 7\n\
+         reading: stopped by 19\n\
+         read on: exit 8\n\
+         from me: 1, code 0\n\
+         SIGCHLD: 1, code 1, status 9\n\
+         stopped: code 5, status 19\n\
+         SA_NOCLDSTOP: 0\n\
+         killed: code 2, status 9\n\
+         a fault at 12345: exit 5\n\
+         no zombies: No child processes\n\
+         pending: 1 0\n\
+         pending: 0\n\
+         leader: 1 1\n\
+         setsid: Operation not permitted\n\
+         setpgid of a leader: Operation not permitted\n\
+         setpgid after a program: Permission denied\n\
+         a new session: 1, terminal: Inappropriate ioctl for device\n\
+         the terminal of another: Operation not permitted\n\
+         its group: Operation not permitted\n\
+         read in the background: stopped by 21\n\
+         z\n\
+         write with TOSTOP: stopped by 22\n\
+         shown late\n\
+         reading behind: Input/output error\n\
+         without: exit 0\n\
+         tcsetpgrp in the background: stopped by 22\n\
+         a group of nobody: Operation not permitted\n"
     );
 }
 

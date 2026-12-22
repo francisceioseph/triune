@@ -10,8 +10,8 @@
    mode, the default, it handles erase (VERASE, and backspace 8), kill
    (VKILL) and end of file (VEOF), and makes a line readable when it ends.
    Otherwise each octet is readable as it arrives, and VMIN and VTIME say
-   how long a read waits. With ISIG, VINTR and VQUIT signal the foreground
-   group; with ICRNL, a carriage return arrives as a new line.
+   how long a read waits. With ISIG, VINTR, VQUIT and VSUSP signal the
+   foreground group; with ICRNL, a carriage return arrives as a new line.
 
    Input is echoed, with ECHO, when a program waits for it. What is typed
    ahead, while no program reads, is echoed when it is read: so the
@@ -32,10 +32,20 @@
 #define TCSETSW 21507
 #define TCSETSF 21508
 #define TCFLSH 21515              /* 0x540B */
+#define TIOCSCTTY 21518           /* 0x540E */
 #define TIOCGPGRP 21519           /* 0x540F */
 #define TIOCSPGRP 21520           /* 0x5410 */
 #define TIOCGWINSZ 21523          /* 0x5413 */
 #define TIOCSWINSZ 21524          /* 0x5414 */
+#define TIOCNOTTY 21538           /* 0x5422 */
+#define TIOCGSID 21545            /* 0x5429 */
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGCONT 18
+#define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
 #define SIGWINCH 28
 
 /* struct termios: four flags of 4 octets, c_line, and NCCS characters. */
@@ -48,10 +58,12 @@
 #define VEOF 4
 #define VTIME 5
 #define VMIN 6
+#define VSUSP 10
 #define ICRNL 256                 /* c_iflag 0400 */
 #define ISIG 1                    /* c_lflag */
 #define ICANON 2
 #define ECHO 8
+#define TOSTOP 256                /* 0400 */
 
 static char buf[SIZE];
 static word r;            /* the next octet to read */
@@ -60,7 +72,8 @@ static word e;            /* the end of what has been typed */
 static word ended;        /* the host's input has ended */
 static word echoed;       /* the end of what has been echoed */
 static word waiting;      /* a process sleeps in consoleread */
-static word foreground;   /* the group that Ctrl-C signals, or 0 */
+static word session;      /* the session whose terminal it is, or 0 (ADR-0088) */
+static word foreground;   /* the group that may read, and that Ctrl-C signals, or 0 */
 static word rows;         /* the size that TIOCGWINSZ gives */
 static word columns;
 static word host_rows;    /* what ROWS and COLUMNS showed last */
@@ -124,6 +137,7 @@ void consoleinit(void) {
     cc[VKILL] = 21;
     cc[VEOF] = 4;
     cc[VMIN] = 1;
+    cc[VSUSP] = 26;
     decode_flags();
 }
 
@@ -181,6 +195,43 @@ static void flush_input(void) {
         source_enable(SOURCE_CONSOLE, 1);
 }
 
+/* The signal that octet c sends, or 0. */
+static word key_signal(word c) {
+    if (!isig || c == 0)
+        return 0;
+    return c == cc[VINTR] ? (word)SIGINT : c == cc[VQUIT] ? (word)SIGQUIT
+           : c == cc[VSUSP] ? (word)SIGTSTP : 0;
+}
+
+/* Whether p may use the terminal now, as only the foreground group of its
+   session may. If it may not, its group gets the signal s, SIGTTIN or SIGTTOU,
+   which stops it: returns −ERESTART. One that refuses SIGTTIN, or whose group
+   nobody would continue, gets −EIO; one that refuses SIGTTOU may. */
+static word may_use(struct proc *p, word s) {
+    if (session == 0 || p->sid != session || foreground == 0 || p->pgid == foreground)
+        return 0;
+    if (signal_refused(p, s))
+        return s == SIGTTOU ? 0 : -EIO;
+    if (orphaned(p->pgid, p->sid))
+        return -EIO;
+    signal_group(p->pgid, s);
+    return -ERESTART;
+}
+
+/* The leader of session sid ended, or gives its terminal up: the foreground
+   group hears of it, and the terminal is free. */
+void console_hangup(word sid) {
+    if (session != sid)
+        return;
+    word group = foreground;
+    session = 0;
+    foreground = 0;
+    if (group > 0) {
+        signal_group(group, SIGHUP);
+        signal_group(group, SIGCONT);
+    }
+}
+
 /* Takes the input that has arrived, until the buffer is full. */
 void consoleintr(void) {
     while (input_pending()) {
@@ -199,19 +250,20 @@ void consoleintr(void) {
         }
         if (c == '\r' && icrnl)
             c = '\n';
-        if (isig && c != 0 && (c == cc[VINTR] || c == cc[VQUIT])) {
+        word s = key_signal(c);
+        if (s != 0) {
             /* The line typed so far is dropped, and the foreground group
-               gets SIGINT or SIGQUIT (ADR-0045). */
-            word quit = (word)(c == cc[VQUIT]);
+               gets SIGINT, SIGQUIT or SIGTSTP (ADR-0045). */
             e = w;
             if (echoed > e)
                 echoed = e;
             if (echoing) {
                 kputc('^');
-                kputc(quit ? (word)'\\' : (word)'C');
+                kputc(s == SIGINT ? (word)'C' : s == SIGQUIT ? (word)'\\' : (word)'Z');
                 kputc('\n');
             }
-            signal_keyboard(foreground, quit);
+            if (foreground > 0)
+                signal_group(foreground, s);
         } else if (canonical && (c == BACKSPACE || (c != 0 && c == cc[VERASE]))) {
             if (e != w) {
                 e--;
@@ -308,7 +360,7 @@ static word read_raw(struct proc *p, word dst, word n) {
             if (interrupted(p)) {
                 if (got > 0)
                     break;
-                return -EINTR;
+                return -ERESTART;
             }
             echo_ahead();
             waiting = 1;
@@ -331,6 +383,9 @@ static word read_raw(struct proc *p, word dst, word n) {
    the end of a line. Returns 0 at the end of input. */
 word consoleread(word dst, word n) {
     struct proc *p = myproc();
+    word may = may_use(p, SIGTTIN);
+    if (may < 0)
+        return may;
     if (!canonical)
         return read_raw(p, dst, n);
     word want = n;
@@ -340,7 +395,7 @@ word consoleread(word dst, word n) {
             if (ended)
                 return want - n;
             if (interrupted(p))
-                return -EINTR;
+                return want > n ? want - n : -ERESTART;
             echo_ahead();
             waiting = 1;
             sleep(&r);
@@ -372,6 +427,9 @@ word consoleread(word dst, word n) {
    line on a new line. */
 word consolewrite(word src, word n) {
     struct proc *p = myproc();
+    word may = has(lflag, TOSTOP) ? may_use(p, SIGTTOU) : 0;
+    if (may < 0)
+        return may;
     tryte chunk[128];
     word done = 0;
     while (done < n) {
@@ -459,8 +517,10 @@ static word set_termios(struct proc *p, word arg, word flush) {
    - TCGETS writes the struct termios of 36 octets at arg; TCSETS and
      TCSETSW set it, and TCSETSF also drops unread input (ADR-0047);
    - TCFLSH with arg 0 or 2 drops unread input;
-   - TIOCGPGRP writes the foreground group, and TIOCSPGRP sets it, an int
-     of 4 octets at arg (ADR-0045);
+   - TIOCGPGRP writes the foreground group, and TIOCSPGRP sets it to one of
+     the caller's session, an int of 4 octets at arg (ADR-0045);
+   - TIOCSCTTY makes it the terminal of the session that the caller leads,
+     TIOCNOTTY gives it up, and TIOCGSID writes the session (ADR-0088);
    - TIOCGWINSZ writes a struct winsize of 8 octets, four unsigned shorts:
      rows, columns, and two pixel sizes, 0; TIOCSWINSZ sets the rows and
      columns until the host's terminal changes size (ADR-0046). */
@@ -469,6 +529,35 @@ word consoleioctl(word request, word arg) {
     tryte o[4];
     if (request == TCGETS)
         return get_termios(p, arg);
+    /* What changes the terminal is for the foreground, as writing to it. */
+    if (request == TCSETS || request == TCSETSW || request == TCSETSF || request == TCFLSH
+        || request == TIOCSPGRP) {
+        word may = may_use(p, SIGTTOU);
+        if (may < 0)
+            return may;
+    }
+    if (request == TIOCSCTTY) {
+        if (session == p->sid)
+            return 0;
+        if (session != 0 || p->sid != p->pid)
+            return -EPERM;
+        session = p->sid;
+        foreground = p->pgid;
+        return 0;
+    }
+    if (request == TIOCNOTTY || request == TIOCGPGRP || request == TIOCSPGRP
+        || request == TIOCGSID) {
+        if (session == 0 || session != p->sid)
+            return -ENOTTY;
+    }
+    if (request == TIOCNOTTY) {
+        if (p->sid != p->pid)
+            return -EPERM;
+        console_hangup(p->sid);
+        return 0;
+    }
+    if (request == TIOCGSID)
+        return put_octets(p, arg, session, 4);
     if (request == TCSETS || request == TCSETSW)
         return set_termios(p, arg, 0);
     if (request == TCSETSF)
@@ -507,6 +596,8 @@ word consoleioctl(word request, word arg) {
         word v = octets(o, 4);
         if (v <= 0 || v >= (word)2147483648)
             return -EINVAL;
+        if (!group_in(v, session))
+            return -EPERM;
         foreground = v;
         return 0;
     }

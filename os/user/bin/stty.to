@@ -3,7 +3,7 @@
 //   stty [-a]           the size, the special characters and the flags
 //   stty size           the rows and the columns
 //   stty SETTING...     raw, -raw, cooked, sane; [-]FLAG; rows N, cols N;
-//                       min N, time N; intr, quit, erase, kill, eof C
+//                       min N, time N; intr, quit, erase, kill, eof, susp C
 module Stty;
 
 cimport "termios.h";
@@ -12,7 +12,7 @@ import System;
 
 // The flags stty knows, in the order it shows them.
 func flagNames() -> TOArray<TOString> {
-    return "icrnl ixon opost onlcr isig icanon echo echoe echok iexten"
+    return "icrnl ixon opost onlcr isig icanon echo echoe echok iexten tostop"
         .components(separatedBy: " ");
 }
 
@@ -29,7 +29,7 @@ func flagField(_ i: int) -> int {
 
 // The bit of flag i.
 func flagBit(_ i: int) -> unsigned int {
-    unsigned int bits[10];
+    unsigned int bits[11];
     bits[0] = ICRNL;
     bits[1] = IXON;
     bits[2] = OPOST;
@@ -40,6 +40,7 @@ func flagBit(_ i: int) -> unsigned int {
     bits[7] = ECHOE;
     bits[8] = ECHOK;
     bits[9] = IEXTEN;
+    bits[10] = TOSTOP;
     return bits[i];
 }
 
@@ -64,7 +65,12 @@ func setFlag(_ t: struct termios *, _ i: int, _ on: bool) {
 
 // The special characters stty knows, and their places in c_cc.
 func characterNames() -> TOArray<TOString> {
-    return "intr quit erase kill eof".components(separatedBy: " ");
+    return "intr quit erase kill eof susp".components(separatedBy: " ");
+}
+
+// The place in c_cc of the i-th of them.
+func characterPlace(_ i: int) -> int {
+    return i < 5 ? i : VSUSP;
 }
 
 // A control character as ^C, ^? or <undef>.
@@ -118,7 +124,7 @@ func show(_ t: struct termios *) -> TOString {
     TOString out = "rows \(term.rows()); columns \(term.columns());\n";
     TOArray<TOString> chars = characterNames();
     for (int i = 0; i < chars.count(); i++) {
-        out = out.appending("\(chars.at(i)) = \(shown(t->c_cc[i])); ");
+        out = out.appending("\(chars.at(i)) = \(shown(t->c_cc[characterPlace(i)])); ");
     }
     out = out.appending("min = \((int)t->c_cc[VMIN]); time = \((int)t->c_cc[VTIME]);\n");
     TOArray<TOString> flags = flagNames();
@@ -148,6 +154,7 @@ func sane(_ t: struct termios *) {
     t->c_cc[VQUIT] = 28;
     t->c_cc[VERASE] = 127;
     t->c_cc[VKILL] = 21;
+    t->c_cc[VSUSP] = 26;
     t->c_cc[VEOF] = 4;
     t->c_cc[VMIN] = 1;
 }
@@ -237,7 +244,7 @@ func main(argc: int, argv: char **) -> int {
             if (ch < 0) {
                 return fail("invalid character '\(v)'");
             }
-            t.c_cc[c] = (cc_t)ch;
+            t.c_cc[characterPlace(c)] = (cc_t)ch;
             continue;
         }
         long n = v.longValue();

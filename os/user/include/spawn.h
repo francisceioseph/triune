@@ -7,6 +7,7 @@
 #define POSIX_SPAWN_SETPGROUP 2
 #define POSIX_SPAWN_SETSIGDEF 4
 #define POSIX_SPAWN_SETSIGMASK 8
+#define POSIX_SPAWN_SETSID 0x80
 struct __spawn_action;
 typedef struct {
     int count, room;
@@ -27,6 +28,9 @@ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa, int fd, con
                                      int flags, mode_t mode);
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fd);
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fd, int to);
+/* Makes the group of the new process the foreground one of the terminal fd, as
+   in glibc. */
+int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *fa, int fd);
 int posix_spawnattr_init(posix_spawnattr_t *a);
 int posix_spawnattr_destroy(posix_spawnattr_t *a);
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short flags);

@@ -67,7 +67,7 @@ word pipewrite(struct pipe *pi, word src, word n) {
             break;
         }
         if (interrupted(p)) {
-            err = -EINTR;
+            err = -ERESTART;
             break;
         }
         if (pi->nwrite == pi->nread + PIPESIZE) {
@@ -104,7 +104,7 @@ word piperead(struct pipe *pi, word dst, word n) {
     struct proc *p = myproc();
     while (pi->nread == pi->nwrite && pi->writeopen) {
         if (interrupted(p))
-            return -EINTR;
+            return -ERESTART;
         sleep(&pi->nread);
     }
     word done = 0;

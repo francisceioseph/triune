@@ -2813,6 +2813,11 @@ public class TOApplication : TOResponder {
         signal(SIGTERM, onTerminate);
         signal(SIGHUP, onTerminate);
         signal(SIGQUIT, onTerminate);
+        // A read that waits for a key must end, to see what they set.
+        siginterrupt(SIGWINCH, 1);
+        siginterrupt(SIGTERM, 1);
+        siginterrupt(SIGHUP, 1);
+        siginterrupt(SIGQUIT, 1);
     }
 
     // Adds view to the main window.

@@ -8,6 +8,10 @@
    others run their programs (ADR-0087). */
 #include "kernel.h"
 
+#define WNOHANG 1
+#define WUNTRACED 2
+#define WCONTINUED 8
+
 static struct proc procs[NPROC];
 static char kstacks[NPROC * KSTACK];
 static struct proc *current;
@@ -54,6 +58,11 @@ struct proc *allocproc(void) {
     p->state = USED;
     p->in_kernel = 0;
     p->pgid = 0;
+    p->sid = 0;
+    p->ran = 0;
+    p->stopped = 0;
+    p->again = 0;
+    p->resumed = 0;
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
     p->umask = 18;                /* 022 */
@@ -102,6 +111,7 @@ void userinit(void) {
         panic("userinit");
     initproc = p;
     p->pgid = p->pid;
+    p->sid = p->pid;
     strncpy_k(p->name, "init", 16);
     p->state = RUNNABLE;
 }
@@ -266,6 +276,37 @@ static void reparent(struct proc *p) {
     }
 }
 
+/* Where each process stood before one ended: whether its group was orphaned. */
+static word was_orphaned[NPROC];
+
+/* Whether a process is stopped: mostly none is, and then no group matters. */
+static word some_stopped(void) {
+    for (word i = 0; i < NPROC; i++) {
+        if (procs[i].state == STOPPED)
+            return 1;
+    }
+    return 0;
+}
+
+/* The groups that the end of a process orphaned, and that have a stopped
+   process, get SIGHUP and SIGCONT: no shell is left to continue them. */
+static void hang_up_orphans(void) {
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == STOPPED && !was_orphaned[i] && orphaned(p->pgid, p->sid)) {
+            signal_group(p->pgid, 1);
+            signal_group(p->pgid, 18);
+        }
+    }
+}
+
+/* Whether the parent wants no zombie of its children: it ignores SIGCHLD, or
+   has SA_NOCLDWAIT. */
+static word unwanted(struct proc *parent) {
+    return (word)(parent != initproc
+                  && (parent->sighandler[17] == 1 || ((int)parent->sigflags[17] & 2)));
+}
+
 /* Ends the current process with a wait status (spec: os/interface.md). If
    init ends, the machine stops with init's exit code. */
 _Noreturn void kexit(word status) {
@@ -292,54 +333,91 @@ _Noreturn void kexit(word status) {
     w_satp(kvm_satp());
     space_put(s);
     give_back(p);
+    word stopped = some_stopped();
+    for (word i = 0; stopped && i < NPROC; i++)
+        was_orphaned[i] = (word)(procs[i].state == STOPPED && orphaned(procs[i].pgid, procs[i].sid));
+    if (p->sid == p->pid)
+        console_hangup(p->sid);
     reparent(p);
     wakeup(p->parent);
     p->xstate = status;
     p->state = ZOMBIE;
-    if (p->parent != NULL)
-        signal_send(p->parent, 17);   /* SIGCHLD, which does nothing by default */
+    /* SIGCHLD does nothing by default. */
+    if (status % 256 != 0)
+        signal_child(p, 2, status % 256);
+    else
+        signal_child(p, 1, status / 256 % 256);
+    if (unwanted(p->parent)) {
+        p->parent = initproc;
+        wakeup(initproc);
+    }
+    if (stopped)
+        hang_up_orphans();
     sched();
     panic("zombie exit");
 }
 
-/* wait4: waits for child pid (or any child if pid is −1) to end, writes
-   its status as a 4-octet int to status_addr if not 0, and returns its pid.
-   With WNOHANG (1) in options, returns 0 if none has ended yet. */
+/* Writes the wait status s as a 4-octet int at user address addr, if it is
+   not 0. */
+static word put_status(struct proc *p, word addr, word s) {
+    tryte octets[4];
+    for (word k = 0; k < 4; k++) {
+        octets[k] = (tryte)(s % 256);
+        s = s / 256;
+    }
+    return addr != 0 && copyout(p->space, addr, octets, 4) < 0 ? -EFAULT : 0;
+}
+
+/* Whether wait4 with pid means child c of p: that one; any, for −1; or those
+   of a group, that of p for 0. */
+static word meant(struct proc *p, struct proc *c, word pid) {
+    if (pid > 0)
+        return (word)(c->pid == pid);
+    return (word)(pid == -1 || c->pgid == (pid == 0 ? p->pgid : -pid));
+}
+
+/* wait4: waits for a child that pid means to end, writes its status to
+   status_addr if not 0, and returns its pid. With WNOHANG in options, returns
+   0 if none has ended yet; with WUNTRACED and WCONTINUED it also tells, once,
+   of one that stopped or goes on. */
 word kwait(word pid, word status_addr, word options) {
     struct proc *p = myproc();
+    int how = (int)options;
+    if (options < 0 || (how & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
+        return -EINVAL;
     for (;;) {
         word have = 0;
         for (word i = 0; i < NPROC; i++) {
             struct proc *c = &procs[i];
             if (c->parent != p || c->state == UNUSED)
                 continue;
-            if (pid != -1 && c->pid != pid)
+            if (!meant(p, c, pid))
                 continue;
             have = 1;
             if (c->state == ZOMBIE) {
                 word cpid = c->pid;
-                if (status_addr != 0) {
-                    tryte octets[4];
-                    word s = c->xstate;
-                    for (word k = 0; k < 4; k++) {
-                        octets[k] = (tryte)(s % 256);
-                        s = s / 256;
-                    }
-                    if (copyout(p->space, status_addr, octets, 4) < 0)
-                        return -EFAULT;
-                }
+                if (put_status(p, status_addr, c->xstate) < 0)
+                    return -EFAULT;
                 p->cminflt = p->cminflt + c->minflt + c->cminflt;
                 p->cmajflt = p->cmajflt + c->majflt + c->cmajflt;
                 freeproc(c);
                 return cpid;
             }
+            if ((c->stopped > 0 && (how & WUNTRACED)) || (c->stopped < 0 && (how & WCONTINUED))) {
+                word news = c->stopped > 0 ? c->stopped * 256 + 127 : 65535;
+                word cpid = c->pid;
+                if (put_status(p, status_addr, news) < 0)
+                    return -EFAULT;
+                c->stopped = 0;
+                return cpid;
+            }
         }
         if (!have)
             return -ECHILD;
-        if (options == 1)
+        if (how & WNOHANG)
             return 0;
         if (interrupted(p))
-            return -EINTR;
+            return -ERESTART;
         sleep(p);
     }
 }

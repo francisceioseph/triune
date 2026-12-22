@@ -21,6 +21,7 @@ extern unsigned int __handled;
 #define OPEN 0
 #define CLOSE 1
 #define DUP2 2
+#define TCSETPGRP 3
 
 struct __spawn_action {
     int kind, fd, to, flags;
@@ -52,6 +53,8 @@ static int act(const struct __spawn_action *a) {
         close(a->fd);             /* one that is not open is no error */
         return 0;
     }
+    if (a->kind == TCSETPGRP)
+        return tcsetpgrp(a->fd, getpgrp());
     if (a->kind == DUP2)
         return a->fd == a->to ? 0 : dup2(a->fd, a->to);
     int fd = open(a->path, a->flags, 0666);
@@ -76,7 +79,9 @@ static void child(void *x) {
         if (old.sa_handler != SIG_IGN || ((named >> (s - 1)) & 1) != 0)
             signal(s, SIG_DFL);
     }
-    if (flags & POSIX_SPAWN_SETPGROUP)
+    if (flags & POSIX_SPAWN_SETSID)
+        bad = setsid() < 0;
+    if (!bad && (flags & POSIX_SPAWN_SETPGROUP))
         bad = setpgid(0, a->pgroup) < 0;
     for (int i = 0; !bad && j->fa != NULL && i < j->fa->count; i++)
         bad = act(&j->fa->actions[i]) < 0;
@@ -195,6 +200,10 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fd, int
     return add(fa, DUP2, fd, to, NULL, 0);
 }
 
+int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *fa, int fd) {
+    return add(fa, TCSETPGRP, fd, 0, NULL, 0);
+}
+
 int posix_spawnattr_init(posix_spawnattr_t *a) {
     a->flags = 0;
     a->pgroup = 0;
@@ -209,7 +218,7 @@ int posix_spawnattr_destroy(posix_spawnattr_t *a) {
 }
 
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short flags) {
-    int known = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    int known = POSIX_SPAWN_SETSID | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
     if (flags & ~known)
         return EINVAL;
     a->flags = flags;

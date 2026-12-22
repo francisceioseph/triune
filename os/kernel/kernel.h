@@ -95,6 +95,11 @@ typedef __tryte tryte;
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define ENOTSUP 95
+/* What a call returns inside the kernel when a signal woke it: it starts again
+   if no handler runs, or, with ERESTART, if the handler has SA_RESTART
+   (ADR-0088). The program sees EINTR. */
+#define ERESTART 512
+#define ERESTARTNOHAND 514
 
 /* start.s: registers, firmware calls and the context switch. */
 struct context {
@@ -228,6 +233,7 @@ void object_forget(word inum);
 #define RUNNABLE 3
 #define RUNNING 4
 #define ZOMBIE 5
+#define STOPPED 6
 struct file;
 struct inode;
 #define NSIG 32                   /* signals 1 … 31 */
@@ -246,7 +252,15 @@ struct proc {
     struct file *ofile[NOFILE];
     struct inode *cwd;
     char name[16];
-    word pgid;                    /* the process group */
+    word pgid, sid;               /* the process group and the session */
+    word ran;                     /* it has run a program since the fork */
+    word stopped;                 /* news for wait4: the signal that stopped it, −1 if it
+                                     goes on again, or 0 */
+    word first;                   /* a0 of the call that runs, to start it again */
+    word again;                   /* −1 × what the call returned, if ERESTART… */
+    word resumed;                 /* the call that runs was started again, */
+    word until;                   /* and waits until this tick */
+    word sigcode[NSIG], sigfrom[NSIG], siguser[NSIG], sigvalue[NSIG]; /* of siginfo_t */
     word sigpending, sigblocked;  /* sets of signals: digit s − 1 is signal s */
     word sigsaved, sigsuspended;  /* the blocked set rt_sigsuspend replaced */
     word altstack, altsize;       /* where handlers with SA_ONSTACK run; altsize 0 for none */
@@ -277,10 +291,16 @@ word kkill(word pid, word sig);
 struct proc *proc_at(word i);
 
 word consoleioctl(word request, word arg);
+void console_hangup(word sid);
 
 /* signal.c */
 word interrupted(struct proc *p);
 void signal_send(struct proc *p, word s);
+void signal_child(struct proc *p, word code, word status);
+word orphaned(word pgid, word sid);
+word group_in(word pgid, word sid);
+word signal_refused(struct proc *p, word s);
+word start_again(struct proc *p, word deadline);
 word signal_group(word pgid, word s);
 word signal_killed(struct proc *p);
 void signal_reset(struct proc *p);
@@ -290,8 +310,7 @@ word signal_waits(struct proc *p);
 void signal_deliver(struct proc *p);
 void signal_tick(void);
 void signal_pipe(void);
-word signal_fault(struct proc *p, word s);
-void signal_keyboard(word pgid, word quit);
+word signal_fault(struct proc *p, word s, word address);
 
 /* Major numbers of the devices (os/interface.md §3). */
 #define CONSOLE_MAJOR 1

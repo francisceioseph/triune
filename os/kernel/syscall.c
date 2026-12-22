@@ -29,6 +29,9 @@ word sys_rt_sigreturn(void);
 word sys_setitimer(void);
 word sys_setpgid(void);
 word sys_getpgid(void);
+word sys_getsid(void);
+word sys_setsid(void);
+word sys_rt_sigpending(void);
 word sys_ioctl(void);
 word sys_uname(void);
 word sys_getpid(void);
@@ -106,7 +109,8 @@ static word changing(word (*call)(void)) {
 void syscall(void) {
     struct proc *p = myproc();
     word r;
-    switch (p->tf.a5) {
+    word number = p->tf.a5;
+    switch (number) {
     case 17: r = sys_getcwd(); break;
     case 23: r = sys_dup(); break;
     case 24: r = sys_dup3(); break;
@@ -174,7 +178,17 @@ void syscall(void) {
     case 226: r = sys_mprotect(); break;
     case 227: r = sys_msync(); break;
     case 260: r = sys_wait4(); break;
+    case 136: r = sys_rt_sigpending(); break;
+    case 156: r = sys_getsid(); break;
+    case 157: r = sys_setsid(); break;
     default: r = -ENOSYS; break;
+    }
+    p->resumed = 0;
+    /* What rt_sigreturn gives is the program's own. */
+    if (number != 139 && (r == -ERESTART || r == -ERESTARTNOHAND)) {
+        /* signal_deliver may start it again. */
+        p->again = -r;
+        r = -EINTR;
     }
     p->tf.a0 = r;
 }

@@ -1,6 +1,6 @@
 # The shell of Triune OS
 
-**Status:** Draft. Informative: what `/bin/sh` understands, a part of the language of POSIX's shell. Decided in [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md) (the shell in TObjC), [ADR-0043](../docs/adr/0043-shell-language.md) (variables and control flow) , [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (jobs and Ctrl-C) and [ADR-0071](../docs/adr/0071-shell-scripts.md) (scripts, functions, `case`, `$(…)` and arithmetic). The program is [user/bin/sh.to](user/bin/sh.to).
+**Status:** Draft. Informative: what `/bin/sh` understands, a part of the language of POSIX's shell. Decided in [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md) (the shell in TObjC), [ADR-0043](../docs/adr/0043-shell-language.md) (variables and control flow) , [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (Ctrl-C), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (jobs) and [ADR-0071](../docs/adr/0071-shell-scripts.md) (scripts, functions, `case`, `$(…)` and arithmetic). The program is [user/bin/sh.to](user/bin/sh.to).
 
 ## Reading commands
 
@@ -82,7 +82,7 @@ case      := "case" word newline* "in" newline* (["("] word ("|" word)* ")" [lis
 | `! p` | `p` | 1 if `p`'s is 0, else 0 |
 | `a && b`, `a \|\| b` | `b` only if `a` succeeds, or fails | that of the last pipeline run |
 | `a ; b`, new line | one after the other | that of the last |
-| `a &` | `a` in the background; the shell writes `[pid]` and goes on | 0 |
+| `a &` | `a` in the background; the shell writes `[job] pid` and goes on | 0 |
 | `if`, `while`, `until`, `for` | in the shell; their lists as their words say | that of the last command of a body, or 0 if none ran |
 | `case` | the list of the first item with a pattern that matches the word | that of the list, or 0 if none ran |
 | `{ a; b; }` | the list, in the shell | that of the list |
@@ -91,8 +91,8 @@ case      := "case" word newline* "in" newline* (["("] word ("|" word)* ")" [lis
 - A program is found in the directories of `PATH` ([ADR-0041](../docs/adr/0041-environment.md)).
 - Redirections after a compound command apply to all of it, and end with it.
 - `for NAME` without `in` goes over the arguments, as `for NAME in "$@"` does.
-- At a terminal, after each line, the shell writes `[pid] done` for each background job that has ended.
-- Each job, a pipeline or a command in the background, is a process group of its own, led by its first process ([ADR-0045](../docs/adr/0045-signals-and-process-groups.md)). A job in the foreground gets the console's foreground group, so Ctrl-C and Ctrl-\\ reach it and not the shell, which ignores them; the shell takes the console back when the job ends. A job that a signal ended is reported, except for `SIGINT` and `SIGPIPE`.
+- At a terminal, after each line, the shell says which background jobs have ended or stopped: `[1] done  sleep 1`, or `exit 3`, `signal 15` or `stopped` in the place of `done`.
+- Each job, a pipeline or a command in the background, is a process group of its own, led by its first process ([ADR-0045](../docs/adr/0045-signals-and-process-groups.md)). A job in the foreground gets the console's foreground group, so Ctrl-C, Ctrl-\\ and Ctrl-Z reach it and not the shell, which ignores them; the shell takes the console back when the job ends. A job that a signal ended is reported, except for `SIGINT` and `SIGPIPE`.
 
 ## Functions
 
@@ -143,7 +143,10 @@ The value of an assignment and the file of a redirection are expanded without sp
 | `set -- [ARG…]` | makes the words the arguments `$1`, `$2` …; special |
 | `shift [N]` | drops the first N arguments, or one; special |
 | `umask [MODE]` | sets the bits, in octal, that new files do not get, or writes them |
-| `wait` | waits for every background job |
+| `wait [JOB…]` | waits for every job that runs, or for those named, and gives the status of the last of them |
+| `jobs` | lists the jobs: `+` marks the current one, and `-` the one before it |
+| `kill … %N` | `kill` is a program, but the shell gives it the group of each job named so; at a terminal only |
+| `fg [JOB]`, `bg [JOB]` | continue a job, the current one if none is named, in the foreground or in the background |
 | `export [NAME[=value]…]` | see *Variables*; special |
 | `unset NAME…`, `unset -f NAME…` | removes variables, or functions; special |
 

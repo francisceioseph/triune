@@ -492,11 +492,18 @@ public class TOProcessStatus {
     public readonly int identifier;
     public readonly int exitStatus;
     public readonly int signal;
+    // The signal that stopped it, or 0; and whether it goes on after a stop.
+    public readonly int stop;
+    public readonly bool continued;
 
     init(identifier pid: int, status: int) {
         super.init();
         _identifier = pid;
-        if (WIFSIGNALED(status)) {
+        if (WIFSTOPPED(status)) {
+            _stop = WSTOPSIG(status);
+        } else if (WIFCONTINUED(status)) {
+            _continued = true;
+        } else if (WIFSIGNALED(status)) {
             _signal = WTERMSIG(status);
         } else {
             _exitStatus = WEXITSTATUS(status);
@@ -859,8 +866,8 @@ public class TOProcess {
         return getpid();
     }
 
-    // Sends signal to the process pid, which an error names. Triune OS
-    // ends the process on any signal.
+    // Sends signal to the process pid, or to the group −pid if it is negative,
+    // which an error names.
     public class func kill(_ pid: int, signal: int) throws {
         if (kill(pid, signal) < 0) {
             int code = errno;
@@ -908,6 +915,12 @@ public class TOProcess {
     // it is what to use when the child only runs a program (ADR-0082). Throws
     // about the program's name if it cannot run.
     public class func spawn(_ arguments: TOArray<TOString>, inGroup group: int) throws -> int {
+        return try TOProcess.spawn(arguments, inGroup: group, foreground: false);
+    }
+
+    // The same; with foreground, the group gets the terminal of standard input
+    // before the program runs, so that it can read from it at once.
+    public class func spawn(_ arguments: TOArray<TOString>, inGroup group: int, foreground yes: bool) throws -> int {
         fflush(stdout);
         int n = arguments.count();
         char **argv = (char **)malloc((n + 1) * sizeof(char *));
@@ -923,6 +936,9 @@ public class TOProcess {
         sigset_t keys = 0;
         sigaddset(&keys, SIGINT);
         sigaddset(&keys, SIGQUIT);
+        sigaddset(&keys, SIGTSTP);
+        sigaddset(&keys, SIGTTIN);
+        sigaddset(&keys, SIGTTOU);
         posix_spawnattr_setsigdefault(&attr, &keys);
         short flags = POSIX_SPAWN_SETSIGDEF;
         if (group >= 0) {
@@ -931,7 +947,13 @@ public class TOProcess {
         }
         posix_spawnattr_setflags(&attr, flags);
         int pid = 0;
-        int code = posix_spawnp(&pid, argv[0], (posix_spawn_file_actions_t *)0, &attr, argv, environ);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        if (yes) {
+            posix_spawn_file_actions_addtcsetpgrp_np(&actions, 0);
+        }
+        int code = posix_spawnp(&pid, argv[0], &actions, &attr, argv, environ);
+        posix_spawn_file_actions_destroy(&actions);
         free(argv);
         if (code != 0) {
             throw TOSystemError(code: code, name: arguments.at(0));
@@ -997,6 +1019,27 @@ public class TOProcess {
         return TOProcessStatus(identifier: got, status: status);
     }
 
+    // Waits for any child to end or to stop; nil when there is none left.
+    public class func waitAnyOrStopped() -> TOProcessStatus? {
+        int status = 0;
+        int got = waitpid(-1, &status, WUNTRACED);
+        if (got <= 0) {
+            return nil;
+        }
+        return TOProcessStatus(identifier: got, status: status);
+    }
+
+    // A child that has ended, stopped or gone on, without waiting; nil when
+    // none has. It tells each such change once.
+    public class func change() -> TOProcessStatus? {
+        int status = 0;
+        int got = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        if (got <= 0) {
+            return nil;
+        }
+        return TOProcessStatus(identifier: got, status: status);
+    }
+
     // A child that has ended, without waiting; nil when none has.
     public class func finished() -> TOProcessStatus? {
         int status = 0;
@@ -1023,22 +1066,46 @@ public class TOProcess {
         setpgid(pid, pgid);
     }
 
+    // The foreground group of the terminal on standard input, or −1 if that is
+    // not the terminal of this session.
+    public class func foreground() -> int {
+        return tcgetpgrp(0);
+    }
+
     // Makes pgid the foreground group of the terminal on standard input,
-    // which Ctrl-C and Ctrl-\ signal; does nothing if standard input is
-    // not a terminal.
+    // which may read from it, and which Ctrl-C, Ctrl-\ and Ctrl-Z signal; does
+    // nothing if standard input is not the terminal of this session.
     public class func setForeground(_ pgid: int) {
         tcsetpgrp(0, pgid);
     }
 
-    // Whether Ctrl-C and Ctrl-\ end this process, as they do by default:
-    // a shell ignores them, and its children take them back.
+    // Continues the processes of group pgid that are stopped.
+    public class func continueGroup(_ pgid: int) {
+        kill(-pgid, SIGCONT);
+    }
+
+    // Whether Ctrl-Z stops this process and those that it starts.
+    public class func setStoppable(_ yes: bool) {
+        signal(SIGTSTP, yes ? SIG_DFL : SIG_IGN);
+    }
+
+    // Whether the signals of the terminal act on this process, as they do by
+    // default: Ctrl-C and Ctrl-\ end it, Ctrl-Z stops it, and so does using the
+    // terminal in the background. A shell ignores them, and its children take
+    // them back.
     public class func setInterruptible(_ yes: bool) {
         if (yes) {
             signal(SIGINT, SIG_DFL);
             signal(SIGQUIT, SIG_DFL);
+            signal(SIGTSTP, SIG_DFL);
+            signal(SIGTTIN, SIG_DFL);
+            signal(SIGTTOU, SIG_DFL);
         } else {
             signal(SIGINT, SIG_IGN);
             signal(SIGQUIT, SIG_IGN);
+            signal(SIGTSTP, SIG_IGN);
+            signal(SIGTTIN, SIG_IGN);
+            signal(SIGTTOU, SIG_IGN);
         }
     }
 

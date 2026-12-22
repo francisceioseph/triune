@@ -1,16 +1,16 @@
-/* signal.c: signals and process groups (ADR-0045).
+/* signal.c: signals and process groups (ADR-0045), sessions and stopping
+   (ADR-0088).
 
    A process has a set of pending signals and a set of blocked ones, each
    a word whose binary digit s − 1 stands for signal s, 1 … 31. A signal
    sent to a process is made pending; it acts when the process next
    returns to U and does not block it: its handler runs, or its default
-   action, which ends the process or does nothing. */
+   action, which ends the process, stops it or does nothing. */
 #include "kernel.h"
 
 #define SIG_DFL 0
 #define SIG_IGN 1
-#define SIGINT 2
-#define SIGQUIT 3
+#define SIGHUP 1
 #define SIGKILL 9
 #define SIGSEGV 11
 #define SIGPIPE 13
@@ -23,10 +23,18 @@
 #define SIGTTOU 22
 #define SIGURG 23
 #define SIGWINCH 28
+#define SA_NOCLDSTOP 1
+#define SA_SIGINFO 4
+#define SA_RESTART ((word)268435456)     /* 0x10000000 */
 #define SA_RESTORER ((word)67108864)     /* 0x04000000 */
 #define SA_ONSTACK ((word)134217728)     /* 0x08000000 */
 #define SA_NODEFER ((word)1073741824)    /* 0x40000000 */
 #define SA_RESETHAND ((word)2147483648)  /* 0x80000000 */
+#define SI_USER 0                 /* si_code: from kill */
+#define SI_KERNEL 128
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
+#define SIGINFO 128               /* octets of a siginfo_t */
 #define SS_ONSTACK 1
 #define SS_DISABLE 2
 #define MINSIGSTKSZ 2048
@@ -58,20 +66,45 @@ static word catchable(word s) {
     return (word)(s != SIGKILL && s != SIGSTOP);
 }
 
-/* Whether the default action of s is to do nothing. There is no job
-   control, so the signals that would stop or continue a process do
-   nothing too. */
 static word ignored_by_default(word s) {
-    return (word)(s == SIGCHLD || s == SIGURG || s == SIGWINCH || s == SIGCONT || s == SIGTSTP
-                  || s == SIGTTIN || s == SIGTTOU || s == SIGSTOP);
+    return (word)(s == SIGCHLD || s == SIGURG || s == SIGWINCH || s == SIGCONT);
 }
 
-/* Whether s, delivered to p, would do something. */
+static word stops_by_default(word s) {
+    return (word)(s >= SIGSTOP && s <= SIGTTOU);
+}
+
+static word lives(struct proc *p) {
+    return (word)(p->state != UNUSED && p->state != ZOMBIE);
+}
+
+/* Whether group pgid of session sid is orphaned: no process of it has a parent
+   in another group of the session, which could continue it. The signals of the
+   keyboard do not stop such a group. */
+word orphaned(word pgid, word sid) {
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = proc_at(i);
+        if (lives(p) && p->pgid == pgid && p->parent != NULL && p->parent->sid == sid
+            && p->parent->pgid != pgid)
+            return 0;
+    }
+    return 1;
+}
+
+/* Whether s, delivered to p, would do something. The first process never
+   stops. */
 static word acts(struct proc *p, word s) {
     word h = p->sighandler[s];
     if (h == SIG_IGN)
         return 0;
+    if (h == SIG_DFL && stops_by_default(s))
+        return (word)(p->pid != 1 && (s == SIGSTOP || !orphaned(p->pgid, p->sid)));
     return (word)(h != SIG_DFL || !ignored_by_default(s));
+}
+
+/* Whether p blocks or ignores s. */
+word signal_refused(struct proc *p, word s) {
+    return (word)(p->sighandler[s] == SIG_IGN || has(p->sigblocked, s));
 }
 
 /* Whether a signal waits that p will act on: what makes a sleep return
@@ -86,13 +119,52 @@ word interrupted(struct proc *p) {
     return 0;
 }
 
-/* Makes s pending in p, unless p ignores it, and wakes p if it sleeps. */
-void signal_send(struct proc *p, word s) {
+/* Tells the parent of p that it stopped or goes on: status is the signal. */
+static void tell_parent(struct proc *p, word code, word status) {
+    if (p->parent == NULL)
+        return;
+    wakeup(p->parent);
+    if ((int)p->parent->sigflags[SIGCHLD] & SA_NOCLDSTOP)
+        return;
+    signal_child(p, code, status);
+}
+
+/* Makes s pending in p, unless p ignores it, and wakes p if it sleeps. SIGCONT
+   continues a stopped process even if p ignores or blocks it, and it and the
+   signals that stop take each other away. */
+static void send(struct proc *p, word s, word code, word from, word user, word value) {
+    if (s == SIGCONT) {
+        for (word t = SIGSTOP; t <= SIGTTOU; t++)
+            p->sigpending = without(p->sigpending, t);
+        if (p->state == STOPPED) {
+            p->state = RUNNABLE;
+            p->stopped = -1;
+            tell_parent(p, CLD_CONTINUED, SIGCONT);
+        }
+    } else if (stops_by_default(s)) {
+        p->sigpending = without(p->sigpending, SIGCONT);
+    }
     if (p->sighandler[s] == SIG_IGN && catchable(s))
         return;
-    p->sigpending = with(p->sigpending, s);
-    if (p->state == SLEEPING)
+    if (!has(p->sigpending, s)) {
+        p->sigpending = with(p->sigpending, s);
+        p->sigcode[s] = code;
+        p->sigfrom[s] = from;
+        p->siguser[s] = user;
+        p->sigvalue[s] = value;
+    }
+    if (p->state == SLEEPING || (p->state == STOPPED && s == SIGKILL))
         p->state = RUNNABLE;
+}
+
+/* Sends s from the kernel. */
+void signal_send(struct proc *p, word s) {
+    send(p, s, SI_KERNEL, 0, 0, 0);
+}
+
+/* Sends SIGCHLD to the parent of p, which code and status tell about. */
+void signal_child(struct proc *p, word code, word status) {
+    send(p->parent, SIGCHLD, code, p->pid, p->uid, status);
 }
 
 /* Sends s to every live process of group pgid; returns how many. */
@@ -100,7 +172,7 @@ word signal_group(word pgid, word s) {
     word n = 0;
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (p->state != UNUSED && p->state != ZOMBIE && p->pgid == pgid) {
+        if (lives(p) && p->pgid == pgid) {
             signal_send(p, s);
             n++;
         }
@@ -118,7 +190,7 @@ word kkill(word pid, word sig) {
     word err = -ESRCH;
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (p->state == UNUSED || p->state == ZOMBIE)
+        if (!lives(p))
             continue;
         word match;
         if (pid > 0)
@@ -131,14 +203,15 @@ word kkill(word pid, word sig) {
             match = (word)(p->pgid == -pid);
         if (!match)
             continue;
-        if (!may_signal(p)) {
+        /* A shell may continue its session's jobs, whoever they run as. */
+        if (!may_signal(p) && !(sig == SIGCONT && p->sid == me->sid)) {
             if (err != 0)
                 err = -EPERM;
             continue;
         }
         err = 0;
         if (sig != 0)
-            signal_send(p, sig);
+            send(p, sig, SI_USER, me->pid, me->uid, 0);
     }
     return err;
 }
@@ -147,11 +220,15 @@ word kkill(word pid, word sig) {
    it runs when p goes back to U, and once it returns, so does the
    instruction. A process that blocks or ignores s cannot go on from the
    fault: returns 0, and the caller ends it, as with no handler. */
-word signal_fault(struct proc *p, word s) {
+word signal_fault(struct proc *p, word s, word address) {
     word h = p->sighandler[s];
     if (h == SIG_DFL || h == SIG_IGN || has(p->sigblocked, s))
         return 0;
     p->sigpending = with(p->sigpending, s);
+    p->sigcode[s] = 1;
+    p->sigfrom[s] = 0;
+    p->siguser[s] = 0;
+    p->sigvalue[s] = address;
     return 1;
 }
 
@@ -176,12 +253,17 @@ void signal_reset(struct proc *p) {
     }
 }
 
-/* fork: the child keeps the handlers, the blocked set and the group; it
-   starts with no signal pending and no alarm. */
+/* fork: the child keeps the handlers, the blocked set, the group and the
+   session; it starts with no signal pending and no alarm. */
 void signal_fork(struct proc *from, struct proc *to) {
     signal_reset(to);
     to->sigblocked = from->sigblocked;
     to->pgid = from->pgid;
+    to->sid = from->sid;
+    to->ran = 0;
+    to->stopped = 0;
+    to->again = 0;
+    to->resumed = 0;
     to->altstack = from->altstack;
     to->altsize = from->altsize;
     for (word s = 0; s < NSIG; s++) {
@@ -196,6 +278,7 @@ void signal_fork(struct proc *from, struct proc *to) {
    is gone; ignored signals stay ignored. */
 void signal_exec(struct proc *p) {
     p->altsize = 0;
+    p->ran = 1;
     for (word s = 0; s < NSIG; s++) {
         if (p->sighandler[s] != SIG_IGN)
             p->sighandler[s] = SIG_DFL;
@@ -222,26 +305,84 @@ static word on_altstack(struct proc *p) {
 
 /* Whether signal_deliver may have something to do: mostly not. */
 word signal_waits(struct proc *p) {
-    return (word)(p->sigpending != 0 || p->sigsuspended);
+    return (word)(p->sigpending != 0 || p->sigsuspended || p->again != 0);
 }
 
-/* Acts on the signals p may take, before it returns to U: ends it, or
-   starts the handler of one signal. */
+/* The tick until which a call waits: deadline, or, if the call was started
+   again after a stop, what it was the first time. */
+word start_again(struct proc *p, word deadline) {
+    if (!p->resumed)
+        p->until = deadline;
+    return p->until;
+}
+
+/* Goes back to the ECALL of the call that a signal woke. */
+static void rewind(struct proc *p) {
+    p->tf.epc = p->tf.epc - 3;
+    p->tf.a0 = p->first;
+}
+
+/* Stops p, by signal s, until SIGCONT or SIGKILL. */
+static void stop(struct proc *p, word s) {
+    p->state = STOPPED;
+    p->stopped = s;
+    tell_parent(p, CLD_STOPPED, s);
+    sched();
+}
+
+/* Writes n octets of v at dst, least significant first. */
+static void put_value(tryte *dst, word v, word n) {
+    for (word i = 0; i < n; i++) {
+        dst[i] = (tryte)(v % 256);
+        v = v / 256;
+    }
+}
+
+/* Writes the siginfo_t of s at user address addr (os/interface.md §5). */
+static word put_info(struct proc *p, word addr, word s) {
+    tryte o[SIGINFO];
+    memset_t(o, 0, SIGINFO);
+    put_value(o, s, 4);
+    put_value(o + 8, p->sigcode[s], 4);
+    put_value(o + 16, p->sigfrom[s], 4);
+    put_value(o + 20, p->siguser[s], 4);
+    if (s == SIGCHLD) {
+        put_value(o + 24, p->sigvalue[s], 4);
+    } else {
+        word a = p->sigvalue[s];  /* an address may be negative */
+        for (word i = 0; i < 8; i++) {
+            word d = a % 256;
+            if (d < 0)
+                d = d + 256;
+            o[32 + i] = (tryte)d;
+            a = (a - d) / 256;
+        }
+    }
+    return copyout(p->space, addr, o, SIGINFO);
+}
+
+/* Acts on the signals p may take, before it returns to U: ends it, stops it,
+   or starts the handler of one signal. */
 void signal_deliver(struct proc *p) {
     for (word s = 1; s < NSIG; s++) {
         if (!has(p->sigpending, s) || (has(p->sigblocked, s) && catchable(s)))
             continue;
         p->sigpending = without(p->sigpending, s);
         word h = p->sighandler[s];
-        if (!catchable(s))
-            h = SIG_DFL;
-        if (h == SIG_IGN)
+        if (!acts(p, s))
             continue;
         if (h == SIG_DFL) {
-            if (ignored_by_default(s))
-                continue;
-            kexit(s);
+            if (!stops_by_default(s))
+                kexit(s);
+            stop(p, s);
+            s = 0;                /* others may have come meanwhile */
+            continue;
         }
+        word flags = p->sigflags[s];
+        if (p->again == ERESTART && flags / SA_RESTART % 2 == 1)
+            rewind(p);
+        p->again = 0;
+        p->resumed = 0;
         struct sigframe f;
         f.magic = FRAME_MAGIC;
         f.blocked = p->sigsuspended ? p->sigsaved : p->sigblocked;
@@ -249,6 +390,13 @@ void signal_deliver(struct proc *p) {
         word sp = p->tf.sp;
         if (p->altsize > 0 && p->sigflags[s] / SA_ONSTACK % 2 == 1 && !on_altstack(p))
             sp = p->altstack + p->altsize;
+        word info = 0;
+        if (flags / SA_SIGINFO % 2 == 1) {
+            info = (sp - SIGINFO) / 24 * 24;
+            sp = info;
+            if (put_info(p, info, s) < 0)
+                kexit(SIGSEGV);
+        }
         sp = (sp - FRAME_TRYTES) / 24 * 24;
         if (copyout(p->space, sp, (tryte *)&f, FRAME_TRYTES) < 0)
             kexit(SIGSEGV);
@@ -256,6 +404,10 @@ void signal_deliver(struct proc *p) {
         p->tf.epc = h;
         p->tf.ra = p->sigrestorer[s];
         p->tf.a0 = s;
+        if (info != 0) {
+            p->tf.a1 = info;
+            p->tf.a2 = sp;
+        }
         p->sigblocked = f.blocked;
         for (word t = 1; t < NSIG; t++) {
             if (has(p->sigmask[s], t) && catchable(t))
@@ -271,6 +423,11 @@ void signal_deliver(struct proc *p) {
     if (p->sigsuspended) {
         p->sigblocked = p->sigsaved;
         p->sigsuspended = 0;
+    }
+    if (p->again != 0) {
+        rewind(p);
+        p->again = 0;
+        p->resumed = 1;
     }
 }
 
@@ -304,13 +461,6 @@ static word octets_value(const tryte *src, word n) {
     for (word i = n - 1; i >= 0; i--)
         v = v * 256 + (word)src[i];
     return v;
-}
-
-static void put_value(tryte *dst, word v, word n) {
-    for (word i = 0; i < n; i++) {
-        dst[i] = (tryte)(v % 256);
-        v = v / 256;
-    }
 }
 
 /* rt_sigaction(sig, act, oact, size): struct sigaction is 32 octets,
@@ -397,7 +547,7 @@ word sys_rt_sigsuspend(void) {
     p->sigblocked = without(without(set, SIGKILL), SIGSTOP);
     while (!interrupted(p))
         sleep(&p->sigpending);
-    return -EINTR;
+    return -ERESTARTNOHAND;
 }
 
 /* rt_sigreturn: back from a handler, through the frame at sp. */
@@ -454,15 +604,26 @@ void signal_tick(void) {
     word now = sbi_time();
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (p->state != UNUSED && p->state != ZOMBIE && p->alarm != 0 && p->alarm <= now) {
+        if (p->alarm != 0 && p->alarm <= now && lives(p)) {
             p->alarm = 0;
             signal_send(p, SIGALRM);
         }
     }
 }
 
+/* Whether group pgid has a process in session sid. */
+word group_in(word pgid, word sid) {
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = proc_at(i);
+        if (lives(p) && p->pgid == pgid && p->sid == sid)
+            return 1;
+    }
+    return 0;
+}
+
 /* setpgid(pid, pgid): the caller or one of its children, 0 for the
-   caller, joins group pgid, 0 for its own id. */
+   caller, joins group pgid of its session, 0 for its own id. A child that
+   has run a program chooses for itself, and who leads a session stays. */
 word sys_setpgid(void) {
     struct proc *me = myproc();
     word pid = arg(0) == 0 ? me->pid : arg(0);
@@ -471,47 +632,76 @@ word sys_setpgid(void) {
         return -EINVAL;
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (p->state == UNUSED || p->pid != pid)
+        if (!lives(p) || p->pid != pid)
             continue;
         if (p != me && p->parent != me)
             return -ESRCH;
-        if (pgid != pid) {
-            word exists = 0;
-            for (word k = 0; k < NPROC; k++) {
-                struct proc *q = proc_at(k);
-                if (q->state != UNUSED && q->state != ZOMBIE && q->pgid == pgid)
-                    exists = 1;
-            }
-            if (!exists)
-                return -EPERM;
-        }
+        if (p != me && p->ran)
+            return -EACCES;
+        if (p->sid != me->sid || p->sid == p->pid)
+            return -EPERM;
+        if (pgid != pid && !group_in(pgid, p->sid))
+            return -EPERM;
         p->pgid = pgid;
         return 0;
     }
     return -ESRCH;
 }
 
-/* getpgid(pid): the group of pid, 0 for the caller. */
-word sys_getpgid(void) {
-    if (arg(0) == 0)
-        return myproc()->pgid;
+/* The live process pid, 0 for the caller, or NULL. */
+static struct proc *who(word pid) {
+    if (pid == 0)
+        return myproc();
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (p->state != UNUSED && p->state != ZOMBIE && p->pid == arg(0))
-            return p->pgid;
+        if (lives(p) && p->pid == pid)
+            return p;
     }
-    return -ESRCH;
+    return NULL;
+}
+
+/* getpgid(pid) and getsid(pid): the group and the session of pid, 0 for the
+   caller. */
+word sys_getpgid(void) {
+    struct proc *p = who(arg(0));
+    return p != NULL ? p->pgid : -ESRCH;
+}
+
+word sys_getsid(void) {
+    struct proc *p = who(arg(0));
+    return p != NULL ? p->sid : -ESRCH;
+}
+
+/* setsid: a new session and a new group, which the caller leads, with no
+   terminal. */
+word sys_setsid(void) {
+    struct proc *p = myproc();
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *q = proc_at(i);
+        if (lives(q) && q->pgid == p->pid)
+            return -EPERM;
+    }
+    p->sid = p->pid;
+    p->pgid = p->pid;
+    return p->pid;
+}
+
+/* rt_sigpending(set, size): the signals that wait because they are blocked. */
+word sys_rt_sigpending(void) {
+    struct proc *p = myproc();
+    if (arg(1) != 8)
+        return -EINVAL;
+    word set = 0;
+    for (word s = 1; s < NSIG; s++) {
+        if (has(p->sigpending, s) && has(p->sigblocked, s))
+            set = with(set, s);
+    }
+    return put_set(arg(0), set);
 }
 
 /* Sends SIGPIPE to the caller, which writes to a pipe nobody reads. */
 void signal_pipe(void) {
     signal_send(myproc(), SIGPIPE);
-}
-
-/* Ctrl-C and Ctrl-\ on the console. */
-void signal_keyboard(word pgid, word quit) {
-    if (pgid > 0)
-        signal_group(pgid, quit ? (word)SIGQUIT : (word)SIGINT);
 }
 
 /* sigaltstack(new, old): the stack for handlers with SA_ONSTACK. A stack_t is

@@ -115,6 +115,7 @@ void usertrap(void) {
     if (cause == CAUSE_ECALL_U) {
         enter_kernel();
         p->tf.epc = p->tf.epc + 3;
+        p->first = p->tf.a0;
         syscall();
         leave_kernel();
     } else if (cause < 0) {
@@ -131,7 +132,7 @@ void usertrap(void) {
                                 cause == 14 ? ACCESS_FETCH : cause == 16 ? ACCESS_WRITE : ACCESS_READ);
         if (fault < 0) {
             word s = fault == -EIO ? SIGBUS : fault_signal(cause);
-            if (!signal_fault(p, s)) {
+            if (!signal_fault(p, s, address)) {
                 report_fault(p, cause, address);
                 kexit(s);
             }
