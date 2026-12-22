@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <time.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -234,6 +236,14 @@ int stat(const char *path, struct stat *st) {
 
 int uname(struct utsname *u) {
     return (int)ret(__syscall(160, (word)u, 0, 0, 0, 0));
+}
+
+int sysinfo(struct sysinfo *s) {
+    return (int)ret(__syscall(179, (word)s, 0, 0, 0, 0));
+}
+
+int getrusage(int who, struct rusage *r) {
+    return (int)ret(__syscall(165, who, (word)r, 0, 0, 0));
 }
 
 long __getdents(int fd, void *buf, size_t n) {

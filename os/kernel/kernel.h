@@ -17,10 +17,14 @@ typedef __tryte tryte;
 #define NOFILE 16                 /* open files per process */
 #define NFILE 64                  /* open files in the system */
 /* Inodes in memory: one for each open file, one for the working directory
-   of each process, and some for the call that runs. Calls about files never
-   sleep, so only one runs, and it holds at most six: the table cannot fill
-   (ADR-0077). */
-#define NINODE (NFILE + NPROC + 12)
+   and one for the program of each process, and some for the call that runs.
+   Calls about files never sleep, so only one runs, and it holds at most six:
+   the table cannot fill (ADR-0077). */
+#define NINODE (NFILE + 2 * NPROC + 12)
+#define NSPACE (NPROC + 1)        /* address spaces: execve makes one before it frees one */
+#define NREGION 24                /* regions of an address space */
+#define NOBJECT 48                /* executables with pages in memory */
+#define EXEC_HEADER 48            /* octets of an executable's header (spec §12.6) */
 #define NBUF 32                   /* blocks in the cache */
 #define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
@@ -44,6 +48,7 @@ typedef __tryte tryte;
 #define PTE_KERNEL 2956           /* V R W X A D: the kernel half, one superpage */
 #define PTE_TEXT 841              /* V R X U A */
 #define PTE_DATA 3010             /* V R W U A D */
+#define PTE_READ 814              /* V R U A: data that others hold too, or only read */
 #define SATP_MODE 0h900000000     /* t26 = 1: 3^26 = 2541865828329 */
 
 /* Linux error values (ADR-0028). */
@@ -66,6 +71,7 @@ typedef __tryte tryte;
 #define ENFILE 23
 #define EMFILE 24
 #define ENOTTY 25
+#define ETXTBSY 26
 #define EFBIG 27
 #define ENOSPC 28
 #define ESPIPE 29
@@ -96,6 +102,7 @@ void w_stvec(word v);
 void w_sscratch(word v);
 void w_sstatus(word v);
 void w_satp(word v);
+void sfence(void);
 void w_sie(word v);
 void intr_on(void);
 void intr_off(void);
@@ -121,25 +128,66 @@ void strncpy_k(char *dst, const char *src, word n);
 /* kalloc.c */
 void kinit(word start, word end);
 word kalloc(void);
+word kalloc_raw(void);
 void kfree(word pa);
 void kshare(word pa);
+word kholders(word pa);
+word kcommit(word n);
+void kuncommit(word n);
+void kseal(void);
 word kfree_pages(void);
+word ktotal(void);
 
 /* vm.c */
 word kvm_satp(void);
 void kvminit(void);
 word *walk(word root, word va, word alloc);
-word mappage(word root, word va, word pa, word flags);
-word walkaddr(word root, word va);
 word uvmcreate(void);
 void uvmfree(word root);
-word uvmcopy(word from, word to);
-word uvmgrow(word root, word from, word to, word flags);
-void uvmshrink(word root, word from, word to);
-word copyout(word root, word dst, const tryte *src, word n);
-word copyin(word root, tryte *dst, word src, word n);
-word copyinstr(word root, char *dst, word src, word max);
 word satp_of(word root);
+struct space;
+word copyout(struct space *s, word dst, const tryte *src, word n);
+word copyin(struct space *s, tryte *dst, word src, word n);
+word copyinstr(struct space *s, char *dst, word src, word max);
+
+/* space.c */
+struct object;
+struct inode;
+struct region {
+    word start, end;              /* addresses of whole pages */
+    word flags;                   /* PTE_TEXT or PTE_DATA */
+    struct object *object;        /* what it is read from, or NULL for zeros */
+    word first;                   /* the object's page at start */
+};
+struct space {
+    word ref;                     /* the processes that use it */
+    word root;                    /* the root page table's address */
+    word brk;                     /* the end of the heap */
+    word heap_base;               /* where the heap began: the data segment's end */
+    word heap;                    /* the region the heap is in */
+    word regions;
+    struct region region[NREGION];
+};
+#define ACCESS_READ 0
+#define ACCESS_WRITE 1
+#define ACCESS_FETCH 2
+struct space *space_new(void);
+struct space *space_fork(struct space *s);
+void space_put(struct space *s);
+word space_add(struct space *s, word start, word end, word flags, struct object *object, word first);
+word space_fault(struct space *s, word va, word access);
+word space_page(struct space *s, word va, word access);
+word space_brk(struct space *s, word want);
+
+/* object.c */
+struct object *object_of(struct inode *ip, word text, word data);
+word object_hold(struct object *o);
+void object_put(struct object *o);
+word object_page(struct object *o, word k, word *err);
+word object_reclaim(void);
+word object_idle(void);
+word object_busy(word inum);
+void object_forget(word inum);
 
 /* proc.c */
 #define UNUSED 0
@@ -155,9 +203,9 @@ struct proc {
     word state, pid, xstate, chan_set;
     void *chan;
     struct proc *parent;
-    word root;                    /* the root page table's address */
-    word brk;                     /* the end of the heap */
-    word heap_base;               /* where the heap began: the data segment's end */
+    struct space *space;
+    word minflt, majflt;          /* faults that gave a page, without and with the disk */
+    word cminflt, cmajflt;        /* those of the children waited for, and theirs */
     word kstack_top;
     struct trapframe tf;
     struct context ctx;
@@ -183,6 +231,7 @@ void wakeup(void *chan);
 word kfork(void);
 _Noreturn void kexit(word status);
 word kwait(word pid, word status_addr, word options);
+word proc_count(void);
 word kkill(word pid, word sig);
 struct proc *proc_at(word i);
 
@@ -314,6 +363,7 @@ struct file {
 struct file *filealloc(void);
 struct file *filedup(struct file *f);
 void fileclose(struct file *f);
+word file_writing(struct inode *ip);
 word fileread(struct file *f, word dst, word n);
 word filewrite(struct file *f, word src, word n);
 

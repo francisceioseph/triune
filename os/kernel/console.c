@@ -270,7 +270,7 @@ static word take(struct proc *p, word dst) {
     r++;
     if (!ended)
         source_enable(SOURCE_CONSOLE, 1);
-    if (copyout(p->root, dst, &t, 1) < 0)
+    if (copyout(p->space, dst, &t, 1) < 0)
         return -EFAULT;
     return 0;
 }
@@ -378,7 +378,7 @@ word consolewrite(word src, word n) {
         word m = n - done;
         if (m > 128)
             m = 128;
-        if (copyin(p->root, chunk, src + done, m) < 0)
+        if (copyin(p->space, chunk, src + done, m) < 0)
             return done > 0 ? done : -EFAULT;
         for (word i = 0; i < m; i++) {
             if (chunk[i] < 0 || chunk[i] > 255)
@@ -398,7 +398,7 @@ static word put_octets(struct proc *p, word dst, word v, word n) {
         o[i] = (tryte)(v % 256);
         v = v / 256;
     }
-    if (copyout(p->root, dst, o, n) < 0)
+    if (copyout(p->space, dst, o, n) < 0)
         return -EFAULT;
     return 0;
 }
@@ -428,14 +428,14 @@ static word get_termios(struct proc *p, word arg) {
     t[16] = 0;
     for (word i = 0; i < NCCS; i++)
         t[17 + i] = (tryte)cc[i];
-    if (copyout(p->root, arg, t, TERMIOS_SIZE) < 0)
+    if (copyout(p->space, arg, t, TERMIOS_SIZE) < 0)
         return -EFAULT;
     return 0;
 }
 
 static word set_termios(struct proc *p, word arg, word flush) {
     tryte t[TERMIOS_SIZE];
-    if (copyin(p->root, t, arg, TERMIOS_SIZE) < 0)
+    if (copyin(p->space, t, arg, TERMIOS_SIZE) < 0)
         return -EFAULT;
     for (word i = 0; i < TERMIOS_SIZE; i++)
         if (t[i] < 0 || t[i] > 255)
@@ -487,7 +487,7 @@ word consoleioctl(word request, word arg) {
         return 0;
     }
     if (request == TIOCSWINSZ) {
-        if (copyin(p->root, o, arg, 4) < 0)
+        if (copyin(p->space, o, arg, 4) < 0)
             return -EFAULT;
         word nr = octets(o, 2);
         word nc = octets(o + 2, 2);
@@ -502,7 +502,7 @@ word consoleioctl(word request, word arg) {
     if (request == TIOCGPGRP)
         return put_octets(p, arg, foreground, 4);
     if (request == TIOCSPGRP) {
-        if (copyin(p->root, o, arg, 4) < 0)
+        if (copyin(p->space, o, arg, 4) < 0)
             return -EFAULT;
         word v = octets(o, 4);
         if (v <= 0 || v >= (word)2147483648)

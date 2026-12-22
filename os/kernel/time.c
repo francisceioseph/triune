@@ -66,7 +66,7 @@ static word value_of(const tryte *src, word n) {
    tv_nsec. Returns 0, or −errno. */
 static word fetch_timespec(word addr, word *sec, word *nsec) {
     tryte ts[16];
-    if (copyin(myproc()->root, ts, addr, 16) < 0)
+    if (copyin(myproc()->space, ts, addr, 16) < 0)
         return -EFAULT;
     if (value_of(ts + 5, 3) != 0 && value_of(ts + 5, 3) != -1)
         return -EINVAL;
@@ -88,7 +88,7 @@ word sys_clock_gettime(void) {
     tryte ts[16];
     octets_of(ts, sec, 8);
     octets_of(ts + 8, t % frequency * per_tick, 8);
-    if (copyout(myproc()->root, arg(1), ts, 16) < 0)
+    if (copyout(myproc()->space, arg(1), ts, 16) < 0)
         return -EFAULT;
     return 0;
 }

@@ -34,7 +34,7 @@ word sys_clone(void) {
    addresses are positive and below 2^40, so the low 6 octets hold it. */
 static word fetchptr(word addr, word *out) {
     tryte o[8];
-    if (copyin(myproc()->root, o, addr, 8) < 0)
+    if (copyin(myproc()->space, o, addr, 8) < 0)
         return -EFAULT;
     word v = 0;
     for (word k = 5; k >= 0; k--)
@@ -56,7 +56,7 @@ static word fetchvec(word uvec, word *used, word *room) {
             return n;
         if (*room <= 8)
             return -E2BIG;
-        word len = copyinstr(myproc()->root, argbuf + *used, ptr, *room - 8);
+        word len = copyinstr(myproc()->space, argbuf + *used, ptr, *room - 8);
         if (len == -2)
             return -E2BIG;
         if (len < 0)
@@ -104,22 +104,12 @@ word sys_yield(void) {
 /* brk(addr): moves the end of the heap to addr, and returns the end, which
    stays where it was if addr is 0 or cannot be reached. */
 word sys_brk(void) {
-    struct proc *p = myproc();
+    struct space *s = myproc()->space;
     word want = arg(0);
     word limit = STACK_TOP - STACK_PAGES * PAGE - PAGE;
-    if (want == 0 || want < p->heap_base || want > limit)
-        return p->brk;
-    if (want > p->brk) {
-        if (uvmgrow(p->root, p->brk, want, PTE_DATA) < 0) {
-            uvmshrink(p->root, want, p->brk);
-            return p->brk;
-        }
-    } else {
-        uvmshrink(p->root, p->brk, want);
-        w_satp(satp_of(p->root));   /* SFENCE.VMA: forget the pages unmapped (spec §8.10) */
-    }
-    p->brk = want;
-    return want;
+    if (want >= s->heap_base && want <= limit)
+        space_brk(s, want);
+    return s->brk;
 }
 
 /* uname: struct utsname, six fields of 65 octets. */
@@ -137,7 +127,44 @@ word sys_uname(void) {
         for (word i = 0; s[i]; i++)
             u[65 * f + i] = (tryte)(int)s[i];
     }
-    if (copyout(myproc()->root, arg(0), u, 390) < 0)
+    if (copyout(myproc()->space, arg(0), u, 390) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+/* Writes v at o, as k octets of a structure, least significant first. */
+static void octets_of(tryte *o, word v, word k) {
+    for (word i = 0; i < k; i++) {
+        o[i] = (tryte)(v % 256);
+        v = v / 256;
+    }
+}
+
+/* sysinfo: struct sysinfo, whose memory is counted in pages. */
+word sys_sysinfo(void) {
+    tryte s[112];
+    memset_t(s, 0, 112);
+    octets_of(s, sbi_time() / clock_frequency(), 8);
+    octets_of(s + 32, ktotal(), 8);
+    octets_of(s + 40, kfree_pages(), 8);
+    octets_of(s + 56, object_idle(), 8);
+    octets_of(s + 80, proc_count(), 2);
+    octets_of(s + 104, PAGE, 4);
+    if (copyout(myproc()->space, arg(0), s, 112) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+/* getrusage: the page faults of the process, or of its children. */
+word sys_getrusage(void) {
+    struct proc *p = myproc();
+    if (arg(0) != 0 && arg(0) != -1)
+        return -EINVAL;
+    tryte r[144];
+    memset_t(r, 0, 144);
+    octets_of(r + 64, arg(0) == 0 ? p->minflt : p->cminflt, 8);
+    octets_of(r + 72, arg(0) == 0 ? p->majflt : p->cmajflt, 8);
+    if (copyout(p->space, arg(1), r, 144) < 0)
         return -EFAULT;
     return 0;
 }

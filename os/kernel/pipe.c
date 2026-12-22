@@ -18,13 +18,12 @@ word pipealloc(struct file **f0, struct file **f1) {
         fileclose(*f0);
         return -ENFILE;
     }
-    word page = kalloc();
-    if (page == 0) {
+    if (kcommit(1) < 0) {
         fileclose(*f0);
         fileclose(*f1);
         return -ENOMEM;
     }
-    struct pipe *pi = (struct pipe *)page;
+    struct pipe *pi = (struct pipe *)kalloc();
     pi->readopen = 1;
     pi->writeopen = 1;
     (*f0)->type = FD_PIPE;
@@ -44,8 +43,10 @@ void pipeclose(struct pipe *pi, word writable) {
         pi->readopen = 0;
         wakeup(&pi->nwrite);
     }
-    if (!pi->readopen && !pi->writeopen)
+    if (!pi->readopen && !pi->writeopen) {
         kfree((word)pi);
+        kuncommit(1);
+    }
 }
 
 /* Whether a read would not wait: something to read, or no writer left. */
@@ -81,7 +82,7 @@ word pipewrite(struct pipe *pi, word src, word n) {
             m = PIPESIZE - at;
         if (m > pi->nread + PIPESIZE - pi->nwrite)
             m = pi->nread + PIPESIZE - pi->nwrite;
-        if (copyin(p->root, &pi->data[at], src + done, m) < 0) {
+        if (copyin(p->space, &pi->data[at], src + done, m) < 0) {
             err = -EFAULT;
             break;
         }
@@ -115,7 +116,7 @@ word piperead(struct pipe *pi, word dst, word n) {
             m = PIPESIZE - at;
         if (m > pi->nwrite - pi->nread)
             m = pi->nwrite - pi->nread;
-        if (copyout(p->root, dst + done, &pi->data[at], m) < 0)
+        if (copyout(p->space, dst + done, &pi->data[at], m) < 0)
             return done > 0 ? done : -EFAULT;
         pi->nread = pi->nread + m;
         done = done + m;

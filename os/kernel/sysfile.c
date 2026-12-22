@@ -208,6 +208,13 @@ word sys_openat(void) {
         iput(ip);
         return -ENOTDIR;
     }
+    if (mode != 0 && ip->type == T_FILE) {
+        if (object_busy(ip->inum)) {
+            iput(ip);
+            return -ETXTBSY;
+        }
+        object_forget(ip->inum);
+    }
     struct file *f = filealloc();
     if (f == NULL) {
         iput(ip);
@@ -549,7 +556,7 @@ word sys_getcwd(void) {
     word len = PAGE - at;
     if (arg(1) < len)
         return -ERANGE;
-    if (copyout(p->root, arg(0), (tryte *)out + at, len) < 0)
+    if (copyout(p->space, arg(0), (tryte *)out + at, len) < 0)
         return -EFAULT;
     return len;
 }
@@ -576,7 +583,7 @@ word sys_pipe2(void) {
     tryte out[8];
     put_octets(out, fd0, 4);
     put_octets(out + 4, fd1, 4);
-    if (fd1 < 0 || copyout(myproc()->root, arg(0), out, 8) < 0) {
+    if (fd1 < 0 || copyout(myproc()->space, arg(0), out, 8) < 0) {
         struct proc *p = myproc();
         if (fd0 >= 0)
             p->ofile[fd0] = NULL;
@@ -615,7 +622,7 @@ word sys_fstat(void) {
         put_octets(st + 24, ip->size, 8);
         put_octets(st + 32, ip->mtime, 8);
     }
-    if (copyout(myproc()->root, arg(1), st, 40) < 0)
+    if (copyout(myproc()->space, arg(1), st, 40) < 0)
         return -EFAULT;
     return 0;
 }
@@ -666,7 +673,7 @@ word sys_getdents64(void) {
         put_octets(rec + 18, dtype, 1);
         for (word i = 0; i < len; i++)
             rec[19 + i] = (tryte)(int)name[i];
-        if (copyout(myproc()->root, dst + done, rec, reclen) < 0)
+        if (copyout(myproc()->space, dst + done, rec, reclen) < 0)
             return -EFAULT;
         done = done + reclen;
         f->off = next;

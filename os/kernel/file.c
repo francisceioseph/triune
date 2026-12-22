@@ -38,6 +38,16 @@ void fileclose(struct file *f) {
     f->type = FD_NONE;
 }
 
+/* Whether some descriptor can write to ip. */
+word file_writing(struct inode *ip) {
+    for (word i = 0; i < NFILE; i++) {
+        struct file *f = &files[i];
+        if (f->ref > 0 && f->type == FD_INODE && f->ip == ip && f->writable)
+            return 1;
+    }
+    return 0;
+}
+
 /* Reads at most n octets to user address dst. */
 word fileread(struct file *f, word dst, word n) {
     if (!f->readable)

@@ -223,7 +223,7 @@ void signal_deliver(struct proc *p) {
         f.blocked = p->sigsuspended ? p->sigsaved : p->sigblocked;
         f.tf = p->tf;
         word sp = (p->tf.sp - FRAME_TRYTES) / 24 * 24;
-        if (copyout(p->root, sp, (tryte *)&f, FRAME_TRYTES) < 0)
+        if (copyout(p->space, sp, (tryte *)&f, FRAME_TRYTES) < 0)
             kexit(SIGSEGV);
         p->tf.sp = sp;
         p->tf.epc = h;
@@ -251,7 +251,7 @@ void signal_deliver(struct proc *p) {
    first four, 1 … 31. Returns 0, or −EFAULT. */
 static word fetch_set(word addr, word *set) {
     tryte o[8];
-    if (copyin(myproc()->root, o, addr, 8) < 0)
+    if (copyin(myproc()->space, o, addr, 8) < 0)
         return -EFAULT;
     word v = 0;
     for (word i = 3; i >= 0; i--)
@@ -266,7 +266,7 @@ static word put_set(word addr, word set) {
         o[i] = (tryte)(set % 256);
         set = set / 256;
     }
-    if (copyout(myproc()->root, addr, o, 8) < 0)
+    if (copyout(myproc()->space, addr, o, 8) < 0)
         return -EFAULT;
     return 0;
 }
@@ -301,14 +301,14 @@ word sys_rt_sigaction(void) {
         put_value(a + 8, p->sigflags[s], 8);
         put_value(a + 16, p->sigrestorer[s], 8);
         put_value(a + 24, p->sigmask[s], 8);
-        if (copyout(p->root, arg(2), a, 32) < 0)
+        if (copyout(p->space, arg(2), a, 32) < 0)
             return -EFAULT;
     }
     if (arg(1) == 0)
         return 0;
     if (!catchable(s))
         return -EINVAL;
-    if (copyin(p->root, a, arg(1), 32) < 0)
+    if (copyin(p->space, a, arg(1), 32) < 0)
         return -EFAULT;
     word h = octets_value(a, 6);
     word flags = octets_value(a + 8, 4);
@@ -377,7 +377,7 @@ word sys_rt_sigsuspend(void) {
 word sys_rt_sigreturn(void) {
     struct proc *p = myproc();
     struct sigframe f;
-    if (copyin(p->root, (tryte *)&f, p->tf.sp, FRAME_TRYTES) < 0 || f.magic != FRAME_MAGIC)
+    if (copyin(p->space, (tryte *)&f, p->tf.sp, FRAME_TRYTES) < 0 || f.magic != FRAME_MAGIC)
         kexit(SIGSEGV);
     word ksp = p->tf.kernel_sp;
     p->tf = f.tf;
@@ -402,13 +402,13 @@ word sys_setitimer(void) {
             put_value(o + 16, left / freq, 8);
             put_value(o + 24, left % freq * (1000000 / freq), 8);
         }
-        if (copyout(p->root, arg(2), o, 32) < 0)
+        if (copyout(p->space, arg(2), o, 32) < 0)
             return -EFAULT;
     }
     if (arg(1) == 0)
         return 0;
     tryte n[32];
-    if (copyin(p->root, n, arg(1), 32) < 0)
+    if (copyin(p->space, n, arg(1), 32) < 0)
         return -EFAULT;
     if (octets_value(n, 8) != 0 || octets_value(n + 8, 8) != 0)
         return -EINVAL;

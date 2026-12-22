@@ -160,7 +160,7 @@ swtch:
 ; ----- control registers -----
 
         .global r_scause, r_stval, r_sepc, w_sepc, w_stvec, w_sscratch
-        .global w_sstatus, w_satp, w_sie, intr_on, intr_off, wfi
+        .global w_sstatus, w_satp, sfence, w_sie, intr_on, intr_off, wfi
 r_scause:
         CSRR    a0, scause
         RET
@@ -184,6 +184,9 @@ w_sstatus:
         RET
 w_satp:
         CSRW    satp, a0
+        SFENCE.VMA zero
+        RET
+sfence:
         SFENCE.VMA zero
         RET
 w_sie:

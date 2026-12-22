@@ -285,6 +285,7 @@ static void ifree_from(struct inode *ip, word n) {
 }
 
 void itrunc(struct inode *ip) {
+    object_forget(ip->inum);
     ifree_from(ip, 0);
     ip->size = 0;
     ip->mtime = now_seconds();
@@ -351,7 +352,7 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
             m = n - done;
         tryte *src = b != NULL ? (tryte *)(b->data + off % PAGE) : zeros;
         if (user) {
-            if (copyout(myproc()->root, dst, src, m) < 0) {
+            if (copyout(myproc()->space, dst, src, m) < 0) {
                 if (b != NULL)
                     brelse(b);
                 return done > 0 ? done : -EFAULT;
@@ -401,7 +402,7 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
             m = 243;
         tryte *dst = (tryte *)(b->data + off % PAGE);
         if (user) {
-            if (copyin(myproc()->root, chunk, src, m) < 0)
+            if (copyin(myproc()->space, chunk, src, m) < 0)
                 err = -EFAULT;
             else
                 for (word i = 0; i < m; i++) {

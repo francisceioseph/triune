@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes) and [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults) and [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -25,6 +25,10 @@ tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 | `0h4000000` (= 1549681956) | the top of the stack | |
 
 Any other access is a fault, signal 11 (`SIGSEGV`, §2).
+
+A page is given when it is first touched, by the program or by a system call: zeros, or what the executable holds. After `fork` both processes see the memory as it was, and neither sees what the other writes. The kernel promises memory before it gives it: `fork`, `execve`, `brk` and `pipe2` fail with `ENOMEM` if what every process may write does not fit, and touching memory that was given never fails for lack of it.
+
+A page of the executable that the disk cannot read is signal 7 (`SIGBUS`) when it is touched.
 
 ### Start
 
@@ -60,7 +64,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
 | 48 | `faccessat` | dirfd, path, mode | 0 if the path exists: there are no permissions; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
-| 56 | `openat` | dirfd, path, flags | a descriptor; see §3 |
+| 56 | `openat` | dirfd, path, flags | a descriptor; see §3; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
 | 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
@@ -83,11 +87,13 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid, 0 for its own id; `EPERM` if no process is in group pgid |
 | 155 | `getpgid` | pid | the group of pid, 0 for the caller |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
+| 165 | `getrusage` | who, address | 0; writes `struct rusage` (§5) for the process, who 0, or for the children it waited for and theirs, −1 |
 | 172 | `getpid` | | the process's id |
 | 173 | `getppid` | | its parent's id, or 0 |
+| 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 220 | `clone` | flags, stack | `fork`: flags MUST be 17 (`SIGCHLD`) and the stack 0. The parent gets the child's id, the child 0 |
-| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6 |
+| 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6; `ETXTBSY` for a file that is open for writing |
 | 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
 
 Any other number returns `ENOSYS`.
@@ -111,7 +117,7 @@ A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privi
 | *breakpoint* | 5, `SIGTRAP` |
 | *instruction-address-misaligned*, *load-address-misaligned*, *store-address-misaligned*, *invalid-octet* | 7, `SIGBUS` |
 | *integer-divide-by-zero* | 8, `SIGFPE` |
-| every access fault and page fault | 11, `SIGSEGV` |
+| every access fault and page fault | 11, `SIGSEGV`; 7, `SIGBUS`, for a page of the executable that the disk cannot read |
 
 If the process has a handler for it and does not block it, the handler runs; when it returns, the instruction runs again. Otherwise, also if it ignores or blocks the signal, the kernel says why on the console and the signal ends the process. A process whose stack has no room for the handler ends too, with `SIGSEGV`: so a stack that overflows cannot be caught.
 
@@ -234,6 +240,7 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 | 13 | `EACCES` | | 36 | `ENAMETOOLONG` |
 | 14 | `EFAULT` | | 38 | `ENOSYS` |
 | 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
+| 26 | `ETXTBSY` | | | |
 
 ## 5. Structures
 
@@ -257,6 +264,10 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 `struct timespec`, 16 octets: `tv_sec` (8, `long`) and `tv_nsec` (8, `long`, 0 … 999 999 999).
 
 `struct pollfd`, 8 octets: `fd` (4, `int`), `events` (2, `short`) and `revents` (2, `short`), which `ppoll` writes.
+
+`struct rusage`, 144 octets: the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
+
+`struct sysinfo`, 112 octets: `uptime` in seconds (0–7), `totalram` (32–39), the memory that programs may use, `freeram` (40–47), `bufferram` (56–63), the pages of programs that no process runs, which are free when they are wanted, `procs` (80–81), the processes, and `mem_unit` (104–107), the trytes of the unit of memory: 2187. The rest is 0.
 
 `struct utsname`: six fields of 65 octets, `sysname`, `nodename`, `release`, `version`, `machine` and `domainname`.
 

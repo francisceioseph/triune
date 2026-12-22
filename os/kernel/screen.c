@@ -136,7 +136,7 @@ static void clip(word x, word y, word w, word h) {
 
 /* Copies n words from user address src to dst. */
 static word fetch_words(word *dst, word src, word n) {
-    return copyin(myproc()->root, (tryte *)dst, src, 3 * n);
+    return copyin(myproc()->space, (tryte *)dst, src, 3 * n);
 }
 
 /* The n trytes at user address src, where the kernel can read them: in the
@@ -146,7 +146,7 @@ static tryte *reach(word src, word n, tryte *spare) {
     word at = src - src_page;
     if (at < 0 || at >= PAGE) {
         src_page = src / PAGE * PAGE;
-        src_frame = walkaddr(myproc()->root, src_page);
+        src_frame = space_page(myproc()->space, src, ACCESS_READ);
         if (src_frame == 0) {
             src_page = -PAGE;
             return NULL;
@@ -155,7 +155,7 @@ static tryte *reach(word src, word n, tryte *spare) {
     }
     if (at + n <= PAGE)
         return (tryte *)(src_frame + at);
-    if (copyin(myproc()->root, spare, src, n) < 0)
+    if (copyin(myproc()->space, spare, src, n) < 0)
         return NULL;
     return spare;
 }
@@ -351,7 +351,7 @@ word screenioctl(word request, word arg) {
         word size[2];
         size[0] = *WIDTH;
         size[1] = *HEIGHT;
-        if (copyout(myproc()->root, arg, (tryte *)size, 6) < 0)
+        if (copyout(myproc()->space, arg, (tryte *)size, 6) < 0)
             return -EFAULT;
         return 0;
     }
@@ -363,7 +363,7 @@ word screenioctl(word request, word arg) {
         word hot[2];
         if (fetch_words(hot, arg, 2) < 0)
             return -EFAULT;
-        if (copyin(myproc()->root, (tryte *)cursor, arg + 6, CURSOR_TRYTES) < 0)
+        if (copyin(myproc()->space, (tryte *)cursor, arg + 6, CURSOR_TRYTES) < 0)
             return -EFAULT;
         *CURSOR_X = *CURSOR_X + hot_x - hot[0];
         *CURSOR_Y = *CURSOR_Y + hot_y - hot[1];
@@ -427,7 +427,7 @@ word pointerread(word dst, word n) {
     word done = 0;
     while (er != ew && done + 15 <= n) {
         word at = er % NEVENT * 5;
-        if (copyout(p->root, dst + done, (tryte *)&events[at], 15) < 0)
+        if (copyout(p->space, dst + done, (tryte *)&events[at], 15) < 0)
             return done > 0 ? done : -EFAULT;
         er++;
         done = done + 15;

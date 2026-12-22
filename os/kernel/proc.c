@@ -29,7 +29,7 @@ void procinit(void) {
 static void forkret(void);
 
 /* An unused process, set up to start in forkret on its kernel stack, with
-   an empty address space. Returns NULL if the table or memory is full. */
+   no address space. Returns NULL if the table is full. */
 struct proc *allocproc(void) {
     struct proc *p = NULL;
     for (word i = 0; i < NPROC; i++) {
@@ -40,9 +40,11 @@ struct proc *allocproc(void) {
     }
     if (p == NULL)
         return NULL;
-    p->root = uvmcreate();
-    if (p->root == 0)
-        return NULL;
+    p->space = NULL;
+    p->minflt = 0;
+    p->majflt = 0;
+    p->cminflt = 0;
+    p->cmajflt = 0;
     p->pid = nextpid;
     nextpid++;
     p->state = USED;
@@ -51,8 +53,6 @@ struct proc *allocproc(void) {
     p->xstate = 0;
     p->chan = NULL;
     p->parent = NULL;
-    p->brk = 0;
-    p->heap_base = 0;
     p->cwd = NULL;
     p->name[0] = 0;
     for (word i = 0; i < NOFILE; i++)
@@ -66,9 +66,9 @@ struct proc *allocproc(void) {
 
 /* Frees a process's memory and returns its slot to the table. */
 void freeproc(struct proc *p) {
-    if (p->root != 0)
-        uvmfree(p->root);
-    p->root = 0;
+    if (p->space != NULL)
+        space_put(p->space);
+    p->space = NULL;
     p->pid = 0;
     p->parent = NULL;
     p->state = UNUSED;
@@ -110,7 +110,7 @@ _Noreturn void scheduler(void) {
             found = 1;
             p->state = RUNNING;
             current = p;
-            w_satp(satp_of(p->root));
+            w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
             swtch(&scheduler_ctx, &p->ctx);
             current = NULL;
         }
@@ -161,12 +161,11 @@ word kfork(void) {
     struct proc *np = allocproc();
     if (np == NULL)
         return -EAGAIN;
-    if (uvmcopy(p->root, np->root) < 0) {
+    np->space = space_fork(p->space);
+    if (np->space == NULL) {
         freeproc(np);
         return -ENOMEM;
     }
-    np->brk = p->brk;
-    np->heap_base = p->heap_base;
     np->tf = p->tf;
     np->tf.a0 = 0;
     for (word i = 0; i < NOFILE; i++) {
@@ -209,6 +208,10 @@ _Noreturn void kexit(word status) {
     if (p->cwd != NULL)
         iput(p->cwd);
     p->cwd = NULL;
+    /* Only the process table's entry waits for the parent. */
+    w_satp(kvm_satp());
+    space_put(p->space);
+    p->space = NULL;
     reparent(p);
     wakeup(p->parent);
     p->xstate = status;
@@ -242,9 +245,11 @@ word kwait(word pid, word status_addr, word options) {
                         octets[k] = (tryte)(s % 256);
                         s = s / 256;
                     }
-                    if (copyout(p->root, status_addr, octets, 4) < 0)
+                    if (copyout(p->space, status_addr, octets, 4) < 0)
                         return -EFAULT;
                 }
+                p->cminflt = p->cminflt + c->minflt + c->cminflt;
+                p->cmajflt = p->cmajflt + c->majflt + c->cmajflt;
                 freeproc(c);
                 return cpid;
             }
@@ -257,4 +262,14 @@ word kwait(word pid, word status_addr, word options) {
             return -EINTR;
         sleep(p);
     }
+}
+
+/* How many processes there are. */
+word proc_count(void) {
+    word n = 0;
+    for (word i = 0; i < NPROC; i++) {
+        if (procs[i].state != UNUSED)
+            n++;
+    }
+    return n;
 }

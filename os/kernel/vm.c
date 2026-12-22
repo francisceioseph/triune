@@ -53,12 +53,12 @@ void kvminit(void) {
 }
 
 /* The level-0 entry for va, allocating tables on the way if alloc is not
-   0. Returns NULL for an address outside the user half. */
+   0. Returns NULL for an address outside root entry 1, where programs are. */
 word *walk(word root, word va, word alloc) {
     if (va <= 0)
         return NULL;
     word p = va / PAGE;
-    if (p > LAST_PAGE || index_of(p, 2) == 0)
+    if (p > LAST_PAGE || index_of(p, 2) != 1)
         return NULL;
     word t = root;
     for (word level = 2; level > 0; level--) {
@@ -66,10 +66,9 @@ word *walk(word root, word va, word alloc) {
         if (*e == 0) {
             if (!alloc)
                 return NULL;
-            word page = kalloc();
-            if (page == 0)
+            if (kcommit(1) < 0)
                 return NULL;
-            *e = 9 * page + PTE_V;
+            *e = 9 * kalloc() + PTE_V;
         } else if (flags_of(*e) != PTE_V) {
             return NULL;
         }
@@ -78,145 +77,42 @@ word *walk(word root, word va, word alloc) {
     return entry(t, index_of(p, 0));
 }
 
-/* Maps the page at va to the physical page pa. Returns 0, or −1 without
-   memory for a table. */
-word mappage(word root, word va, word pa, word flags) {
-    word *e = walk(root, va, 1);
-    if (e == NULL)
-        return -1;
-    if (*e != 0)
-        panic("mappage: already mapped");
-    *e = 9 * pa + flags;
-    return 0;
-}
-
-/* The physical address of the user page that holds va, or 0. */
-word walkaddr(word root, word va) {
-    word *e = walk(root, va, 0);
-    if (e == NULL || *e == 0)
-        return 0;
-    return addr_of(*e);
-}
-
-/* As walkaddr, for a page the program may write. */
-static word walkaddr_w(word root, word va) {
-    word *e = walk(root, va, 0);
-    if (e == NULL || flags_of(*e) != PTE_DATA)
-        return 0;
-    return addr_of(*e);
-}
-
-/* A new root table with the kernel half and an empty user half. */
+/* A new root table with the kernel half and an empty user half; or 0
+   without memory. */
 word uvmcreate(void) {
-    word root = kalloc();
-    if (root == 0)
+    if (kcommit(1) < 0)
         return 0;
+    word root = kalloc();
     *entry(root, 0) = PTE_KERNEL;
     return root;
 }
 
-/* Frees the user pages, their tables and the root. A table is scanned as
-   an array of 729 words; index 0 of the root, the kernel half, is in the
-   middle, at position 364. */
+static void free_table(word t) {
+    kfree(t);
+    kuncommit(1);
+}
+
+/* Frees the tables of a space whose pages were given back. */
 void uvmfree(word root) {
-    word *r = (word *)root;
-    for (word i = 0; i < 729; i++) {
-        if (i == 364 || r[i] == 0)
-            continue;
-        word t1 = addr_of(r[i]);
-        word *e1 = (word *)t1;
-        for (word j = 0; j < 729; j++) {
-            if (e1[j] == 0)
-                continue;
-            word t0 = addr_of(e1[j]);
-            word *e0 = (word *)t0;
-            for (word k = 0; k < 729; k++) {
-                if (e0[k] != 0)
-                    kfree(addr_of(e0[k]));
-            }
-            kfree(t0);
+    /* Programs use root entry 1 alone: pages 265 721 … 797 161. */
+    word e = *entry(root, 1);
+    if (e != 0) {
+        word *e1 = (word *)addr_of(e);
+        for (word *end = e1 + 729; e1 < end; e1++) {
+            if (*e1 != 0)
+                free_table(addr_of(*e1));
         }
-        kfree(t1);
+        free_table(addr_of(e));
     }
-    kfree(root);
-}
-
-/* Copies the user half of one address space into another, page by page,
-   as fork needs; the pages of text, which no one writes, are shared. Returns 0, or −1 when memory runs out. */
-word uvmcopy(word from, word to) {
-    word *r = (word *)from;
-    word *nr = (word *)to;
-    for (word i = 0; i < 729; i++) {
-        if (i == 364 || r[i] == 0)
-            continue;
-        word n1 = kalloc();
-        if (n1 == 0)
-            return -1;
-        nr[i] = 9 * n1 + PTE_V;
-        word *e1 = (word *)addr_of(r[i]);
-        word *ne1 = (word *)n1;
-        for (word j = 0; j < 729; j++) {
-            if (e1[j] == 0)
-                continue;
-            word n0 = kalloc();
-            if (n0 == 0)
-                return -1;
-            ne1[j] = 9 * n0 + PTE_V;
-            word *e0 = (word *)addr_of(e1[j]);
-            word *ne0 = (word *)n0;
-            for (word k = 0; k < 729; k++) {
-                if (e0[k] == 0)
-                    continue;
-                if (flags_of(e0[k]) == PTE_TEXT) {
-                    /* Text is read-only: both processes use one page. */
-                    kshare(addr_of(e0[k]));
-                    ne0[k] = e0[k];
-                    continue;
-                }
-                word page = kalloc();
-                if (page == 0)
-                    return -1;
-                memmove_t((tryte *)page, (tryte *)addr_of(e0[k]), PAGE);
-                ne0[k] = 9 * page + flags_of(e0[k]);
-            }
-        }
-    }
-    return 0;
-}
-
-/* Maps zeroed pages for the addresses from `from` up to `to`. Returns 0,
-   or −1 when memory runs out. */
-word uvmgrow(word root, word from, word to, word flags) {
-    for (word va = (from + PAGE - 1) / PAGE * PAGE; va < to; va = va + PAGE) {
-        word pa = kalloc();
-        if (pa == 0)
-            return -1;
-        if (mappage(root, va, pa, flags) != 0) {
-            kfree(pa);
-            return -1;
-        }
-    }
-    return 0;
-}
-
-/* Unmaps and frees the pages that held `to` … `from` − 1 and hold nothing
-   below `to`. */
-void uvmshrink(word root, word from, word to) {
-    for (word va = (to + PAGE - 1) / PAGE * PAGE; va < from; va = va + PAGE) {
-        word *e = walk(root, va, 0);
-        if (e != NULL && *e != 0) {
-            kfree(addr_of(*e));
-            *e = 0;
-        }
-    }
+    free_table(root);
 }
 
 /* Copies n trytes from the kernel to user address dst. Returns 0, or −1 if
-   some page is not mapped and writable. */
-word copyout(word root, word dst, const tryte *src, word n) {
+   the program may not write there. */
+word copyout(struct space *s, word dst, const tryte *src, word n) {
     while (n > 0) {
         word va0 = dst / PAGE * PAGE;
-        word pa0 = walkaddr_w(root, va0);
+        word pa0 = space_page(s, va0, ACCESS_WRITE);
         if (pa0 == 0)
             return -1;
         word m = PAGE - (dst - va0);
@@ -231,10 +127,10 @@ word copyout(word root, word dst, const tryte *src, word n) {
 }
 
 /* Copies n trytes from user address src to the kernel. */
-word copyin(word root, tryte *dst, word src, word n) {
+word copyin(struct space *s, tryte *dst, word src, word n) {
     while (n > 0) {
         word va0 = src / PAGE * PAGE;
-        word pa0 = walkaddr(root, va0);
+        word pa0 = space_page(s, va0, ACCESS_READ);
         if (pa0 == 0)
             return -1;
         word m = PAGE - (src - va0);
@@ -251,11 +147,11 @@ word copyin(word root, tryte *dst, word src, word n) {
 /* Copies a string of at most max octets, its 0 included. Returns its
    length; −1 if it is not mapped or holds a tryte that is no octet; or
    −2 if it is too long. */
-word copyinstr(word root, char *dst, word src, word max) {
+word copyinstr(struct space *s, char *dst, word src, word max) {
     word n = 0;
     while (n < max) {
         word va0 = src / PAGE * PAGE;
-        word pa0 = walkaddr(root, va0);
+        word pa0 = space_page(s, va0, ACCESS_READ);
         if (pa0 == 0)
             return -1;
         char *p = (char *)(pa0 + (src - va0));

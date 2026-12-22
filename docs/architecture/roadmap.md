@@ -323,7 +323,7 @@ No program can stop the machine or lose data without an error. It comes first be
 
 ### M23: Memory
 
-- [ ] `fork` shares pages and copies them when written; pages of a program are read from the disk when touched
+- [x] `fork` shares pages and copies them when written; pages of a program are read from the disk when touched
 - [ ] A stack that grows, with a page under it that is never mapped; `sigaltstack`, so that a program can catch a stack that overflows
 - [ ] `mmap`, `munmap` and `mprotect`, for files and for memory shared between processes; `posix_spawn`
 - [ ] Shared libraries for the C library, the Foundation and the kit

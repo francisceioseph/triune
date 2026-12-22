@@ -108,9 +108,18 @@ void usertrap(void) {
     } else if (cause < 0) {
         if (devintr(cause) == 2)
             yield();
-    } else if (!signal_fault(p, fault_signal(cause))) {
-        report_fault(p, cause);
-        kexit(fault_signal(cause));
+    } else {
+        word fault = -EFAULT;
+        if (cause >= 14 && cause <= 16)
+            fault = space_fault(p->space, r_stval(),
+                                cause == 14 ? ACCESS_FETCH : cause == 16 ? ACCESS_WRITE : ACCESS_READ);
+        if (fault < 0) {
+            word s = fault == -EIO ? SIGBUS : fault_signal(cause);
+            if (!signal_fault(p, s)) {
+                report_fault(p, cause);
+                kexit(s);
+            }
+        }
     }
     signal_deliver(p);
     usertrapret();

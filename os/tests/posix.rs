@@ -386,6 +386,64 @@ fn faults_are_signals() {
     );
 }
 
+/// Memory is given when it is touched and copied when it is written, and what
+/// is refused is refused at once (ADR-0080).
+#[test]
+fn memory_is_given_when_touched() {
+    use tos::mkfs::BLOCK;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/memory.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_of(&program);
+    for name in ["true", "false"] {
+        fs.add_file(
+            &format!("/bin/{name}"),
+            &tos::program(name).unwrap().to_octets(),
+        )
+        .unwrap();
+    }
+    let bad = tos::program("echo").unwrap().to_octets();
+    fs.add_file("/bin/bad", &bad).unwrap();
+    let mut image = fs.image().unwrap();
+    // Its second block, which its first page needs, cannot be read.
+    let second: Vec<u8> = bad[BLOCK..2 * BLOCK].iter().flat_map(|&o| [o, 0]).collect();
+    let block = image
+        .chunks_exact_mut(2 * BLOCK)
+        .find(|b| *b == second.as_slice())
+        .expect("the block");
+    block[..2].copy_from_slice(&10_000_i16.to_le_bytes());
+    let (stop, output) = run_on(image, 0, b"", |system, _| system.run(Some(4 * LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let told: Vec<&str> = output
+        .lines()
+        .filter(|l| !l.starts_with("[kernel] "))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "200 pages of heap: 0 faults, then 200",
+            "child: sum 19900, 3 pages copied, 100 100 100",
+            "parent: 0 7 199",
+            "child, after the parent wrote: 1 as it was",
+            "parent: 55 changed",
+            "read to new pages: 6561, 0 a a 0",
+            "child: aaaaabb",
+            "parent: aaa",
+            "read to the text: -1 Bad address",
+            "brk: over 1000 pages, Cannot allocate memory",
+            "fork: -1 Cannot allocate memory",
+            "pipe: -1 Cannot allocate memory",
+            "every page is there: 1",
+            "a program: 0, and another in its file: 1",
+            "a program open to be written: Text file busy",
+            "a program that runs, opened to be written: -1 Text file busy",
+            "to be read: yes",
+            "a page that cannot be read: signal 7",
+            "pages lost: 0, promises lost: 0",
+        ],
+        "{output}"
+    );
+}
+
 /// A write that fails leaves no block past the end of its file, which the
 /// calls of `fuzz` found.
 #[test]

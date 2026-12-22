@@ -89,3 +89,4 @@ Rules:
 | [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Accepted |
 | [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Accepted |
 | [0079](0079-faults-are-signals.md) | Make a fault a signal that a program may catch | Accepted |
+| [0080](0080-pages-when-touched.md) | Give memory when it is touched, copy it when it is written, and promise it before | Proposed |

@@ -31,6 +31,8 @@ word sys_getpgid(void);
 word sys_ioctl(void);
 word sys_uname(void);
 word sys_getpid(void);
+word sys_getrusage(void);
+word sys_sysinfo(void);
 word sys_getppid(void);
 word sys_brk(void);
 word sys_clone(void);
@@ -60,7 +62,7 @@ word arg(word n) {
 
 /* Copies the string at user address addr. Returns its length, or −errno. */
 word fetchstr(word addr, char *buf, word max) {
-    word n = copyinstr(myproc()->root, buf, addr, max);
+    word n = copyinstr(myproc()->space, buf, addr, max);
     if (n == -2)
         return -ENAMETOOLONG;
     if (n < 0)
@@ -107,8 +109,10 @@ void syscall(void) {
     case 154: r = sys_setpgid(); break;
     case 155: r = sys_getpgid(); break;
     case 160: r = sys_uname(); break;
+    case 165: r = sys_getrusage(); break;
     case 172: r = sys_getpid(); break;
     case 173: r = sys_getppid(); break;
+    case 179: r = sys_sysinfo(); break;
     case 214: r = sys_brk(); break;
     case 220: r = sys_clone(); break;
     case 221: r = sys_execve(); break;

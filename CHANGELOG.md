@@ -150,6 +150,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - M22b: writes lose nothing (ADR-0078, accepted). With `O_APPEND` each write goes to the end of the file, so two programs may append to one; a write to a pipe that a signal stops gives what it wrote, where it gave `EINTR`; a write past the end of a file leaves a hole, where it was `EINVAL`; and `calloc` refuses a size that does not fit.
 - M22c: faults are signals (ADR-0079, accepted). A program can catch `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGTRAP`, where every fault ended it with signal 11, and `abort` raises `SIGABRT`, where it called `_exit(134)`.
 - M22d: a fuzzer of system calls runs with the tests: 100 000 calls from a fixed seed, and a million on demand. `tos::mkfs::check` then looks at the disk. They found that a write that failed could leave a block past the end of its file, which is fixed. A test saves a drawing of 512 × 352 pixels from the Workspace on a new system disk.
+- M23a: memory is given when it is touched (ADR-0080, proposed). `fork` shares every page and copies those that are written; a program is read from the disk as it runs, and its pages are shared and kept after it ends. `fork`, `brk` and `execve` promise the memory first, so they fail with `ENOMEM` and no program does later. A program that runs cannot be opened for writing: `ETXTBSY`. `sysinfo` and `getrusage` give the memory and the page faults.
 - ADR-0058 accepted as proposed.
 
 ### Changed

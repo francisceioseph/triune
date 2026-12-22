@@ -71,7 +71,7 @@ word sys_ppoll(void) {
     }
     struct proc *p = myproc();
     tryte rec[8 * NPOLL];
-    if (copyin(p->root, rec, fds, 8 * n) < 0)
+    if (copyin(p->space, rec, fds, 8 * n) < 0)
         return -EFAULT;
     for (;;) {
         word count = 0;
@@ -83,7 +83,7 @@ word sys_ppoll(void) {
                 count++;
         }
         if (count > 0 || (deadline >= 0 && sbi_time() >= deadline)) {
-            if (copyout(p->root, fds, rec, 8 * n) < 0)
+            if (copyout(p->space, fds, rec, 8 * n) < 0)
                 return -EFAULT;
             return count;
         }

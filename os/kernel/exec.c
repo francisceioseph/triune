@@ -1,17 +1,15 @@
 /* exec.c: loading a TRIUNE executable (spec §12.6, ADR-0028).
 
    The file is a sequence of tryte pairs: a header of 8 words, then the
-   text and data segments. exec builds a new address space with the text
-   pages read-only, the data and bss pages writable, and a stack under
-   STACK_TOP that holds the arguments. */
+   text and data segments. exec reads the header and builds a new address
+   space, with a region for each segment and a stack under STACK_TOP that
+   holds the arguments. The segments are read when the program touches them
+   (space.c). */
 #include "kernel.h"
 
-#define HEADER_OCTETS 48
-#define CHUNK (2 * PAGE)          /* octets read at a time: a page of trytes */
+#define HEADER_OCTETS EXEC_HEADER
 #define EACCES 13
 #define POINTERS 30               /* of argv and envp, written at a time */
-
-static tryte octets[CHUNK + 2];
 
 /* The tryte held by two octets, little-endian two's complement; or 10000,
    which is not a tryte, if they hold none. */
@@ -24,70 +22,14 @@ static word pair(tryte lo, tryte hi) {
     return v;
 }
 
-/* Copies n trytes of the file, starting at octet off, to user address va
-   of the address space root. Returns 0, −ENOEXEC
-   or −EIO.
-
-   This loop runs for every tryte of every program the shell starts, so it
-   works a run of trytes at a time, each run inside one page: one walk of
-   the page table and one division for each run, and the pair of octets
-   decoded inline, as pair() does. */
-static word load(struct inode *ip, word root, word va, word off, word n) {
-    while (n > 0) {
-        word m = n;
-        if (m > CHUNK / 2)
-            m = CHUNK / 2;
-        /* The buffer starts as far from a word boundary as the file's
-           octet off is from the start of a block, which is a word
-           boundary: readi then copies a word at a time, whatever the
-           sizes of the program's sections. */
-        tryte *buf = octets + ((off - (word)octets) % 3 + 3) % 3;
-        word r = readi(ip, 0, (word)buf, off, 2 * m);
-        if (r != 2 * m)
-            return r < 0 ? r : -ENOEXEC;
-        const tryte *src = buf;
-        word left = m;
-        word a = va;
-        while (left > 0) {
-            word in_page = a % PAGE;
-            word pa = walkaddr(root, a - in_page);
-            if (pa == 0)
-                return -ENOEXEC;
-            word k = PAGE - in_page;
-            if (k > left)
-                k = left;
-            tryte *dst = (tryte *)(pa + in_page);
-            tryte *end = dst + k;
-            while (dst < end) {
-                /* Two's complement in 16 bits: 0…9841 stand for
-                   themselves, 55695…65535 for −9841…−1. */
-                word v = (word)src[0] + 256 * (word)src[1];
-                if (v > 9841) {
-                    if (v < 55695)
-                        return -ENOEXEC;
-                    v = v - 65536;
-                }
-                *dst++ = (tryte)v;
-                src = src + 2;
-            }
-            a = a + k;
-            left = left - k;
-        }
-        va = va + m;
-        off = off + 2 * m;
-        n = n - m;
-    }
-    return 0;
-}
-
 /* Writes the strings of the arguments and the environment to the top of
    the stack, and below them the argv array and the envp array that follows
    it, of 8-octet pointers. strs holds the strings one after another, used
    octets in all: argc arguments, then envc variables. Returns the stack
    pointer, a multiple of 24, with argv there; or 0 if they do not fit. */
-static word push_args(word root, const char *strs, word used, word argc, word envc) {
+static word push_args(struct space *space, const char *strs, word used, word argc, word envc) {
     word at = STACK_TOP - used;   /* where the next string is */
-    if (copyout(root, at, (const tryte *)strs, used) < 0)
+    if (copyout(space, at, (const tryte *)strs, used) < 0)
         return 0;
     word n = argc + envc + 2;
     word sp = (at - n * 8) / 24 * 24;
@@ -107,7 +49,7 @@ static word push_args(word root, const char *strs, word used, word argc, word en
         }
         k = k + 8;
         if (k == 8 * POINTERS || i == n - 1) {
-            if (copyout(root, sp + 8 * (i + 1) - k, some, k) < 0)
+            if (copyout(space, sp + 8 * (i + 1) - k, some, k) < 0)
                 return 0;
             k = 0;
         }
@@ -161,37 +103,45 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         iput(ip);
         return -ENOEXEC;
     }
-    word root = uvmcreate();
-    if (root == 0)
-        err = -ENOMEM;
-    if (err == 0 && (uvmgrow(root, tbase, tbase + tsize, PTE_TEXT) < 0
-                     || uvmgrow(root, dbase, end, PTE_DATA) < 0
-                     || uvmgrow(root, stack_base, STACK_TOP, PTE_DATA) < 0))
-        err = -ENOMEM;
-    if (err == 0)
-        err = load(ip, root, tbase, HEADER_OCTETS, tsize);
-    if (err == 0)
-        err = load(ip, root, dbase, HEADER_OCTETS + 2 * tsize, dsize);
-    iput(ip);
-    word sp = 0;
-    if (err == 0) {
-        sp = push_args(root, strs, used, argc, envc);
-        if (sp == 0)
-            err = -E2BIG;
+    if (file_writing(ip)) {
+        iput(ip);
+        return -ETXTBSY;
     }
+    word texts = (tsize + PAGE - 1) / PAGE;
+    word data_end = dbase + (dsize + PAGE - 1) / PAGE * PAGE;
+    word heap_end = (end + PAGE - 1) / PAGE * PAGE;
+    if (heap_end < data_end)
+        heap_end = data_end;
+    word sp = 0;
+    err = -ENOMEM;
+    struct space *space = space_new();
+    struct object *object = space != NULL ? object_of(ip, tsize, dsize) : NULL;
+    if (object != NULL
+        && space_add(space, tbase, tbase + texts * PAGE, PTE_TEXT, object, 0) == 0
+        && (dsize == 0 || space_add(space, dbase, data_end, PTE_DATA, object, texts) == 0)
+        && space_add(space, data_end, heap_end, PTE_DATA, NULL, 0) == 0) {
+        space->heap = space->regions - 1;
+        space->heap_base = end;
+        space->brk = end;
+        if (space_add(space, stack_base, STACK_TOP, PTE_DATA, NULL, 0) == 0) {
+            sp = push_args(space, strs, used, argc, envc);
+            err = sp == 0 ? -E2BIG : 0;
+        }
+    }
+    if (object != NULL)
+        object_put(object);       /* its regions hold it */
+    iput(ip);
     if (err != 0) {
-        if (root != 0)
-            uvmfree(root);
+        if (space != NULL)
+            space_put(space);
         return err;
     }
 
-    word old = p->root;
-    p->root = root;
-    w_satp(satp_of(root));
-    if (old != 0)
-        uvmfree(old);
-    p->brk = end;
-    p->heap_base = end;
+    struct space *old = p->space;
+    p->space = space;
+    w_satp(satp_of(space->root));
+    if (old != NULL)
+        space_put(old);
     memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
     p->tf.epc = entry;
     p->tf.sp = sp;

@@ -2,13 +2,20 @@
    address of the next free page; kalloc takes the first and zeroes it.
 
    Each page has a count of the address spaces and kernel uses that hold
-   it, so that fork can share the read-only text of a program instead of
-   copying it: kfree frees a page only when the last holder lets it go.
-   The counts are trytes, in the first pages of the range. */
+   it, so that processes can share pages: kfree frees a page only when the
+   last holder lets it go. The counts are trytes, in the first pages of the
+   range.
+
+   Memory is promised before it is used (ADR-0080). kcommit fails when more
+   would be promised than there is; kalloc, called for what was promised,
+   then always has a page, since the pages of programs that no longer run are
+   freed when they are wanted. */
 #include "kernel.h"
 
 static word freelist;
 static word nfree;
+static word total;                /* the pages there are to promise */
+static word committed;            /* those that are promised */
 static word base;                 /* the first page the counts cover */
 static tryte *refs;               /* the count of each page from base on */
 
@@ -61,14 +68,46 @@ void kshare(word pa) {
     refs[i] = (tryte)(refs[i] + 1);
 }
 
-/* A zeroed page, or 0 if none is left. */
-word kalloc(void) {
+/* How many hold the page. */
+word kholders(word pa) {
+    return refs[slot(pa)];
+}
+
+/* Promises n pages. Returns 0, or −ENOMEM if there are not as many. */
+word kcommit(word n) {
+    if (committed + n > total)
+        return -ENOMEM;
+    committed = committed + n;
+    return 0;
+}
+
+void kuncommit(word n) {
+    committed = committed - n;
+    if (committed < 0)
+        panic("kuncommit");
+}
+
+/* The kernel has the pages it needs: the rest can be promised. */
+void kseal(void) {
+    total = nfree;
+}
+
+/* A page with anything in it. The caller has a promise of it. */
+word kalloc_raw(void) {
+    while (freelist == 0) {
+        if (!object_reclaim())
+            panic("kalloc: a promise is broken");
+    }
     word pa = freelist;
-    if (pa == 0)
-        return 0;
     freelist = *(word *)pa;
     nfree--;
     refs[slot(pa)] = 1;
+    return pa;
+}
+
+/* A zeroed page. The caller has a promise of it. */
+word kalloc(void) {
+    word pa = kalloc_raw();
     /* 729 words, nine at a time. */
     word *w = (word *)pa;
     for (word *end = w + 729; w < end; w = w + 9) {
@@ -87,4 +126,9 @@ word kalloc(void) {
 
 word kfree_pages(void) {
     return nfree;
+}
+
+/* The pages that can be promised, in all. */
+word ktotal(void) {
+    return total;
 }
