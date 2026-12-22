@@ -622,7 +622,7 @@ fn check_blocks(image: &[u8], wrong: &mut Vec<String>) -> Inodes {
         if words[0] == 0 {
             continue;
         }
-        if !(1..=4).contains(&words[0]) {
+        if !(1..=5).contains(&words[0]) {
             wrong.push(format!("inode {inum} has type {}", words[0]));
             continue;
         }

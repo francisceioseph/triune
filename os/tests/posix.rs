@@ -1026,6 +1026,14 @@ fn processes_and_their_time() {
     assert_eq!(output, include_str!("posix/processes.out"));
 }
 
+/// Local sockets (ADR-0098): pairs, names, who connects, descriptors on their way.
+#[test]
+fn sockets() {
+    let (stop, output) = run("sockets");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/sockets.out"));
+}
+
 /// Descriptors (ADR-0090): `fcntl`, calls relative to a directory, calls that
 /// do not wait, `poll`, `select` and `sysconf`.
 #[test]

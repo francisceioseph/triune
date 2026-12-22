@@ -85,7 +85,7 @@ public class TOTransfer {
 
     private class func write(_ source: TOString, _ target: TOString) throws {
         TOFileStatus st = try TOFileStatus.ofLink(source);
-        if (st.isDevice) {
+        if (st.isDevice || st.isSocket) {
             throw TOSystemError(code: EINVAL, name: source);
         }
         if (st.isLink) {

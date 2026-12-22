@@ -39,4 +39,26 @@ extern int errno;
 #define EOVERFLOW 75
 #define EILSEQ 84 /* of <wchar.h>: an octet that is of no character */
 #define ENOTSUP 95
+#define EOPNOTSUPP ENOTSUP
+/* Of sockets (ADR-0098); some are only for programs written for others. */
+#define ENOTSOCK 88
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
+#define EPROTOTYPE 91
+#define ENOPROTOOPT 92
+#define EPROTONOSUPPORT 93
+#define ESOCKTNOSUPPORT 94
+#define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define EADDRNOTAVAIL 99
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOBUFS 105
+#define EISCONN 106
+#define ENOTCONN 107
+#define ETOOMANYREFS 109
+#define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EALREADY 114
+#define EINPROGRESS 115
 #endif

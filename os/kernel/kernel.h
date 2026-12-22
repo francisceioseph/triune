@@ -21,7 +21,9 @@ typedef __tryte tryte;
    Calls about files sleep only for the disk, and no other goes on meanwhile
    (ADR-0087). So only one runs, and it holds at most six: the table cannot
    fill (ADR-0077). */
-#define NINODE (NFILE + NPROC + NOBJECT + 12)
+#define NSOCK 64                  /* sockets */
+#define SOCKPATH 108              /* octets of a socket's name */
+#define NINODE (NFILE + NPROC + NOBJECT + NSOCK + 12)
 #define NSPACE (NPROC + 1)        /* address spaces: execve makes one before it frees one */
 #define NREGION 48                /* regions of an address space */
 #define NOBJECT 81                /* programs with pages in memory, and mappings that
@@ -95,7 +97,18 @@ typedef __tryte tryte;
 #define ELOOP 40
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define ENOTSOCK 88
+#define ENOPROTOOPT 92
+#define EPROTONOSUPPORT 93
+#define ESOCKTNOSUPPORT 94
 #define ENOTSUP 95
+#define EOPNOTSUPP 95
+#define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define EISCONN 106
+#define ENOTCONN 107
+#define ETOOMANYREFS 109
+#define ECONNREFUSED 111
 /* What a call returns inside the kernel when a signal woke it: it starts again
    if no handler runs, or, with ERESTART, if the handler has SA_RESTART
    (ADR-0088). The program sees EINTR. */
@@ -431,6 +444,7 @@ word timespec_ticks(word addr, word *ticks);
 #define T_FILE 2
 #define T_DEV 3
 #define T_LINK 4                  /* a symbolic link: its data is the target */
+#define T_SOCKET 5                /* the name of a socket */
 #define DIRSIZ 255                /* octets of a name */
 #define NDIRECT 12
 #define ROOTINO 1                 /* the root directory's inode */
@@ -496,17 +510,24 @@ void close_on_exec(struct proc *p);
 #define FD_PIPE 1
 #define FD_INODE 2
 #define FD_DEVICE 3
+#define FD_SOCKET 4
 struct pipe;
 struct file {
     word type, ref, readable, writable, off;
     word append;                  /* O_APPEND: each write goes to the end */
     word nonblock;                /* O_NONBLOCK: a call does not wait */
     struct pipe *pipe;
+    struct socket *socket;
     struct inode *ip;
     struct tty *tty;              /* the terminal, or NULL; */
     word master;                  /* and whether it is the other side of it */
 };
 struct file *argfd(word n, word *pfd);
+word fdalloc(struct file *f);
+word fdfree(void);
+void set_octets(tryte *dst, word v, word n);
+word octets_value(const tryte *src, word n);
+struct inode *make_socket(const char *name, word *err);
 word path_at(word d, word n, char *buf, struct inode **from);
 struct file *filealloc(void);
 struct file *filedup(struct file *f);
@@ -519,9 +540,27 @@ word filewrite(struct file *f, word src, word n);
 word pipealloc(struct file **f0, struct file **f1);
 void pipeclose(struct pipe *pi, word writable);
 word piperead(struct pipe *pi, word dst, word n, word nonblock);
-word pipewrite(struct pipe *pi, word src, word n, word nonblock);
+word pipewrite(struct pipe *pi, word src, word n, word nonblock, word quiet);
+struct rights;
+struct pipe *pipenew(void);
+void pipeshut(struct pipe *pi, word writable);
+struct rights **pipe_rights(struct pipe *pi);
+word pipe_start(struct pipe *pi);
+word pipe_end(struct pipe *pi);
+void pipe_unread(struct pipe *pi, word start);
+word pipe_wait(struct pipe *pi, word nonblock);
+word pipe_room(struct pipe *pi, word n, word nonblock);
 word pipe_readable(struct pipe *pi);
 word pipe_writable(struct pipe *pi);
 word pipe_over(struct pipe *pi);
+
+/* socket.c */
+struct socket;
+void socket_close(struct socket *s);
+word socket_send(struct socket *s, word src, word n, word nonblock);
+word socket_receive(struct socket *s, word dst, word n, word nonblock);
+word socket_readable(struct socket *s);
+word socket_writable(struct socket *s);
+word socket_over(struct socket *s);
 
 #endif

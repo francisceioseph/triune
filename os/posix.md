@@ -48,6 +48,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `siginterrupt`, `sigprocmask`, `sigpending`, `sigaltstack`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember`, `sig2str`, `str2sig` |
 | `<crypt.h>` | `crypt`, also in `<unistd.h>`, and `crypt_checkpass` of OpenBSD |
 | `<fnmatch.h>` | `fnmatch` with `FNM_PATHNAME`, `FNM_PERIOD` and `FNM_NOESCAPE` |
+| `<sys/socket.h>`, `<sys/un.h>`, `<sys/uio.h>` | local streams with descriptors and `SO_PEERCRED`; `readv` and `writev`, by a copy; no datagrams, no networks ([ADR-0098](../docs/adr/0098-local-sockets.md)) |
 | `<poll.h>`, `<sys/select.h>`, `<pty.h>`, `<termios.h>`, `<spawn.h>`, `<sys/mman.h>` | the system interfaces above |
 | `<pwd.h>`, `<grp.h>` | `getpwnam`, `getpwuid`, `getpwent`, `getpwnam_shadow` of OpenBSD, `getgrnam`, `getgrgid`, `getgrent` |
 | `<limits.h>` | the limits of the integer types, `NAME_MAX`, `PATH_MAX`, `SYMLOOP_MAX`, `ARG_MAX`, `PIPE_BUF` and what `sysconf` gives |

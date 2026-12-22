@@ -1,0 +1,80 @@
+a pair: 0
+closed by exec: 1
+a socket: 1
+lseek: Illegal seek
+at first: 4
+write: 4
+the other way: 5
+then: 5
+peek: 2
+read: 4
+ping
+nothing more: Resource temporarily unavailable
+read: 5
+half closed: 0
+the end: 0
+still the other way: 1
+which comes: 1
+not this way: Broken pipe
+half: 5
+over: 21
+the end: 0
+long: 20000, 1, then 0
+its name: 1, mode 755
+open: No such device or address
+the name again: Address already in use
+nobody: 0
+no room: Resource temporarily unavailable
+somebody: 1
+sent early: 5
+accepted: 1, an address of 2, cloexec 1
+read: 5
+the other side: /tmp/s, 9
+this side: /tmp/s, 9
+who: 1 7 5
+read: 6
+read: 3
+the end of the killed: 0
+the server: 1 0
+nobody left: Resource temporarily unavailable
+closed: 0
+never accepted: 0
+refused: Connection refused
+no such name: No such file or directory
+not a socket: Connection refused
+open: 3
+of another user: Permission denied
+plain , with 0
+two more, with 2
+a file, cloexec 1
+through a pipe
+its end: 0
+one, with 0 and some lost
+a plain read: 1
+one is on its way: Resource temporarily unavailable
+none: 0
+to nobody: Broken pipe
+a socket: Invalid argument
+no descriptor: Bad file descriptor
+no octets: 0
+nine: Invalid argument
+eight: 1
+x, with 3 and some lost
+open: 3 more
+32 on their way: more: Too many references: cannot splice
+memory, with 1
+both wrote: 42
+open: 3
+a family: Address family not supported by protocol
+a type: Socket type not supported
+a protocol: Protocol not supported
+on a file: Socket operation on non-socket
+no name: Invalid argument
+no connection: Transport endpoint is not connected
+nor to write: Transport endpoint is not connected
+nor to shut: Transport endpoint is not connected
+short: Invalid argument
+a strange name: Address family not supported by protocol
+an option: 0
+another: Protocol not available
+open: 3

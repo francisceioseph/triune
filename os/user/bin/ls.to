@@ -72,7 +72,7 @@ func letters(_ mode: int) -> TOString {
 
 // The mark after the name of a file.
 func mark(_ st: TOFileStatus) -> TOString {
-    return !marks ? "" : st.isDirectory ? "/" : st.isLink ? "@" : (st.mode & 0111) != 0 ? "*" : "";
+    return !marks ? "" : st.isDirectory ? "/" : st.isLink ? "@" : st.isSocket ? "=" : (st.mode & 0111) != 0 ? "*" : "";
 }
 
 // Writes the line of e.
@@ -94,7 +94,7 @@ func show(_ e: Entry) throws {
         try out.write(e.name.appending(mark(st)).appending("\n"));
         return;
     }
-    TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : st.isLink ? "l" : "-";
+    TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : st.isLink ? "l" : st.isSocket ? "s" : "-";
     TOString to = "";
     if (st.isLink) {
         TOString? target = try? TOFile.target(of: e.path);

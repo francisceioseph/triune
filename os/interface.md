@@ -133,6 +133,17 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 174, 175 | `getuid`, `geteuid` | | the real user, the effective user |
 | 176, 177 | `getgid`, `getegid` | | the real group, the effective group |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
+| 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048) and `SOCK_CLOEXEC` (524 288) added; protocol 0, else `EPROTONOSUPPORT` |
+| 199 | `socketpair` | domain, type, protocol, address of two `int` | 0; two sockets, connected |
+| 200 | `bind` | fd, address, length | 0; makes the file that names the socket. `EADDRINUSE` if there is one of this name; `EINVAL` if the socket has a name or a connection |
+| 201 | `listen` | fd, backlog | 0; a queue of 1 to 16 connections; `EINVAL` without a name |
+| 203 | `connect` | fd, address, length | 0; waits while the queue is full, `EAGAIN` with `O_NONBLOCK`. `ECONNREFUSED` if nobody listens or it is not a socket; `EACCES` without the right to write to it; `EISCONN` |
+| 204, 205 | `getsockname`, `getpeername` | fd, buffer | 0; writes the path of this side or of the other, with a 0 at its end, at most 109 octets; empty without a name. `ENOTCONN` |
+| 209 | `getsockopt` | fd, level, option, buffer | 0; for level 1 (`SOL_SOCKET`), an `int`: option 3 (`SO_TYPE`), 4 (`SO_ERROR`, always 0) and 30 (`SO_ACCEPTCONN`), and three `int` for 17 (`SO_PEERCRED`), the process, user and group of the other side; else `ENOPROTOOPT` |
+| 210 | `shutdown` | fd, how | 0; nothing is read any more (0), or written (1), or both (2) |
+| 211 | `sendmsg` | fd, message, flags | octets sent, as `write`; the message is five words (§5). Flags add 64 (`MSG_DONTWAIT`) and 16 384 (`MSG_NOSIGNAL`, no `SIGPIPE`); others are `EOPNOTSUPP` |
+| 212 | `recvmsg` | fd, message, flags | octets received, as `read`. Flags add 64, 2 (`MSG_PEEK`, which leaves them there) and 1 073 741 824 (`MSG_CMSG_CLOEXEC`) |
+| 242 | `accept4` | fd, flags | a socket connected to the first in the queue, for which it waits; flags may hold `SOCK_NONBLOCK` and `SOCK_CLOEXEC` |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 215 | `munmap` | address, length | 0; takes away the pages from the address, a multiple of 2187, on; those that are not there are no error |
 | 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. Other flags are `EINVAL` |
@@ -380,6 +391,17 @@ A `read` of `/dev/pointer` waits for an event, then gives as many whole events a
 
 A pipe holds 2100 octets. A write of at most 512 (`PIPE_BUF`) waits until it fits whole, so those of several writers do not mix. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
 
+### Sockets
+
+A **socket** (ADR-0098) joins two processes with a stream of octets each way. It is made with `socketpair`, or with `socket` and then `connect` on one side and `bind`, `listen` and `accept4` on the other. Each way is a pipe as above: `read` and `write` do to it what they do to a pipe, and `ENOTCONN` before there is a connection.
+
+- An address is a `struct sockaddr_un`: `sun_family` (2 octets, 1) and a path of 1 to 108 octets, which ends at a 0 or at the length given.
+- `bind` makes a file of type socket, with the mode `0777` less the umask. `open` gives `ENXIO` for it. It stays when the socket closes, until `unlinkat`.
+- `connect` does not wait for `accept4`. What it writes waits too.
+- The descriptors that `sendmsg` sends go with the first octet of the message, of which there MUST be one. They are open files, as after a `dup`. At most 8 go at once, and none may be a socket: `EINVAL`. In the whole system 32 messages with descriptors may be on their way, else `ETOOMANYREFS`.
+- One call never takes octets from before a message with descriptors and from the message itself. `recvmsg` puts them in the lowest free descriptors. Those without room, and all of them in a plain `read`, are closed; `recvmsg` says so.
+- When one side closes, the other reads what is left and then 0, and a write gives `EPIPE`.
+
 ## 4. Errors
 
 | *errno* | Name | | *errno* | Name |
@@ -400,6 +422,12 @@ A pipe holds 2100 octets. A write of at most 512 (`PIPE_BUF`) waits until it fit
 | 14 | `EFAULT` | | 38 | `ENOSYS` |
 | 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
 | 26 | `ETXTBSY` | | 40 | `ELOOP` |
+| 88 | `ENOTSOCK` | | 92 | `ENOPROTOOPT` |
+| 93 | `EPROTONOSUPPORT` | | 94 | `ESOCKTNOSUPPORT` |
+| 95 | `EOPNOTSUPP` | | 97 | `EAFNOSUPPORT` |
+| 98 | `EADDRINUSE` | | 106 | `EISCONN` |
+| 107 | `ENOTCONN` | | 109 | `ETOOMANYREFS` |
+| 111 | `ECONNREFUSED` | | | |
 
 ## 5. Structures
 
@@ -411,7 +439,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 |-------:|-------|------|-------|
 | 0–7 | `st_dev` | `unsigned long` | 1, or 0 for a pipe |
 | 8–15 | `st_ino` | `unsigned long` | the inode number |
-| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe; and the mode of §3; a pipe has `0600` |
+| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe, `0140000` for a socket; and the mode of §3; a pipe has `0600`, and a socket without a name `0777` |
 | 20–23 | `st_nlink` | `unsigned int` | the links |
 | 24–31 | `st_size` | `long` | the size in octets |
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
@@ -441,6 +469,8 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 
 `struct pollfd`, 8 octets: `fd` (4, `int`), `events` (2, `short`) and `revents` (2, `short`), which `ppoll` writes.
 
+The message of `sendmsg` and `recvmsg` is not octets but five words: the address and the size of a buffer, the address of an array of `int` and how many descriptors it holds, and flags. `recvmsg` takes in the fourth the room of the array, and writes there how many came, and in the fifth 8 (`MSG_CTRUNC`) if some were closed for want of room.
+
 `struct rusage`, 144 octets: the time that the processor worked for the process, in its program and in the kernel, at 0–15 (`ru_utime`, a `struct timeval`: seconds and microseconds, `long`), the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
 
 `struct sysinfo`, 112 octets: `uptime` in seconds (0–7), `totalram` (32–39), the memory that programs may use, `freeram` (40–47), `bufferram` (56–63), the pages of programs that no process runs, which are free when they are wanted, `procs` (80–81), the processes, and `mem_unit` (104–107), the trytes of the unit of memory: 2187. The rest is 0.
@@ -455,6 +485,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | open descriptors per process | 32 |
 | open files in the system | 128 |
 | pseudo-terminals | 8 |
+| sockets | 64 |
 | octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
 | octets in a path, and in a symbolic link | 1 023 |
 | octets in a name | 255 |

@@ -1,4 +1,4 @@
-/* file.c: open files. A file is a pipe, an inode, or a device; several
+/* file.c: open files. A file is a pipe, an inode, a socket, or a device; several
    descriptors, in one process or several, may share it. */
 #include "kernel.h"
 
@@ -16,6 +16,7 @@ struct file *filealloc(void) {
             f->append = 0;
             f->nonblock = 0;
             f->pipe = NULL;
+            f->socket = NULL;
             f->ip = NULL;
             f->tty = NULL;
             f->master = 0;
@@ -36,6 +37,8 @@ void fileclose(struct file *f) {
         return;
     if (f->type == FD_PIPE)
         pipeclose(f->pipe, f->writable);
+    else if (f->type == FD_SOCKET)
+        socket_close(f->socket);
     else if (f->type == FD_INODE || f->type == FD_DEVICE)
         iput(f->ip);
     if (f->tty != NULL)
@@ -60,6 +63,8 @@ word fileread(struct file *f, word dst, word n) {
         return -EBADF;
     if (f->type == FD_PIPE)
         return piperead(f->pipe, dst, n, f->nonblock);
+    if (f->type == FD_SOCKET)
+        return socket_receive(f->socket, dst, n, f->nonblock);
     if (f->type == FD_DEVICE) {
         if (f->tty != NULL)
             return f->master ? pty_read(f->tty, dst, n, f->nonblock)
@@ -90,7 +95,9 @@ word filewrite(struct file *f, word src, word n) {
     if (!f->writable)
         return -EBADF;
     if (f->type == FD_PIPE)
-        return pipewrite(f->pipe, src, n, f->nonblock);
+        return pipewrite(f->pipe, src, n, f->nonblock, 0);
+    if (f->type == FD_SOCKET)
+        return socket_send(f->socket, src, n, f->nonblock);
     if (f->type == FD_DEVICE) {
         if (f->tty != NULL)
             return f->master ? pty_write(f->tty, src, n, f->nonblock)

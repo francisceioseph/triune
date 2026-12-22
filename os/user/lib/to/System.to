@@ -676,6 +676,7 @@ public class TOFileStatus {
     public readonly bool isDirectory;
     public readonly bool isDevice;
     public readonly bool isLink;
+    public readonly bool isSocket;
     // The number of the inode: two paths with the same one are one file.
     public readonly long identifier;
     public readonly long links;
@@ -692,6 +693,7 @@ public class TOFileStatus {
         _isDirectory = S_ISDIR(st->st_mode);
         _isDevice = S_ISCHR(st->st_mode);
         _isLink = S_ISLNK(st->st_mode);
+        _isSocket = S_ISSOCK(st->st_mode);
         _identifier = (long)st->st_ino;
         _links = st->st_nlink;
         _size = st->st_size;

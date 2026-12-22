@@ -23,7 +23,7 @@ void pollwake(void) {
 }
 
 /* The signed little-endian number in the n octets at src. */
-static word octets_value(const tryte *src, word n) {
+word octets_value(const tryte *src, word n) {
     word v = 0;
     for (word i = n - 1; i >= 0; i--) {
         word o = (word)src[i];
@@ -55,6 +55,11 @@ static word ready(word fd, word asked) {
         out = pipe_writable(f->pipe);
         if (pipe_over(f->pipe))
             got = f->readable ? (word)POLLHUP : (word)POLLERR;
+    } else if (f->type == FD_SOCKET) {
+        in = socket_readable(f->socket);
+        out = socket_writable(f->socket);
+        if (socket_over(f->socket))
+            got = POLLHUP;
     } else if (f->tty != NULL && f->master) {
         in = pty_readable(f->tty);
         out = pty_writable(f->tty);

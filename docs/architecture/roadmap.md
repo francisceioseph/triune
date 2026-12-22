@@ -373,7 +373,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 
 ### M27: A desktop of many programs
 
-- [ ] Local sockets (`AF_UNIX`), and descriptors passed through them
+- [x] Local sockets (`AF_UNIX`), and descriptors passed through them ([ADR-0098](../adr/0098-local-sockets.md))
 - [ ] A window server in its own process: it owns the screen and the pointer, keeps a buffer for each window, and joins them, painting only what changed
 - [ ] The kit talks to the server through a `TOContext`, as it does to the terminal and the screen today, so programs change little
 - [ ] The programs of the Workspace become processes. A program that ends or hangs takes only its own windows, and the Dock can start any program

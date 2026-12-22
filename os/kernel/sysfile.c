@@ -34,6 +34,7 @@
 #define S_IFCHR 8192              /* 0020000 */
 #define S_IFLNK 40960             /* 0120000 */
 #define S_IFIFO 4480              /* 0010600 */
+#define S_IFSOCK 49152            /* 0140000 */
 
 static char path[MAXPATH];
 static char path2[MAXPATH];   /* the second path of renameat and linkat */
@@ -66,8 +67,17 @@ static word fdalloc_from(struct file *f, word least) {
     return -EMFILE;
 }
 
-static word fdalloc(struct file *f) {
+word fdalloc(struct file *f) {
     return fdalloc_from(f, 0);
+}
+
+/* Whether the process has room for a descriptor: 0, or −EMFILE. */
+word fdfree(void) {
+    for (word fd = 0; fd < NOFILE; fd++) {
+        if (myproc()->ofile[fd] == NULL)
+            return 0;
+    }
+    return -EMFILE;
 }
 
 /* execve: closes the descriptors with O_CLOEXEC. */
@@ -273,6 +283,17 @@ static struct inode *create(const char *pth, word type, word mode, word excl, wo
     return ip;
 }
 
+/* bind: a new file of type socket. */
+struct inode *make_socket(const char *name, word *err) {
+    base = NULL;
+    *err = begin_op();
+    if (*err < 0)
+        return NULL;
+    struct inode *ip = create(name, T_SOCKET, 511, 1, 0, NULL, err);  /* 0777 */
+    end_op();
+    return ip;
+}
+
 /* Finds the terminal of device ip, which f opens; the first that the leader of
    a session opens becomes that of the session, unless flags has O_NOCTTY. */
 static word open_terminal(struct file *f, struct inode *ip, int flags) {
@@ -318,6 +339,10 @@ static word open_path(int flags, word perm) {
     if (ip->type == T_LINK) {     /* with O_NOFOLLOW */
         iput(ip);
         return -ELOOP;
+    }
+    if (ip->type == T_SOCKET) {   /* only connect opens one */
+        iput(ip);
+        return -ENXIO;
     }
     if (ip->type == T_DIR && mode != 0) {
         iput(ip);
@@ -889,7 +914,7 @@ word sys_getcwd(void) {
 }
 
 /* Writes v as n octets, least significant first. */
-static void put_octets(tryte *dst, word v, word n) {
+void set_octets(tryte *dst, word v, word n) {
     for (word i = 0; i < n; i++) {
         word o = v % 256;
         if (o < 0)
@@ -910,8 +935,8 @@ word sys_pipe2(void) {
     word fd0 = fdalloc(f0);
     word fd1 = fd0 < 0 ? fd0 : fdalloc(f1);
     tryte out[8];
-    put_octets(out, fd0, 4);
-    put_octets(out + 4, fd1, 4);
+    set_octets(out, fd0, 4);
+    set_octets(out + 4, fd1, 4);
     if (fd1 < 0 || copyout(myproc()->space, arg(0), out, 8) < 0) {
         struct proc *p = myproc();
         if (fd0 >= 0)
@@ -931,27 +956,27 @@ word sys_pipe2(void) {
     return 0;
 }
 
-/* Copies struct stat of os/interface.md, 64 octets, for the file ip, or for a
-   pipe if ip is NULL, to user address dst. */
-static word copy_stat(struct inode *ip, word dst) {
+/* Copies struct stat of os/interface.md, 64 octets, for the file ip, or for one
+   without a name, of the kind given, if ip is NULL, to user address dst. */
+static word copy_stat(struct inode *ip, word nameless, word dst) {
     tryte st[64];
     memset_t(st, 0, 64);
     if (ip == NULL) {
-        put_octets(st + 16, S_IFIFO, 4);
-        put_octets(st + 20, 1, 4);
+        set_octets(st + 16, nameless, 4);
+        set_octets(st + 20, 1, 4);
     } else {
         word kind = ip->type == T_DIR ? S_IFDIR : ip->type == T_DEV ? S_IFCHR
-                  : ip->type == T_LINK ? S_IFLNK : S_IFREG;
-        put_octets(st, 1, 8);
-        put_octets(st + 8, ip->inum, 8);
-        put_octets(st + 16, kind + ip->mode, 4);
-        put_octets(st + 20, ip->nlink, 4);
-        put_octets(st + 24, ip->size, 8);
-        put_octets(st + 32, ip->mtime, 8);
-        put_octets(st + 40, ip->uid, 4);
-        put_octets(st + 44, ip->gid, 4);
-        put_octets(st + 48, ip->atime, 8);
-        put_octets(st + 56, ip->ctime, 8);
+                  : ip->type == T_LINK ? S_IFLNK : ip->type == T_SOCKET ? S_IFSOCK : S_IFREG;
+        set_octets(st, 1, 8);
+        set_octets(st + 8, ip->inum, 8);
+        set_octets(st + 16, kind + ip->mode, 4);
+        set_octets(st + 20, ip->nlink, 4);
+        set_octets(st + 24, ip->size, 8);
+        set_octets(st + 32, ip->mtime, 8);
+        set_octets(st + 40, ip->uid, 4);
+        set_octets(st + 44, ip->gid, 4);
+        set_octets(st + 48, ip->atime, 8);
+        set_octets(st + 56, ip->ctime, 8);
     }
     return copyout(myproc()->space, dst, st, 64) < 0 ? -EFAULT : 0;
 }
@@ -960,7 +985,9 @@ word sys_fstat(void) {
     struct file *f = argfd(0, NULL);
     if (f == NULL)
         return -EBADF;
-    return copy_stat(f->type == FD_PIPE ? NULL : f->ip, arg(1));
+    if (f->type == FD_SOCKET)
+        return copy_stat(NULL, S_IFSOCK + 511, arg(1));               /* 0777 */
+    return copy_stat(f->type == FD_PIPE ? NULL : f->ip, S_IFIFO, arg(1));
 }
 
 /* newfstatat(dirfd, path, st, flags): of the symbolic link itself with
@@ -975,7 +1002,7 @@ word sys_newfstatat(void) {
     struct inode *ip = namei(base, path, (word)(arg(3) == 0), &err);
     if (ip == NULL)
         return err;
-    r = copy_stat(ip, arg(2));
+    r = copy_stat(ip, 0, arg(2));
     iput(ip);
     return r;
 }
@@ -1017,12 +1044,14 @@ word sys_getdents64(void) {
             dtype = 2;
         else if (dtype != 0 && ip->type == T_LINK)
             dtype = 10;
+        else if (dtype != 0 && ip->type == T_SOCKET)
+            dtype = 12;
         iput(ip);
         memset_t(rec, 0, reclen);
-        put_octets(rec, inum, 8);
-        put_octets(rec + 8, next, 8);
-        put_octets(rec + 16, reclen, 2);
-        put_octets(rec + 18, dtype, 1);
+        set_octets(rec, inum, 8);
+        set_octets(rec + 8, next, 8);
+        set_octets(rec + 16, reclen, 2);
+        set_octets(rec + 18, dtype, 1);
         for (word i = 0; i < len; i++)
             rec[19 + i] = (tryte)(int)name[i];
         if (copyout(myproc()->space, dst + done, rec, reclen) < 0)

@@ -97,7 +97,7 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 | `screen.c`, `poll.c` | `/dev/screen` and `/dev/pointer` (ADR-0055), and `ppoll` |
 | `tty.c` | terminals: the line discipline, sessions, pseudo-terminals ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)) |
 | `console.c`, `disk.c` | the drivers of the console and of the disk |
-| `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes |
+| `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c`, `socket.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes, local sockets ([ADR-0098](../docs/adr/0098-local-sockets.md)) |
 | `printf.c`, `string.c` | output and memory routines |
 
 Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):

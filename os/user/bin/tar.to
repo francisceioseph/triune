@@ -144,8 +144,8 @@ class Writer {
             }
         }
         TOString name = kept.joined(separator: "/");
-        if (st.isDevice) {
-            complain(path.appending(" is a device, which is left out"));
+        if (st.isDevice || st.isSocket) {
+            complain(path.appending(" is a device or a socket, which is left out"));
             return;
         }
         if (verbose) {

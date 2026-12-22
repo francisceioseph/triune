@@ -7,8 +7,24 @@
 
 struct pipe {
     word nread, nwrite, readopen, writeopen;
+    word ends;                    /* how many were not closed */
+    struct rights *rights;        /* descriptors on their way (socket.c) */
     tryte data[PIPESIZE];
 };
+
+/* A pipe with both its ends, or NULL if there is no memory. */
+struct pipe *pipenew(void) {
+    if (kcommit(1) < 0)
+        return NULL;
+    struct pipe *pi = (struct pipe *)kalloc();
+    pi->nread = 0;
+    pi->nwrite = 0;
+    pi->readopen = 1;
+    pi->writeopen = 1;
+    pi->ends = 2;
+    pi->rights = NULL;
+    return pi;
+}
 
 word pipealloc(struct file **f0, struct file **f1) {
     *f0 = filealloc();
@@ -19,14 +35,12 @@ word pipealloc(struct file **f0, struct file **f1) {
         fileclose(*f0);
         return -ENFILE;
     }
-    if (kcommit(1) < 0) {
+    struct pipe *pi = pipenew();
+    if (pi == NULL) {
         fileclose(*f0);
         fileclose(*f1);
         return -ENOMEM;
     }
-    struct pipe *pi = (struct pipe *)kalloc();
-    pi->readopen = 1;
-    pi->writeopen = 1;
     (*f0)->type = FD_PIPE;
     (*f0)->readable = 1;
     (*f0)->pipe = pi;
@@ -36,30 +50,35 @@ word pipealloc(struct file **f0, struct file **f1) {
     return 0;
 }
 
-void pipeclose(struct pipe *pi, word writable) {
-    if (writable) {
+/* Nothing goes through one end any more, which stays. Those who wait at the same
+   end look again too. */
+void pipeshut(struct pipe *pi, word writable) {
+    if (writable)
         pi->writeopen = 0;
-        wakeup(&pi->nread);
-        pollwake();
-    } else {
+    else
         pi->readopen = 0;
-        wakeup(&pi->nwrite);
-        pollwake();
-    }
-    if (!pi->readopen && !pi->writeopen) {
+    wakeup(&pi->nread);
+    wakeup(&pi->nwrite);
+    pollwake();
+}
+
+void pipeclose(struct pipe *pi, word writable) {
+    pipeshut(pi, writable);
+    pi->ends--;
+    if (pi->ends == 0) {
         kfree((word)pi);
         kuncommit(1);
     }
 }
 
-/* Whether a read would not wait: something to read, or no writer left. */
+/* Whether a read would not wait: something to read, or an end that is shut. */
 word pipe_readable(struct pipe *pi) {
-    return pi->nread != pi->nwrite || !pi->writeopen;
+    return pi->nread != pi->nwrite || !pi->writeopen || !pi->readopen;
 }
 
 /* Whether a write of PIPE_BUF octets would not wait. */
 word pipe_writable(struct pipe *pi) {
-    return (word)(!pi->readopen || pi->nwrite - pi->nread <= PIPESIZE - PIPE_BUF);
+    return (word)(!pi->readopen || !pi->writeopen || pi->nwrite - pi->nread <= PIPESIZE - PIPE_BUF);
 }
 
 /* Whether the other side has closed. */
@@ -67,18 +86,70 @@ word pipe_over(struct pipe *pi) {
     return (word)(!pi->readopen || !pi->writeopen);
 }
 
+/* For sockets: the descriptors on their way, and the numbers of the octets that
+   the next read and the next write begin with. */
+struct rights **pipe_rights(struct pipe *pi) {
+    return &pi->rights;
+}
+
+word pipe_start(struct pipe *pi) {
+    return pi->nread;
+}
+
+word pipe_end(struct pipe *pi) {
+    return pi->nwrite;
+}
+
+/* Puts back what was read since octet start. */
+void pipe_unread(struct pipe *pi, word start) {
+    pi->nread = start;
+    wakeup(&pi->nread);
+}
+
+/* Waits until there is something to read: 1; or 0 if nothing will come, or
+   −errno. */
+word pipe_wait(struct pipe *pi, word nonblock) {
+    while (pi->readopen && pi->nread == pi->nwrite && pi->writeopen) {
+        if (nonblock)
+            return -EAGAIN;
+        if (interrupted(myproc()))
+            return -ERESTART;
+        sleep(&pi->nread);
+    }
+    return (word)(pi->readopen && pi->nread != pi->nwrite);
+}
+
+/* How much a write of n octets puts in at once, at least. */
+static word least_of(word n) {
+    return n <= PIPE_BUF ? n : 1;
+}
+
+/* Waits until a write of n octets can begin, or would fail: 0, or −errno. */
+word pipe_room(struct pipe *pi, word n, word nonblock) {
+    while (pi->readopen && pi->writeopen && pi->nwrite + least_of(n) > pi->nread + PIPESIZE) {
+        if (nonblock)
+            return -EAGAIN;
+        if (interrupted(myproc()))
+            return -ERESTART;
+        wakeup(&pi->nread);
+        sleep(&pi->nwrite);
+    }
+    return 0;
+}
+
 /* Writes n octets. Returns how many went in, all of them unless something
    stops it on the way, as a full pipe does with nonblock; or −errno, if none
    did. Up to PIPE_BUF go in together, with those of no other writer between
-   them. */
-word pipewrite(struct pipe *pi, word src, word n, word nonblock) {
+   them. If nobody will read them, a signal says so, unless it is quiet. */
+word pipewrite(struct pipe *pi, word src, word n, word nonblock, word quiet) {
     struct proc *p = myproc();
     word done = 0;
     word err = 0;
-    word least = n <= PIPE_BUF ? n : 1;
+    word least = least_of(n);
     while (done < n && err == 0) {
-        if (!pi->readopen) {
-            signal_pipe();
+        if (!pi->readopen || !pi->writeopen) {
+            if (!quiet)
+                signal_pipe();
             err = -EPIPE;
             break;
         }
@@ -127,13 +198,9 @@ word piperead(struct pipe *pi, word dst, word n, word nonblock) {
     struct proc *p = myproc();
     if (n == 0)
         return 0;
-    while (pi->nread == pi->nwrite && pi->writeopen) {
-        if (nonblock)
-            return -EAGAIN;
-        if (interrupted(p))
-            return -ERESTART;
-        sleep(&pi->nread);
-    }
+    word some = pipe_wait(pi, nonblock);
+    if (some <= 0)
+        return some;
     word done = 0;
     word was = pipe_writable(pi);
     while (done < n && pi->nread != pi->nwrite) {

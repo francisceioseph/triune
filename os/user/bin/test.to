@@ -131,8 +131,11 @@ class Parser {
             return st.isDevice;
         }
         // There are no such files here.
-        if (op.isEqual("-b") || op.isEqual("-p") || op.isEqual("-S")) {
+        if (op.isEqual("-b") || op.isEqual("-p")) {
             return false;
+        }
+        if (op.isEqual("-S")) {
+            return st.isSocket;
         }
         if (op.isEqual("-u")) {
             return (st.mode & 04000) != 0;
@@ -144,7 +147,7 @@ class Parser {
             return (st.mode & 01000) != 0;
         }
         if (op.isEqual("-f")) {
-            return !st.isDirectory && !st.isDevice;
+            return !st.isDirectory && !st.isDevice && !st.isSocket;
         }
         if (op.isEqual("-d")) {
             return st.isDirectory;

@@ -30,6 +30,7 @@
 #define MAX_CANON 512
 #define MAX_INPUT 512
 #define LINE_MAX 2048
+#define SSIZE_MAX INT_MAX
 #define NGROUPS_MAX 0
 #define _POSIX_ARG_MAX 4096
 #define _POSIX_OPEN_MAX 20

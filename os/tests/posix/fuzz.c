@@ -60,6 +60,7 @@ static const int calls[] = {
     64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 136, 139, 143, 144,
     145, 146, 154, 155, 156, 157, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
     220, 221, 222, 226, 227, 260, 439,
+    198, 199, 199, 200, 201, 203, 204, 205, 209, 210, 211, 211, 212, 212, 242,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
 
@@ -186,6 +187,30 @@ static word close_on_exec(void) {
     return pick(9) == 0 ? odd_number() : pick(2) * 524288;
 }
 
+/* The address of a socket, in *n octets. Three names, so that they meet. */
+static word socket_name(word *n) {
+    static char name[40];
+    static const char *const at[] = {"/w/s", "/w/t", "/w/d/u"};
+    name[0] = (char)(pick(20) == 0 ? (int)pick(256) : 1);
+    name[1] = 0;
+    strcpy(name + 2, pick(12) == 0 ? paths[pick(20)] : at[pick(3)]);
+    *n = pick(12) == 0 ? odd_number() : 2 + (word)strlen(name + 2) + pick(2);
+    return pick(20) == 0 ? address() : (word)name;
+}
+
+/* What sendmsg and recvmsg take. */
+static word message(void) {
+    static word m[5];
+    static int fds[8];
+    for (int i = 0; i < 8; i++)
+        fds[i] = (int)descriptor();
+    m[0] = address();
+    m[1] = count();
+    m[2] = pick(12) == 0 ? address() : (word)fds;
+    m[3] = pick(2) == 0 ? 0 : pick(12) == 0 ? odd_number() : 1 + pick(8);
+    return pick(20) == 0 ? address() : (word)m;
+}
+
 /* One call. Those that may wait for ever get an alarm first. */
 static void call(word depth) {
     word n = pick(30) == 0 ? pick(500) : calls[pick(NCALLS)];
@@ -301,6 +326,41 @@ static void call(word depth) {
     case 59:
         a = address();
         b = close_on_exec();
+        break;
+    case 198:
+    case 199:
+        a = pick(20) != 0;
+        b = pick(20) == 0 ? odd_number() : 1 + 2048 * pick(2) + 524288 * pick(2);
+        c = pick(20) == 0;
+        d = address();
+        break;
+    case 200:
+    case 203:
+        a = descriptor();
+        b = socket_name(&c);
+        break;
+    case 201:
+    case 210:
+    case 242:
+        a = descriptor();
+        b = pick(9) == 0 ? odd_number() : n == 242 ? 0 : pick(3);
+        break;
+    case 204:
+    case 205:
+        a = descriptor();
+        b = address();
+        break;
+    case 209:
+        a = descriptor();
+        b = pick(9) != 0;
+        c = pick(32);
+        d = address();
+        break;
+    case 211:
+    case 212:
+        a = descriptor();
+        b = message();
+        c = pick(20) == 0 ? odd_number() : 64 * pick(2) + (n == 212 ? 2 * pick(2) : 0);
         break;
     case 61:
     case 63:
@@ -422,7 +482,8 @@ static void call(word depth) {
     default:
         break;
     }
-    if (n == 63 || n == 64 || n == 73 || n == 101 || n == 133 || n == 260) {
+    if (n == 63 || n == 64 || n == 73 || n == 101 || n == 133 || n == 260 || n == 203
+        || n == 211 || n == 212 || n == 242) {
         static long soon[4] = {0, 0, 0, 20000};
         signal(SIGALRM, on_signal);
         sigprocmask(SIG_SETMASK, &no_signals, NULL);
