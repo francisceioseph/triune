@@ -15,42 +15,50 @@ cimport "stdlib.h";
 cimport "string.h";
 cimport "time.h";
 cimport "unistd.h";
+cimport "utf8.h";
+cimport "wctype.h";
 import System;
 import Image;
 
-// The keys that are not octets. An octet key is its value: 'a', 13, 27.
+// The keys that are not characters. A character is its number in Unicode, which is
+// at most 1114111: 'a', 13, 27, 231 for ç.
 public int keyNone = -1;
-public int keyUp = 1000;
-public int keyDown = 1001;
-public int keyRight = 1002;
-public int keyLeft = 1003;
-public int keyHome = 1004;
-public int keyEnd = 1005;
-public int keyPageUp = 1006;
-public int keyPageDown = 1007;
-public int keyInsert = 1008;
-public int keyDelete = 1009;
-public int keyUnknown = 1010;
+public int keyUp = 2000000;
+public int keyDown = 2000001;
+public int keyRight = 2000002;
+public int keyLeft = 2000003;
+public int keyHome = 2000004;
+public int keyEnd = 2000005;
+public int keyPageUp = 2000006;
+public int keyPageDown = 2000007;
+public int keyInsert = 2000008;
+public int keyDelete = 2000009;
+public int keyUnknown = 2000010;
 // The end of the terminal's input: the host's, as when tos run's own
 // input ends.
-public int keyEndOfInput = 1011;
+public int keyEndOfInput = 2000011;
 // Shift-Tab.
-public int keyBackTab = 1012;
+public int keyBackTab = 2000012;
 // A click of the mouse: TOKeyboard tells where. And the wheel.
-public int keyMouse = 1013;
-public int keyWheelUp = 1014;
-public int keyWheelDown = 1015;
+public int keyMouse = 2000013;
+public int keyWheelUp = 2000014;
+public int keyWheelDown = 2000015;
 // The mouse moved with a button held, where the context reports it: the
 // terminal does not.
-public int keyMouseDragged = 1016;
+public int keyMouseDragged = 2000016;
 // A descriptor that the keyboard watches can be read: its source says which.
-public int keySource = 1017;
+public int keySource = 2000017;
 // Alt and another key: keyAlt plus that key, as keyAlt + 'c'. Alt is the key of
 // commands; letters alone are typed, or look for a name in a list.
-public int keyAlt = 2000;
+public int keyAlt = 3000000;
 // Shift and a key that moves, as keyShift + keyLeft: it selects. A view that has
 // nothing to select gets the key without Shift.
-public int keyShift = 3000;
+public int keyShift = 6000000;
+
+// Whether key k is a character that is typed, and no control.
+public func isTyped(_ k: int) -> bool {
+    return k >= 32 && k < 127 || k >= 160 && k < 0x110000;
+}
 
 // The attributes of a cell: styles, ored with a foreground color times
 // 16 and a background color times 256. Colors are 1 + the ANSI color:
@@ -239,14 +247,13 @@ public class TOContext {
 
     // The width of octets from … to − 1 of text.
     public func width(of text: TOString, from a: int, to b: int, style: int) -> int {
-        return b - a;
+        return utf8_columns(text.cString() + a, b - a);
     }
 
     // The octet of text, from octet a on, that is at column c of it, or its
     // length.
     public func index(in text: TOString, from a: int, at c: int, style: int) -> int {
-        int n = text.length();
-        return a + c < n ? a + c : n;
+        return a + self.index(octets: text.cString() + a, count: text.length() - a, at: c);
     }
 
     // What the frame of a window takes on each side: the top, and the
@@ -278,11 +285,11 @@ public class TOContext {
     }
 
     public func buttonWidth(_ title: TOString) -> int {
-        return title.length() + 4;
+        return title.columns() + 4;
     }
 
     public func checkboxWidth(_ title: TOString) -> int {
-        return title.length() + 4;
+        return title.columns() + 4;
     }
 
     public func fieldHeight() -> int {
@@ -310,7 +317,7 @@ public class TOContext {
     }
 
     public func tabWidth(_ title: TOString) -> int {
-        return title.length() + 4;
+        return title.columns() + 4;
     }
 
     // The height of a line of a list, what the edge of a list or of another
@@ -397,7 +404,7 @@ public class TOContext {
     }
 
     public func menuItemWidth(_ title: TOString, key: TOString) -> int {
-        return title.length() + key.length() + 6;
+        return title.columns() + key.columns() + 6;
     }
 
     // Blanks everything.
@@ -410,14 +417,14 @@ public class TOContext {
         return 1;
     }
 
-    // n octets of a terminal, one to a cell.
-    public func drawCells(_ s: const char *, count n: int, row: int, column: int, style: int) {
-        self.put(octets: s, count: (tword)n, row: row, column: column, style: style);
+    // n cells of a terminal, each its character, or 0 if the one before it takes
+    // two.
+    public func drawCells(_ s: const tword *, count n: int, row: int, column: int, style: int) {
     }
 
-    // The cell of a terminal's cursor, which shows octet c: whole where the keys
+    // The cell of a terminal's cursor, which shows character c: whole where the keys
     // go, else its edges.
-    public func drawCellCursor(octet c: int, row: int, column: int, focused: bool) {
+    public func drawCellCursor(character c: int, row: int, column: int, focused: bool) {
         if (focused) {
             self.showCursor(row: row, column: column);
         }
@@ -488,18 +495,29 @@ public class TOContext {
     public func drawSelection(row: int, column: int, width: int, focused: bool) {
     }
 
-    // How many of the n octets at s fit in a width.
+    // How many of the n octets at s fit in a width, as whole characters.
     public func fitting(_ s: const char *, _ n: int, in w: int) -> int {
-        return n < w ? n : w < 0 ? 0 : w;
+        int i = 0;
+        int x = 0;
+        while (i < n) {
+            int c;
+            int length = utf8_get(s + i, n - i, &c);
+            x = x + utf8_width(c);
+            if (x > w) {
+                break;
+            }
+            i = i + length;
+        }
+        return i;
     }
 
     // The width of n octets at s, and how many of them are before column c.
     public func width(octets s: const char *, count n: int) -> int {
-        return n;
+        return utf8_columns(s, n);
     }
 
     public func index(octets s: const char *, count n: int, at c: int) -> int {
-        return c < 0 ? 0 : c < n ? c : n;
+        return self.fitting(s, n, in: c);
     }
 
     // Whether row and column of a window of this width are on the box that closes it. A
@@ -667,9 +685,10 @@ public func drawingContext() -> TOContext {
 
 // The screen of the terminal: a context whose unit is a cell.
 public class TOScreen : TOContext {
-    private char *wanted;
+    // The character of each cell, or 0 if the one before it takes two.
+    private tword *wanted;
     private int *wantedStyle;
-    private char *shown;
+    private tword *shown;
     private int *shownStyle;
     private char *out;
     private tword used;
@@ -685,9 +704,9 @@ public class TOScreen : TOContext {
         super.init();
         terminal = TOTerminal.standardInput();
         try? terminal.makeRaw(signals: false);
-        wanted = (char *)0;
+        wanted = (tword *)0;
         wantedStyle = (int *)0;
-        shown = (char *)0;
+        shown = (tword *)0;
         shownStyle = (int *)0;
         capacity = 4096;
         out = (char *)malloc((size_t)capacity);
@@ -714,9 +733,9 @@ public class TOScreen : TOContext {
         free(wantedStyle);
         free(shown);
         free(shownStyle);
-        wanted = (char *)malloc((size_t)n);
+        wanted = (tword *)malloc((size_t)n * sizeof(tword));
         wantedStyle = (int *)malloc((size_t)n * sizeof(int));
-        shown = (char *)malloc((size_t)n);
+        shown = (tword *)malloc((size_t)n * sizeof(tword));
         shownStyle = (int *)malloc((size_t)n * sizeof(int));
         for (tword i = 0; i < n; i++) {
             shown[i] = ' ';
@@ -739,20 +758,8 @@ public class TOScreen : TOContext {
 
     // Writes text at row and column, with style, cut at the right edge.
     public func put(_ text: TOString, row: int, column: int, style: int) {
-        int r = originRow + row;
-        if (r < clipTop || r >= clipBottom) {
-            return;
-        }
-        const char *s = text.cString();
-        tword at = (tword)r * (tword)_columns;
-        int c = originColumn + column;
-        for (tword i = 0; s[i] != 0 && c < clipRight; i++) {
-            if (c >= clipLeft) {
-                wanted[at + c] = s[i];
-                wantedStyle[at + c] = style;
-            }
-            c++;
-        }
+        self.put(octets: text.cString(), count: (tword)text.length(), row: row, column: column,
+                 style: style);
     }
 
     // Writes the n octets at s at row and column, with style, cut at the
@@ -767,16 +774,43 @@ public class TOScreen : TOContext {
         }
         tword at = (tword)r * (tword)_columns;
         int c = originColumn + column;
-        for (tword i = 0; i < n && c < clipRight; i++) {
-            if (c >= clipLeft) {
-                char ch = s[i];
-                if ((unsigned char)ch < 32) {
-                    ch = ' ';
-                }
-                wanted[at + c] = ch;
-                wantedStyle[at + c] = style;
+        tword i = 0;
+        while (i < n && c < clipRight) {
+            int ch = (int)(unsigned char)s[i];
+            int w = 1;
+            if (ch < 128) {
+                i++;
+            } else {
+                i = i + (tword)utf8_get(s + i, (int)(n - i), &ch);
+                w = utf8_width(ch);
             }
-            c++;
+            if (c >= clipLeft && c + w <= clipRight && w > 0) {
+                wanted[at + c] = ch < 32 ? ' ' : (tword)ch;
+                wantedStyle[at + c] = style;
+                if (w == 2) {
+                    wanted[at + c + 1] = 0;
+                    wantedStyle[at + c + 1] = style;
+                }
+            }
+            c = c + w;
+        }
+    }
+
+    public func drawCells(_ s: const tword *, count n: int, row: int, column: int, style: int) {
+        int r = originRow + row;
+        if (r < clipTop || r >= clipBottom) {
+            return;
+        }
+        if (style >= styleSelected) {
+            style = style - styleSelected + styleReverse;
+        }
+        tword at = (tword)r * (tword)_columns + (tword)(originColumn + column);
+        for (int i = 0; i < n; i++) {
+            int c = originColumn + column + i;
+            if (c >= clipLeft && c < clipRight) {
+                wanted[at + i] = s[i];
+                wantedStyle[at + i] = style;
+            }
         }
     }
 
@@ -801,7 +835,7 @@ public class TOScreen : TOContext {
         for (int r = top; r < bottom; r++) {
             tword at = (tword)r * (tword)_columns;
             for (int c = left; c < right; c++) {
-                wanted[at + c] = (char)ch;
+                wanted[at + c] = (tword)ch;
                 wantedStyle[at + c] = style;
             }
         }
@@ -843,7 +877,7 @@ public class TOScreen : TOContext {
             return;
         }
         self.box(row: 0, column: 0, height: height, width: width, style: style);
-        int n = title.length();
+        int n = title.columns();
         if (n > 0) {
             self.put(" \(title) ", row: 0, column: (width - n - 2) / 2, style: style + styleBold);
         }
@@ -907,7 +941,7 @@ public class TOScreen : TOContext {
         int style = selected ? styleReverse : 0;
         self.fill(row: row, column: 0, height: 1, width: width, octet: ' ', style: style);
         self.put(enabled ? title : "(\(title))", row: row, column: enabled ? 2 : 1, style: style);
-        self.put(more ? ">" : key, row: row, column: width - 1 - (more ? 1 : key.length()),
+        self.put(more ? ">" : key, row: row, column: width - 1 - (more ? 1 : key.columns()),
                  style: style);
         if (checked) {
             self.put("*", row: row, column: 0, style: style);
@@ -938,7 +972,7 @@ public class TOScreen : TOContext {
         self.fill(row: 0, column: column, height: 1, width: width, octet: ' ', style: style);
         TOString all = order == 0 ? title : title.appending(order > 0 ? " ^" : " v");
         self.push(row: 0, column: column, height: 1, width: width - 1);
-        self.put(all, row: 0, column: right ? width - 1 - all.length() : 0, style: style);
+        self.put(all, row: 0, column: right ? width - 1 - all.columns() : 0, style: style);
         self.pop();
     }
 
@@ -946,7 +980,7 @@ public class TOScreen : TOContext {
                          selected: bool, focused: bool) {
         int style = selected ? (focused ? styleReverse : styleBold) : 0;
         self.push(row: row, column: column, height: 1, width: width - 1);
-        self.put(text, row: 0, column: right ? width - 1 - text.length() : 0, style: style);
+        self.put(text, row: 0, column: right ? width - 1 - text.columns() : 0, style: style);
         self.pop();
     }
 
@@ -1037,7 +1071,27 @@ public class TOScreen : TOContext {
         tword at = -1;              // where the terminal's cursor is, or −1
         int style = -1;
         for (tword i = 0; i < n; i++) {
-            if (wanted[i] == shown[i] && wantedStyle[i] == shownStyle[i]) {
+            tword c = wanted[i];
+            if (c == shown[i] && wantedStyle[i] == shownStyle[i] && c > 0 && c < 0x1100) {
+                continue;           // as most cells are
+            }
+            // Something may have been put over half of a character of two cells.
+            bool wide = wanted[i] >= 0x1100 && utf8_width((int)wanted[i]) == 2;
+            if (wide && ((i + 1) % cols == 0 || wanted[i + 1] != 0)) {
+                wanted[i] = ' ';
+                wide = false;
+            }
+            if (wanted[i] == 0) {
+                wanted[i] = ' ';
+            }
+            if (wide) {
+                // Both halves are sent, or none.
+                wanted[i + 1] = 0;
+                if (wanted[i] == shown[i] && wantedStyle[i] == shownStyle[i] && shown[i + 1] == 0) {
+                    i++;
+                    continue;
+                }
+            } else if (wanted[i] == shown[i] && wantedStyle[i] == shownStyle[i]) {
                 continue;
             }
             if (at != i) {
@@ -1047,9 +1101,18 @@ public class TOScreen : TOContext {
                 style = wantedStyle[i];
                 self.setStyle(style);
             }
-            self.emitOctet((int)wanted[i]);
+            char octets[4];
+            int count = utf8_put(octets, (int)wanted[i]);
+            for (int k = 0; k < count; k++) {
+                self.emitOctet((int)octets[k]);
+            }
             shown[i] = wanted[i];
             shownStyle[i] = wantedStyle[i];
+            if (wide) {
+                i++;
+                shown[i] = 0;
+                shownStyle[i] = wantedStyle[i];
+            }
             at = i + 1;
             if (at % cols == 0) {
                 at = -1;            // the terminal may wrap, or not
@@ -1278,7 +1341,7 @@ public class TOKeyboard {
             return keyEndOfInput;
         }
         if (c != 27) {
-            return c;
+            return c < 128 ? c : self.character(c);
         }
         // An escape alone, the start of a sequence, or Alt with a key: what
         // follows comes at once, so a tenth of a second tells them apart.
@@ -1287,6 +1350,9 @@ public class TOKeyboard {
         if (k != '[' && k != 'O') {
             if (k > 32 && k < 127) {
                 return keyAlt + k;
+            }
+            if (k >= 128) {
+                return keyAlt + self.character(k);
             }
             held = k >= 0 ? k : -1;
             return 27;
@@ -1299,6 +1365,26 @@ public class TOKeyboard {
             return self.mouse();
         }
         return self.sequence(f);
+    }
+
+    // The character that begins with octet c: the others come with it.
+    private func character(_ c: int) -> int {
+        char s[4];
+        s[0] = (char)c;
+        int most = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 ? 2 : 1;
+        int n = 1;
+        self.wait(1);
+        while (n < most) {
+            int next = self.octet();
+            if (next < 0x80 || next >= 0xc0) {
+                held = next >= 0 ? next : -1;
+                break;
+            }
+            s[n] = (char)next;
+            n++;
+        }
+        int k;
+        return utf8_get(s, n, &k) == most && k < 0xdc80 || k > 0xdcff ? k : keyUnknown;
     }
 
     // The key of a sequence whose octet after the bracket is f: a letter, or
@@ -1710,10 +1796,6 @@ private func tenthsNow() -> int {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int)(ts.tv_sec % 100000) * 10 + (int)(ts.tv_nsec / 100000000);
-}
-
-private func small(_ c: int) -> int {
-    return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
 }
 
 // What a menu calls a key: "Alt C", "Return", or nothing for 0.
@@ -2220,7 +2302,7 @@ public class TOTextField : TOControl {
         }
         int at = screen.width(of: _text, from: first, to: _cursor, style: 0);
         while (at > w && first < _cursor) {
-            first++;
+            first = _text.index(after: first);
             at = screen.width(of: _text, from: first, to: _cursor, style: 0);
         }
         screen.drawField(text: _text, from: first, height: self.height, width: self.width,
@@ -2254,38 +2336,29 @@ public class TOTextField : TOControl {
         if (k == 13 || k == 10) {
             self.sendAction();
         } else if (k == keyLeft) {
-            if (_cursor > 0) {
-                _cursor--;
-            }
+            _cursor = _text.index(before: _cursor);
         } else if (k == keyRight) {
-            if (_cursor < n) {
-                _cursor++;
-            }
+            _cursor = _text.index(after: _cursor);
         } else if (k == keyHome || k == 1) {
             _cursor = 0;
         } else if (k == keyEnd || k == 5) {
             _cursor = n;
         } else if (k == 127 || k == 8) {
-            if (_cursor > 0) {
-                _text = _text.substring(from: 0, to: _cursor - 1)
-                             .appending(_text.substring(from: _cursor));
-                _cursor--;
-            }
+            int before = _text.index(before: _cursor);
+            _text = _text.substring(from: 0, to: before).appending(_text.substring(from: _cursor));
+            _cursor = before;
         } else if (k == keyDelete) {
             if (_cursor < n) {
                 _text = _text.substring(from: 0, to: _cursor)
-                             .appending(_text.substring(from: _cursor + 1));
+                             .appending(_text.substring(from: _text.index(after: _cursor)));
             }
         } else if (k == 21) {
             self.setText("");
-        } else if (k >= 32 && k < 127) {
-            char s[2];
-            s[0] = (char)k;
-            s[1] = 0;
-            _text = _text.substring(from: 0, to: _cursor)
-                         .appending(TOString(cString: s))
+        } else if (isTyped(k)) {
+            TOString typed = characterString(k);
+            _text = _text.substring(from: 0, to: _cursor).appending(typed)
                          .appending(_text.substring(from: _cursor));
-            _cursor++;
+            _cursor = _cursor + typed.length();
         } else {
             return false;
         }
@@ -2519,7 +2592,7 @@ public class TOList : TOControl {
             if (_selected >= 0) {
                 self.sendAction();
             }
-        } else if (k > 32 && k < 127 || k == ' ' && self.isTyping()) {
+        } else if (k != ' ' && isTyped(k) || k == ' ' && self.isTyping()) {
             self.find(k);
         } else {
             return false;
@@ -2535,10 +2608,7 @@ public class TOList : TOControl {
     // Selects the first line that starts with what is being typed, with k, or,
     // if there is none, with k alone. Capitals count as small letters.
     private func find(_ k: int) {
-        char last[2];
-        last[0] = (char)k;
-        last[1] = 0;
-        TOString one = TOString(cString: last);
+        TOString one = characterString(k);
         typed = self.isTyping() ? typed.appending(one) : one;
         typedAt = tenthsNow();
         if (!self.selectStart(typed) && typed.length() > 1 && self.selectStart(one)) {
@@ -2552,8 +2622,8 @@ public class TOList : TOControl {
             TOString item = _items.at(i);
             int same = 0;
             while (same < n && same < item.length()
-                   && small(item.octet(at: same)) == small(start.octet(at: same))) {
-                same++;
+                   && towlower(item.character(at: same)) == towlower(start.character(at: same))) {
+                same = item.index(after: same);
             }
             if (same == n) {
                 self.select(i);

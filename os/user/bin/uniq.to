@@ -1,7 +1,7 @@
 // uniq: writes the lines of a file, or of standard input, leaving out each
 // line that repeats the one before it (ADR-0042). -c writes before each line
 // how many times it came, -d writes only the lines that repeat and -u only
-// those that do not. -f and -s leave so many fields and then octets out of the
+// those that do not. -f and -s leave so many fields and then characters out of the
 // comparison. A second name is the file to write.
 module Uniq;
 
@@ -11,7 +11,7 @@ private bool counting = false;
 private bool repeated = false;
 private bool single = false;
 private long fields = 0;
-private long octets = 0;
+private long characters = 0;
 
 // Writes line, which came count times.
 func emit(_ out: TOFile, _ line: TOString, _ count: long) throws {
@@ -37,7 +37,9 @@ func compared(_ line: TOString) -> TOString {
             i++;
         }
     }
-    i = i + octets > n ? n : i + (int)octets;
+    for (long k = 0; k < characters && i < n; k++) {
+        i = line.index(after: i);
+    }
     return i == 0 ? line : line.substring(from: i);
 }
 
@@ -68,14 +70,14 @@ func uniq(_ f: TOFile, _ out: TOFile) throws {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOString form = "uniq [-c | -d | -u] [-f FIELDS] [-s OCTETS] [FILE [TARGET]]";
+    TOString form = "uniq [-c | -d | -u] [-f FIELDS] [-s CHARACTERS] [FILE [TARGET]]";
     TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cdf:s:u");
     for (int c = options.next(); c != 0; c = options.next()) {
         switch (c) {
         case 'c': counting = true; break;
         case 'd': repeated = true; break;
         case 'f': fields = options.value().longValue(); break;
-        case 's': octets = options.value().longValue(); break;
+        case 's': characters = options.value().longValue(); break;
         case 'u': single = true; break;
         default: return usage(form);
         }

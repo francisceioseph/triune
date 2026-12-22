@@ -35,6 +35,12 @@ void srand(unsigned int seed);
 void qsort(void *base, size_t n, size_t size, int (*order)(const void *a, const void *b));
 void *bsearch(const void *key, const void *base, size_t n, size_t size,
               int (*order)(const void *a, const void *b));
+#define MB_CUR_MAX 4
+int mblen(const char *s, size_t n);
+int mbtowc(wchar_t *to, const char *s, size_t n);
+int wctomb(char *s, wchar_t c);
+size_t mbstowcs(wchar_t *to, const char *from, size_t n);
+size_t wcstombs(char *to, const wchar_t *from, size_t n);
 int mkstemp(char *template);
 char *mkdtemp(char *template);
 char *realpath(const char *path, char *real);

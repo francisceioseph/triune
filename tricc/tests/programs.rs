@@ -931,6 +931,27 @@ fn compound_literals() {
     assert_eq!(output(body), "6 9 7\n2 12\n10 1 word\n");
 }
 
+#[test]
+fn wide_strings() {
+    let body = r#"
+    #define NAME "ç"
+    #define TEXT(s) #s
+    static const wchar_t *const words[] = { L"um", L"três" };
+    static wchar_t exact[2] = L"é€";
+    int main(void) {
+        wchar_t s[] = L"a" NAME L"\u20ac";
+        print("%d %d %d %d %d\n", (int)(sizeof s / sizeof s[0]), s[0], s[1], s[2], s[3]);
+        print("%d %d %c %d\n", exact[0], exact[1], words[1][0], words[1][2]);
+        print("%d %d %d\n", L'\x1f600', L"abc"[3], (int)sizeof u8"ç");
+        print("%s\n", TEXT(L"\u00e7" L'a'));
+        return 0;
+    }"#;
+    assert_eq!(
+        output(&format!("#include <stddef.h>\n{body}")),
+        "4 97 231 8364 0\n233 8364 t 234\n128512 0 3\nL\"\\u00e7\" L'a'\n"
+    );
+}
+
 /// The first message that the compiler has about `src`.
 fn complaint(src: &str) -> String {
     match build(&[Input::C("t.c".into(), src.into())], &Options::default()) {

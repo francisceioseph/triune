@@ -129,7 +129,8 @@ fn who_may_come_in() {
             ("Password: ", "trits\n"),
             ("$ ", "id\n"),
             ("$ ", "stty raw -echo; exit 3\n"),
-            ("login: ", "new\n"),
+            // Two letters go, of one column and of two (ADR-0096).
+            ("login: ", "neé日\x7f\x7fw\n"),
             ("$ ", "id -un\n"),
             ("$ ", "exit\n"),
             ("login: ", "root\n"),
@@ -207,10 +208,10 @@ fn what_the_table_says() {
                  ::once\n\
                  ::once:\n\
                  ::once:/bin/nothing\n\
-                 ::respawn:/bin/sleep 3\n\
+                 ::respawn:/bin/sleep 2\n\
                  ::respawn:/bin/echo soon over\n\
                  console::last:/bin/sh\n";
-    let service = "ps -o tty= -p $$; (sleep 2; echo orphan) & echo service\n";
+    let service = "ps -o tty= -p $$; (sleep 1; echo orphan) & echo service\n";
     let (status, output) = talk(
         &[("inittab", table), ("service", service)],
         &[

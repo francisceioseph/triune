@@ -275,13 +275,13 @@ The machine may stop at any moment ([ADR-0084](../docs/adr/0084-a-journal.md)). 
 | 16 | `c_line` | 0 |
 | 17–35 | `c_cc[19]` | `VINTR` 0, `VQUIT` 1, `VERASE` 2, `VKILL` 3, `VEOF` 4, `VTIME` 5, `VMIN` 6, `VSUSP` 10; a character of 0 is disabled |
 
-At boot, `c_iflag` is `ICRNL|IXON`, `c_oflag` is `OPOST|ONLCR`, `c_cflag` is `CS8|CREAD|B38400`, and `c_lflag` is `ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN`. The characters are Ctrl-C (3), Ctrl-\\ (28), delete (127), Ctrl-U (21), Ctrl-D (4) and Ctrl-Z (26), with `VTIME` 0 and `VMIN` 1.
+At boot, `c_iflag` is `ICRNL|IXON|IUTF8`, `c_oflag` is `OPOST|ONLCR`, `c_cflag` is `CS8|CREAD|B38400`, and `c_lflag` is `ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN`. The characters are Ctrl-C (3), Ctrl-\\ (28), delete (127), Ctrl-U (21), Ctrl-D (4) and Ctrl-Z (26), with `VTIME` 0 and `VMIN` 1.
 
 The line discipline takes each octet as it arrives:
 
 - with `ICRNL`, a carriage return (13) becomes a new line (10);
 - with `ISIG`, `VINTR`, `VQUIT` or `VSUSP` drops the line being typed, echoes `^C`, `^\` or `^Z` and a new line if `ECHO` is set, and sends `SIGINT`, `SIGQUIT` or `SIGTSTP` to the **foreground group**, which `TIOCSPGRP` sets;
-- with `ICANON`, `VERASE` or backspace (8) erases a character, and `VKILL` the line; `VEOF` on an empty line is the end of input, and the end of the host's input is the same.
+- with `ICANON`, `VERASE` or backspace (8) erases an octet, or with `IUTF8` a whole character of UTF-8, and the columns that it took ([ADR-0096](../docs/adr/0096-text-is-utf-8.md)), and `VKILL` the line; `VEOF` on an empty line is the end of input, and the end of the host's input is the same.
 
 With `ECHO`, input is echoed when a program waits for it, and input typed ahead when it is read.
 

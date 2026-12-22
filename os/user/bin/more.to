@@ -32,16 +32,14 @@ class Page : TOView {
         _lines = TOArray();
         for (int i = 0; i < text.count(); i++) {
             TOString line = text.at(i);
-            if (line.length() <= w) {
+            if (line.columns() <= w) {
                 _lines.add(line);
                 continue;
             }
             int at = 0;
             while (at < line.length()) {
-                int end = at + w;
-                if (end > line.length()) {
-                    end = line.length();
-                }
+                int end = at + drawingContext().fitting(line.cString() + at, line.length() - at, in: w);
+                end = end > at ? end : line.index(after: at);
                 _lines.add(line.substring(from: at, to: end));
                 at = end;
             }

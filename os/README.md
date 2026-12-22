@@ -42,7 +42,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-The libraries `libc`, `libtobjc` and `libkit` take 226 642, 90 088 and 856 098 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets and `sh` 310 002; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+The libraries `libc`, `libtobjc` and `libkit` take 282 624, 93 106 and 919 304 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets and `sh` 310 926; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 The comment at the head of a program is its manual page: `tos` writes it to `/usr/share/man`, where `man NAME` finds it (ADR-0092).
 

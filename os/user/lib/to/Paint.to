@@ -12,6 +12,7 @@ cimport "fcntl.h";
 cimport "stdlib.h";
 cimport "string.h";
 cimport "unistd.h";
+cimport "utf8.h";
 cimport "sys/stat.h";
 import Bin;
 import Font;
@@ -93,11 +94,12 @@ public func paletteColor(_ n: int) -> tword {
 public func write(_ text: TOString, _ image: TOImage, _ x: int, _ y: int, _ color: tword) -> int {
     const char *s = text.cString();
     int at = x;
-    for (int i = 0; s[i] != 0; i++) {
-        int e = (int)(unsigned char)s[i] - 32;
-        if (e < 0 || e >= 95) {
-            e = 0;
-        }
+    int n = text.length();
+    int i = 0;
+    while (i < n) {
+        int c;
+        i = i + utf8_get(s + i, n - i, &c);
+        int e = fontEntry(c, 0);
         int w = (int)fontWidths[e];
         int h = (int)fontHeights[e];
         if (h > 0) {

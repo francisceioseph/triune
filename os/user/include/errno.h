@@ -36,5 +36,7 @@ extern int errno;
 #define ELOOP 40
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define EOVERFLOW 75
+#define EILSEQ 84 /* of <wchar.h>: an octet that is of no character */
 #define ENOTSUP 95
 #endif

@@ -263,7 +263,7 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ wc -cw /tmp/a\n      5      27 /tmp/a\n\
          / $ echo six seven | wc\n      1       2      10\n\
          / $ wc -x /tmp/a\nwc: invalid option -- 'x'\n\
-         usage: wc [-clw] [FILE...]\n\
+         usage: wc [-clmw] [FILE...]\n\
          / $ echo hidden > /tmp/.b\n\
          / $ ls /tmp\na\n\
          / $ ls -a /tmp\n.\n..\n.b\na\n\
@@ -1143,7 +1143,7 @@ fn stty_shows_and_changes_the_terminal() {
         "/ $ stty\n\
          rows 24; columns 80;\n\
          intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr isig icanon echo echoe echok iexten -tostop\n\
+         icrnl ixon iutf8 opost onlcr isig icanon echo echoe echok iexten -tostop\n\
          / $ stty size\n\
          24 80\n\
          / $ stty -echo\n\
@@ -1152,12 +1152,12 @@ fn stty_shows_and_changes_the_terminal() {
          / $ stty -a\n\
          rows 30; columns 100;\n\
          intr = ^X; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr -isig icanon echo echoe echok iexten -tostop\n\
+         icrnl ixon iutf8 opost onlcr -isig icanon echo echoe echok iexten -tostop\n\
          / $ stty sane\n\
          / $ stty -a\n\
          rows 30; columns 100;\n\
          intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; susp = ^Z; min = 1; time = 0;\n\
-         icrnl ixon opost onlcr isig icanon echo echoe echok iexten -tostop\n\
+         icrnl ixon iutf8 opost onlcr isig icanon echo echoe echok iexten -tostop\n\
          / $ stty bogus\n\
          stty: invalid argument 'bogus'\n\
          / $ stty min\n\

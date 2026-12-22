@@ -56,6 +56,7 @@
 #define VMIN 6
 #define VSUSP 10
 #define ICRNL 256                 /* c_iflag 0400 */
+#define IUTF8 16384               /* 040000 */
 #define OPOST 1                   /* c_oflag */
 #define ONLCR 4
 #define ISIG 1                    /* c_lflag */
@@ -76,7 +77,7 @@ struct tty {
     /* The termios, as TCGETS gives it, and the flags the discipline tests. */
     word iflag, oflag, cflag, lflag;
     word cc[NCCS];
-    word icrnl, isig, canonical, echoing, newlines;
+    word icrnl, utf8, isig, canonical, echoing, newlines;
     char buf[SIZE];
     /* Of a pseudo-terminal: the files open on each side, whether the slave was
        ever open, who made it, and what the slave shows, from or to ow. */
@@ -96,6 +97,7 @@ static word has(word v, word b) {
 
 static void decode_flags(struct tty *t) {
     t->icrnl = has(t->iflag, ICRNL);
+    t->utf8 = has(t->iflag, IUTF8);
     t->isig = has(t->lflag, ISIG);
     t->canonical = has(t->lflag, ICANON);
     t->echoing = has(t->lflag, ECHO);
@@ -106,9 +108,9 @@ static void set_up(struct tty *t) {
     memset_t((__tryte *)t, 0, sizeof(struct tty));
     t->rows = 24;
     t->columns = 80;
-    /* Linux's defaults: ICRNL|IXON; OPOST|ONLCR; CS8|CREAD|B38400;
+    /* Linux's defaults: ICRNL|IXON|IUTF8; OPOST|ONLCR; CS8|CREAD|B38400;
        ISIG|ICANON|ECHO|ECHOE|ECHOK|IEXTEN. */
-    t->iflag = 1280;
+    t->iflag = 17664;
     t->oflag = 5;
     t->cflag = 191;
     t->lflag = 32827;
@@ -204,8 +206,50 @@ static void echo(struct tty *t, word c) {
         put(t, c);
 }
 
-static void echo_erase(struct tty *t) {
-    if (t->echoing) {
+/* How many columns character c takes, near enough to put the cursor right for
+   what is typed: 0 for a mark over the letter before it, and 2 for the scripts of
+   East Asia and most pictures. The library has the whole table (ADR-0096). */
+static word width(word c) {
+    if (c >= 768 && c < 880)                            /* 0300 to 036F */
+        return 0;
+    if (c < 4352)                                       /* 1100 */
+        return 1;
+    return (word)(c < 4448                              /* 1100 to 115F */
+                  || (c >= 11904 && c < 42192 && c != 12351)   /* 2E80 to A4CF */
+                  || (c >= 44032 && c < 55204)          /* AC00 to D7A3 */
+                  || (c >= 63744 && c < 64256)          /* F900 to FAFF */
+                  || (c >= 65280 && c < 65377)          /* FF00 to FF60 */
+                  || (c >= 127744 && c < 129536)        /* 1F300 to 1F9FF */
+                  || c >= 131072) + 1;                  /* 20000 */
+}
+
+/* Takes away the last character of what was typed, which is one octet unless
+   the terminal has IUTF8, and what shows of it. */
+static void erase(struct tty *t) {
+    word c = 0;
+    word scale = 1;
+    word n = 0;
+    word o;
+    do {
+        n++;
+        o = (word)t->buf[(t->e - n) % SIZE];
+        if (o < 128 || o >= 192)
+            break;
+        c += (o - 128) * scale;
+        scale *= 64;
+    } while (n < 4 && t->utf8 && t->e - n != t->w);
+    word all = o >= 240 ? 4 : o >= 224 ? 3 : o >= 192 ? 2 : 1;
+    if (t->utf8 && all == n && n > 1) {
+        c += (o - (all == 4 ? 240 : all == 3 ? 224 : 192)) * scale;
+    } else {
+        n = 1;                                          /* of no character */
+        c = 0;
+    }
+    t->e -= n;
+    if (t->echoed <= t->e)
+        return;
+    t->echoed = t->e;
+    for (word i = width(c); i > 0 && t->echoing; i--) {
         put(t, BACKSPACE);
         put(t, ' ');
         put(t, BACKSPACE);
@@ -324,21 +368,11 @@ void tty_input(struct tty *t, word c) {
         if (t->foreground > 0)
             signal_group(t->foreground, s);
     } else if (t->canonical && (c == BACKSPACE || (c != 0 && c == t->cc[VERASE]))) {
-        if (t->e != t->w) {
-            t->e--;
-            if (t->echoed > t->e) {
-                t->echoed = t->e;
-                echo_erase(t);
-            }
-        }
+        if (t->e != t->w)
+            erase(t);
     } else if (t->canonical && c != 0 && c == t->cc[VKILL]) {
-        while (t->e != t->w && t->buf[(t->e - 1) % SIZE] != '\n') {
-            t->e--;
-            if (t->echoed > t->e) {
-                t->echoed = t->e;
-                echo_erase(t);
-            }
-        }
+        while (t->e != t->w && t->buf[(t->e - 1) % SIZE] != '\n')
+            erase(t);
     } else {
         t->buf[t->e % SIZE] = (char)(int)c;
         t->e++;

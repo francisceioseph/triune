@@ -65,6 +65,7 @@ int main(void) {
     sleep(1);
     show("a sleeper", pid);
     kill(pid, SIGSTOP);
+    waitpid(pid, NULL, WUNTRACED);
     show("stopped", pid);
     kill(pid, SIGKILL);
     sleep(1);

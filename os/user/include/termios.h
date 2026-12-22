@@ -35,6 +35,7 @@ struct termios {
 #define IGNCR 0000200
 #define ICRNL 0000400
 #define IXON 0002000
+#define IUTF8 0040000
 
 /* c_oflag */
 #define OPOST 0000001

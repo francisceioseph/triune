@@ -5,6 +5,7 @@ module Text;
 
 cimport "stdlib.h";
 cimport "string.h";
+cimport "utf8.h";
 import System;
 import TUI;
 import Undo;
@@ -63,6 +64,16 @@ public class TOLines {
         return lines[l];
     }
 
+    // Where the character of line l that ends at octet c starts, and where the one
+    // that starts there ends.
+    public func before(_ l: tword, _ c: tword) -> tword {
+        return (tword)utf8_before(lines[l], (int)c);
+    }
+
+    public func after(_ l: tword, _ c: tword) -> tword {
+        return (tword)utf8_after(lines[l], (int)lengths[l], (int)c);
+    }
+
     // Line l changed, so its rows have to be found again.
     private func spoil(_ l: tword) {
         free(rows[l]);
@@ -100,7 +111,7 @@ public class TOLines {
             while (cut > at && s[cut - 1] != ' ') {
                 cut--;
             }
-            at = cut > at ? cut : end > at ? end : at + 1;
+            at = cut > at ? cut : end > at ? end : utf8_after(s, n, at);
             k++;
             if (k >= many) {
                 many = 2 * many;
@@ -406,17 +417,18 @@ public class TOTextChange : TOChange {
         return true;
     }
 
-    // Takes away the octet before the place of this, which only took away, as part
+    // Takes away the character before the place of this, which only took away, as part
     // of it. Returns whether it did.
     public func shrink(_ l: tword, _ c: tword) -> bool {
         if (added.length() > 0 || removed.length() >= mostTyped || l != line || c != column
             || c == 0) {
             return false;
         }
-        TOString s = text.string(l, c - 1, to: l, c);
-        text.remove(l, c - 1, to: l, c);
+        tword before = text.before(l, c);
+        TOString s = text.string(l, before, to: l, c);
+        text.remove(l, before, to: l, c);
         removed = s.appending(removed);
-        column = c - 1;
+        column = before;
         _toColumn = column;
         return true;
     }

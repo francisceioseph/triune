@@ -11,6 +11,8 @@ import TUI;
 import Text;
 import Undo;
 
+cimport "utf8.h";
+
 private int seed = 4321;
 
 func random(_ n: int) -> int {
@@ -37,7 +39,7 @@ func checkRows(_ t: TOLines, _ w: int) {
         tword at = 0;
         for (int r = 0; r < n; r++) {
             tword end = t.start(l, row: r + 1);
-            if (t.start(l, row: r) != at || end < at || (int)(end - at) > w + 1
+            if (t.start(l, row: r) != at || end < at || utf8_columns(t.octets(l) + at, (int)(end - at)) > w + 1
                 || t.row(l, at) != r) {
                 printf(c"line %d, row %d: %d to %d\n", (int)l, r, (int)at, (int)end);
             }
@@ -56,7 +58,8 @@ func main() -> int {
     TOUndo u = TOUndo();
     t.setWidth(12);
     TOArray<TOString> pieces = ["a", " ", "word", "two words", "\n", "x\ny", "\n\n",
-                                "a-word-longer-than-a-row", "end\n", ""];
+                                "a-word-longer-than-a-row", "end\n", "", "é", "ação e coração",
+                                "日本語日本語日本"];
     TOString plain = "";
     TOArray<TOString> states = [plain];
     for (int i = 0; i < 200; i++) {

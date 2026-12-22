@@ -105,3 +105,4 @@ Rules:
 | [0093](0093-init-sessions-and-passwords.md) | init, sessions and passwords | Proposed |
 | [0094](0094-the-rest-of-c.md) | Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked `const` | Proposed |
 | [0095](0095-floating-point-in-software.md) | Give Tri-C the binary floating point of IEEE 754, in software | Proposed |
+| [0096](0096-text-is-utf-8.md) | Text is UTF-8, from the console to the kit | Proposed |

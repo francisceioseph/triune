@@ -151,9 +151,9 @@ fn atom(stream: &mut UnixStream, name: &str) -> io::Result<u32> {
     Ok(u32::from_le_bytes([r[8], r[9], r[10], r[11]]))
 }
 
-/// The keysyms of each keycode, plain and shifted, from the minimum
+/// The keysyms of each keycode, as many as the server gives, from the minimum
 /// keycode on.
-fn keymap(stream: &mut UnixStream, setup: &Setup) -> io::Result<Vec<(u32, u32)>> {
+fn keymap(stream: &mut UnixStream, setup: &Setup) -> io::Result<Vec<Vec<u32>>> {
     let count = setup.max_keycode - setup.min_keycode + 1;
     stream.write_all(&wire::get_keyboard_mapping(setup.min_keycode, count))?;
     let r = reply(stream)?;
@@ -162,10 +162,7 @@ fn keymap(stream: &mut UnixStream, setup: &Setup) -> io::Result<Vec<(u32, u32)>>
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
-    Ok(syms
-        .chunks(per)
-        .map(|k| (k[0], k.get(1).copied().unwrap_or(0)))
-        .collect())
+    Ok(syms.chunks(per).map(<[u32]>::to_vec).collect())
 }
 
 impl Window {
@@ -302,12 +299,13 @@ impl Window {
 fn read_events(
     mut stream: UnixStream,
     sender: &Sender<Event>,
-    keymap: &[(u32, u32)],
+    keymap: &[Vec<u32>],
     min_keycode: u8,
     delete: u32,
     (width, height): (u16, u16),
 ) {
     let clamp = |v: i16, size: u16| i64::from(v).clamp(0, i64::from(size) - 1);
+    let mut keyboard = keys::Keyboard::default();
     loop {
         let mut e = [0_u8; 32];
         if stream.read_exact(&mut e).is_err() {
@@ -326,12 +324,10 @@ fn read_events(
         }
         let event = match wire::parse_event(&e) {
             XEvent::Key { keycode, state } => {
-                let (plain, shifted) = keycode
+                let syms = keycode
                     .checked_sub(min_keycode)
-                    .and_then(|i| keymap.get(usize::from(i)))
-                    .copied()
-                    .unwrap_or((0, 0));
-                let octets = keys::octets(plain, shifted, state);
+                    .and_then(|i| keymap.get(usize::from(i)));
+                let octets = syms.map_or_else(Vec::new, |s| keyboard.octets(s, state));
                 (!octets.is_empty()).then_some(Event::Keys(octets))
             }
             XEvent::Button {

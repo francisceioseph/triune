@@ -25,10 +25,13 @@ pub enum Kind {
     Ident(String),
     /// A preprocessing number, as written: `42`, `0x1Fu`, `0t1T0`.
     Number(String),
-    /// A character constant: the value of its octet.
+    /// A character constant: the value of its octet, or of its character if it
+    /// has an `L`.
     Char(i64),
     /// A string literal: its octets, without the terminating 0.
     Str(Vec<u8>),
+    /// A string literal with `L`: its characters, without the terminating 0.
+    Wide(Vec<u32>),
     /// A punctuator.
     Punct(&'static str),
     /// The end of a file (used by the preprocessor to check `#if` nesting).
@@ -74,7 +77,15 @@ impl Token {
     pub fn spelling(&self) -> String {
         match &self.kind {
             Kind::Ident(s) | Kind::Number(s) => s.clone(),
-            Kind::Char(v) => format!("'\\x{v:02x}'"),
+            Kind::Char(v) => format!("{}'\\x{v:02x}'", if *v > 255 { "L" } else { "" }),
+            Kind::Wide(chars) => {
+                // A string for each, so that an escape ends where it should.
+                let mut s = String::from("L\"\"");
+                for c in chars {
+                    let _ = write!(s, " L\"\\x{c:x}\"");
+                }
+                s
+            }
             Kind::Str(octets) => quote(octets),
             Kind::Punct(p) => (*p).to_string(),
             Kind::FileEnd => String::new(),
@@ -225,6 +236,14 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
         }
         let pos = cs.pos();
         let start = cs.at;
+        let wide = cs.starts_with("L'") || cs.starts_with("L\"");
+        if wide {
+            cs.bump();
+        } else if cs.starts_with("u8\"") {
+            cs.bump();
+            cs.bump();
+        }
+        let c = cs.peek(0).unwrap_or(c);
         let kind =
             if c.is_ascii_digit() || (c == '.' && cs.peek(1).is_some_and(|d| d.is_ascii_digit())) {
                 Kind::Number(number(&mut cs))
@@ -238,22 +257,9 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
                     cs.bump();
                 }
                 Kind::Ident(s)
-            } else if c == '\'' {
+            } else if c == '\'' || c == '"' {
                 cs.bump();
-                let octets = quoted(&mut cs, '\'', &pos)?;
-                match octets.as_slice() {
-                    [o] => Kind::Char(i64::from(*o)),
-                    [] => return Err(Diagnostic::error(&pos, "empty character constant")),
-                    _ => {
-                        return Err(Diagnostic::error(
-                            &pos,
-                            "a character constant must be one octet",
-                        ));
-                    }
-                }
-            } else if c == '"' {
-                cs.bump();
-                Kind::Str(quoted(&mut cs, '"', &pos)?)
+                literal(&mut cs, c, wide, &pos)?
             } else if let Some(p) = PUNCTUATORS.iter().find(|p| cs.starts_with(p)) {
                 for _ in 0..p.len() {
                     cs.bump();
@@ -262,7 +268,7 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
             } else {
                 return Err(Diagnostic::error(&pos, format!("stray character '{c}'")));
             };
-        let raw = matches!(kind, Kind::Char(_) | Kind::Str(_)).then(|| {
+        let raw = matches!(kind, Kind::Char(_) | Kind::Str(_) | Kind::Wide(_)).then(|| {
             let written: String = cs.items[start..cs.at].iter().map(|c| c.0).collect();
             written.into()
         });
@@ -288,6 +294,31 @@ pub fn tokenize(file: &Rc<str>, text: &str) -> Result<Vec<Token>> {
     Ok(out)
 }
 
+/// A character constant or a string, after its opening `end`.
+fn literal(cs: &mut Chars, end: char, wide: bool, pos: &Pos) -> Result<Kind> {
+    let parts = quoted(cs, end, wide, pos)?;
+    if end == '"' {
+        return Ok(if wide {
+            Kind::Wide(parts.into_iter().map(Part::value).collect())
+        } else {
+            Kind::Str(octets(&parts))
+        });
+    }
+    match parts.as_slice() {
+        [Part::Value(v)] => Ok(Kind::Char(i64::from(*v))),
+        [Part::Char(c)] if wide || c.is_ascii() => Ok(Kind::Char(i64::from(u32::from(*c)))),
+        [] => Err(Diagnostic::error(pos, "empty character constant")),
+        _ if wide => Err(Diagnostic::error(
+            pos,
+            "a wide character constant must be one character",
+        )),
+        _ => Err(Diagnostic::error(
+            pos,
+            "a character constant must be one octet",
+        )),
+    }
+}
+
 /// A preprocessing number (C11 §6.4.8).
 fn number(cs: &mut Chars) -> String {
     let mut s = String::new();
@@ -303,9 +334,39 @@ fn number(cs: &mut Chars) -> String {
     s
 }
 
-/// The octets of a character constant or string, up to the closing `end`.
-fn quoted(cs: &mut Chars, end: char, start: &Pos) -> Result<Vec<u8>> {
-    let mut octets = Vec::new();
+/// A part of a character constant or string.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A character, as written or as `\u` names it.
+    Char(char),
+    /// The value of another escape: an octet, or a wide character.
+    Value(u32),
+}
+
+impl Part {
+    fn value(self) -> u32 {
+        match self {
+            Part::Char(c) => c.into(),
+            Part::Value(v) => v,
+        }
+    }
+}
+
+/// What a string that is not wide holds: UTF-8, and the octets of escapes.
+fn octets(parts: &[Part]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in parts {
+        match *p {
+            Part::Char(c) => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Part::Value(v) => out.push(v as u8),
+        }
+    }
+    out
+}
+
+/// The parts of a character constant or string, up to the closing `end`.
+fn quoted(cs: &mut Chars, end: char, wide: bool, start: &Pos) -> Result<Vec<Part>> {
+    let mut parts = Vec::new();
     loop {
         let pos = cs.pos();
         match cs.bump() {
@@ -319,31 +380,42 @@ fn quoted(cs: &mut Chars, end: char, start: &Pos) -> Result<Vec<u8>> {
                     },
                 ));
             }
-            Some(c) if c == end => return Ok(octets),
-            Some('\\') => octets.push(escape(cs, &pos)?),
-            Some(c) => {
-                let mut buf = [0; 4];
-                octets.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            }
+            Some(c) if c == end => return Ok(parts),
+            Some('\\') => parts.push(escape(cs, wide, &pos)?),
+            Some(c) => parts.push(Part::Char(c)),
         }
     }
 }
 
 /// One escape sequence after its backslash (C11 §6.4.4.4).
-fn escape(cs: &mut Chars, pos: &Pos) -> Result<u8> {
+fn escape(cs: &mut Chars, wide: bool, pos: &Pos) -> Result<Part> {
     let c = cs
         .bump()
         .ok_or_else(|| Diagnostic::error(pos, "bad escape"))?;
-    Ok(match c {
-        'n' => b'\n',
-        't' => b'\t',
-        'r' => b'\r',
+    let most = if wide { i32::MAX as u32 } else { 255 };
+    Ok(Part::Value(match c {
+        'u' | 'U' => {
+            let mut v = 0;
+            for _ in 0..if c == 'u' { 4 } else { 8 } {
+                let digit = cs.peek(0).and_then(|d| d.to_digit(16)).ok_or_else(|| {
+                    Diagnostic::error(pos, "a \\u escape needs 4 digits, and a \\U escape 8")
+                })?;
+                cs.bump();
+                v = (v % (1 << 28)) * 16 + digit;
+            }
+            let c = char::from_u32(v)
+                .ok_or_else(|| Diagnostic::error(pos, format!("U+{v:04X} is no character")))?;
+            return Ok(Part::Char(c));
+        }
+        'n' => 10,
+        't' => 9,
+        'r' => 13,
         'a' => 7,
         'b' => 8,
         'f' => 12,
         'v' => 11,
         'e' => 27,
-        '\\' | '\'' | '"' | '?' => c as u8,
+        '\\' | '\'' | '"' | '?' => c.into(),
         'x' => {
             let mut v: u32 = 0;
             let mut n = 0;
@@ -352,10 +424,14 @@ fn escape(cs: &mut Chars, pos: &Pos) -> Result<u8> {
                 v = v.saturating_mul(16).saturating_add(d);
                 n += 1;
             }
-            if n == 0 || v > 255 {
-                return Err(Diagnostic::error(pos, "a \\x escape needs one octet"));
+            if n == 0 || v > most {
+                let what = if wide { "character" } else { "octet" };
+                return Err(Diagnostic::error(
+                    pos,
+                    format!("a \\x escape needs one {what}"),
+                ));
             }
-            v as u8
+            v
         }
         '0'..='7' => {
             let mut v = c.to_digit(8).expect("octal digit");
@@ -374,10 +450,10 @@ fn escape(cs: &mut Chars, pos: &Pos) -> Result<u8> {
                     "an octal escape must be at most \\377",
                 ));
             }
-            v as u8
+            v
         }
         _ => return Err(Diagnostic::error(pos, format!("unknown escape '\\{c}'"))),
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -391,6 +467,24 @@ mod tests {
             .into_iter()
             .map(|t| t.kind)
             .collect()
+    }
+
+    #[test]
+    fn wide_literals_and_characters_by_number() {
+        assert_eq!(
+            kinds(r#"L'ç' L"a€\x263a" u8"\u00e7" "\U0001f600" L"#),
+            [
+                Kind::Char(0xe7),
+                Kind::Wide(vec![0x61, 0x20ac, 0x263a]),
+                Kind::Str("ç".into()),
+                Kind::Str("😀".into()),
+                Kind::Ident("L".into()),
+                Kind::FileEnd,
+            ]
+        );
+        for bad in ["'ç'", "L'ab'", r#""\u12""#, r#""\ud800""#, r#""\x100""#] {
+            assert!(tokenize(&"t.c".into(), bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

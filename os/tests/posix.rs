@@ -832,8 +832,10 @@ fn the_system_disk_has_room() {
     assert!(empty >= 4000, "{empty} free blocks");
 }
 
-/// The programs and the shared libraries take less than half of the 4 567 930
-/// octets that the programs took when each had its own copy (ADR-0083).
+/// The programs and the shared libraries stay small (ADR-0083). When each program
+/// had its own copy of the libraries, 47 programs took 4 567 930 octets, and with
+/// them less than half. There are more by now, and the libraries have floating
+/// point, UTF-8 and more letters.
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -845,7 +847,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 2_283_965, "{total} octets");
+    assert!(total < 2_500_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -989,6 +991,15 @@ fn regular_expressions_and_strings() {
         output.replace("\r\n", "\n"),
         include_str!("posix/regex.out")
     );
+}
+
+/// UTF-8 and wide characters in the C library (ADR-0096), compared with what a
+/// host's gives.
+#[test]
+fn text() {
+    let (stop, output) = run("text");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output.replace("\r\n", "\n"), include_str!("posix/text.out"));
 }
 
 /// Floating point in the C library (ADR-0095), compared with what a host's
@@ -1556,10 +1567,16 @@ fn letters_are_as_drawn() {
         let mut inked = 0;
         for (face, ink, paper) in groups {
             let face = &faces[face];
-            for first in [32_u8, 64, 96] {
+            let line = |a: u32, b: u32| (a..=b).filter_map(char::from_u32).collect::<String>();
+            let mut lines = vec![line(32, 63), line(64, 95), line(96, 126)];
+            if face.height < 32 {
+                lines.extend([line(0xc0, 0xff), line(0x100, 0x13f), line(0x140, 0x17f)]);
+                lines.push("ȘșȚț‘’“”„–—…•€™←→≤".to_owned());
+            }
+            for text in lines {
                 let mut want = vec![0; (1000 * face.height) as usize];
                 let mut x = 0;
-                for c in (first..first + 32).map(char::from).filter(|c| *c <= '~') {
+                for c in text.chars() {
                     let Some((row, left, advance, rows)) = face.glyphs.get(&c) else {
                         x += face.blank;
                         continue;
@@ -1582,7 +1599,7 @@ fn letters_are_as_drawn() {
                         let color = tvm::screen::pixel(channel(0), channel(1), channel(2));
                         let at = (top + 1 + y) * WIDTH_PIXELS + 10 + x;
                         let found = i64::from(picture.pixels[at as usize].value());
-                        assert_eq!(found, color, "line at {first}, row {y}, column {x}");
+                        assert_eq!(found, color, "{text}, row {y}, column {x}");
                     }
                 }
                 top += face.height + 2;
@@ -3132,11 +3149,35 @@ fn a_terminal_follows_sequences() {
         "  |",
         "  at 1, 6",
         "UTF-8:",
-        "  ??z|",
+        "  é−z|",
         "  |",
         "  |",
         "  |",
         "  at 0, 3",
+        "a letter in two parts:",
+        "  é−z�|",
+        "  |",
+        "  |",
+        "  |",
+        "  at 0, 4",
+        ":",
+        "  é−z�ç|",
+        "  |",
+        "  |",
+        "  |",
+        "  at 0, 5",
+        "letters of two cells:",
+        "  é−z�ç日本|",
+        "  語x|",
+        "  |",
+        "  |",
+        "  at 1, 3",
+        "and what is over half of one:",
+        "  é−z�ç -本|",
+        "  語x|",
+        "  |",
+        "  |",
+        "  at 0, 7",
         "answer: ESC[1;4R",
         "answer: ESC[?6c",
         "answer: ESC[0n",
@@ -3146,7 +3187,7 @@ fn a_terminal_follows_sequences() {
         "a title, and what is not known:",
         "  |",
         "  at 0, 3",
-        "title hello, cursor false, keys true",
+        "title hello é, cursor false, keys true",
         "cut in the middle:",
         "  |",
         "  at 0, 3",

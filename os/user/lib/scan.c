@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <utf8.h>
+#include <wctype.h>
 #include "real.h"
 
 /* The value of an octet as a digit, or 99. */
@@ -76,18 +78,25 @@ unsigned long strtoul(const char *s, char **end, int base) {
     return neg ? 0 - v : v;
 }
 
+/* The character at p, or, unless wide, the octet; returns its length. */
+static int next(const char *p, int wide, int *c) {
+    *c = (unsigned char)*p;
+    return wide ? utf8_get(p, 4, c) : 1;
+}
+
 /* Whether c is in the set of a %[...], which begins at set and ends before
-   end: octets, ranges a-z, and '^' first for all others. */
-static int in_set(int c, const char *set, const char *end) {
+   end: octets, or characters if it is wide, ranges a-z, and '^' first for all
+   others. */
+static int in_set(int c, const char *set, const char *end, int wide) {
     int negate = *set == '^';
     if (negate)
         set++;
-    for (const char *p = set; p < end; p++) {
-        int lo = (unsigned char)*p, hi = lo;
-        if (p + 2 < end && p[1] == '-') {
-            hi = (unsigned char)p[2];
-            p += 2;
-        }
+    for (const char *p = set; p < end;) {
+        int lo, hi;
+        p += next(p, wide, &lo);
+        hi = lo;
+        if (p + 1 < end && *p == '-')
+            p += 1 + next(p + 1, wide, &hi);
         if (c >= lo && c <= hi)
             return !negate;
     }
@@ -107,7 +116,8 @@ static void store(void *to, int length, unsigned long v) {
 }
 
 /* The conversions d i u x X o a e f g c s [ n and %, with '*', a width, and the
-   lengths hh h l ll j z t and L. */
+   lengths hh h l ll j z t and L; %lc %ls and %l[ read UTF-8 as wide
+   characters. */
 int vsscanf(const char *s, const char *fmt, va_list ap) {
     const char *start = s;
     int done = 0;
@@ -172,13 +182,33 @@ int vsscanf(const char *s, const char *fmt, va_list ap) {
         }
         if (*s == 0)
             return done == 0 ? EOF : done;
-        if (c == 'c' || c == 's' || c == '[') {
+        if ((c == 'c' || c == 's' || c == '[') && length > 0) {
+            int most = width > 0 ? width : c == 'c' ? 1 : INT_MAX;
+            wchar_t *to = skip ? NULL : va_arg(ap, wchar_t *);
+            int n = 0;
+            for (; n < most && *s != 0; n++) {
+                int w, octets = next(s, 1, &w);
+                if (w >= 0xdc80 && w <= 0xdcff) {
+                    errno = EILSEQ;
+                    return done == 0 ? EOF : done;
+                }
+                if ((c == 's' && iswspace(w)) || (c == '[' && !in_set(w, set, set_end, 1)))
+                    break;
+                if (to != NULL)
+                    to[n] = w;
+                s += octets;
+            }
+            if (n == 0 || (c == 'c' && n < most))
+                return done;
+            if (to != NULL && c != 'c')
+                to[n] = 0;
+        } else if (c == 'c' || c == 's' || c == '[') {
             int most = width > 0 ? width : c == 'c' ? 1 : INT_MAX;
             char *to = skip ? NULL : va_arg(ap, char *);
             int n = 0;
             while (n < most && s[n] != 0
                    && (c == 'c' || (c == 's' && !isspace((unsigned char)s[n]))
-                       || (c == '[' && in_set((unsigned char)s[n], set, set_end)))) {
+                       || (c == '[' && in_set((unsigned char)s[n], set, set_end, 0)))) {
                 if (to != NULL)
                     to[n] = s[n];
                 n++;

@@ -29,6 +29,7 @@ cimport "errno.h";
 cimport "fnmatch.h";
 cimport "stdlib.h";
 cimport "string.h";
+cimport "utf8.h";
 import System;
 import TUI;
 
@@ -582,7 +583,7 @@ class Shell {
             return #(_arguments.count()).description();
         }
         if (c == '@' || c == '*') {
-            TOString between = c == '@' || _separators.length() == 0 ? " " : _separators.substring(from: 0, to: 1);
+            TOString between = c == '@' || _separators.length() == 0 ? " " : _separators.substring(from: 0, to: _separators.index(after: 0));
             return _arguments.joined(separator: c == '*' && _separators.length() == 0 ? "" : between);
         }
         long n = name.longValue();
@@ -824,6 +825,16 @@ func removed(_ a: TOArray, _ i: int) -> TOArray {
         }
     }
     return out;
+}
+
+// Whether place i of the n octets at s is inside a character.
+func isInside(_ s: const char *, _ n: int, _ i: int) -> bool {
+    for (int first = i - 1; i < n && first >= 0 && first > i - 4; first--) {
+        if (utf8_after(s, n, first) > i) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Whether c may be in a name: a letter or '_', or a digit if digits.
@@ -1410,7 +1421,7 @@ class Parameter {
         int c = _name.octet(at: 0);
         bool all = c == '@' || c == '*';
         if (_operation == 'n') {
-            return #(all ? sh.arguments.count() : sh.look(_name).length()).description();
+            return #(all ? sh.arguments.count() : sh.look(_name).characters()).description();
         }
         if (_operation == 0 || _operation == '#' || _operation == '%') {
             TOString v = sh.look(_name);
@@ -1451,8 +1462,12 @@ class Parameter {
         bool front = _operation == '#';
         int found = -1;
         for (int k = 0; k <= n && found < 0; k++) {
-            // How much is taken: from little to much, or the other way.
+            // How much is taken: from little to much, or the other way, and
+            // whole characters.
             int size = _more ? n - k : k;
+            if (isInside(text, n, front ? size : n - size)) {
+                continue;
+            }
             char *at = front ? text : text + n - size;
             char kept = text[size];
             if (front) {
@@ -4672,8 +4687,10 @@ class LineEditor {
         return result;
     }
 
-    // Moves the cursor back n octets.
-    func back(_ n: int) {
+    // Moves the cursor back over the part of the line from octet a to b, and n
+    // columns more.
+    func back(from a: int, to b: int, and n: int) {
+        n = n + line.substring(from: a, to: b).columns();
         for (int i = 0; i < n; i++) {
             self.write("\x08");
         }
@@ -4686,16 +4703,16 @@ class LineEditor {
         for (int i = 0; i < pad; i++) {
             self.write(" ");
         }
-        self.back(line.length() - cursor + pad);
+        self.back(from: cursor, to: line.length(), and: pad);
     }
 
     // Replaces the line with text, the cursor at its end.
     func replace(with text: TOString) {
-        self.back(cursor);
-        int old = line.length();
+        self.back(from: 0, to: cursor, and: 0);
+        int old = line.columns();
         line = text;
         cursor = 0;
-        int pad = old - text.length();
+        int pad = old - text.columns();
         if (pad < 0) {
             pad = 0;
         }
@@ -4753,37 +4770,39 @@ class LineEditor {
             }
             if (k == 127 || k == 8) {
                 if (cursor > 0) {
-                    line = line.substring(from: 0, to: cursor - 1).appending(
-                        line.substring(from: cursor));
-                    cursor--;
-                    self.write("\x08");
-                    self.redrawTail(1);
+                    int before = line.index(before: cursor);
+                    TOString gone = line.substring(from: before, to: cursor);
+                    self.back(from: before, to: cursor, and: 0);
+                    line = line.substring(from: 0, to: before).appending(line.substring(from: cursor));
+                    cursor = before;
+                    self.redrawTail(gone.columns());
                 }
             } else if (k == keyDelete || k == 4) {
                 if (cursor < line.length()) {
-                    line = line.substring(from: 0, to: cursor).appending(
-                        line.substring(from: cursor + 1));
-                    self.redrawTail(1);
+                    int after = line.index(after: cursor);
+                    TOString gone = line.substring(from: cursor, to: after);
+                    line = line.substring(from: 0, to: cursor).appending(line.substring(from: after));
+                    self.redrawTail(gone.columns());
                 }
             } else if (k == keyLeft || k == 2) {
-                if (cursor > 0) {
-                    cursor--;
-                    self.write("\x08");
-                }
+                int before = line.index(before: cursor);
+                self.back(from: before, to: cursor, and: 0);
+                cursor = before;
             } else if (k == keyRight || k == 6) {
                 if (cursor < line.length()) {
-                    self.write(line.substring(from: cursor, to: cursor + 1));
-                    cursor++;
+                    int after = line.index(after: cursor);
+                    self.write(line.substring(from: cursor, to: after));
+                    cursor = after;
                 }
             } else if (k == keyHome || k == 1) {
-                self.back(cursor);
+                self.back(from: 0, to: cursor, and: 0);
                 cursor = 0;
             } else if (k == keyEnd || k == 5) {
                 self.write(line.substring(from: cursor));
                 cursor = line.length();
             } else if (k == 21) {
-                int old = line.length();
-                self.back(cursor);
+                int old = line.columns();
+                self.back(from: 0, to: cursor, and: 0);
                 line = "";
                 cursor = 0;
                 self.redrawTail(old);
@@ -4791,7 +4810,7 @@ class LineEditor {
                 self.write("\x1b[H\x1b[2J");
                 self.write(prompt);
                 self.write(line);
-                self.back(line.length() - cursor);
+                self.back(from: cursor, to: line.length(), and: 0);
             } else if (k == keyUp || k == 16) {
                 if (place > 0) {
                     if (place == history.count()) {
@@ -4811,11 +4830,8 @@ class LineEditor {
                 }
             } else if (k == 9) {
                 self.complete(prompt);
-            } else if (k >= 32 && k < 127) {
-                char s[2];
-                s[0] = (char)k;
-                s[1] = 0;
-                self.insert(TOString(cString: s));
+            } else if (isTyped(k)) {
+                self.insert(characterString(k));
             }
         }
     }
@@ -4891,8 +4907,8 @@ class LineEditor {
             TOString other = found.at(i);
             int n = 0;
             while (n < shared.length() && n < other.length() &&
-                   shared.octet(at: n) == other.octet(at: n)) {
-                n++;
+                   shared.character(at: n) == other.character(at: n)) {
+                n = shared.index(after: n);
             }
             shared = shared.substring(from: 0, to: n);
         }
@@ -4912,7 +4928,7 @@ class LineEditor {
         self.write("\n");
         self.write(prompt);
         self.write(line);
-        self.back(line.length() - cursor);
+        self.back(from: cursor, to: line.length(), and: 0);
     }
 }
 

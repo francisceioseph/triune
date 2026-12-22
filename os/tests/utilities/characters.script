@@ -1,0 +1,34 @@
+# UTF-8 in the utilities (ADR-0096).
+export LC_ALL=C.UTF-8
+printf 'ação\nmaçã é ñandú\n日本語 text\nplain\n' > f
+wc -m f
+wc -cm < f
+wc -lwm f f
+cut -c 2-4 f
+cut -b 1-3 -n f
+cut -d é -f 1 f
+sed 'y/çãé/cae/' f
+sed 's/./<&>/2' f
+sed 's/[á-ú]/_/g' f
+sed 's/x*/-/g' f
+sed -n l f
+printf '\303(\n' | sed -n l
+grep -c '^....$' f
+grep -i 'MAÇÃ' f
+sort -k 1.3 f
+printf 'xé1\nxé1\nyé1\nyé2\n' | uniq -s 2
+printf 'xé1\nyé1\nyé2\n' | uniq -c -s 1
+printf '%d %d\n' "'é" "'a"
+for n in maçã.txt ação.c b.txt; do : > "$n"; done
+echo *ã* m???.txt [a-c]* *[!t]
+case ação in a??o) echo four;; *) echo no;; esac
+echo 'AÇÃO, é' | tr '[:upper:]' '[:lower:]'
+echo 'ação' | tr çã ca
+echo 'ação - é' | tr -d '[:alpha:]'
+echo 'aççã' | tr -s ç
+echo 'ação é' | tr -cs '[:alpha:]' '[\n*]'
+echo 'ação' | tr -c 'a-z\n' _
+echo 'é' | tr '\303\251' e
+printf 'a\377b\n' | tr '\377' -
+echo 'à-ý' | tr 'à-ý' x
+ls

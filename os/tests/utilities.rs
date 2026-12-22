@@ -104,6 +104,14 @@ fn processes_terminals_and_pages() {
     assert_eq!(output, include_str!("utilities/ps.expected"));
 }
 
+/// Characters that are not ASCII (ADR-0096). The utilities of GNU that take octets
+/// for characters differ, so what is expected was checked by hand.
+#[test]
+fn characters_of_more_than_one_octet() {
+    let output = run(include_str!("utilities/characters.script"), &[]);
+    assert_eq!(output, include_str!("utilities/characters.expected"));
+}
+
 /// Archives that GNU tar made, in its own format and in that of pax, with names
 /// of 120 octets. The first has links that lead out of the directory, and a file
 /// `../evil`, which stays out.

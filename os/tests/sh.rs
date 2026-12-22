@@ -176,6 +176,20 @@ fn expansions_work_at_the_prompt() {
     );
 }
 
+/// Letters that are not ASCII at the prompt (ADR-0096): the terminal takes one
+/// away, and not one of its octets, and so does the shell in its line.
+#[test]
+fn letters_of_two_octets_at_the_prompt() {
+    let input = "x=maçã日; echo ${#x} ${x%?} ${x#??}\necho ação日\x7f\x7f\x1b[Dõ!\n\
+                 cat\nçã\x7f\x7fb日\x7f.\n\x04exit 4\n";
+    let (stop, output) = boot(&[], input);
+    assert_eq!(stop, Stop::Exit(4), "{output}");
+    assert!(output.contains("\n5 maçã çã日\n"), "{output}");
+    assert!(output.contains("\naçõ!ã\n"), "{output}");
+    let typed = output.split_once("cat\n").expect("cat runs").1;
+    assert_eq!(typed, "b.\nb.\n/ $ exit 4\n");
+}
+
 /// A script runs by its name, as a program does, also from another program;
 /// and functions work at the prompt, over several lines.
 #[test]

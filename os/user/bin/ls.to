@@ -70,15 +70,6 @@ func letters(_ mode: int) -> TOString {
     return out;
 }
 
-// text with spaces after it, up to width.
-func column(_ text: TOString, _ width: int) -> TOString {
-    TOString out = text;
-    while (out.length() < width) {
-        out = out.appending(" ");
-    }
-    return out;
-}
-
 // The mark after the name of a file.
 func mark(_ st: TOFileStatus) -> TOString {
     return !marks ? "" : st.isDirectory ? "/" : st.isLink ? "@" : (st.mode & 0111) != 0 ? "*" : "";
@@ -111,11 +102,11 @@ func show(_ e: Entry) throws {
     }
     if (st.owner != lastUser) {
         lastUser = st.owner;
-        userName = column(TOUser.name(ofUser: st.owner), 5);
+        userName = TOUser.name(ofUser: st.owner).filled(toWidth: 5);
     }
     if (st.group != lastGroup) {
         lastGroup = st.group;
-        groupName = column(TOUser.name(ofGroup: st.group), 5);
+        groupName = TOUser.name(ofGroup: st.group).filled(toWidth: 5);
     }
     try out.write(type.appending(letters(st.mode)).appending(" ")
                   .appending(#(st.links).description().padded(toWidth: 3)).appending(" ")

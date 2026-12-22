@@ -33,6 +33,7 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 - Plain `char` MUST be unsigned.
 - `size_t` MUST be `unsigned int` and `ptrdiff_t` MUST be `int` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)). `uintptr_t` MUST be `unsigned long` and `intptr_t` MUST be `long`.
 - A value held in a register MUST be within the range of its type. Code that computes a value outside it wraps it first, with `WRAPU` or `WRAPS` ([§6.7](06-binary-extension.md#67-wrapping)).
+- A string literal without a prefix, or with `u8`, MUST hold the octets of its characters in UTF-8. A `wchar_t` MUST hold the number of a character in Unicode ([ADR-0096](../docs/adr/0096-text-is-utf-8.md)). `L'é'` is 233.
 - A `__trit` or `__tryte` is stored as one tryte holding its value, and a `__tword` as a word ([§3.2](03-memory-model.md#32-multi-tryte-values)).
 - A `float` or `double` is held and stored as the unsigned integer of its bits: the sign, the exponent and the fraction, from the highest bit down ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)). `1.0` is 1 072 693 248 × 2³² as a `double`, stored as the octets 0, 0, 0, 0, 0, 0, 240, 63.
 - An operation on real numbers MUST give the exact result rounded to the nearest value of its type, and to the one with an even last bit if two are as near. An operation that gives a NaN MUST give the one with only the highest bit of its fraction set and no sign: 2 146 959 360 × 2³² as a `double`, 2 143 289 344 as a `float`.

@@ -1,50 +1,69 @@
-// tr: writes standard input with octets changed: each of the first set to the
+// tr: writes standard input with characters changed: each of the first set to the
 // one at its place in the second, whose last goes for the rest. -d leaves out
 // those of the first set, -s writes one for each run of the last set, and -c
-// takes all the octets that are not in the first (ADR-0092). A set has octets,
-// ranges a-z, classes [:upper:], repeats [x*N], and \n, \t, \\ and \NNN.
+// takes all the characters that are not in the first (ADR-0092). A set has
+// characters of UTF-8, ranges a-z, classes [:upper:], repeats [x*N], and \n, \t,
+// \\ and \NNN, an octet (ADR-0096).
 module Tr;
 
 import System;
 
-cimport "ctype.h";
-cimport "string.h";
+cimport "stdlib.h";
+cimport "utf8.h";
+cimport "wctype.h";
 
-// The octets of a set, in order.
+// The characters of a set, in order. Those of a class are its letters of ASCII; the
+// others that it has are in the set, and have no place.
 class Set {
     private TOString source;
     private int at;
-    TOArray<TONumber> members;
-    int fill;                     // where [x*] is, whose length the other set gives, or -1
+    readonly TOArray<TONumber> members;
+    readonly int fill;            // where [x*] is, whose length the other set gives, or -1
+    private TOArray<TOString> classes;
+    private TOArray<TONumber> places;    // of the first member of each class
 
     init(_ s: TOString) {
         super.init();
         source = s;
         _members = TOArray();
+        classes = TOArray();
+        places = TOArray();
         _fill = -1;
     }
 
-    // One octet, which a \ can begin.
-    func octet() -> int {
-        int c = source.octet(at: at);
-        at = at + 1;
+    // One octet after a \, or a character. More than one \NNN may make a character
+    // together.
+    func character() -> int {
+        int c = source.character(at: at);
+        at = source.index(after: at);
         if (c != '\\' || at == source.length()) {
             return c;
         }
         c = source.octet(at: at);
         if (c >= '0' && c <= '7') {
-            int n = 0;
-            for (int k = 0; k < 3 && at < source.length(); k++) {
-                int d = source.octet(at: at);
-                if (d < '0' || d > '7' || n * 8 + d - '0' > 255) {
-                    break;
-                }
-                n = n * 8 + d - '0';
-                at = at + 1;
+            char octets[4];
+            int first = self.number();
+            octets[0] = (char)first;
+            if (first < 128) {
+                return first;
             }
-            return n;
+            int all = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : 2;
+            int after = at;
+            int n = 1;
+            while (n < all && at + 1 < source.length() && source.octet(at: at) == '\\'
+                   && source.octet(at: at + 1) >= '0' && source.octet(at: at + 1) <= '7') {
+                at = at + 1;
+                octets[n] = (char)self.number();
+                n++;
+            }
+            if (utf8_get(octets, n, &c) != all) {
+                at = after;
+                utf8_get(octets, 1, &c);
+            }
+            return c;
         }
-        at = at + 1;
+        c = source.character(at: at);
+        at = source.index(after: at);
         switch (c) {
         case 'a': return 7;
         case 'b': return 8;
@@ -57,20 +76,49 @@ class Set {
         }
     }
 
-    func isIn(_ c: int, _ name: TOString) throws -> bool {
-        if (name.isEqual("alnum")) { return isalnum(c) != 0; }
-        if (name.isEqual("alpha")) { return isalpha(c) != 0; }
-        if (name.isEqual("blank")) { return isblank(c) != 0; }
-        if (name.isEqual("cntrl")) { return iscntrl(c) != 0; }
-        if (name.isEqual("digit")) { return isdigit(c) != 0; }
-        if (name.isEqual("graph")) { return isgraph(c) != 0; }
-        if (name.isEqual("lower")) { return islower(c) != 0; }
-        if (name.isEqual("print")) { return isprint(c) != 0; }
-        if (name.isEqual("punct")) { return ispunct(c) != 0; }
-        if (name.isEqual("space")) { return isspace(c) != 0; }
-        if (name.isEqual("upper")) { return isupper(c) != 0; }
-        if (name.isEqual("xdigit")) { return isxdigit(c) != 0; }
-        throw TOError(message: "there is no class [:".appending(name).appending(":]"));
+    // The octal number at the place, of at most three digits.
+    private func number() -> int {
+        int n = 0;
+        for (int k = 0; k < 3 && at < source.length(); k++) {
+            int d = source.octet(at: at);
+            if (d < '0' || d > '7' || n * 8 + d - '0' > 255) {
+                break;
+            }
+            n = n * 8 + d - '0';
+            at = at + 1;
+        }
+        return n;
+    }
+
+    // The class that starts at a place, or nil.
+    func className(at place: int) -> TOString? {
+        for (int i = 0; i < places.count(); i++) {
+            if (places.at(i).longValue == place) {
+                return classes.at(i);
+            }
+        }
+        return nil;
+    }
+
+    // Where the class begins that has c, which is not ASCII, or -1.
+    func placeOfClass(having c: int) -> int {
+        for (int i = 0; i < classes.count(); i++) {
+            if (iswctype((wint_t)c, wctype(classes.at(i).cString()))) {
+                return (int)places.at(i).longValue;
+            }
+        }
+        return -1;
+    }
+
+    // Where c is in the set: -1 if it is not, and the place of the last member if it
+    // is of a class only.
+    func place(of c: int) -> int {
+        for (int i = 0; i < _members.count(); i++) {
+            if (_members.at(i).longValue == c) {
+                return i;
+            }
+        }
+        return c >= 128 && self.placeOfClass(having: c) >= 0 ? _members.count() - 1 : -1;
     }
 
     // Where end is after octet i, or -1.
@@ -90,9 +138,14 @@ class Set {
                 int end = self.place(of: ":]", after: at + 2);
                 if (end >= 0) {
                     TOString name = source.substring(from: at + 2, to: end);
-                    for (int c = 0; c < 256; c++) {
-                        bool inside = try self.isIn(c, name);
-                        if (inside) {
+                    wctype_t kind = wctype(name.cString());
+                    if (kind == 0) {
+                        throw TOError(message: "there is no class [:".appending(name).appending(":]"));
+                    }
+                    classes.add(name);
+                    places.add(#(_members.count()));
+                    for (int c = 0; c < 128; c++) {
+                        if (iswctype((wint_t)c, kind)) {
                             _members.add(#(c));
                         }
                     }
@@ -100,15 +153,18 @@ class Set {
                     continue;
                 }
             }
-            if (rest.hasPrefix("[=") && rest.length() >= 5 && rest.substring(from: 3, to: 5).isEqual("=]")) {
-                _members.add(#(rest.octet(at: 2)));
-                at = at + 5;
-                continue;
+            if (rest.hasPrefix("[=") && rest.length() >= 5) {
+                int end = rest.index(after: 2);
+                if (rest.substring(from: end).hasPrefix("=]")) {
+                    _members.add(#(rest.character(at: 2)));
+                    at = at + end + 2;
+                    continue;
+                }
             }
             int start = at;
             if (rest.hasPrefix("[") && rest.length() > 3) {
                 at = at + 1;
-                int c = self.octet();
+                int c = self.character();
                 int end = self.place(of: "]", after: at);
                 if (end >= 0 && at < source.length() && source.octet(at: at) == '*') {
                     TOString digits = source.substring(from: at + 1, to: end);
@@ -134,11 +190,11 @@ class Set {
                 }
                 at = start;
             }
-            int low = self.octet();
+            int low = self.character();
             int high = low;
             if (at + 1 < source.length() && source.octet(at: at) == '-') {
                 at = at + 1;
-                high = self.octet();
+                high = self.character();
                 if (high < low) {
                     throw TOError(message: source.appending(": a range that ends before it begins"));
                 }
@@ -147,6 +203,89 @@ class Set {
                 _members.add(#(c));
             }
         }
+    }
+}
+
+// What each character becomes.
+class Changes {
+    private Set from;
+    private Set? to;              // nil if nothing changes
+    private bool others;
+    private TOArray<TONumber> places;
+    private TOArray<TONumber> outside;   // the first characters that are not in from
+
+    init(_ a: Set, _ b: Set?, others yes: bool) {
+        super.init();
+        from = a;
+        to = b;
+        others = yes;
+        places = TOArray();
+        outside = TOArray();
+        guard let second = b else {
+            return;
+        }
+        places = second.members;
+        if (yes) {
+            for (int c = 0; outside.count() < places.count(); c++) {
+                if (a.place(of: c) < 0) {
+                    outside.add(#(c));
+                }
+            }
+        }
+        // [x*] is as long as the other set asks for. That has no end with -c.
+        if (second.fill >= 0) {
+            int most = yes ? second.fill + 1 : a.members.count();
+            while (places.count() < most) {
+                places.insert(places.at(second.fill), at: second.fill);
+            }
+            while (yes && places.count() > most) {
+                places.remove(at: places.count() - 1);
+            }
+        }
+    }
+
+    // Whether c is one that changes, or is left out.
+    func has(_ c: int) -> bool {
+        return (from.place(of: c) >= 0) != others;
+    }
+
+    func of(_ c: int) -> int {
+        guard let second = to else {
+            return c;
+        }
+        int end = places.count() - 1;
+        if (others) {
+            if (!self.has(c)) {
+                return c;
+            }
+            for (int i = 0; i < end; i++) {
+                if (outside.at(i).longValue == c) {
+                    return (int)places.at(i).longValue;
+                }
+            }
+            return (int)places.at(end).longValue;
+        }
+        int place = -1;
+        for (int i = from.members.count() - 1; i >= 0 && place < 0; i--) {
+            // The last one goes, if a set has a character twice.
+            place = from.members.at(i).longValue == c ? i : -1;
+        }
+        if (place < 0) {
+            int start = c < 128 ? -1 : from.placeOfClass(having: c);
+            if (start < 0) {
+                return c;
+            }
+            // [:lower:] and [:upper:] at the same place change the case.
+            TOString name = second.className(at: start) ?? "";
+            if (name.isEqual("upper")) {
+                return (int)towupper((wint_t)c);
+            }
+            if (name.isEqual("lower")) {
+                return (int)towlower((wint_t)c);
+            }
+            return (int)places.at(end).longValue;
+        }
+        return (int)places.at(place < end ? place : end).longValue;
     }
 }
 
@@ -170,75 +309,54 @@ func main(argc: int, argv: char **) -> int {
     if (n < 1 || n > 2 || (n == 1 && !deletes && !squeezes) || (deletes && (n == 2) != squeezes)) {
         return usage(form);
     }
-    char *to = (char *)malloc(256);
-    char *run = (char *)calloc(1, 256);
-    char *seen = (char *)calloc(1, 256);
-    if (!to || !run || !seen) {
-        abort();
-    }
     do {
         Set first = Set(args.at(0));
         try first.read();
-        for (int i = 0; i < first.members.count(); i++) {
-            seen[first.members.at(i).longValue] = 1;
+        Set last = Set(args.at(n - 1));
+        try last.read();
+        if (n == 2 && last.members.count() == 0) {
+            throw TOError(message: "the second set is empty");
         }
-        TOArray<TONumber> from = first.members;
-        if (others) {
-            from = TOArray();
-            for (int c = 0; c < 256; c++) {
-                seen[c] = !seen[c];
-                if (seen[c]) {
-                    from.add(#(c));
-                }
-            }
-        }
-        for (int c = 0; c < 256; c++) {
-            to[c] = (char)c;
-            run[c] = n == 1 && squeezes ? seen[c] : 0;
-        }
-        if (n == 2) {
-            Set second = Set(args.at(1));
-            try second.read();
-            TOArray<TONumber> places = second.members;
-            if (places.count() == 0) {
-                throw TOError(message: "the second set is empty");
-            }
-            if (second.fill >= 0 && !deletes) {
-                while (places.count() < from.count()) {
-                    places.insert(places.at(second.fill), at: second.fill);
-                }
-            }
-            for (int i = 0; i < places.count() && squeezes; i++) {
-                run[places.at(i).longValue] = 1;
-            }
-            for (int i = 0; i < from.count() && !deletes; i++) {
-                int k = i < places.count() ? i : places.count() - 1;
-                to[from.at(i).longValue] = (char)places.at(k).longValue;
-            }
+        Changes changes = Changes(first, n == 2 && !deletes ? (Set?)last : nil, others: others);
+        // The character that each of ASCII becomes, or -1 if it is left out, and
+        // whether a run of it is written as one.
+        int to[128];
+        bool run[128];
+        for (int c = 0; c < 128; c++) {
+            to[c] = deletes && changes.has(c) ? -1 : deletes ? c : changes.of(c);
+            run[c] = squeezes && (n == 1 ? changes.has(c) : last.place(of: c) >= 0);
         }
         TOFile in = TOFile.standardInput();
         TOFile out = TOFile.standardOutput();
+        TOData rest = TOData();
         int before = -1;
         for (;;) {
-            TOData data = try in.read(max: 512);
-            if (data.count() == 0) {
+            TOData data = try in.read(characters: 512, rest);
+            int count = data.count();
+            if (count == 0) {
                 break;
             }
-            char made[512];
+            char made[2100];              // 515 octets, each of which may become four
             int m = 0;
-            const unsigned char *p = data.octets();
-            for (int i = 0; i < data.count(); i++) {
-                int c = p[i];
-                if (deletes && seen[c]) {
+            const char *p = (const char *)data.octets();
+            int i = 0;
+            while (i < count) {
+                int c = (int)(unsigned char)p[i];
+                if (c < 128) {
+                    i++;
+                    c = to[c];
+                } else {
+                    i = i + utf8_get(p + i, count - i, &c);
+                    c = deletes && changes.has(c) ? -1 : deletes ? c : changes.of(c);
+                }
+                if (c < 0) {
                     continue;
                 }
-                c = (unsigned char)to[c];
-                if (c == before && run[c]) {
+                if (c == before && (c < 128 ? run[c] : squeezes && (n == 1 ? changes.has(c) : last.place(of: c) >= 0))) {
                     continue;
                 }
                 before = c;
-                made[m] = (char)c;
-                m++;
+                m = m + utf8_put(made + m, c);
             }
             try out.write(octets: made, count: m);
         }

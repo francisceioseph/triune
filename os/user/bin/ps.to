@@ -187,14 +187,6 @@ func has(_ list: TOArray<TOString>, _ a: TOString) -> bool {
     return false;
 }
 
-func pad(_ s: TOString, _ width: int) -> TOString {
-    TOString out = s;
-    while (out.length() < width) {
-        out = out.appending(" ");
-    }
-    return out;
-}
-
 func main(argc: int, argv: char **) -> int {
     TOString form = "ps [-aAdefjl] [-o FORMAT]... [-p PIDS] [-t TERMINALS] [-u USERS] [-g SESSIONS]";
     TOOptions options = TOOptions(argc: argc, argv: argv, letters: "aAdefg:jlo:p:t:u:U:");
@@ -263,17 +255,17 @@ func main(argc: int, argv: char **) -> int {
         for (int k = 0; k < columns.count(); k++) {
             Column c = columns.at(k);
             headed = headed || c.heading.length() > 0;
-            int width = c.heading.length();
+            int width = c.heading.columns();
             TOArray<TOString> values = TOArray();
             values.add(c.heading);
             for (int i = 0; i < chosen.count(); i++) {
                 TOString v = c.value(chosen.at(i));
                 values.add(v);
-                width = v.length() > width ? v.length() : width;
+                width = v.columns() > width ? v.columns() : width;
             }
             for (int i = 0; i < values.count(); i++) {
                 TOString v = values.at(i);
-                v = !c.left ? v.padded(toWidth: width) : k + 1 < columns.count() ? pad(v, width) : v;
+                v = !c.left ? v.padded(toWidth: width) : k + 1 < columns.count() ? v.filled(toWidth: width) : v;
                 TOString line = lines.at(i).appending(k > 0 ? " " : "").appending(v);
                 lines.remove(at: i);
                 lines.insert(line, at: i);

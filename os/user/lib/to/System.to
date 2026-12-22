@@ -24,6 +24,8 @@ cimport "time.h";
 cimport "termios.h";
 cimport "sys/ioctl.h";
 cimport "regex.h";
+cimport "utf8.h";
+cimport "wctype.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -47,14 +49,67 @@ public class TOSystemError : TOError {
     }
 }
 
+// The string of one character.
+public func characterString(_ c: int) -> TOString {
+    char s[5];
+    s[utf8_put(s, c)] = 0;
+    return TOString(cString: s);
+}
+
 public extension TOString {
-    // The string with small letters in place of A to Z.
+    // A string is octets, which its length and its places count; these know which
+    // of them are one character of UTF-8 (ADR-0096). An octet that is of no
+    // character is one of its own, U+DC80 to U+DCFF.
+    public func characters() -> int {
+        return utf8_count(self.cString(), self.length());
+    }
+
+    // The character at octet i.
+    public func character(at i: int) -> int {
+        int c;
+        utf8_get(self.cString() + i, self.length() - i, &c);
+        return c;
+    }
+
+    // Where the character at octet i ends, and where the one before it starts.
+    public func index(after i: int) -> int {
+        return utf8_after(self.cString(), self.length(), i);
+    }
+
+    public func index(before i: int) -> int {
+        return utf8_before(self.cString(), i);
+    }
+
+    // The octets that the first n characters have.
+    public func index(ofCharacter n: int) -> int {
+        return utf8_offset(self.cString(), self.length(), n);
+    }
+
+    // How many columns of a terminal it takes.
+    public func columns() -> int {
+        return utf8_columns(self.cString(), self.length());
+    }
+
+    // With blanks after it, up to so many columns.
+    public func filled(toWidth w: int) -> TOString {
+        TOString out = self;
+        for (int n = w - self.columns(); n > 0; n--) {
+            out = out.appending(" ");
+        }
+        return out;
+    }
+
+    // The string with small letters in place of capitals.
     public func lowercased() -> TOString {
         TOData out = TOData();
         const char *p = self.cString();
-        for (int i = 0; i < self.length(); i++) {
-            char c = p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i];
-            out.append(octets: &c, count: 1);
+        int n = self.length();
+        int i = 0;
+        while (i < n) {
+            int c = (int)(unsigned char)p[i];
+            i = i + (c < 128 ? 1 : utf8_get(p + i, n - i, &c));
+            char s[4];
+            out.append(octets: s, count: utf8_put(s, towlower(c)));
         }
         return out.string();
     }
@@ -90,6 +145,11 @@ public class TOData {
             abort();
         }
         return (unsigned char)store[i];
+    }
+
+    // Leaves it empty.
+    public func clear() {
+        used = 0;
     }
 
     public func append(_ other: TOData) {
@@ -246,6 +306,42 @@ public class TOFile {
             fflush(d == 1 ? stdout : stderr);
         }
         close(d);
+    }
+
+    // At most max + 3 octets, which end where a character does: what is before the
+    // last one of them that is not whole stays in rest, which the caller gives
+    // again. Empty at the end of the file.
+    public func read(characters max: int, _ rest: TOData) throws -> TOData {
+        for (;;) {
+            TOData more = try self.read(max: max);
+            TOData all = TOData();
+            all.append(rest);
+            all.append(more);
+            int n = all.count();
+            int whole = n;
+            if (more.count() > 0) {
+                const char *p = (const char *)all.octets();
+                for (int i = n - 1; i >= 0 && i >= n - 3; i--) {
+                    int c = (int)(unsigned char)p[i];
+                    if (c >= 0xc0) {
+                        whole = i + (c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2) > n ? i : n;
+                    }
+                    if (c < 0x80 || c >= 0xc0) {
+                        break;
+                    }
+                }
+            }
+            rest.clear();
+            if (whole == n) {
+                return all;
+            }
+            rest.append(octets: (const char *)all.octets() + whole, count: n - whole);
+            if (whole > 0) {
+                TOData out = TOData();
+                out.append(octets: (const char *)all.octets(), count: whole);
+                return out;
+            }
+        }
     }
 
     // At most max octets: empty at the end of the file.

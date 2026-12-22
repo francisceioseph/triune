@@ -9,6 +9,8 @@ module Sed;
 
 import System;
 
+cimport "wctype.h";
+
 // Which lines a command is for.
 class Address {
     int kind;              // 'n' a number, '$' the last line, '/' a match, '+' so many more
@@ -363,7 +365,9 @@ class Reader {
                     out.append(string: "\n");
                     continue;
                 }
-                out.append(string: source.substring(from: at - 1, to: at));
+                int begins = at - 1;
+                at = source.index(after: begins);
+                out.append(string: source.substring(from: begins, to: at));
             }
             if (k == 0) {
                 c.text = out.string();
@@ -371,7 +375,7 @@ class Reader {
                 c.other = out.string();
             }
         }
-        if (c.text.length() != c.other.length()) {
+        if (c.text.characters() != c.other.characters()) {
             try self.fail("the strings of y are not of one length");
         }
     }
@@ -737,7 +741,7 @@ class Editor {
             }
             ended = end;
             if (start == end) {
-                end++;
+                end = end < space.length() ? space.index(after: end) : end + 1;
             }
             if (end > space.length()) {
                 break;
@@ -757,9 +761,11 @@ class Editor {
     func list() throws {
         TOString all = "";
         int column = 0;
-        for (int i = 0; i < space.length(); i++) {
-            int c = space.octet(at: i);
-            TOString one = space.substring(from: i, to: i + 1);
+        int i = 0;
+        while (i < space.length()) {
+            int c = space.character(at: i);
+            int end = space.index(after: i);
+            TOString one = space.substring(from: i, to: end);
             switch (c) {
             case '\\': one = "\\\\"; break;
             case 7: one = "\\a"; break;
@@ -770,16 +776,21 @@ class Editor {
             case '\t': one = "\\t"; break;
             case 11: one = "\\v"; break;
             default:
-                if (c < 32 || c > 126) {
-                    one = "\\\(c / 64)\(c / 8 % 8)\(c % 8)";
+                if (!iswprint(c)) {
+                    one = "";
+                    for (int k = i; k < end; k++) {
+                        int o = space.octet(at: k);
+                        one = one.appending("\\\(o / 64)\(o / 8 % 8)\(o % 8)");
+                    }
                 }
             }
-            if (column + one.length() > 69) {
+            i = end;
+            if (column + one.columns() > 69) {
                 all = all.appending("\\\n");
                 column = 0;
             }
             all = all.appending(one);
-            column += one.length();
+            column += one.columns();
         }
         try out.write(all.appending("$\n"));
     }
@@ -900,15 +911,22 @@ class Editor {
                 case 'w': try c.file?.write(space.appending("\n")); break;
                 case 'y': {
                     TOData made = TOData();
-                    for (int k = 0; k < space.length(); k++) {
-                        TOString one = space.substring(from: k, to: k + 1);
-                        for (int m = 0; m < c.text.length(); m++) {
-                            if (c.text.octet(at: m) == one.octet(at: 0)) {
-                                one = c.other.substring(from: m, to: m + 1);
+                    int k = 0;
+                    while (k < space.length()) {
+                        int letter = space.character(at: k);
+                        int end = space.index(after: k);
+                        TOString one = space.substring(from: k, to: end);
+                        int m = 0;
+                        for (int place = 0; m < c.text.length(); place++) {
+                            if (c.text.character(at: m) == letter) {
+                                int from = c.other.index(ofCharacter: place);
+                                one = c.other.substring(from: from, to: c.other.index(after: from));
                                 break;
                             }
+                            m = c.text.index(after: m);
                         }
                         made.append(string: one);
+                        k = end;
                     }
                     space = made.string();
                     break;

@@ -52,7 +52,7 @@ The runtime is written in TAS (`runtime/`) and linked into every program. `crt0.
 
 | Stage | Module | Role |
 |-------|--------|------|
-| lexer | `lex` | text to tokens; joins lines, decodes characters and strings to octets |
+| lexer | `lex` | text to tokens; joins lines, decodes characters and strings to octets, or, after `L`, to characters of Unicode |
 | preprocessor | `pp` | directives and macro expansion with hide sets (C11 §6.10.3.4) |
 | parser | `parse` | recursive descent; scopes, declarations, statements and expressions |
 | semantic analysis | `sema`, `types` | types, implicit conversions, the ternary rules of spec §11.7, constant folding |

@@ -19,6 +19,7 @@ cimport "string.h";
 cimport "sys/ioctl.h";
 cimport "sys/wait.h";
 cimport "unistd.h";
+cimport "utf8.h";
 import Editor;
 import System;
 import TUI;
@@ -30,14 +31,14 @@ private int keptLines = 200;
 private int mostNumbers = 16;
 
 // The lines of a screen, some of them above its top: a letter and a style for
-// each cell. To scroll moves the numbers in order, and no letter.
+// each cell; the letter is 0 if the one before it takes two cells. To scroll moves the numbers in order, and no letter.
 class TOPage {
     readonly int rows;
     readonly int columns;
     // How many lines there are place for above the top, and how many there are.
     readonly int above;
     readonly int kept;
-    private char *letters;
+    private tword *letters;
     private tryte *styles;
     private int *order;
 
@@ -47,7 +48,7 @@ class TOPage {
         _columns = c;
         _above = n;
         _kept = 0;
-        letters = (char *)malloc((r + n) * c);
+        letters = (tword *)malloc((r + n) * c * sizeof(tword));
         styles = (tryte *)malloc((r + n) * c * sizeof(tryte));
         order = (int *)malloc((r + n) * sizeof(int));
         for (int i = 0; i < r + n; i++) {
@@ -65,7 +66,7 @@ class TOPage {
     }
 
     // The letters and the styles of row r, from the top; negative above it.
-    func letters(of r: int) -> char * {
+    func letters(of r: int) -> tword * {
         return letters + order[_above + r] * _columns;
     }
 
@@ -74,7 +75,7 @@ class TOPage {
     }
 
     func clear(_ r: int, from a: int, to b: int, _ style: int) {
-        char *s = self.letters(of: r);
+        tword *s = self.letters(of: r);
         tryte *t = self.styles(of: r);
         for (int i = a; i < b; i++) {
             s[i] = ' ';
@@ -151,7 +152,8 @@ public class TOCells {
     private int *numbers;
     private int count;
     private int mark;           // ? or > at the start of a sequence, or 0
-    private int left;           // octets of a letter of UTF-8 still to come
+    private char *part;         // the octets of a letter that has not all come,
+    private int parts;          // and how many
     private TOString text;      // of an OSC
 
     public init(rows r: int, columns c: int) {
@@ -159,11 +161,13 @@ public class TOCells {
         _rows = r;
         _columns = c;
         numbers = (int *)malloc(mostNumbers * sizeof(int));
+        part = (char *)malloc(4);
         self.reset();
     }
 
     func dealloc() {
         free(numbers);
+        free(part);
     }
 
     private func reset() {
@@ -184,7 +188,7 @@ public class TOCells {
         state = inText;
         count = 0;
         mark = 0;
-        left = 0;
+        parts = 0;
         text = "";
     }
 
@@ -197,7 +201,7 @@ public class TOCells {
         return self.page().kept;
     }
 
-    public func letters(of r: int) -> const char * {
+    public func letters(of r: int) -> const tword * {
         return self.page().letters(of: r);
     }
 
@@ -210,6 +214,10 @@ public class TOCells {
         int i = 0;
         while (i < n) {
             int c = (int)(unsigned char)s[i];
+            if (parts > 0 && (c < 128 || c >= 192)) {
+                self.put(0xfffd);               // the letter ends before it should
+                parts = 0;
+            }
             if (state == inText && c >= 32 && c < 127) {
                 int from = i;
                 while (i < n && (int)(unsigned char)s[i] >= 32 && (int)(unsigned char)s[i] < 127) {
@@ -236,7 +244,6 @@ public class TOCells {
     // Letters at the cursor.
     private func put(_ s: const char *, _ n: int) {
         int i = 0;
-        left = 0;
         while (i < n) {
             if (_column >= _columns) {
                 _column = 0;
@@ -247,14 +254,63 @@ public class TOCells {
                 m = n - i;
             }
             TOPage p = self.page();
-            memcpy(p.letters(of: _row) + _column, s + i, (size_t)m);
+            self.part(at: _column);
+            self.part(at: _column + m);
+            tword *w = p.letters(of: _row) + _column;
             tryte *t = p.styles(of: _row) + _column;
             for (int k = 0; k < m; k++) {
+                w[k] = (tword)(unsigned char)s[i + k];
                 t[k] = (tryte)style;
             }
             _column = _column + m;
             i = i + m;
         }
+    }
+
+    // What is written begins or ends at column c: a letter with a cell on each side
+    // goes, and leaves blanks.
+    private func part(at c: int) {
+        tword *w = self.page().letters(of: _row);
+        if (c > 0 && c < _columns && w[c] == 0) {
+            w[c - 1] = ' ';
+            w[c] = ' ';
+        }
+    }
+
+    // A letter that is not ASCII, of one cell or two. A mark that goes over the
+    // letter before it is left out.
+    private func put(_ c: int) {
+        int w = utf8_width(c);
+        if (w == 0 || w > _columns) {
+            return;
+        }
+        if (_column + w > _columns) {
+            _column = 0;
+            self.feedLine();
+        }
+        TOPage p = self.page();
+        self.part(at: _column);
+        self.part(at: _column + w);
+        for (int k = 0; k < w; k++) {
+            p.letters(of: _row)[_column] = k == 0 ? (tword)c : 0;
+            p.styles(of: _row)[_column] = (tryte)style;
+            _column = _column + 1;
+        }
+    }
+
+    // An octet of a letter that is not ASCII.
+    private func take(part c: int) {
+        part[parts] = (char)c;
+        parts++;
+        int first = (int)(unsigned char)part[0];
+        int all = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc2 ? 2 : 1;
+        if (parts < all) {
+            return;
+        }
+        int letter;
+        bool good = utf8_get(part, parts, &letter) == parts && (letter < 0xdc80 || letter > 0xdcff);
+        parts = 0;
+        self.put(good ? letter : 0xfffd);
     }
 
     // The color behind what is blank from now on.
@@ -274,16 +330,7 @@ public class TOCells {
     // An octet that is no letter of ASCII.
     private func control(_ c: int) {
         if (c >= 128) {
-            // The font has the letters of ASCII only.
-            if (c >= 192) {
-                left = c >= 240 ? 3 : (c >= 224 ? 2 : 1);
-                self.unknown();
-                left = c >= 240 ? 3 : (c >= 224 ? 2 : 1);
-            } else if (left > 0) {
-                left--;
-            } else {
-                self.unknown();
-            }
+            self.take(part: c);
             return;
         }
         if (c == 27) {
@@ -303,12 +350,6 @@ public class TOCells {
             int to = (_column / 8 + 1) * 8;
             _column = to < _columns ? to : _columns - 1;
         }
-    }
-
-    private func unknown() {
-        char s[1];
-        s[0] = '?';
-        self.put(s, 1);
     }
 
     private func escape(_ c: int) {
@@ -562,7 +603,7 @@ public class TOCells {
             // Lines that a program takes out are not lines that went by.
             for (int i = 0; i < n; i++) {
                 for (int r = 0; r < bottom - 1; r++) {
-                    memcpy(p.letters(of: r), p.letters(of: r + 1), (size_t)_columns);
+                    memcpy(p.letters(of: r), p.letters(of: r + 1), _columns * sizeof(tword));
                     memcpy(p.styles(of: r), p.styles(of: r + 1), _columns * sizeof(tryte));
                 }
                 p.clear(bottom - 1, from: 0, to: _columns, self.blank());
@@ -578,16 +619,16 @@ public class TOCells {
         TOPage p = self.page();
         int rest = _columns - at;
         int n = count < rest ? count : rest;
-        char *s = p.letters(of: _row) + at;
+        tword *s = p.letters(of: _row) + at;
         tryte *t = p.styles(of: _row) + at;
         if (c == 'P') {
-            memmove(s, s + n, (size_t)(rest - n));
+            memmove(s, s + n, (rest - n) * sizeof(tword));
             memmove(t, t + n, (rest - n) * sizeof(tryte));
             p.clear(_row, from: _columns - n, to: _columns, self.blank());
             return;
         }
         if (c == '@') {
-            memmove(s + n, s, (size_t)(rest - n));
+            memmove(s + n, s, (rest - n) * sizeof(tword));
             memmove(t + n, t, (rest - n) * sizeof(tryte));
         }
         p.clear(_row, from: at, to: at + n, self.blank());
@@ -695,16 +736,13 @@ public class TOCells {
 
 // The octets that a terminal sends for key k; empty if it has none.
 private func octetsOf(_ k: int, _ application: bool) -> TOString {
-    if (k > keyAlt && k < keyAlt + 128) {
+    if (k > keyAlt && k < keyShift) {
         return "\x1b".appending(octetsOf(k - keyAlt, application));
     }
     bool shift = k > keyShift;
     int key = shift ? k - keyShift : k;
-    if (key >= 0 && key < 256) {
-        char s[2];
-        s[0] = (char)key;
-        s[1] = 0;
-        return TOString(cString: s);
+    if (key >= 0 && key < 0x110000) {
+        return characterString(key);
     }
     TOString letter = key == keyUp ? "A" : key == keyDown ? "B" : key == keyRight ? "C"
                       : key == keyLeft ? "D" : key == keyHome ? "H" : key == keyEnd ? "F" : "";
@@ -849,7 +887,7 @@ public class TOCellsView : TOView {
     // What is selected, without the blanks at the ends of its lines.
     public func selected() -> TOString {
         int lines = _cells.linesAbove() + _cells.rows;
-        char *all = (char *)malloc(lines * (_cells.columns + 1) + 1);
+        char *all = (char *)malloc(lines * (4 * _cells.columns + 1) + 1);
         int n = 0;
         for (int r = -_cells.linesAbove(); r < _cells.rows; r++) {
             int part[2];
@@ -857,7 +895,7 @@ public class TOCellsView : TOView {
             if (part[1] == 0) {
                 continue;
             }
-            const char *s = _cells.letters(of: r);
+            const tword *s = _cells.letters(of: r);
             int end = part[1];
             while (end > part[0] && s[end - 1] == ' ') {
                 end--;
@@ -866,9 +904,10 @@ public class TOCellsView : TOView {
                 all[n] = '\n';
                 n++;
             }
-            if (end > part[0]) {
-                memcpy(all + n, s + part[0], (size_t)(end - part[0]));
-                n = n + end - part[0];
+            for (int i = part[0]; i < end; i++) {
+                if (s[i] != 0) {
+                    n = n + utf8_put(all + n, (int)s[i]);
+                }
             }
         }
         all[n] = 0;
@@ -882,7 +921,7 @@ public class TOCellsView : TOView {
         int w = screen.cellWidth();
         int n = _cells.columns;
         for (int i = 0; i < _cells.rows; i++) {
-            const char *s = _cells.letters(of: i - back);
+            const tword *s = _cells.letters(of: i - back);
             const tryte *t = _cells.styles(of: i - back);
             int part[2];
             self.chosen(i - back, into: part);
@@ -903,7 +942,7 @@ public class TOCellsView : TOView {
         int column = _cells.column < n ? _cells.column : n - 1;
         if (_cells.cursorShown && row < _cells.rows) {
             TOWindow? mine = (TOWindow?)self.window();
-            screen.drawCellCursor(octet: (int)_cells.letters(of: _cells.row)[column], row: row * h,
+            screen.drawCellCursor(character: (int)_cells.letters(of: _cells.row)[column], row: row * h,
                                   column: column * w, focused: mine?.key && self.isFocused());
         }
     }

@@ -12,16 +12,16 @@ import System;
 
 // The flags stty knows, in the order it shows them.
 func flagNames() -> TOArray<TOString> {
-    return "icrnl ixon opost onlcr isig icanon echo echoe echok iexten tostop"
+    return "icrnl ixon iutf8 opost onlcr isig icanon echo echoe echok iexten tostop"
         .components(separatedBy: " ");
 }
 
 // The field of flag i: 0 c_iflag, 1 c_oflag, 3 c_lflag.
 func flagField(_ i: int) -> int {
-    if (i < 2) {
+    if (i < 3) {
         return 0;
     }
-    if (i < 4) {
+    if (i < 5) {
         return 1;
     }
     return 3;
@@ -29,18 +29,19 @@ func flagField(_ i: int) -> int {
 
 // The bit of flag i.
 func flagBit(_ i: int) -> unsigned int {
-    unsigned int bits[11];
+    unsigned int bits[12];
     bits[0] = ICRNL;
     bits[1] = IXON;
-    bits[2] = OPOST;
-    bits[3] = ONLCR;
-    bits[4] = ISIG;
-    bits[5] = ICANON;
-    bits[6] = ECHO;
-    bits[7] = ECHOE;
-    bits[8] = ECHOK;
-    bits[9] = IEXTEN;
-    bits[10] = TOSTOP;
+    bits[2] = IUTF8;
+    bits[3] = OPOST;
+    bits[4] = ONLCR;
+    bits[5] = ISIG;
+    bits[6] = ICANON;
+    bits[7] = ECHO;
+    bits[8] = ECHOE;
+    bits[9] = ECHOK;
+    bits[10] = IEXTEN;
+    bits[11] = TOSTOP;
     return bits[i];
 }
 
@@ -143,7 +144,7 @@ func show(_ t: struct termios *) -> TOString {
 
 // Linux's modes at boot.
 func sane(_ t: struct termios *) {
-    t->c_iflag = ICRNL | IXON;
+    t->c_iflag = ICRNL | IXON | IUTF8;
     t->c_oflag = OPOST | ONLCR;
     t->c_cflag = CS8 | CREAD | B38400;
     t->c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN;

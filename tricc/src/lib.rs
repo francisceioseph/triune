@@ -187,7 +187,7 @@ fn dump_tokens(toks: &[Token]) -> String {
             Kind::Ident(_) => "ident",
             Kind::Number(_) => "number",
             Kind::Char(_) => "char",
-            Kind::Str(_) => "string",
+            Kind::Str(_) | Kind::Wide(_) => "string",
             Kind::Punct(_) => "punct",
             Kind::FileEnd => "end",
         };

@@ -3,7 +3,8 @@
    Standard output is flushed at each new line, standard error at once.
    printf understands the flags - 0 + # and space, a width and a precision,
    each a number or '*', the lengths hh h l ll j z t and L, and the
-   conversions d i u x X o c s p a A e E f F g G and %. */
+   conversions d i u x X o c s p a A e E f F g G and %; %lc and %ls write
+   wide characters as UTF-8. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -11,7 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <utf8.h>
+#include <wchar.h>
 #include "real.h"
+#include "wide.h"
+
+/* How many octets ungetc can give back before any was read. */
+#define BACK 8
 
 struct FILE {
     int fd;
@@ -20,7 +27,7 @@ struct FILE {
     int rpos, rlen;               /* read buffer */
     int wlen;                     /* write buffer */
     int eof, err;
-    char rbuf[BUFSIZ];
+    char rbuf[BACK + BUFSIZ];     /* what is read comes after the first BACK */
     char wbuf[BUFSIZ];
 };
 
@@ -146,7 +153,7 @@ int fgetc(FILE *f) {
     if (f->rpos == f->rlen) {
         if (f->eof)
             return EOF;
-        ssize_t n = read(f->fd, f->rbuf, BUFSIZ);
+        ssize_t n = read(f->fd, f->rbuf + BACK, BUFSIZ);
         if (n <= 0) {
             if (n < 0)
                 f->err = 1;
@@ -154,12 +161,24 @@ int fgetc(FILE *f) {
                 f->eof = 1;
             return EOF;
         }
-        f->rpos = 0;
-        f->rlen = (int)n;
+        f->rpos = BACK;
+        f->rlen = BACK + (int)n;
     }
     unsigned char c = (unsigned char)f->rbuf[f->rpos];
     f->rpos++;
     return c;
+}
+
+int ungetc(int c, FILE *f) {
+    setup();
+    if (f->rpos == f->rlen)
+        f->rpos = f->rlen = BACK;
+    if (c == EOF || f->rpos == 0)
+        return EOF;
+    f->rpos--;
+    f->rbuf[f->rpos] = (char)c;
+    f->eof = 0;
+    return (unsigned char)c;
 }
 
 int getc(FILE *f) {
@@ -282,6 +301,15 @@ int ferror(FILE *f) {
     return f->err;
 }
 
+void __set_error(FILE *f) {
+    f->err = 1;
+}
+
+void clearerr(FILE *f) {
+    f->eof = 0;
+    f->err = 0;
+}
+
 int fileno(FILE *f) {
     return f->fd;
 }
@@ -292,6 +320,8 @@ struct sink {
     char *s;
     size_t cap;
     size_t len;
+    int wide;                     /* widths are of characters: this is wprintf */
+    int bad;                      /* a wide character was none */
 };
 
 static void emit(struct sink *k, char c) {
@@ -322,11 +352,39 @@ struct spec {
 
 /* A text of len octets in its width. */
 static void emit_text(struct sink *k, const struct spec *f, const char *s, int len) {
+    int blanks = f->width - (k->wide ? utf8_count(s, len) : len);
     if (!f->left)
-        repeat(k, ' ', f->width - len);
+        repeat(k, ' ', blanks);
     emit_all(k, s, len);
     if (f->left)
-        repeat(k, ' ', f->width - len);
+        repeat(k, ' ', blanks);
+}
+
+/* A wide string in its width, of which the precision takes whole characters. */
+static void emit_wide(struct sink *k, const struct spec *f, const wchar_t *s) {
+    int octets = 0, chars = 0;
+    size_t length;
+    char one[4];
+    while ((chars != f->precision || !k->wide) && s[chars] != 0) {
+        length = wcrtomb(one, s[chars], NULL);
+        if (length == (size_t)-1) {
+            k->bad = 1;
+            return;
+        }
+        if (!k->wide && f->precision >= 0 && octets + (int)length > f->precision)
+            break;
+        octets += (int)length;
+        chars++;
+    }
+    int blanks = f->width - (k->wide ? chars : octets);
+    if (!f->left)
+        repeat(k, ' ', blanks);
+    for (int i = 0; i < chars; i++) {
+        length = wcrtomb(one, s[i], NULL);
+        emit_all(k, one, (int)length);
+    }
+    if (f->left)
+        repeat(k, ' ', blanks);
 }
 
 /* A number: spaces, a prefix, and zeros if the flag asks for them; the
@@ -558,8 +616,8 @@ static int format(struct sink *k, const char *fmt, va_list args) {
         char c = *fmt;
         switch (c) {
         case 0:
-            va_end(ap);
-            return (int)k->len;
+            fmt--;                /* a '%' at the end writes nothing */
+            break;
         case 'd': case 'i': {
             long v = length > 0 ? va_arg(ap, long) : (long)va_arg(ap, int);
             if (length < 0)
@@ -582,17 +640,34 @@ static int format(struct sink *k, const char *fmt, va_list args) {
             emit_real(k, &f, c, va_arg(ap, double));
             break;
         case 'c': {
+            if (length > 0) {
+                char one[4];
+                size_t n = wcrtomb(one, va_arg(ap, wint_t), NULL);
+                if (n == (size_t)-1)
+                    k->bad = 1;
+                else
+                    emit_text(k, &f, one, (int)n);
+                break;
+            }
             char ch = (char)va_arg(ap, int);
             emit_text(k, &f, &ch, 1);
             break;
         }
         case 's': {
+            if (length > 0) {
+                const wchar_t *w = va_arg(ap, const wchar_t *);
+                emit_wide(k, &f, w == NULL ? L"(null)" : w);
+                break;
+            }
             const char *s = va_arg(ap, const char *);
             if (s == NULL)
                 s = "(null)";
             int len = 0;
-            while (len != f.precision && s[len] != 0)
-                len++;
+            if (k->wide && f.precision >= 0)
+                len = utf8_offset(s, (int)strlen(s), f.precision);
+            else
+                while (len != f.precision && s[len] != 0)
+                    len++;
             emit_text(k, &f, s, len);
             break;
         }
@@ -601,29 +676,33 @@ static int format(struct sink *k, const char *fmt, va_list args) {
         }
     }
     va_end(ap);
+    if (k->bad) {
+        errno = EILSEQ;
+        return -1;
+    }
     return (int)k->len;
 }
 
 int vfprintf(FILE *f, const char *fmt, va_list ap) {
     setup();
-    struct sink k;
-    k.f = f;
-    k.s = NULL;
-    k.cap = 0;
-    k.len = 0;
+    struct sink k = {.f = f};
     return format(&k, fmt, ap);
 }
 
-int vsnprintf(char *s, size_t n, const char *fmt, va_list ap) {
-    struct sink k;
-    k.f = NULL;
-    k.s = s;
-    k.cap = n;
-    k.len = 0;
+static int format_string(char *s, size_t n, const char *fmt, va_list ap, int wide) {
+    struct sink k = {.s = s, .cap = n, .wide = wide};
     int r = format(&k, fmt, ap);
     if (n > 0)
         s[k.len < n ? k.len : n - 1] = 0;
     return r;
+}
+
+int vsnprintf(char *s, size_t n, const char *fmt, va_list ap) {
+    return format_string(s, n, fmt, ap, 0);
+}
+
+int __wide_format(char *s, size_t n, const char *fmt, va_list ap) {
+    return format_string(s, n, fmt, ap, 1);
 }
 
 int printf(const char *fmt, ...) {

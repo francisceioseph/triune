@@ -43,7 +43,13 @@ impl Screen {
     fn show(grid: &[Vec<char>]) -> String {
         let lines: Vec<String> = grid
             .iter()
-            .map(|r| r.iter().collect::<String>().trim_end().to_owned())
+            .map(|r| {
+                r.iter()
+                    .filter(|&&c| c != '\0')
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
             .collect();
         let used = lines
             .iter()
@@ -79,6 +85,11 @@ impl Screen {
         let (row, column) = (self.row, self.column);
         self.grid_mut()[row][column] = c;
         self.column += 1;
+        // Of East Asia, two cells: the other one shows nothing.
+        if ('\u{2e80}'..'\u{ff61}').contains(&c) && column + 1 < self.columns {
+            self.grid_mut()[row][column + 1] = '\0';
+            self.column += 1;
+        }
     }
 
     /// Plays `output` into the screen.

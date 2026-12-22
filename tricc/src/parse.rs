@@ -318,6 +318,21 @@ impl Level {
     }
 }
 
+/// What string literals hold.
+enum Text {
+    Octets(Vec<u8>),
+    Wide(Vec<u32>),
+}
+
+/// Adds the characters of a string that is not wide to one that is. An octet
+/// that is of no character stands for itself.
+fn widen(octets: &[u8], wide: &mut Vec<u32>) {
+    for part in octets.utf8_chunks() {
+        wide.extend(part.valid().chars().map(u32::from));
+        wide.extend(part.invalid().iter().map(|&o| u32::from(o)));
+    }
+}
+
 /// The values that an initializer has given so far.
 #[derive(Debug, Default)]
 struct Items {
@@ -1530,11 +1545,16 @@ impl Parser {
     }
 
     /// Whether a string literal comes next, and initializes an object of type
-    /// `ty`: an array of characters.
+    /// `ty`: an array of characters, or of wide ones.
     fn starts_string(&self, ty: &Type) -> bool {
-        matches!(self.peek().map(|t| &t.kind), Some(Kind::Str(_)))
-            && matches!(ty, Type::Array(e, _)
-                if matches!(e.plain(), Type::Char | Type::SChar | Type::UChar))
+        let Type::Array(e, _) = ty else {
+            return false;
+        };
+        match self.peek().map(|t| &t.kind) {
+            Some(Kind::Str(_)) => matches!(e.plain(), Type::Char | Type::SChar | Type::UChar),
+            Some(Kind::Wide(_)) => matches!(e.plain(), Type::Int),
+            _ => false,
+        }
     }
 
     /// Reads a braced list, or a string, for the object at `spot`. For an
@@ -1684,7 +1704,10 @@ impl Parser {
                 return Ok(());
             }
             let is_array = matches!(*spot.ty, Type::Array(..));
-            let string = matches!(self.peek().map(|t| &t.kind), Some(Kind::Str(_)));
+            let string = matches!(
+                self.peek().map(|t| &t.kind),
+                Some(Kind::Str(_) | Kind::Wide(_))
+            );
             if value.is_none() && !is_array && !(spot.ty.is_struct() && string) {
                 value = Some(self.assign()?);
             }
@@ -1702,7 +1725,10 @@ impl Parser {
     /// A string that initializes the array of characters at `spot`.
     fn init_string(&mut self, spot: &Spot, items: &mut Items) -> Result<i64> {
         let pos = self.pos();
-        let s = self.string_octets()?;
+        let s = match self.string() {
+            Text::Octets(s) => s.into_iter().map(u32::from).collect(),
+            Text::Wide(s) => s,
+        };
         let Type::Array(elem, len) = &*spot.ty else {
             unreachable!("checked")
         };
@@ -1711,10 +1737,11 @@ impl Parser {
             return Err(Diagnostic::error(&pos, "string too long for the array"));
         }
         let ty = unqual(elem);
+        let size = ty.size();
         for (i, &o) in s.iter().enumerate() {
             let spot = Spot {
                 ty: ty.clone(),
-                offset: spot.offset + i as i64,
+                offset: spot.offset + size * i as i64,
                 bits: None,
             };
             let value = Expr::new(ExprKind::Int(o.into()), ty.clone(), pos.clone());
@@ -1780,18 +1807,65 @@ impl Parser {
         Ok(Expr::new(kind, ty, pos.clone()))
     }
 
-    fn string_octets(&mut self) -> Result<Vec<u8>> {
-        let mut s = Vec::new();
-        let mut any = false;
-        while let Some(Kind::Str(part)) = self.peek().map(|t| t.kind.clone()) {
-            s.extend_from_slice(&part);
+    /// String literals, one after another: they are one, which is wide if any
+    /// is (C11 §6.4.5).
+    fn string(&mut self) -> Text {
+        let mut octets = Vec::new();
+        let mut wide = None;
+        loop {
+            match self.peek().map(|t| t.kind.clone()) {
+                Some(Kind::Str(part)) => match &mut wide {
+                    Some(wide) => widen(&part, wide),
+                    None => octets.extend_from_slice(&part),
+                },
+                Some(Kind::Wide(part)) => {
+                    let wide = wide.get_or_insert_with(|| {
+                        let mut before = Vec::new();
+                        widen(&octets, &mut before);
+                        before
+                    });
+                    wide.extend_from_slice(&part);
+                }
+                _ => break,
+            }
             self.at += 1;
-            any = true;
         }
-        if !any {
-            return Err(self.unexpected("a string"));
+        match wide {
+            Some(wide) => Text::Wide(wide),
+            None => Text::Octets(octets),
         }
-        Ok(s)
+    }
+
+    /// A wide string outside an initializer: a static array without a name.
+    fn wide_string(&mut self, chars: &[u32], pos: &Pos) -> Result<Expr> {
+        let ty = basic::array(basic::int(), Some(chars.len() as i64 + 1));
+        let mut items = Items::default();
+        for (i, &c) in chars.iter().chain([&0]).enumerate() {
+            let spot = Spot {
+                ty: basic::int(),
+                offset: 4 * i as i64,
+                bits: None,
+            };
+            let value = Expr::new(ExprKind::Int(c.into()), basic::int(), pos.clone());
+            items.put(&spot, value);
+        }
+        self.literals += 1;
+        let name = format!("__C{}", self.literals);
+        self.unit.globals.push(GlobalDef {
+            label: name.clone(),
+            is_const: true,
+            ty: ty.clone(),
+            init: Some(self.static_init(&items.list)?),
+            is_static: true,
+        });
+        let v = Rc::new(Var {
+            storage: Storage::Global(name.clone()),
+            name,
+            ty: ty.clone(),
+            is_const: false,
+            addr_taken: false.into(),
+        });
+        Ok(Expr::new(ExprKind::Var(v), ty, pos.clone()))
     }
 
     // ----- statements -----
@@ -2649,8 +2723,11 @@ impl Parser {
                 self.at += 1;
                 Ok(Expr::new(ExprKind::Int((*v).into()), basic::int(), pos))
             }
-            Kind::Str(_) => {
-                let mut s = self.string_octets()?;
+            Kind::Str(_) | Kind::Wide(_) => {
+                let mut s = match self.string() {
+                    Text::Octets(s) => s,
+                    Text::Wide(s) => return self.wide_string(&s, &pos),
+                };
                 let ty = basic::array(basic::char_(), Some(s.len() as i64 + 1));
                 s.push(0);
                 self.unit.strings.push(s);

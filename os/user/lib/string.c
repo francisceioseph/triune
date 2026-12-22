@@ -176,6 +176,8 @@ char *strerror(int err) {
     case ESPIPE: return "Illegal seek";
     case EPIPE: return "Broken pipe";
     case EDOM: return "Numerical argument out of domain";
+    case EOVERFLOW: return "Value too large for defined data type";
+    case EILSEQ: return "Invalid or incomplete multibyte or wide character";
     case ERANGE: return "Numerical result out of range";
     case ENAMETOOLONG: return "File name too long";
     case ELOOP: return "Too many levels of symbolic links";

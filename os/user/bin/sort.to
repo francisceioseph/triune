@@ -5,7 +5,7 @@
 //
 // -n compares the numbers that keys begin with, -f takes small letters for
 // capitals, -b leaves out the blanks before a key and -r reverses the order. A
-// key is FIELD[.OCTET][bfnr][,FIELD[.OCTET][bfnr]]: where it begins and where it
+// key is FIELD[.CHAR][bfnr][,FIELD[.CHAR][bfnr]]: where it begins and where it
 // ends, or the end of the line. -t gives what separates fields, in place of the
 // change from an octet to a blank. -u writes one of the lines that are the
 // same; -c only tells whether the lines are in order; -m is taken, for it is
@@ -17,9 +17,9 @@ import System;
 // A key: where it is, and how it is compared.
 class Key {
     int field;
-    int octet;
+    int character;
     int lastField;                // 0 if the key goes to the end of the line
-    int lastOctet;                // 0 for all of the field
+    int lastCharacter;                // 0 for all of the field
     bool blanks;
     bool folds;
     bool numeric;
@@ -124,6 +124,14 @@ func finish(_ s: TOString, _ from: int) -> int {
     return i;
 }
 
+// The octet of s that is n characters after octet i.
+func after(_ s: TOString, _ i: int, _ n: int) -> int {
+    for (; n > 0 && i < s.length(); n--) {
+        i = s.index(after: i);
+    }
+    return i;
+}
+
 // The part of s that k is.
 func part(_ s: TOString, _ k: Key) -> TOString {
     int n = s.length();
@@ -133,11 +141,11 @@ func part(_ s: TOString, _ k: Key) -> TOString {
             from++;
         }
     }
-    from = from + k.octet - 1 > n ? n : from + k.octet - 1;
+    from = after(s, from, k.character - 1);
     int to = n;
     if (k.lastField > 0) {
         to = start(s, k.lastField);
-        if (k.lastOctet == 0) {
+        if (k.lastCharacter == 0) {
             to = finish(s, to);
         } else {
             if (k.blanks) {
@@ -145,7 +153,7 @@ func part(_ s: TOString, _ k: Key) -> TOString {
                     to++;
                 }
             }
-            to = to + k.lastOctet > n ? n : to + k.lastOctet;
+            to = after(s, to, k.lastCharacter);
         }
     }
     TOString text = to <= from ? "" : s.substring(from: from, to: to);
@@ -194,9 +202,9 @@ func key(_ text: TOString) -> Key? {
         return nil;
     }
     k.field = found[0];
-    k.octet = found[1] == 0 ? 1 : found[1];
+    k.character = found[1] == 0 ? 1 : found[1];
     k.lastField = found[2];
-    k.lastOctet = found[3];
+    k.lastCharacter = found[3];
     return k;
 }
 
@@ -205,7 +213,7 @@ func main(argc: int, argv: char **) -> int {
     TOOptions options = TOOptions(argc: argc, argv: argv, letters: "bcfk:mno:rt:u");
     Key whole = Key();
     whole.field = 1;
-    whole.octet = 1;
+    whole.character = 1;
     TOArray<Key> keys = TOArray();
     bool checks = false;
     bool unique = false;
@@ -219,6 +227,10 @@ func main(argc: int, argv: char **) -> int {
         case 't':
             if (options.value().length() != 1) {
                 return usage(form);
+            }
+            if (options.value().length() != 1) {
+                try? TOFile.standardError().write("sort: not one octet: ".appending(options.value()).appending("\n"));
+                return 2;
             }
             separator = options.value().octet(at: 0);
             break;

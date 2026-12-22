@@ -2,7 +2,7 @@
 
    regcomp reads the pattern into a tree, and writes the tree as a program of
    a few kinds of instruction. regexec follows every way through the program at
-   once, octet by octet, as Thompson's grep did, so that the time is at most in
+   once, character by character of UTF-8, as Thompson's grep did, so that the time is at most in
    proportion to the pattern times the string. Where two ways meet at an
    instruction, the better one goes on: the one that began first; then the one
    whose parts, from left to right, reach further, for which the program has
@@ -17,24 +17,36 @@
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
+#include <utf8.h>
+#include <wctype.h>
 
 /* ---- The tree ---- */
 
-enum { NONE, OCTET, ANY, SET, BEGIN, END, GROUP, BACK, REPEAT, JOIN, EITHER };
+enum { NONE, CHARACTER, ANY, SET, BEGIN, END, GROUP, BACK, REPEAT, JOIN, EITHER };
 
 struct node {
     int kind;
-    int a, b;                     /* the octet, set or group; or how often */
+    int a, b;                     /* the character, set or group; or how often */
     struct node *left, *right;
 };
 
+/* A set of characters: those of ASCII as bits, and the others as ranges of the
+   program, from ranges[from] to before ranges[to], and as classes of
+   <wctype.h>, one bit for each. */
 struct set {
-    unsigned int bits[8];
+    unsigned int bits[4];
+    int from, to;
+    int classes;
+    char negate, icase;           /* of what is not ASCII */
+};
+
+struct range {
+    int low, high;
 };
 
 /* ---- The program ---- */
 
-enum { I_OCTET, I_ANY, I_SET, I_BEGIN, I_END, I_BACK, I_SLOT, I_SPLIT, I_JUMP, I_ENTER, I_AGAIN, I_LEAVE, I_MATCH };
+enum { I_CHARACTER, I_ANY, I_SET, I_BEGIN, I_END, I_BACK, I_SLOT, I_SPLIT, I_JUMP, I_ENTER, I_AGAIN, I_LEAVE, I_MATCH };
 
 struct step {
     int op;
@@ -49,15 +61,17 @@ struct program {
     int n, room;
     struct set *sets;
     int nsets;
+    struct range *ranges;
+    int nranges;
     int groups;                   /* with the whole match, which is group 0 */
     int tags;
     int loops;
     int back;                     /* whether there is a \1 */
     int flags;
     int begins;                   /* whether every match is at the start */
-    struct set first;             /* the octets that may begin a match */
+    unsigned int first[8];        /* the octets that may begin a match */
     int empty;                    /* or whether there is an empty one */
-    char *plain;                  /* the octets, if the program has nothing else */
+    char *plain;                  /* the text, if the program has nothing else */
 };
 
 /* The state of regcomp. */
@@ -102,12 +116,65 @@ static struct node *node(struct reader *r, int kind, int a, int b, struct node *
     return t;
 }
 
-static void put(struct set *s, int c) {
-    s->bits[c / 32] |= 1u << (c % 32);
+static void put(unsigned int *bits, int c) {
+    bits[c / 32] |= 1u << (c % 32);
 }
 
-static int has(const struct set *s, int c) {
-    return (int)((s->bits[c / 32] >> (c % 32)) & 1);
+static int has(const unsigned int *bits, int c) {
+    return (int)((bits[c / 32] >> (c % 32)) & 1);
+}
+
+/* The character at s, of a string with a 0 at its end; returns its length. */
+static int next(const char *s, int *c) {
+    *c = (unsigned char)*s;
+    return *c < 0x80 ? 1 : utf8_get(s, 4, c);
+}
+
+/* Whether c, which is not ASCII, is in the ranges and classes of s. */
+static int listed(const struct program *g, const struct set *s, int c) {
+    for (int i = s->from; i < s->to; i++) {
+        if (c >= g->ranges[i].low && c <= g->ranges[i].high)
+            return 1;
+    }
+    for (int k = 1; k <= 12 && s->classes != 0; k++) {
+        if ((s->classes >> k & 1) && iswctype(c, k))
+            return 1;
+    }
+    return 0;
+}
+
+static int in_set(const struct program *g, const struct set *s, int c) {
+    if (c < 128)
+        return has(s->bits, c);
+    int in = listed(g, s, c);
+    if (!in && s->icase) {
+        /* Some have a form in ASCII, as the sign of the kelvin has. */
+        int low = towlower(c), up = towupper(c);
+        in = listed(g, s, low) || listed(g, s, up);
+        if (low < 128 || up < 128)
+            return in ? !s->negate : has(s->bits, low < 128 ? low : up);
+    }
+    return in != s->negate;
+}
+
+/* Adds the characters from low to high to s, the last set of the program. */
+static int add_range(struct reader *r, struct set *s, int low, int high) {
+    struct program *g = r->g;
+    for (int c = low; c <= high && c < 128; c++)
+        put(s->bits, c);
+    if (high < 128)
+        return 1;
+    struct range *ranges = realloc(g->ranges, (g->nranges + 1) * sizeof(struct range));
+    if (ranges == NULL) {
+        r->error = REG_ESPACE;
+        return 0;
+    }
+    g->ranges = ranges;
+    ranges[g->nranges].low = low;
+    ranges[g->nranges].high = high;
+    g->nranges++;
+    s->to = g->nranges;
+    return 1;
 }
 
 /* A new set of the program, empty; its number, or -1. */
@@ -119,32 +186,20 @@ static int new_set(struct reader *r) {
     }
     r->g->sets = sets;
     memset(&sets[r->g->nsets], 0, sizeof(struct set));
+    sets[r->g->nsets].from = sets[r->g->nsets].to = r->g->nranges;
     return r->g->nsets++;
 }
 
 /* ---- Reading the pattern ---- */
 
-static int in_class(const char *name, int n, int c) {
-    static const char *const names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
-                                        "lower", "print", "punct", "space", "upper", "xdigit"};
-    int k = 0;
-    while (k < 12 && (strncmp(names[k], name, n) != 0 || names[k][n] != 0))
-        k++;
-    switch (k) {
-    case 0: return isalnum(c) != 0;
-    case 1: return isalpha(c) != 0;
-    case 2: return isblank(c) != 0;
-    case 3: return iscntrl(c) != 0;
-    case 4: return isdigit(c) != 0;
-    case 5: return isgraph(c) != 0;
-    case 6: return islower(c) != 0;
-    case 7: return isprint(c) != 0;
-    case 8: return ispunct(c) != 0;
-    case 9: return isspace(c) != 0;
-    case 10: return isupper(c) != 0;
-    case 11: return isxdigit(c) != 0;
-    }
-    return -1;
+/* The class of <wctype.h> whose name is the n octets at name, or 0. */
+static int class_of(const char *name, int n) {
+    char text[8];
+    if (n >= (int)sizeof text)
+        return 0;
+    memcpy(text, name, (size_t)n);
+    text[n] = 0;
+    return wctype(text);
 }
 
 /* What ends [. or [= or [: after p, or NULL. */
@@ -154,7 +209,7 @@ static const char *closing(const char *p, int c) {
     return *p == 0 ? NULL : p;
 }
 
-/* One end of a range, or a single octet; -1 if it is wrong. */
+/* One end of a range, or a single character; -1 if it is wrong. */
 static int member(struct reader *r) {
     if (*r->p == '[' && (r->p[1] == '.' || r->p[1] == '=')) {
         const char *end = closing(r->p + 2, r->p[1]);
@@ -162,15 +217,17 @@ static int member(struct reader *r) {
             r->error = REG_EBRACK;
             return -1;
         }
-        if (end != r->p + 3) {
+        int c;
+        if (end == r->p + 2 || end != r->p + 2 + next(r->p + 2, &c)) {
             r->error = REG_ECOLLATE;
             return -1;
         }
-        int c = (unsigned char)r->p[2];
         r->p = end + 2;
         return c;
     }
-    return (unsigned char)*r->p++;
+    int c;
+    r->p += next(r->p, &c);
+    return c;
 }
 
 /* The [...] whose '[' has been read. */
@@ -193,15 +250,16 @@ static struct node *brackets(struct reader *r) {
                 r->error = REG_EBRACK;
                 return NULL;
             }
-            for (int c = 1; c < 256; c++) {
-                int in = in_class(r->p + 2, (int)(end - r->p) - 2, c);
-                if (in < 0) {
-                    r->error = REG_ECTYPE;
-                    return NULL;
-                }
-                if (in)
-                    put(s, c);
+            int class = class_of(r->p + 2, (int)(end - r->p) - 2);
+            if (class == 0) {
+                r->error = REG_ECTYPE;
+                return NULL;
             }
+            for (int c = 1; c < 128; c++) {
+                if (iswctype(c, class))
+                    put(s->bits, c);
+            }
+            s->classes |= 1 << class;
             r->p = end + 2;
             continue;
         }
@@ -217,20 +275,22 @@ static struct node *brackets(struct reader *r) {
             r->error = REG_ERANGE;
             return NULL;
         }
-        for (int c = low; c <= high; c++)
-            put(s, c);
+        if (!add_range(r, s, low, high))
+            return NULL;
     }
     r->p++;
     if (r->flags & REG_ICASE) {
+        s->icase = 1;
         for (int c = 'a'; c <= 'z'; c++) {
-            if (has(s, c) || has(s, toupper(c))) {
-                put(s, c);
-                put(s, toupper(c));
+            if (has(s->bits, c) || has(s->bits, toupper(c))) {
+                put(s->bits, c);
+                put(s->bits, toupper(c));
             }
         }
     }
     if (negate) {
-        for (int i = 0; i < 8; i++)
+        s->negate = 1;
+        for (int i = 0; i < 4; i++)
             s->bits[i] = ~s->bits[i];
         if (r->flags & REG_NEWLINE)
             s->bits[0] &= ~(1u << '\n');
@@ -277,21 +337,25 @@ static struct node *group(struct reader *r) {
 }
 
 static struct node *literal(struct reader *r, int c) {
-    if ((r->flags & REG_ICASE) && isalpha(c)) {
+    if ((r->flags & REG_ICASE) && (iswalpha(c) || towlower(c) != towupper(c))) {
         int k = new_set(r);
         if (k < 0)
             return NULL;
-        put(&r->g->sets[k], tolower(c));
-        put(&r->g->sets[k], toupper(c));
+        struct set *s = &r->g->sets[k];
+        s->icase = 1;
+        if (!add_range(r, s, towlower(c), towlower(c)) || !add_range(r, s, towupper(c), towupper(c)))
+            return NULL;
         return node(r, SET, k, 0, NULL, NULL);
     }
-    return node(r, OCTET, c, 0, NULL, NULL);
+    return node(r, CHARACTER, c, 0, NULL, NULL);
 }
 
-/* One octet, class, group or anchor; first says whether it begins a branch. */
+/* One character, class, group or anchor; first says whether it begins a
+   branch. */
 static struct node *atom(struct reader *r, int first) {
-    int c = (unsigned char)*r->p++;
-    int d = (unsigned char)*r->p;
+    int c, d;
+    r->p += next(r->p, &c);
+    int length = next(r->p, &d);
     switch (c) {
     case '.':
         return node(r, ANY, 0, 0, NULL, NULL);
@@ -323,7 +387,7 @@ static struct node *atom(struct reader *r, int first) {
             r->error = REG_EESCAPE;
             return NULL;
         }
-        r->p++;
+        r->p += length;
         if (!extended(r) && d == '(')
             return group(r);
         if (!extended(r) && d == ')') {
@@ -410,7 +474,7 @@ static struct node *branch(struct reader *r) {
     int first = 1;
     while (!at_end(r) && r->error == 0) {
         struct node *t = NULL;
-        /* A * that begins an expression is an octet in a basic one. */
+        /* A * that begins an expression is a character in a basic one. */
         if (!extended(r) && first && *r->p == '*') {
             r->p++;
             t = literal(r, '*');
@@ -461,12 +525,12 @@ static int emit(struct reader *r, int op, int x, int y) {
     return g->n++;
 }
 
-/* Whether everything that t matches is of one length. */
+/* Whether everything that t matches is of one length, in characters. */
 static int fixed(const struct node *t, long *length) {
     long a, b;
     *length = 0;
     switch (t->kind) {
-    case OCTET:
+    case CHARACTER:
     case ANY:
     case SET:
         *length = 1;
@@ -554,7 +618,7 @@ static void write_node(struct reader *r, const struct node *t) {
         return;
     }
     switch (t->kind) {
-    case OCTET: emit(r, I_OCTET, t->a, 0); break;
+    case CHARACTER: emit(r, I_CHARACTER, t->a, 0); break;
     case ANY: emit(r, I_ANY, 0, 0); break;
     case SET: emit(r, I_SET, t->a, 0); break;
     case BEGIN: emit(r, I_BEGIN, 0, 0); break;
@@ -589,16 +653,23 @@ static void beginnings(struct program *g, int at, char *seen) {
         seen[at] = 1;
         const struct step *s = &g->steps[at];
         switch (s->op) {
-        case I_OCTET:
-            put(&g->first, s->x);
+        case I_CHARACTER: {
+            char text[4];
+            utf8_put(text, s->x);
+            put(g->first, (unsigned char)text[0]);
             return;
+        }
         case I_ANY:
-            memset(&g->first, 255, sizeof g->first);
+            memset(g->first, 255, sizeof g->first);
             return;
-        case I_SET:
-            for (int i = 0; i < 8; i++)
-                g->first.bits[i] |= g->sets[s->x].bits[i];
+        case I_SET: {
+            const struct set *set = &g->sets[s->x];
+            for (int i = 0; i < 4; i++)
+                g->first[i] |= set->bits[i];
+            if (set->negate || set->icase || set->classes != 0 || set->from < set->to)
+                memset(g->first + 4, 255, 4 * sizeof g->first[0]);
             return;
+        }
         case I_MATCH:
         case I_END:
         case I_BACK:
@@ -653,16 +724,18 @@ int regcomp(regex_t *re, const char *pattern, int flags) {
             beginnings(g, 0, seen);
         free(seen);
         g->begins = g->steps[0].op == I_BEGIN && !(flags & REG_NEWLINE);
+        /* An octet that is of no character could be found inside one. */
         int n = 0;
-        while (g->steps[n].op == I_OCTET)
+        while (g->steps[n].op == I_CHARACTER && (g->steps[n].x & ~0x7f) != 0xdc80)
             n++;
         if (n > 0 && g->steps[n].op == I_MATCH) {
             /* Without memory for it, the program does. */
-            g->plain = malloc(n + 1);
+            g->plain = malloc(4 * n + 1);
+            int size = 0;
             for (int i = 0; i < n && g->plain != NULL; i++)
-                g->plain[i] = (char)g->steps[i].x;
+                size += utf8_put(g->plain + size, g->steps[i].x);
             if (g->plain != NULL)
-                g->plain[n] = 0;
+                g->plain[size] = 0;
         }
     }
     re->__program = g;
@@ -680,6 +753,7 @@ void regfree(regex_t *re) {
         return;
     free(g->steps);
     free(g->sets);
+    free(g->ranges);
     free(g->plain);
     free(g);
     re->__program = NULL;
@@ -696,7 +770,7 @@ struct run {
     /* For each step, where it was seen last, and its slots now. */
     long *seen;
     long *kept;
-    /* The steps that wait for an octet. */
+    /* The steps that wait for a character. */
     int *list;
     int n;
     long *now;                    /* the slots of the way being followed */
@@ -806,9 +880,11 @@ static int follow_all(struct run *r, const char *text) {
     r->n = 0;
     for (int k = 0; k < g->n; k++)
         r->seen[k] = -1;
-    for (long i = 0;; i++) {
-        int c = (unsigned char)text[i];
-        if (!r->found && (g->empty || has(&g->first, c)) && !(g->begins && i > 0)) {
+    int length;
+    for (long i = 0;; i += length) {
+        int c;
+        length = next(text + i, &c);
+        if (!r->found && (g->empty || has(g->first, (unsigned char)text[i])) && !(g->begins && i > 0)) {
             for (int k = 1; k < r->size; k++)
                 r->now[k] = -1;
             r->now[0] = i;
@@ -818,7 +894,7 @@ static int follow_all(struct run *r, const char *text) {
             return 1;
         if (c == 0 || (r->n == 0 && (r->found || g->begins)))
             return r->found;
-        /* What waits takes the octet, and becomes what is followed next. */
+        /* What waits takes the character, and becomes what is followed next. */
         int n = r->n;
         memcpy(old, r->list, n * sizeof(int));
         r->n = 0;
@@ -826,14 +902,14 @@ static int follow_all(struct run *r, const char *text) {
             copy(r, kept + (long)k * r->size, r->kept + (long)old[k] * r->size);
         for (int k = 0; k < n; k++) {
             const struct step *s = &g->steps[old[k]];
-            int takes = s->op == I_OCTET ? c == s->x
-                      : s->op == I_SET ? has(&g->sets[s->x], c)
+            int takes = s->op == I_CHARACTER ? c == s->x
+                      : s->op == I_SET ? in_set(g, &g->sets[s->x], c)
                       : c != '\n' || !(g->flags & REG_NEWLINE);
             const long *slots = kept + (long)k * r->size;
             if (!takes || (r->found && slots[0] > r->best[0]))
                 continue;
             copy(r, r->now, slots);
-            follow(r, old[k] + 1, i + 1);
+            follow(r, old[k] + 1, i + length);
         }
     }
 }
@@ -867,13 +943,18 @@ static int push(struct stack *s, int at, long i) {
     return 1;
 }
 
-static int same(const struct program *g, const char *a, const char *b, long n) {
-    for (long k = 0; k < n; k++) {
-        int c = (unsigned char)a[k], d = (unsigned char)b[k];
-        if (c != d && (!(g->flags & REG_ICASE) || tolower(c) != tolower(d)))
-            return 0;
+/* How many octets of b are the same characters as the n octets at a, or -1.
+   Without regard to case, they may be more or fewer. */
+static long same(const struct program *g, const char *a, const char *b, long n) {
+    long at = 0;
+    for (long k = 0; k < n;) {
+        int c, d;
+        k += next(a + k, &c);
+        at += next(b + at, &d);
+        if (c != d && (!(g->flags & REG_ICASE) || towlower(c) != towlower(d)))
+            return -1;
     }
-    return 1;
+    return at;
 }
 
 /* Tries every way from octet start on. Returns 0, or REG_ESPACE. */
@@ -889,12 +970,12 @@ static int try_all(struct run *r, long start, struct stack *stack) {
     long i = start;
     for (;;) {
         const struct step *s = &g->steps[at];
-        int c = (unsigned char)text[i];
+        int c, length = next(text + i, &c);
         int goes = 1;
         int slot = -1;
         switch (s->op) {
-        case I_OCTET: goes = c == s->x; break;
-        case I_SET: goes = has(&g->sets[s->x], c); break;
+        case I_CHARACTER: goes = c == s->x; break;
+        case I_SET: goes = in_set(g, &g->sets[s->x], c); break;
         case I_ANY: goes = c != 0 && (c != '\n' || !(g->flags & REG_NEWLINE)); break;
         case I_BEGIN: goes = at_begin(g, text, i, r->flags); break;
         case I_END: goes = at_finish(g, text, i, r->flags); break;
@@ -904,10 +985,10 @@ static int try_all(struct run *r, long start, struct stack *stack) {
         case I_LEAVE: goes = now[r->slots + s->x] != i; break;
         case I_BACK: {
             long from = now[g->tags + 1 + 2 * s->x], to = now[g->tags + 2 + 2 * s->x];
-            goes = from >= 0 && to >= from && (long)strlen(text + i) >= to - from
-                && same(g, text + from, text + i, to - from);
+            long size = from >= 0 && to >= from ? same(g, text + from, text + i, to - from) : -1;
+            goes = size >= 0;
             if (goes)
-                i += to - from;
+                i += size;
             break;
         }
         case I_MATCH:
@@ -927,7 +1008,7 @@ static int try_all(struct run *r, long start, struct stack *stack) {
         }
         if (goes) {
             if (s->op <= I_SET)
-                i++;
+                i += length;
             if (s->op == I_JUMP)
                 at = s->x;
             else if (s->op == I_SPLIT) {
@@ -955,11 +1036,13 @@ static int one_by_one(struct run *r, const char *text) {
     struct stack stack;
     memset(&stack, 0, sizeof stack);
     int err = 0;
-    for (long i = 0; !r->found && err == 0; i++) {
-        if (r->g->empty || has(&r->g->first, (unsigned char)text[i]))
+    for (long i = 0; !r->found && err == 0;) {
+        if (r->g->empty || has(r->g->first, (unsigned char)text[i]))
             err = try_all(r, i, &stack);
         if (text[i] == 0 || r->g->begins)
             break;
+        int c;
+        i += next(text + i, &c);
     }
     free(stack.turns);
     return err;
@@ -975,7 +1058,7 @@ int regexec(const regex_t *re, const char *text, size_t n, regmatch_t *match, in
             return REG_NOMATCH;
         for (size_t k = 0; k < n; k++) {
             match[k].rm_so = k == 0 ? found - text : -1;
-            match[k].rm_eo = k == 0 ? match[k].rm_so + g->n - 1 : -1;
+            match[k].rm_eo = k == 0 ? match[k].rm_so + (regoff_t)strlen(g->plain) : -1;
         }
         return 0;
     }
@@ -1025,7 +1108,7 @@ size_t regerror(int code, const regex_t *re, char *buf, size_t size) {
         "no error",
         "no match",
         "not a regular expression",
-        "[. .] or [= =] with something else than an octet",
+        "[. .] or [= =] with something else than a character",
         "a class that does not exist in [: :]",
         "a backslash at the end",
         "a \\ and a number without a ( ) of that number before it",

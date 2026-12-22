@@ -1,7 +1,8 @@
-// cut: writes parts of each line of files, or of standard input: with -b or -c
-// the octets of a list, such as 1-3,7,10-, and with -f the fields, which -d
-// separates, a tab by default; -s leaves out lines without a separator
-// (ADR-0092).
+// cut: writes parts of each line of files, or of standard input: with -b the
+// octets of a list, such as 1-3,7,10-, with -c the characters, and with -f the
+// fields, which -d separates, a tab by default. -s leaves out lines without a
+// separator, and -b with -n writes a character only if its last octet is in the
+// list (ADR-0092, ADR-0096).
 module Cut;
 
 import System;
@@ -55,6 +56,7 @@ func main(argc: int, argv: char **) -> int {
     int kind = 0;
     TOString separator = "\t";
     bool separated = false;
+    bool whole = false;
     int status = 0;
     do {
         for (int c = options.next(); c != 0; c = options.next()) {
@@ -72,6 +74,7 @@ func main(argc: int, argv: char **) -> int {
                 separator = options.value();
                 break;
             case 'n':
+                whole = true;
                 break;
             case 's':
                 separated = true;
@@ -80,7 +83,7 @@ func main(argc: int, argv: char **) -> int {
                 return usage(form);
             }
         }
-        if (kind == 0 || separator.length() != 1) {
+        if (kind == 0 || separator.characters() != 1) {
             return usage(form);
         }
         TOFile out = TOFile.standardOutput();
@@ -92,11 +95,11 @@ func main(argc: int, argv: char **) -> int {
             do {
                 TOFile f = try TOFile.input(args.at(i));
                 for (;;) {
-                    guard let whole = try f.readLine() else {
+                    guard let read = try f.readLine() else {
                         break;
                     }
-                    int n = whole.length();
-                    TOString line = whole.octet(at: n - 1) == '\n' ? whole.substring(from: 0, to: n - 1) : whole;
+                    int n = read.length();
+                    TOString line = read.octet(at: n - 1) == '\n' ? read.substring(from: 0, to: n - 1) : read;
                     TOData made = TOData();
                     if (kind == 'f') {
                         TOArray<TOString> fields = line.components(separatedBy: separator);
@@ -117,10 +120,15 @@ func main(argc: int, argv: char **) -> int {
                             }
                         }
                     } else {
-                        for (int k = 0; k < line.length(); k++) {
-                            if (list.contains(k + 1)) {
-                                made.append(string: line.substring(from: k, to: k + 1));
+                        int characters = 0;
+                        int k = 0;
+                        while (k < line.length()) {
+                            int end = kind == 'b' && !whole ? k + 1 : line.index(after: k);
+                            characters++;
+                            if (list.contains(kind == 'b' ? end : characters)) {
+                                made.append(octets: line.cString() + k, count: end - k);
                             }
+                            k = end;
                         }
                     }
                     made.append(string: "\n");

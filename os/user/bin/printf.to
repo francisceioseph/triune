@@ -130,7 +130,7 @@ class Printer {
         }
         const char *s = word.cString();
         if (s[0] == '"' || s[0] == '\'') {
-            return (unsigned long)(unsigned char)s[1];
+            return s[1] == 0 ? 0 : (unsigned long)word.character(at: 1);
         }
         char *end = (char *)s;
         errno = 0;
@@ -161,7 +161,7 @@ class Printer {
         }
         const char *s = word.cString();
         if (s[0] == '"' || s[0] == '\'') {
-            return (double)(unsigned char)s[1];
+            return s[1] == 0 ? 0.0 : (double)word.character(at: 1);
         }
         char *end = (char *)s;
         errno = 0;

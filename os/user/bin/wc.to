@@ -1,14 +1,24 @@
 // wc: counts the lines, words and octets of files or standard input.
-// -l, -w and -c choose which counts to show.
+// -l, -w, -c and -m choose which counts to show; -m is for characters, of UTF-8
+// (ADR-0096).
 module Wc;
 
 import System;
 
+cimport "utf8.h";
+
 class Counter {
     readonly long lines;
     readonly long words;
+    readonly long characters;
     readonly long octets;
     private bool inWord;
+
+    // Counts the characters of d, which are whole, and what else there is of them.
+    func count(characters d: TOData) {
+        _characters += utf8_count((const char *)d.octets(), d.count());
+        self.count(d);
+    }
 
     // Counts the octets of d, which continue what was counted before.
     func count(_ d: TOData) {
@@ -32,12 +42,14 @@ class Counter {
     func add(_ other: Counter) {
         _lines += other.lines;
         _words += other.words;
+        _characters += other.characters;
         _octets += other.octets;
     }
 }
 
 private bool showLines = true;
 private bool showWords = true;
+private bool showCharacters = false;
 private bool showOctets = true;
 
 // The counts that were chosen, each in a field of 7.
@@ -52,6 +64,12 @@ func counts(_ c: Counter) -> TOString {
         }
         out = out.appending(#(c.words).description().padded(toWidth: 7));
     }
+    if (showCharacters) {
+        if (out.length() > 0) {
+            out = out.appending(" ");
+        }
+        out = out.appending(#(c.characters).description().padded(toWidth: 7));
+    }
     if (showOctets) {
         if (out.length() > 0) {
             out = out.appending(" ");
@@ -65,13 +83,18 @@ func counts(_ c: Counter) -> TOString {
 // status.
 func count(_ file: TOFile, _ name: TOString?, _ total: Counter) -> int {
     Counter c = Counter();
+    TOData rest = TOData();
     do {
         for (;;) {
-            TOData d = try file.read(max: 512);
+            TOData d = showCharacters ? try file.read(characters: 512, rest) : try file.read(max: 512);
             if (d.count() == 0) {
                 break;
             }
-            c.count(d);
+            if (showCharacters) {
+                c.count(characters: d);
+            } else {
+                c.count(d);
+            }
         }
     } catch let e {
         try? TOFile.standardError().write("wc: ".appending(name ?? "-").appending(": ").appending(e.message()).appending("\n"));
@@ -91,7 +114,7 @@ func main(argc: int, argv: char **) -> int {
     bool chosen = false;
     for (int c = options.next(); c != 0; c = options.next()) {
         if (c == '?') {
-            return usage("wc [-clw] [FILE...]");
+            return usage("wc [-clmw] [FILE...]");
         }
         if (!chosen) {
             chosen = true;
@@ -101,8 +124,8 @@ func main(argc: int, argv: char **) -> int {
         }
         showLines = showLines || c == 'l';
         showWords = showWords || c == 'w';
-        // A character is an octet here.
-        showOctets = showOctets || c == 'c' || c == 'm';
+        showCharacters = showCharacters || c == 'm';
+        showOctets = showOctets || c == 'c';
     }
     TOArray<TOString> args = options.rest();
     Counter total = Counter();

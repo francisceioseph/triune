@@ -268,10 +268,7 @@ public class TOTextView : TOView {
     }
 
     private func type(_ k: int) {
-        char c[2];
-        c[0] = (char)k;
-        c[1] = 0;
-        TOString s = TOString(cString: c);
+        TOString s = characterString(k);
         TOTextChange? last = self.open();
         if (k != '\n' && last != nil && last?.grow(s, _line, _column)) {
             self.follow((TOTextChange)last);
@@ -288,7 +285,7 @@ public class TOTextView : TOView {
         } else if (last != nil && last?.shrink(_line, _column)) {
             self.follow((TOTextChange)last);
         } else if (_column > 0) {
-            self.replace(_line, _column - 1, to: _line, _column, with: "");
+            self.replace(_line, _text.before(_line, _column), to: _line, _column, with: "");
         } else if (_line > 0) {
             self.replace(_line - 1, _text.length(_line - 1), to: _line, 0, with: "");
         }
@@ -299,7 +296,7 @@ public class TOTextView : TOView {
         if (selects) {
             self.insert("");
         } else if (_column < _text.length(_line)) {
-            self.replace(_line, _column, to: _line, _column + 1, with: "");
+            self.replace(_line, _column, to: _line, _text.after(_line, _column), with: "");
         } else if (_line + 1 < _text.count()) {
             self.replace(_line, _column, to: _line + 1, 0, with: "");
         }
@@ -436,13 +433,13 @@ public class TOTextView : TOView {
     }
 
     // And at a column of a row. The end of a row that goes on is the start of the
-    // next, so there the cursor stays before its last octet.
+    // next, so there the cursor stays before its last character.
     private func goTo(_ l: tword, _ r: int, _ c: int, selecting yes: bool) {
         tword from = _text.start(l, row: r);
         tword end = _text.start(l, row: r + 1);
         int i = drawingContext().index(octets: _text.octets(l) + from, count: (int)(end - from), at: c);
         tword to = from + (tword)i;
-        self.move(l, to == end && r + 1 < _text.rowCount(l) ? end - 1 : to, selecting: yes);
+        self.move(l, to == end && r + 1 < _text.rowCount(l) ? _text.before(l, end) : to, selecting: yes);
     }
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
@@ -515,14 +512,14 @@ public class TOTextView : TOView {
         }
         if (k == keyLeft) {
             if (c > 0) {
-                c--;
+                c = _text.before(l, c);
             } else if (l > 0) {
                 l--;
                 c = _text.length(l);
             }
         } else if (k == keyRight) {
             if (c < _text.length(l)) {
-                c++;
+                c = _text.after(l, c);
             } else if (l + 1 < _text.count()) {
                 l++;
                 c = 0;
@@ -531,7 +528,8 @@ public class TOTextView : TOView {
             c = _text.start(l, row: _text.row(l, c));
         } else if (k == keyEnd || k == 5) {
             int r = _text.row(l, c);
-            c = _text.start(l, row: r + 1) - (r + 1 < _text.rowCount(l) ? 1 : 0);
+            c = _text.start(l, row: r + 1);
+            c = r + 1 < _text.rowCount(l) ? _text.before(l, c) : c;
         } else {
             return false;
         }
@@ -544,7 +542,7 @@ public class TOTextView : TOView {
                          : self.moves(k, selecting: false)) {
             return true;
         }
-        bool types = k == 9 || k == 13 || k == 10 || k >= 32 && k < 127;
+        bool types = k == 9 || k == 13 || k == 10 || isTyped(k);
         if (!types && k != 127 && k != 8 && k != keyDelete && k != 11) {
             return false;
         }

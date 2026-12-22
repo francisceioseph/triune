@@ -6,6 +6,8 @@ import System;
 import TUI;
 import Terminal;
 
+cimport "utf8.h";
+
 private func say(_ s: TOString) {
     try? TOFile.standardOutput().write(s.appending("\n"));
     TOFile.standardOutput().flush();
@@ -17,11 +19,17 @@ private func show(_ t: TOCells, _ what: TOString, _ s: TOString, _ first: int) {
     t.take(s.cString(), count: s.length());
     say("\(what):");
     for (int r = first; r < t.rows; r++) {
-        char line[11];
-        memcpy(line, t.letters(of: r), 10);
-        int n = 10;
-        while (n > 0 && line[n - 1] == ' ') {
-            n--;
+        char line[41];
+        const tword *letters = t.letters(of: r);
+        int cells = 10;
+        while (cells > 0 && letters[cells - 1] == ' ') {
+            cells--;
+        }
+        int n = 0;
+        for (int i = 0; i < cells; i++) {
+            if (letters[i] != 0) {
+                n = n + utf8_put(line + n, (int)letters[i]);
+            }
         }
         line[n] = 0;
         say("  \(TOString(cString: line))|");
@@ -58,8 +66,13 @@ func main() -> int {
     show(t, "another screen", "\x1b[?1049h\x1b[2J\x1b[Hfull", 0);
     show(t, "and the first again", "\x1b[?1049l", 0);
     show(t, "UTF-8", "\x1b[2J\x1b[H\xc3\xa9\xe2\x88\x92z", 0);
+    show(t, "a letter in two parts", "\xff\xc3", 0);
+    show(t, "", "\xa7", 0);
+    show(t, "letters of two cells", "日本語x", 0);
+    show(t, "and what is over half of one", "\x1b[1;7H-", 0);
+    t.take(c"\x1b[1;4H", count: 6);
     show(t, "questions", "\x1b[6n\x1b[c\x1b[5n", 3);
-    show(t, "a title, and what is not known", "\x1b]0;hello\x07\x1b[99z\x1b(B\x1b[?25l\x1b[?1h", 3);
+    show(t, "a title, and what is not known", "\x1b]0;hello é\x07\x1b[99z\x1b(B\x1b[?25l\x1b[?1h", 3);
     say("title \(t.title ?? "none"), cursor \(t.cursorShown), keys \(t.keysOfApplication)");
     show(t, "cut in the middle", "\x1b[", 3);
     show(t, "", "3;4H.", 2);

@@ -12,6 +12,6 @@ orphan
 PID PPID SID TT      S COMMAND
   1    0   1 ?       S init
   8    1   8 console S sh
- 16    1  16 ?       S sleep
- 17    8   8 console R ps
+ 17    1  17 ?       S sleep
+ 19    8   8 console R ps
 / $ kill -9 $$

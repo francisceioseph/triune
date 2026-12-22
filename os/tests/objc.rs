@@ -508,7 +508,7 @@ fn changes_of_text_come_undone() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
         output,
-        "56 octets in 11 lines\n\
+        "24 octets in 4 lines\n\
          a program is not text\n\
          1 2: 1 2 -1 -1\n\
          -1\n"
@@ -519,7 +519,7 @@ fn changes_of_text_come_undone() {
 /// terminal: the same body as on the screen, in cells.
 #[test]
 fn a_scene_in_the_terminal() {
-    let input = "\r\r\tAda\r!\t+\x1b[D \t \t\x1b[C\tth\r\x1bq";
+    let input = "\r\r\tÁdç日\x7f\x7fã\r!\t+\x1b[D \t \t\x1b[C\tth\r\x1bq";
     let (stop, output) = run_to_with("scene", input.as_bytes());
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let mut screen = screen::Screen::new(24, 80);
@@ -527,13 +527,13 @@ fn a_scene_in_the_terminal() {
     let lines: Vec<&str> = screen.left[0].lines().map(str::trim_end).collect();
     // The room that is left is the list's, and 0t1TT = 5.
     let right = |text: &str| format!("{text:>76}");
-    assert_eq!(lines[1], "  Hello, Ada!");
+    assert_eq!(lines[1], "  Hello, Ádã!");
     assert_eq!(lines[3], right("2"));
     assert_eq!(lines[5], format!("  [ Less ]{:>68}", "[ More ]"));
     assert_eq!(
         lines[7..14],
         [
-            "   Name  Ada!",
+            "   Name  Ádã!",
             "  Trits  000 +0+",
             "",
             "  [x] Loud   Ten    Three    More",
@@ -544,7 +544,7 @@ fn a_scene_in_the_terminal() {
     );
     assert_eq!(lines[21..], ["  10     LOUD   base 1", "  last"]);
     assert!(
-        screen.text().contains("opened three for Ada!"),
+        screen.text().contains("opened three for Ádã!"),
         "{}",
         screen.text()
     );

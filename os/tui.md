@@ -9,7 +9,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 | Class | What it is |
 |-------|------------|
 | `TOContext` | what views draw on: it measures text and draws the parts of the controls ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)) |
-| `TOScreen` | the context of the terminal: its window as a grid of cells, each an octet and a style |
+| `TOScreen` | the context of the terminal: its window as a grid of cells, each a character and a style ([ADR-0096](../docs/adr/0096-text-is-utf-8.md)) |
 | `TOKeyboard` | the keys typed, the cursor keys decoded |
 | `TOResponder` | something that handles keys, or passes them on |
 | `TOView` | a rectangle of the screen that draws itself and holds other views |
@@ -32,7 +32,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 - **Drawing:**
   - `clear()` blanks the cells;
   - `put(_:row:column:style:)` writes text, cut at the right edge;
-  - `put(octets:count:row:column:style:)` writes octets from C, showing a control octet such as a tab as a blank;
+  - `put(octets:count:row:column:style:)` writes octets from C, showing a control octet such as a tab as a blank; a character of East Asia takes two cells, and a mark over another letter is left out;
   - `fill(row:column:height:width:octet:style:)` fills a rectangle;
   - `box(row:column:height:width:style:)` draws a frame with `+`, `-` and `|`.
 - **The cursor:** `showCursor(row:column:)` places it after the next refresh, and `hideCursor()` hides it.
@@ -45,7 +45,7 @@ A full-screen program puts the terminal in raw mode ([ADR-0047](../docs/adr/0047
 
 `next(timeout:)` gives the next key, waiting at most that many tenths of a second, or for ever with 0. It gives `keyNone` if no key came.
 
-- An octet is its own key: `'a'`, 13 for Enter, 127 for Backspace, 3 for Ctrl-C.
+- A character is its own key, by its number in Unicode: `'a'`, 13 for Enter, 127 for Backspace, 3 for Ctrl-C, 231 for ç. `isTyped(_:)` says whether a key is text, and `characterString(_:)` gives its string. The other keys are numbers above those of Unicode.
 - The cursor keys and the keys of the editing pad come as escape sequences, and give `keyUp`, `keyDown`, `keyLeft`, `keyRight`, `keyHome`, `keyEnd`, `keyPageUp`, `keyPageDown`, `keyInsert`, `keyDelete` and `keyBackTab` (Shift-Tab). A sequence the library does not know gives `keyUnknown`.
 - Escape alone is 27. The library tells it from the start of a sequence by waiting a tenth of a second for what follows, through `VTIME`.
 - Alt with a key is `keyAlt` plus the key, such as `keyAlt + 'c'` ([ADR-0065](../docs/adr/0065-alt-commands.md)). It is for commands: letters alone are typed, or find a line of a list.
@@ -183,7 +183,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
 - **Paint** is `TOPaint`, of the module [Paint](user/lib/to/Paint.to), a scene like Edit's. Its tools are at its left: pencil, eraser, line, rectangle, ellipse, fill and text, also as Alt 1 to Alt 7. The 27 colors under the picture are those whose channels are −13, 0 or 13; the trits of the chosen color's red, green and blue are under them, and a click on a trit changes it. A stroke draws on the picture, and Undo keeps the rectangle that it changed, before and after, up to 512 000 trytes for all. Pictures are kept in PPM files ([ADR-0076](../docs/adr/0076-pictures-in-ppm-files.md)), with New, Open, Save, Save As and Revert in its menu; Files opens a `.ppm` file in Paint.
 - **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
 - **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
-- **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, and Noto Sans Mono at 13, regular and bold, for `drawCells`, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
+- **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, and Noto Sans Mono at 13, regular and bold, for `drawCells`. The faces of 13 pixels have 356 characters, those of Latin letters and common signs; `fontEntry(_:_:)` finds one. It is under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
 
 ### Colors
 
@@ -291,7 +291,7 @@ Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height 
 
 The module [Terminal](user/lib/to/Terminal.to) has three classes ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)):
 
-- `TOCells` is a terminal without a screen: `take(_:count:)` gets what a program writes, and `letters(of:)`, `styles(of:)`, `row` and `column` say what it shows. `answer` gets what the terminal says to the program.
+- `TOCells` is a terminal without a screen: `take(_:count:)` gets what a program writes, and `letters(of:)`, a word for each cell, `styles(of:)`, `row` and `column` say what it shows. `answer` gets what the terminal says to the program.
 - `TOCellsView` shows a `TOCells`, and gives `typed` the octets for each key.
 - `TOTerminalWindow` runs a program in a window. After it is shown, `listen(in:)` tells the application to watch it.
 

@@ -1,45 +1,42 @@
-/* fnmatch.c: patterns of the shell: * any string, ? any octet, [...] one of a
-   class, [!...] one outside it, \c the octet c. */
-#include <ctype.h>
+/* fnmatch.c: patterns of the shell: * any string, ? any character, [...] one of
+   a class, [!...] one outside it, \c the character c. The characters are those
+   of UTF-8 (ADR-0096). */
 #include <fnmatch.h>
 #include <string.h>
-
-static const char *const classes[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
-                                      "lower", "print", "punct", "space", "upper", "xdigit"};
+#include <utf8.h>
+#include <wctype.h>
 
 /* Whether c is in the class whose name is the n octets at name. */
 static int in_class(const char *name, int n, int c) {
-    int k = 0;
-    while (k < 12 && (strncmp(classes[k], name, n) != 0 || classes[k][n] != 0))
-        k++;
-    switch (k) {
-    case 0: return isalnum(c);
-    case 1: return isalpha(c);
-    case 2: return isblank(c);
-    case 3: return iscntrl(c);
-    case 4: return isdigit(c);
-    case 5: return isgraph(c);
-    case 6: return islower(c);
-    case 7: return isprint(c);
-    case 8: return ispunct(c);
-    case 9: return isspace(c);
-    case 10: return isupper(c);
-    case 11: return isxdigit(c);
-    }
-    return 0;
+    char text[8];
+    if (n >= (int)sizeof text)
+        return 0;
+    memcpy(text, name, (size_t)n);
+    text[n] = 0;
+    return iswctype(c, wctype(text)) != 0;
 }
 
-/* One octet of the class at p, maybe behind a backslash or as [.x.] or [=x=];
-   *end is what follows. */
+/* The character at s, of a string with a 0 at its end; returns its length. */
+static int next(const char *s, int *c) {
+    *c = (unsigned char)*s;
+    return *c < 0x80 ? 1 : utf8_get(s, 4, c);
+}
+
+/* One character of the class at p, maybe behind a backslash or as [.x.] or
+   [=x=]; *end is what follows. */
 static int member(const char *p, int flags, const char **end) {
+    int c;
     if (*p == '\\' && !(flags & FNM_NOESCAPE) && p[1] != 0)
         p++;
-    else if (*p == '[' && (p[1] == '.' || p[1] == '=') && p[2] != 0 && p[3] == p[1] && p[4] == ']') {
-        *end = p + 5;
-        return (unsigned char)p[2];
+    else if (*p == '[' && (p[1] == '.' || p[1] == '=') && p[2] != 0) {
+        const char *after = p + 2 + next(p + 2, &c);
+        if (after[0] == p[1] && after[1] == ']') {
+            *end = after + 2;
+            return c;
+        }
     }
-    *end = p + 1;
-    return (unsigned char)*p;
+    *end = p + next(p, &c);
+    return c;
 }
 
 /* Whether c is in the class after the '[' at p: 1 or 0, with *end after its
@@ -76,7 +73,7 @@ int fnmatch(const char *p, const char *s, int flags) {
        to match more when the rest does not. */
     const char *star = NULL, *from = NULL;
     for (;;) {
-        int c = (unsigned char)*s;
+        int c, length = next(s, &c);
         int hidden = c == '.' && (flags & FNM_PERIOD)
             && (s == start || ((flags & FNM_PATHNAME) && s[-1] == '/'));
         int wild = c != 0 && !hidden && (c != '/' || !(flags & FNM_PATHNAME));
@@ -89,31 +86,30 @@ int fnmatch(const char *p, const char *s, int flags) {
         }
         if (*p == 0 && c == 0)
             return 0;
-        const char *next = p + 1;
+        const char *after = p + 1;
         int same = 0;
         if (*p == '?')
             same = wild;
         else {
-            int in = *p == '[' ? in_brackets(p, c, flags, &next) : -1;
+            int in = *p == '[' ? in_brackets(p, c, flags, &after) : -1;
             if (in >= 0)
                 same = in && wild;
             else {
-                next = p + 1;
-                if (*p == '\\' && !(flags & FNM_NOESCAPE) && p[1] != 0) {
+                if (*p == '\\' && !(flags & FNM_NOESCAPE) && p[1] != 0)
                     p++;
-                    next++;
-                }
-                same = c != 0 && (unsigned char)*p == c;
+                int want;
+                after = p + next(p, &want);
+                same = c != 0 && want == c;
             }
         }
         if (same) {
-            p = next;
-            s++;
+            p = after;
+            s += length;
             continue;
         }
         if (star == NULL || *from == 0 || (*from == '/' && (flags & FNM_PATHNAME)))
             return FNM_NOMATCH;
-        from++;
+        from += next(from, &length);
         s = from;
         p = star;
     }

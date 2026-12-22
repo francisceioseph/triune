@@ -1,20 +1,37 @@
 // Every letter of the fonts of the kit over pixels (ADR-0063), for the test to
 // compare with their drawing: three lines of ASCII in each style, then in other
-// colors, then in the cells of a terminal (ADR-0089). q quits.
+// colors, then in the cells of a terminal (ADR-0089), and four of what is not ASCII
+// in each but the large one (ADR-0096). q quits.
 module Main;
 
 import Canvas;
 import System;
 import TUI;
 
+cimport "utf8.h";
+
 class Cells : TOView {
     public TOString text;
     public int style;
 
     func draw(on screen: TOContext) {
-        screen.drawCells(self.text.cString(), count: self.text.length(), row: 1, column: 0,
-                         style: self.style);
+        tword cells[64];
+        int n = 0;
+        for (int i = 0; i < self.text.length(); i = self.text.index(after: i)) {
+            cells[n] = (tword)self.text.character(at: i);
+            n++;
+        }
+        screen.drawCells(cells, count: n, row: 1, column: 0, style: self.style);
     }
+}
+
+// The characters from a to b.
+func characters(_ a: int, _ b: int) -> TOString {
+    TOString out = "";
+    for (int c = a; c <= b; c++) {
+        out = out.appending(characterString(c));
+    }
+    return out;
 }
 
 class Letters : TOApplication {
@@ -23,14 +40,16 @@ class Letters : TOApplication {
         int row = 0;
         TOArray<TOString> lines = [" !\"#$%&'()*+,-./0123456789:;<=>?",
                                    "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_",
-                                   "`abcdefghijklmnopqrstuvwxyz{|}~"];
+                                   "`abcdefghijklmnopqrstuvwxyz{|}~",
+                                   characters(0xc0, 0xff), characters(0x100, 0x13f),
+                                   characters(0x140, 0x17f), "ȘșȚț‘’“”„–—…•€™←→≤"];
         int styles[4];
         styles[0] = 0;
         styles[1] = styleBold;
         styles[2] = styleLarge;
         styles[3] = colors(colorYellow, colorBlue);
         for (int i = 0; i < 4; i++) {
-            for (int j = 0; j < 3; j++) {
+            for (int j = 0; j < (i == 2 ? 3 : 7); j++) {
                 TOLabel l = TOLabel(text: lines.at(j), row: row, column: 10, width: 1000);
                 l.style = styles[i];
                 l.setFrame(row: row, column: 10, height: c.lineHeight(style: styles[i]),
@@ -39,10 +58,10 @@ class Letters : TOApplication {
                 row = row + l.height;
             }
         }
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 14; i++) {
             Cells v = Cells(row: row, column: 10, height: 18, width: 1000);
-            v.text = lines.at(i % 3);
-            v.style = i < 3 ? 0 : styleBold;
+            v.text = lines.at(i % 7);
+            v.style = i < 7 ? 0 : styleBold;
             self.add(v);
             row = row + 18;
         }

@@ -63,6 +63,9 @@ public class TOTransfer {
     // name with end after it, cut to what the file system keeps of a name.
     public class func name(_ name: TOString, _ end: TOString) -> TOString {
         int room = longestName - end.length();
+        while (name.length() > room && room > 0 && name.octet(at: room) / 64 == 2) {
+            room--;                       // a character is not cut in two
+        }
         return (name.length() > room ? name.substring(from: 0, to: room) : name).appending(end);
     }
 

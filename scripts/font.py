@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Packs os/fonts/noto-sans.txt into the module os/user/lib/to/Font.to (ADR-0063).
+"""Packs os/fonts/noto-sans.txt into the module os/user/lib/to/Font.to (ADR-0063,
+ADR-0096).
 
     python3 scripts/font.py           writes the module
     python3 scripts/font.py --check   says whether it is up to date
@@ -14,7 +15,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "os/fonts/noto-sans.txt"
 MODULE = ROOT / "os/user/lib/to/Font.to"
-FACES = ["regular", "bold", "display", "fixed", "fixed-bold"]
+# In the order of the tables. The large letters are those of ASCII only.
+FACES = ["regular", "bold", "fixed", "fixed-bold", "display"]
+# The characters that are not ASCII: Latin-1 and Latin Extended-A but for the
+# blank and the hyphen that is not seen, then others, in order.
+FIRST, LAST = 0xA0, 0x17F
+SIGNS = [
+    *range(0x218, 0x21C),  # the Ș and Ț of Romanian
+    0x1E9E,
+    *range(0x2010, 0x2016),
+    *range(0x2018, 0x201F),
+    *range(0x2020, 0x2023),
+    0x2026,
+    0x2030,
+    0x2039,
+    0x203A,
+    0x20AC,
+    0x2122,
+    *range(0x2190, 0x2194),
+    0x2212,
+    0x221E,
+    0x2248,
+    0x2260,
+    0x2264,
+    0x2265,
+]
+OTHERS = [*(c for c in range(FIRST, LAST + 1) if c not in (0xA0, 0xAD)), *SIGNS]
+ENTRIES = 95 + LAST - FIRST + 1 + len(SIGNS)
 LEVELS = ".123#"
 # A mask holds two levels, as its 1s and its −1s: a drawing is two masks.
 PAIR = ({"#": 1, "2": -1}, {"3": 1, "1": -1})
@@ -39,7 +66,7 @@ def parse(text):
             raise ValueError(f"line {number}: {line!r}")
     for name in FACES:
         height, _, glyphs = faces[name]
-        for c in map(chr, range(33, 127)):
+        for c in map(chr, [*range(33, 127), *(OTHERS if name != "display" else [])]):
             top, left, _, rows = glyphs[c]
             if len({len(r) for r in rows}) != 1 or not 0 <= top <= height - len(rows) or left < 0:
                 raise ValueError(f"the rows of {c} of {name} do not fit")
@@ -79,7 +106,9 @@ def module(faces):
     masks, starts, widths, tops, lefts, heights, advances = [], [], [], [], [], [], []
     for name in FACES:
         _, blank, glyphs = faces[name]
-        for code in range(32, 127):
+        glyphs["\xad"] = glyphs["-"]
+        others = [*range(FIRST, LAST + 1), *SIGNS] if name != "display" else []
+        for code in [*range(32, 127), *others]:
             top, left, advance, rows = glyphs.get(chr(code), (0, 0, blank, []))
             starts.append(len(masks))
             widths.append(len(rows[0]) if rows else 0)
@@ -93,13 +122,34 @@ def module(faces):
         "// scripts/font.py from os/fonts/noto-sans.txt: change that, not this. The\n"
         "// letters are under the SIL Open Font License: see os/fonts/OFL.txt.\n"
         "//\n"
-        "// Character c, 32 to 126, is entry c - 32, its bold form is 95 entries after,\n"
-        "// and its large form, for the value that a window is about, 190. In the font of\n"
-        "// terminals, whose letters are all as wide, it is 285 after, or 380 in bold. Its\n"
-        "// two masks start at fontMasks[fontStarts[i]], one after the other, each as GLYPH of\n"
-        "// /dev/screen takes it. In the first 1 is the color of the text, and -1 half of\n"
-        "// it; in the second 1 is three quarters, and -1 one.\n"
+        "// A character is an entry of the tables, which fontEntry tells for its number in\n"
+        "// Unicode and a face: 0, or fontBold, or fontDisplay for the value that a window\n"
+        "// is about, which has ASCII only, or for terminals, whose letters are all as wide,\n"
+        "// fontFixed, or fontFixed + fontBold. What has no drawing is a question mark. The\n"
+        "// two masks of entry i start at fontMasks[fontStarts[i]], one after the other, each\n"
+        "// as GLYPH of /dev/screen takes it. In the first 1 is the color of the text, and -1\n"
+        "// half of it; in the second 1 is three quarters, and -1 one.\n"
         "module Font;\n\n"
+        f"public int fontBold = {ENTRIES};\n"
+        f"public int fontFixed = {2 * ENTRIES};\n"
+        f"public int fontDisplay = {4 * ENTRIES};\n\n"
+        + table("signs", SIGNS, "short").replace("public", "private")
+        + "\npublic func fontEntry(_ c: int, _ face: int) -> int {\n"
+        "    if (c < 127) {\n"
+        "        return (c < 32 ? 0 : c - 32) + face;\n"
+        "    }\n"
+        "    if (face != fontDisplay) {\n"
+        f"        if (c >= {FIRST} && c <= {LAST}) {{\n"
+        f"            return c - {FIRST - 95} + face;\n"
+        "        }\n"
+        f"        for (int i = 0; i < {len(SIGNS)}; i++) {{\n"
+        "            if ((int)signs[i] == c) {\n"
+        f"                return i + {95 + LAST - FIRST + 1} + face;\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    return '?' - 32 + face;\n"
+        "}\n\n"
         f"public int fontHeight = {faces['regular'][0]};\n"
         f"public int displayHeight = {faces['display'][0]};\n"
         "// The most words that one mask takes, of a letter and of a large one.\n"
@@ -110,7 +160,7 @@ def module(faces):
         + table("fontWidths", widths, "tryte")
         + table("fontTops", tops, "tryte")
         + table("fontHeights", heights, "tryte")
-        + table("fontStarts", starts, "tryte")
+        + table("fontStarts", starts, "short")
         + table("fontMasks", masks, "tword")
     )
 
