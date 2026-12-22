@@ -21,6 +21,7 @@ word sys_fstat(void);
 word sys_exit(void);
 word sys_yield(void);
 word sys_kill(void);
+word sys_sigaltstack(void);
 word sys_rt_sigaction(void);
 word sys_rt_sigprocmask(void);
 word sys_rt_sigsuspend(void);
@@ -102,6 +103,7 @@ void syscall(void) {
     case 113: r = sys_clock_gettime(); break;
     case 124: r = sys_yield(); break;
     case 129: r = sys_kill(); break;
+    case 132: r = sys_sigaltstack(); break;
     case 133: r = sys_rt_sigsuspend(); break;
     case 134: r = sys_rt_sigaction(); break;
     case 135: r = sys_rt_sigprocmask(); break;

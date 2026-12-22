@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults) and [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory) and [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -21,12 +21,15 @@ tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 | below `0h3000000` | the kernel, RAM and devices | none |
 | `0h3000000` (= 1162261467) … | the text segment | read, execute |
 | from the data base | the data segment, its bss, then the heap that `brk` grows | read, write |
-| 1 549 664 460 … 1 549 681 955 | the stack, 8 pages of 2187 trytes | read, write |
+| 1 549 148 328 … 1 549 150 514 | a page that is never mapped | none |
+| 1 549 150 515 … 1 549 681 955 | the stack: at most 243 pages of 2187 trytes, from the top down | read, write |
 | `0h4000000` (= 1549681956) | the top of the stack | |
 
 Any other access is a fault, signal 11 (`SIGSEGV`, §2).
 
 A page is given when it is first touched, by the program or by a system call: zeros, or what the executable holds. After `fork` both processes see the memory as it was, and neither sees what the other writes. The kernel promises memory before it gives it: `fork`, `execve`, `brk` and `pipe2` fail with `ENOMEM` if what every process may write does not fit, and touching memory that was given never fails for lack of it.
+
+The stack grows when the program or a system call touches a page of its range below it, and never shrinks. If there is no memory for the new pages, the access is a fault, signal 11.
 
 A page of the executable that the disk cannot read is signal 7 (`SIGBUS`) when it is touched.
 
@@ -80,6 +83,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, or 1 (`CLOCK_MONOTONIC`), the time since the machine started; `EINVAL` for any other clock |
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31 |
+| 132 | `sigaltstack` | new, old | 0; writes the `stack_t` (§5) at old and sets it from new, each unless it is 0; `EPERM` while a handler runs on it, `ENOMEM` for a size under 2048 (`MINSIGSTKSZ`), `EINVAL` for flags other than 0 and `SS_DISABLE` (2) |
 | 133 | `rt_sigsuspend` | set, size | `EINTR`, once a signal acts, with set blocked meanwhile; size MUST be 8 |
 | 134 | `rt_sigaction` | signal, act, oldact, size | 0; `struct sigaction` (§5); a handler MUST come with `SA_RESTORER` (0x04000000) and a restorer that calls `rt_sigreturn`; `EINVAL` for `SIGKILL` and `SIGSTOP`; size MUST be 8 |
 | 135 | `rt_sigprocmask` | how, set, oldset, size | 0; how 0 blocks, 1 unblocks, 2 sets; `SIGKILL` and `SIGSTOP` cannot be blocked; size MUST be 8 |
@@ -104,10 +108,10 @@ Any other number returns `ENOSYS`.
 
 Signals 1 … 31 have Linux's numbers. A signal sent to a process is pending until the process returns to mode U without blocking it, and then acts:
 
-- its handler runs, on the process's stack, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
+- its handler runs, on the process's stack, or with `SA_ONSTACK` (0x08000000) on the one of `sigaltstack` if there is one, with the signal in `a0`, `ra` at the restorer and, unless `SA_NODEFER`, the signal blocked; `SA_RESETHAND` restores the default after it;
 - or its default action ends the process, except for `SIGCHLD`, `SIGURG` and `SIGWINCH`, and for `SIGCONT`, `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, which do nothing: there is no job control.
 
-A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored. The first process is in group 1.
+A signal that acts makes a waiting `read`, `write`, `wait4`, `nanosleep` or `rt_sigsuspend` return: `EINTR`, or what a `read` or a `write` had moved. Calls are not restarted. Writing to a pipe that no one reads sends `SIGPIPE`. `fork` keeps the handlers, the blocked set and the group, and `execve` makes every handled signal default again, keeping ignored ones ignored; `fork` keeps the stack of `sigaltstack` too, and `execve` forgets it. The first process is in group 1.
 
 A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privileged.md#74-traps-and-causes)), other than `ECALL`. It is a signal of that process:
 
@@ -119,7 +123,7 @@ A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privi
 | *integer-divide-by-zero* | 8, `SIGFPE` |
 | every access fault and page fault | 11, `SIGSEGV`; 7, `SIGBUS`, for a page of the executable that the disk cannot read |
 
-If the process has a handler for it and does not block it, the handler runs; when it returns, the instruction runs again. Otherwise, also if it ignores or blocks the signal, the kernel says why on the console and the signal ends the process. A process whose stack has no room for the handler ends too, with `SIGSEGV`: so a stack that overflows cannot be caught.
+If the process has a handler for it and does not block it, the handler runs; when it returns, the instruction runs again. Otherwise, also if it ignores or blocks the signal, the kernel says why on the console and the signal ends the process. A process whose stack has no room for the handler ends too, with `SIGSEGV`: so a stack that overflows can be caught only with `SA_ONSTACK`.
 
 ### Wait status
 
@@ -260,6 +264,8 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 `struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 2 device, 0 if the inode cannot be read), then the name and a 0.
 
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
+
+`stack_t`, 16 octets: the lowest address (8), the flags (4: 1 `SS_ONSTACK` while a handler runs on it, 2 `SS_DISABLE` if there is none) and the size in trytes (4).
 
 `struct timespec`, 16 octets: `tv_sec` (8, `long`) and `tv_nsec` (8, `long`, 0 … 999 999 999).
 

@@ -24,8 +24,12 @@
 #define SIGURG 23
 #define SIGWINCH 28
 #define SA_RESTORER ((word)67108864)     /* 0x04000000 */
+#define SA_ONSTACK ((word)134217728)     /* 0x08000000 */
 #define SA_NODEFER ((word)1073741824)    /* 0x40000000 */
 #define SA_RESETHAND ((word)2147483648)  /* 0x80000000 */
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define MINSIGSTKSZ 2048
 #define FRAME_MAGIC ((word)3812798742)   /* marks a frame that sigreturn may trust */
 #define ALL_SIGNALS ((word)2147483647)   /* 2^31 − 1: signals 1 … 31 */
 
@@ -154,6 +158,7 @@ void signal_reset(struct proc *p) {
     p->sigblocked = 0;
     p->sigsuspended = 0;
     p->alarm = 0;
+    p->altsize = 0;
     for (word s = 0; s < NSIG; s++) {
         p->sighandler[s] = SIG_DFL;
         p->sigflags[s] = 0;
@@ -168,6 +173,8 @@ void signal_fork(struct proc *from, struct proc *to) {
     signal_reset(to);
     to->sigblocked = from->sigblocked;
     to->pgid = from->pgid;
+    to->altstack = from->altstack;
+    to->altsize = from->altsize;
     for (word s = 0; s < NSIG; s++) {
         to->sighandler[s] = from->sighandler[s];
         to->sigflags[s] = from->sigflags[s];
@@ -179,6 +186,7 @@ void signal_fork(struct proc *from, struct proc *to) {
 /* exec: handlers go back to the default, since the program that set them
    is gone; ignored signals stay ignored. */
 void signal_exec(struct proc *p) {
+    p->altsize = 0;
     for (word s = 0; s < NSIG; s++) {
         if (p->sighandler[s] != SIG_IGN)
             p->sighandler[s] = SIG_DFL;
@@ -197,6 +205,11 @@ struct sigframe {
 };
 
 #define FRAME_TRYTES ((word)sizeof(struct sigframe))
+
+/* Whether p runs on the stack that sigaltstack gave. */
+static word on_altstack(struct proc *p) {
+    return (word)(p->altsize > 0 && p->tf.sp > p->altstack && p->tf.sp <= p->altstack + p->altsize);
+}
 
 /* Acts on the signals p may take, before it returns to U: ends it, or
    starts the handler of one signal. */
@@ -222,7 +235,10 @@ void signal_deliver(struct proc *p) {
         f.magic = FRAME_MAGIC;
         f.blocked = p->sigsuspended ? p->sigsaved : p->sigblocked;
         f.tf = p->tf;
-        word sp = (p->tf.sp - FRAME_TRYTES) / 24 * 24;
+        word sp = p->tf.sp;
+        if (p->altsize > 0 && p->sigflags[s] / SA_ONSTACK % 2 == 1 && !on_altstack(p))
+            sp = p->altstack + p->altsize;
+        sp = (sp - FRAME_TRYTES) / 24 * 24;
         if (copyout(p->space, sp, (tryte *)&f, FRAME_TRYTES) < 0)
             kexit(SIGSEGV);
         p->tf.sp = sp;
@@ -485,4 +501,42 @@ void signal_pipe(void) {
 void signal_keyboard(word pgid, word quit) {
     if (pgid > 0)
         signal_group(pgid, quit ? (word)SIGQUIT : (word)SIGINT);
+}
+
+/* sigaltstack(new, old): the stack for handlers with SA_ONSTACK. A stack_t is
+   16 octets: the address (8), the flags (4) and the size (4). */
+word sys_sigaltstack(void) {
+    struct proc *p = myproc();
+    word on = on_altstack(p);
+    tryte o[16];
+    tryte n[16];
+    /* The new one is read before the old one is written: they may overlap. */
+    if (arg(0) != 0 && copyin(p->space, n, arg(0), 16) < 0)
+        return -EFAULT;
+    if (arg(1) != 0) {
+        memset_t(o, 0, 16);
+        if (p->altsize > 0)
+            put_value(o, p->altstack, 8);
+        put_value(o + 8, p->altsize == 0 ? SS_DISABLE : on ? SS_ONSTACK : 0, 4);
+        put_value(o + 12, p->altsize, 4);
+        if (copyout(p->space, arg(1), o, 16) < 0)
+            return -EFAULT;
+    }
+    if (arg(0) == 0)
+        return 0;
+    if (on)
+        return -EPERM;
+    word flags = octets_value(n + 8, 4);
+    if (flags == SS_DISABLE) {
+        p->altsize = 0;
+        return 0;
+    }
+    if (flags != 0)
+        return -EINVAL;
+    word size = octets_value(n + 12, 4);
+    if (size < MINSIGSTKSZ)
+        return -ENOMEM;
+    p->altstack = octets_value(n, 6);
+    p->altsize = size;
+    return 0;
 }

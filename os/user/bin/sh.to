@@ -351,8 +351,8 @@ func isNumber(_ s: TOString) -> bool {
 // Whether the stack has room for one more command inside another.
 func hasRoom() -> bool {
     int here = 0;
-    // The stack is 8 pages, below 0h4000000 (os/interface.md, 1).
-    return (long)&here - 1549664460 > stackRoom;
+    // The stack may grow to 243 pages below 0h4000000 (os/interface.md, 1).
+    return (long)&here - 1549150515 > stackRoom;
 }
 
 // Writes s to standard error.

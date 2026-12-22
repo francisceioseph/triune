@@ -67,6 +67,10 @@ int pause(void) {
     return sigsuspend(&now);
 }
 
+int sigaltstack(const stack_t *ss, stack_t *old) {
+    return ret(__syscall(132, (word)ss, (word)old, 0, 0, 0));
+}
+
 struct itimerval_k {
     long interval_sec, interval_usec, value_sec, value_usec;
 };

@@ -45,6 +45,7 @@ struct space *space_new(void) {
         s->brk = 0;
         s->heap_base = 0;
         s->heap = 0;
+        s->stack = -1;
         return s;
     }
     return NULL;
@@ -124,6 +125,7 @@ struct space *space_fork(struct space *s) {
     n->brk = s->brk;
     n->heap_base = s->heap_base;
     n->heap = s->heap;
+    n->stack = s->stack;
     for (word i = 0; i < s->regions; i++) {
         struct region *r = &s->region[i];
         if (space_add(n, r->start, r->end, r->flags, r->object, r->first) < 0) {
@@ -163,6 +165,21 @@ static struct region *region_at(struct space *s, word va) {
     return NULL;
 }
 
+/* Makes the stack reach down to the page of va, if that is above its limit:
+   programs need not say how much stack they want, and a function may touch
+   the far end of its frame first. The tables are there, since all of the
+   stack that there may be is in one. Returns the stack's region, or NULL. */
+static struct region *grow_stack(struct space *s, word va) {
+    if (s->stack < 0 || va < STACK_LOW || va >= STACK_TOP)
+        return NULL;
+    struct region *r = &s->region[s->stack];
+    word start = va / PAGE * PAGE;
+    if (kcommit((r->start - start) / PAGE) < 0)
+        return NULL;
+    r->start = start;
+    return r;
+}
+
 /* A copy of the page at pa. */
 static word copy_page(word pa) {
     word page = kalloc_raw();
@@ -171,10 +188,13 @@ static word copy_page(word pa) {
 }
 
 /* Makes the page of va usable for an access: ACCESS_READ, ACCESS_WRITE or
-   ACCESS_FETCH. Returns 0; −EFAULT if the program may not do it; or −EIO if
+   ACCESS_FETCH. Returns 0; −EFAULT if the program may not do it, or its stack
+   cannot grow; or −EIO if
    its executable cannot be read. */
 word space_fault(struct space *s, word va, word access) {
     struct region *r = region_at(s, va);
+    if (r == NULL)
+        r = grow_stack(s, va);
     if (r == NULL || (access == ACCESS_WRITE && r->flags != PTE_DATA)
         || (access == ACCESS_FETCH && r->flags != PTE_TEXT))
         return -EFAULT;

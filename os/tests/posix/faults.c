@@ -1,5 +1,6 @@
 /* faults.c: what a program that faults gets (ADR-0079). Each case runs in a
    child, whose end the parent tells. */
+#include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,10 +51,67 @@ static void misaligned(void) {
 }
 
 static void overflow(void) {
-    volatile char pad[500];
+    volatile char pad[2000];
     pad[0] = 1;
     overflow();
     pad[1] = 1;
+}
+
+/* Gives the handler of SIGSEGV a stack of its own. */
+static void other_stack(void) {
+    static char room[SIGSTKSZ];
+    stack_t ss = {room, 0, sizeof room};
+    sigaltstack(&ss, NULL);
+    struct sigaction act = {leave, SA_ONSTACK, NULL, 0};
+    sigaction(SIGSEGV, &act, NULL);
+}
+
+static void overflow_on_another(void) {
+    other_stack();
+    overflow();
+}
+
+static jmp_buf safe;
+static int jumps;
+
+static void escape(int s) {
+    stack_t ss;
+    sigaltstack(NULL, &ss);
+    printf("caught %d on stack %d, ", s, ss.ss_flags == SS_ONSTACK);
+    fflush(stdout);
+    longjmp(safe, 1);
+}
+
+/* Goes on after each of two overflows. */
+static void overflow_and_go_on(void) {
+    other_stack();
+    struct sigaction act = {escape, SA_ONSTACK | SA_NODEFER, NULL, 0};
+    sigaction(SIGSEGV, &act, NULL);
+    setjmp(safe);
+    if (jumps == 2)
+        _exit(jumps);
+    jumps++;
+    overflow();
+}
+
+static int deep(int n) {
+    volatile char pad[1000];
+    pad[n % 1000] = (char)(n % 100);
+    return n == 0 ? 0 : 1 + deep(n - 1) + pad[n % 1000] - n % 100;
+}
+
+/* About 450 000 trytes of stack, and a frame of 30 pages touched at its far
+   end first. */
+static void large(void) {
+    volatile char pad[30 * 2187];
+    pad[0] = 1;
+    _exit(deep(400) / 100 + pad[0]);
+}
+
+/* The page under the largest stack is never there. */
+static void under(void) {
+    sbrk(1549148328 - (long)sbrk(0));
+    *(volatile char *)1549148330 = 1;
 }
 
 /* Runs the instruction whose first tryte is t and whose others are 0. The
@@ -111,6 +169,10 @@ int main(void) {
     run("null, blocked", null, SIGSEGV, leave, SIGSEGV);
     run("null in the handler", null, SIGSEGV, null_again, 0);
     run("stack overflow, caught", overflow, SIGSEGV, leave, 0);
+    run("stack overflow, on another stack", overflow_on_another, 0, SIG_DFL, 0);
+    run("stack overflow, twice", overflow_and_go_on, 0, SIG_DFL, 0);
+    run("a large stack", large, 0, SIG_DFL, 0);
+    run("under the stack", under, 0, SIG_DFL, 0);
     run("divide by zero", divide, SIGFPE, leave, 0);
     run("divide by zero, not caught", divide, 0, SIG_DFL, 0);
     run("misaligned", misaligned, SIGBUS, leave, 0);

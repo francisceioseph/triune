@@ -360,7 +360,7 @@ fn faults_are_signals() {
             part.split_once('\n').map_or("", |(_, rest)| rest)
         };
     }
-    assert_eq!(said, 5, "{output}");
+    assert_eq!(said, 6, "{output}");
     let told: Vec<&str> = told.lines().collect();
     assert_eq!(
         told,
@@ -371,6 +371,10 @@ fn faults_are_signals() {
             "null, blocked: signal 11",
             "null in the handler: signal 11",
             "stack overflow, caught: signal 11",
+            "stack overflow, on another stack: caught 11, exit 11",
+            "stack overflow, twice: caught 11 on stack 1, caught 11 on stack 1, exit 2",
+            "a large stack: exit 5",
+            "under the stack: signal 11",
             "divide by zero: caught 8, exit 8",
             "divide by zero, not caught: signal 8",
             "misaligned: caught 7, exit 7",

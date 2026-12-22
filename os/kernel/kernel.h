@@ -35,7 +35,8 @@ typedef __tryte tryte;
 /* The user half of an address space (ADR-0028). */
 #define USER_BASE 0h3000000       /* 1 162 261 467: where programs are linked */
 #define STACK_TOP 0h4000000       /* 1 549 681 956: the top of the user stack */
-#define STACK_PAGES 8
+#define STACK_LOW (STACK_TOP - 243 * PAGE) /* how far down it may grow; the page under
+                                     it is never mapped (ADR-0081) */
 
 /* Page-table entries (spec §8.5): 9 × the page's address + the flags. */
 #define PTE_V 1
@@ -165,6 +166,7 @@ struct space {
     word brk;                     /* the end of the heap */
     word heap_base;               /* where the heap began: the data segment's end */
     word heap;                    /* the region the heap is in */
+    word stack;                   /* the region of the stack, which grows down */
     word regions;
     struct region region[NREGION];
 };
@@ -215,6 +217,7 @@ struct proc {
     word pgid;                    /* the process group */
     word sigpending, sigblocked;  /* sets of signals: digit s − 1 is signal s */
     word sigsaved, sigsuspended;  /* the blocked set rt_sigsuspend replaced */
+    word altstack, altsize;       /* where handlers with SA_ONSTACK run; altsize 0 for none */
     word sighandler[NSIG], sigflags[NSIG], sigrestorer[NSIG], sigmask[NSIG];
     word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
 };

@@ -1,6 +1,6 @@
 # ADR-0079: Make a fault a signal that a program may catch
 
-- **Status:** Accepted
+- **Status:** Accepted; [ADR-0081](0081-growing-stack.md) lets a program catch a stack that overflows
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §1 and §2, the kernel and the C library of Triune OS; replaces the rule about faults of [ADR-0045](0045-signals-and-process-groups.md)
 

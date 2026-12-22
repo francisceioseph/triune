@@ -106,7 +106,7 @@ word sys_yield(void) {
 word sys_brk(void) {
     struct space *s = myproc()->space;
     word want = arg(0);
-    word limit = STACK_TOP - STACK_PAGES * PAGE - PAGE;
+    word limit = STACK_LOW - PAGE;
     if (want >= s->heap_base && want <= limit)
         space_brk(s, want);
     return s->brk;

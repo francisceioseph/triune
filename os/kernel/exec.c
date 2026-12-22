@@ -3,7 +3,7 @@
    The file is a sequence of tryte pairs: a header of 8 words, then the
    text and data segments. exec reads the header and builds a new address
    space, with a region for each segment and a stack under STACK_TOP that
-   holds the arguments. The segments are read when the program touches them
+   holds the arguments and grows when it is touched. The segments are read when the program touches them
    (space.c). */
 #include "kernel.h"
 
@@ -93,12 +93,11 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         hw[j] = t[3 * j] + 19683 * (t[3 * j + 1] + 19683 * t[3 * j + 2]);
     word entry = hw[2], tbase = hw[3], tsize = hw[4];
     word dbase = hw[5], dsize = hw[6], bss = hw[7];
-    word stack_base = STACK_TOP - STACK_PAGES * PAGE;
     word end = dbase + dsize + bss;
     if (hw[1] != 1 || tsize <= 0 || dsize < 0 || bss < 0
         || ip->size != HEADER_OCTETS + 2 * (tsize + dsize)
         || tbase % PAGE != 0 || dbase % PAGE != 0 || tbase < USER_BASE
-        || dbase < tbase + tsize || end > stack_base
+        || dbase < tbase + tsize || end > STACK_LOW - PAGE
         || entry % 3 != 0 || entry < tbase || entry >= tbase + tsize) {
         iput(ip);
         return -ENOEXEC;
@@ -123,7 +122,8 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         space->heap = space->regions - 1;
         space->heap_base = end;
         space->brk = end;
-        if (space_add(space, stack_base, STACK_TOP, PTE_DATA, NULL, 0) == 0) {
+        if (space_add(space, STACK_TOP - PAGE, STACK_TOP, PTE_DATA, NULL, 0) == 0) {
+            space->stack = space->regions - 1;
             sp = push_args(space, strs, used, argc, envc);
             err = sp == 0 ? -E2BIG : 0;
         }

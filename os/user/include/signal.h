@@ -34,6 +34,7 @@ typedef void (*sighandler_t)(int);
 #define SIG_IGN ((sighandler_t)1)
 #define SIG_ERR ((sighandler_t)-1)
 #define SA_RESTORER 0x04000000
+#define SA_ONSTACK 0x08000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
 #define SIG_BLOCK 0
@@ -46,6 +47,17 @@ struct sigaction {
     void (*sa_restorer)(void);
     sigset_t sa_mask;
 };
+/* The stack that sigaltstack gives to handlers with SA_ONSTACK (ADR-0081). */
+typedef struct {
+    void *ss_sp;
+    int ss_flags;
+    size_t ss_size;
+} stack_t;
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define MINSIGSTKSZ 2048
+#define SIGSTKSZ 8192
+int sigaltstack(const stack_t *ss, stack_t *old);
 int kill(pid_t pid, int sig);
 int killpg(pid_t pgid, int sig);
 int raise(int sig);

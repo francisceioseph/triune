@@ -18,7 +18,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | Area | Implemented | Differs | Missing |
 |------|-------------|---------|---------|
 | Processes | `fork`, `execve`, `execv`, `execvp` (through `PATH`, and through `sh` for scripts), `_exit`, the environment (`environ`), `wait`, `waitpid`, `getpid`, `getppid`, process groups (`setpgid`, `getpgid`, `getpgrp`, `killpg`) | | `vfork`, `posix_spawn`, sessions, `nice` |
-| Signals | `kill`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `pause`, `alarm`, the `sigset_t` functions, `SIGPIPE`, `EINTR` | Signals 1 … 31; stop and continue signals do nothing; calls are never restarted; a fault can be caught, but not a stack that overflows | job control, `sigaltstack`, `sigqueue`, real-time signals, `SA_SIGINFO`, `setitimer` intervals |
+| Signals | `kill`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigaltstack`, `sigsuspend`, `pause`, `alarm`, the `sigset_t` functions, `SIGPIPE`, `EINTR` | Signals 1 … 31; stop and continue signals do nothing; calls are never restarted; a stack that overflows can be caught with `sigaltstack` | job control, `sigqueue`, real-time signals, `SA_SIGINFO`, `setitimer` intervals |
 | Files | `open`, `creat`, `close`, `read`, `write`, `lseek`, `dup`, `dup2`, `pipe`, `fstat`, `stat`, `rename`, `link`, `access`, `ftruncate`, `truncate`, `remove` | `open` with a directory descriptor other than `AT_FDCWD` is refused; `access` only tells whether a file exists | `symlink`, `fcntl`, `chmod`, `umask`, `select`, `poll` |
 | Directories | `mkdir`, `rmdir`, `unlink`, `chdir`, `getcwd`, `opendir`, `readdir`, `closedir` | | `rewinddir`, `fchdir` |
 | Memory | `brk`, `sbrk`, `malloc`, `calloc`, `realloc`, `free` | Memory is promised before it is given: `fork` and `brk` give `ENOMEM`, and no program ends later for lack of memory. `free` never merges blocks; small blocks are kept in lists by size | `mmap`, `munmap`, `mprotect` |
@@ -40,7 +40,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<ctype.h>` | the ASCII classes and `toupper`, `tolower` |
 | `<time.h>` | `time`, `clock_gettime`, `nanosleep`, `gmtime`, `gmtime_r`, `timegm`, `strftime` (`%a %b %d %e %H %M %S %Y %y %m %j %s %F %T %D %Z %n %t %%`) |
 | `<sys/time.h>` | `gettimeofday`, which takes no time zone |
-| `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |
+| `<signal.h>` | `kill`, `killpg`, `raise`, `sigaction`, `signal`, `sigprocmask`, `sigaltstack`, `sigsuspend`, `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |
 | `<unistd.h>`, `<fcntl.h>`, `<sys/stat.h>`, `<sys/wait.h>`, `<dirent.h>`, `<signal.h>`, `<sys/utsname.h>` | the system interfaces above |
 
 ## Utilities
