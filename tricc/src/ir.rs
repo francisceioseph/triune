@@ -4,14 +4,18 @@
 //! word and has one definition: the IR is in static single assignment (SSA)
 //! form until [`crate::opt::leave_ssa`] replaces the φ functions by copies.
 //! A 64-bit C value is two IR values, its low and high halves (spec §11.4).
+//! A ternary real is one value too, of another **class**: it lives in the
+//! registers of real numbers, always as an `F54` (spec §13.4).
 //!
 //! The operations are close to TISA's, so that instruction selection is a
 //! one-to-one choice between a register and an immediate form. The text form
 //! printed by `--emit=ir` is described in `tricc/README.md`.
 
 use core::fmt::{self, Write as _};
+use std::collections::HashSet;
 
-use tisa::instruction::{DivMode, LoadOp, RegOp, StoreOp, Width};
+use tisa::instruction::{DivMode, LoadOp, RealOp, RegOp, StoreOp, Width};
+use tisa::real::{F54, Format};
 
 /// A virtual register: the number of an IR value.
 pub type V = u32;
@@ -28,6 +32,8 @@ pub enum Operand {
     /// The address of a stack slot plus an offset in trytes. It is known
     /// when the frame is laid out, so it takes no register.
     F(usize, i64),
+    /// A real constant.
+    R(F54),
 }
 
 impl fmt::Display for Operand {
@@ -36,6 +42,10 @@ impl fmt::Display for Operand {
             Self::V(v) => write!(f, "%{v}"),
             Self::K(k) => write!(f, "{k}"),
             Self::F(slot, off) => write!(f, "frame {slot}{off:+}"),
+            Self::R(x) => {
+                let (high, low) = x.to_words();
+                write!(f, "real {high}:{low}")
+            }
         }
     }
 }
@@ -97,6 +107,28 @@ pub enum Callee {
     Direct(String),
     /// An address held in a value.
     Indirect(Operand),
+}
+
+/// A stack argument (spec §11.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackArg {
+    /// Which word of the stack arguments it begins at.
+    pub word: i64,
+    /// The value.
+    pub val: Operand,
+    /// For a real, the format it has there.
+    pub format: Option<Format>,
+}
+
+impl StackArg {
+    /// The words it takes.
+    #[must_use]
+    pub const fn words(&self) -> i64 {
+        match self.format {
+            Some(Format::F54) => 2,
+            _ => 1,
+        }
+    }
 }
 
 /// An instruction that is not a terminator.
@@ -169,15 +201,19 @@ pub enum Inst {
         /// Offset in trytes.
         off: i64,
     },
-    /// A call: the argument words go to `a0` … `a5` and the stack (spec §11.5);
-    /// the results come from `a0` and `a1`.
+    /// A call: the arguments go to `a0` … `a5`, `f1` … `f6` and the stack (spec
+    /// §11.5); the results come from `a0` and `a1`, or from `f1`.
     Call {
         /// Results, at most two.
         dsts: Vec<V>,
         /// Target.
         callee: Callee,
-        /// Argument words, in order.
+        /// The words in `a0` … `a5`.
         args: Vec<Operand>,
+        /// The reals in `f1` … `f6`.
+        reals: Vec<Operand>,
+        /// The stack arguments.
+        stack: Vec<StackArg>,
     },
     /// `dst ←` incoming argument word `index`.
     Param {
@@ -192,6 +228,82 @@ pub enum Inst {
         /// Result.
         dst: V,
     },
+    /// `dst ← a op b` on reals, cut to a format (spec §13.5).
+    Real {
+        /// Result.
+        dst: V,
+        /// Operation.
+        op: RealOp,
+        /// The format of the result.
+        format: Format,
+        /// Left operand.
+        a: Operand,
+        /// Right operand.
+        b: Operand,
+    },
+    /// `dst ←` the order of two reals: −1, 0, 1, or 2 with a NaN.
+    Fcmp {
+        /// Result, a word.
+        dst: V,
+        /// Left operand.
+        a: Operand,
+        /// Right operand.
+        b: Operand,
+    },
+    /// `dst ←` the real `a` as a word, rounded toward 0.
+    Ftow {
+        /// Result, a word.
+        dst: V,
+        /// Operand.
+        a: Operand,
+    },
+    /// `dst ←` the word `a` as a real.
+    Wtof {
+        /// Result.
+        dst: V,
+        /// The format of the result.
+        format: Format,
+        /// Operand, a word.
+        a: Operand,
+    },
+    /// `dst ←` the real in memory at base + off.
+    LoadReal {
+        /// Result.
+        dst: V,
+        /// Its format there.
+        format: Format,
+        /// Address.
+        base: Operand,
+        /// Offset in trytes.
+        off: i64,
+    },
+    /// `real in memory at base + off ← val`.
+    StoreReal {
+        /// Its format there.
+        format: Format,
+        /// Value.
+        val: Operand,
+        /// Address.
+        base: Operand,
+        /// Offset in trytes.
+        off: i64,
+    },
+    /// `dst ←` an incoming real argument.
+    ParamReal {
+        /// Result.
+        dst: V,
+        /// Where it is.
+        place: RealPlace,
+    },
+}
+
+/// Where a real argument is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealPlace {
+    /// The index of a register: 0 … 5 are `f1` … `f6`.
+    Register(usize),
+    /// A word of the stack arguments, and the format there.
+    Stack(i64, Format),
 }
 
 impl Inst {
@@ -206,8 +318,14 @@ impl Inst {
             | Self::Frame { dst, .. }
             | Self::Load { dst, .. }
             | Self::Param { dst, .. }
-            | Self::VaBase { dst } => Some(*dst),
-            Self::Store { .. } | Self::Call { .. } => None,
+            | Self::VaBase { dst }
+            | Self::Real { dst, .. }
+            | Self::Fcmp { dst, .. }
+            | Self::Ftow { dst, .. }
+            | Self::Wtof { dst, .. }
+            | Self::LoadReal { dst, .. }
+            | Self::ParamReal { dst, .. } => Some(*dst),
+            Self::Store { .. } | Self::StoreReal { .. } | Self::Call { .. } => None,
         }
     }
 
@@ -223,20 +341,35 @@ impl Inst {
     /// The operands the instruction reads.
     pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
         match self {
-            Self::Bin { a, b, .. } => vec![a, b],
-            Self::Wrap { a, .. } | Self::Copy { a, .. } => vec![a],
-            Self::Load { base, .. } => vec![base],
-            Self::Store { val, base, .. } => vec![val, base],
-            Self::Call { callee, args, .. } => {
+            Self::Bin { a, b, .. } | Self::Real { a, b, .. } | Self::Fcmp { a, b, .. } => {
+                vec![a, b]
+            }
+            Self::Wrap { a, .. }
+            | Self::Copy { a, .. }
+            | Self::Ftow { a, .. }
+            | Self::Wtof { a, .. } => vec![a],
+            Self::Load { base, .. } | Self::LoadReal { base, .. } => vec![base],
+            Self::Store { val, base, .. } | Self::StoreReal { val, base, .. } => vec![val, base],
+            Self::Call {
+                callee,
+                args,
+                reals,
+                stack,
+                ..
+            } => {
                 let mut v: Vec<&mut Operand> = args.iter_mut().collect();
+                v.extend(stack.iter_mut().map(|s| &mut s.val));
+                v.extend(reals.iter_mut());
                 if let Callee::Indirect(o) = callee {
                     v.push(o);
                 }
                 v
             }
-            Self::Addr { .. } | Self::Frame { .. } | Self::Param { .. } | Self::VaBase { .. } => {
-                Vec::new()
-            }
+            Self::Addr { .. }
+            | Self::Frame { .. }
+            | Self::Param { .. }
+            | Self::ParamReal { .. }
+            | Self::VaBase { .. } => Vec::new(),
         }
     }
 
@@ -248,7 +381,7 @@ impl Inst {
             .into_iter()
             .filter_map(|o| match o {
                 Operand::V(v) => Some(*v),
-                Operand::K(_) | Operand::F(..) => None,
+                Operand::K(_) | Operand::F(..) | Operand::R(_) => None,
             })
             .collect()
     }
@@ -260,7 +393,11 @@ impl Inst {
     pub const fn is_pure(&self) -> bool {
         !matches!(
             self,
-            Self::Store { .. } | Self::Call { .. } | Self::Load { .. }
+            Self::Store { .. }
+                | Self::StoreReal { .. }
+                | Self::Call { .. }
+                | Self::Load { .. }
+                | Self::LoadReal { .. }
         )
     }
 }
@@ -289,7 +426,7 @@ pub enum Term {
         /// The targets for less, equal and greater.
         targets: [B; 3],
     },
-    /// Return these words in `a0` and `a1`.
+    /// Return these words in `a0` and `a1`, or this real in `f1`.
     Ret(Vec<Operand>),
 }
 
@@ -372,6 +509,8 @@ pub struct Function {
     pub slots: Vec<Slot>,
     /// The number of values: every value is below it.
     pub values: V,
+    /// The values that are reals.
+    pub reals: HashSet<V>,
 }
 
 impl Function {
@@ -379,6 +518,32 @@ impl Function {
     pub fn new_value(&mut self) -> V {
         self.values += 1;
         self.values - 1
+    }
+
+    /// A new value that is a real.
+    pub fn new_real(&mut self) -> V {
+        let v = self.new_value();
+        self.reals.insert(v);
+        v
+    }
+
+    /// A new value of the class of `v`.
+    pub fn new_like(&mut self, v: V) -> V {
+        if self.reals.contains(&v) {
+            self.new_real()
+        } else {
+            self.new_value()
+        }
+    }
+
+    /// Whether an operand is a real.
+    #[must_use]
+    pub fn is_real(&self, o: Operand) -> bool {
+        match o {
+            Operand::R(_) => true,
+            Operand::V(v) => self.reals.contains(&v),
+            Operand::K(_) | Operand::F(..) => false,
+        }
     }
 
     /// The predecessors of every block, without duplicates.
@@ -466,6 +631,14 @@ fn width_text(w: Width) -> String {
     format!("{}{}", if w.is_signed() { 's' } else { 'u' }, w.bits())
 }
 
+/// The last letter of a load or store of a format.
+const fn letter(f: Format) -> char {
+    match f {
+        Format::F27 => 'w',
+        Format::F54 => 'd',
+    }
+}
+
 /// One instruction as text.
 #[must_use]
 pub fn inst_text(inst: &Inst) -> String {
@@ -492,9 +665,20 @@ pub fn inst_text(inst: &Inst) -> String {
             "{} {val}, {off}({base})",
             op.opcode().mnemonic().to_ascii_lowercase()
         ),
-        Inst::Call { dsts, callee, args } => {
+        Inst::Call {
+            dsts,
+            callee,
+            args,
+            reals,
+            stack,
+        } => {
             let d: Vec<String> = dsts.iter().map(|v| format!("%{v}")).collect();
-            let a: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let a: Vec<String> = args
+                .iter()
+                .chain(reals)
+                .chain(stack.iter().map(|s| &s.val))
+                .map(ToString::to_string)
+                .collect();
             let c = match callee {
                 Callee::Direct(s) => s.clone(),
                 Callee::Indirect(o) => format!("*{o}"),
@@ -507,6 +691,40 @@ pub fn inst_text(inst: &Inst) -> String {
         }
         Inst::Param { dst, index } => format!("%{dst} = param {index}"),
         Inst::VaBase { dst } => format!("%{dst} = vabase"),
+        Inst::Real {
+            dst,
+            op,
+            format,
+            a,
+            b,
+        } => {
+            let name = op.opcode().mnemonic().to_ascii_lowercase();
+            let suffix = format.suffix().to_ascii_lowercase();
+            format!("%{dst} = {name}{suffix} {a}, {b}")
+        }
+        Inst::Fcmp { dst, a, b } => format!("%{dst} = fcmp {a}, {b}"),
+        Inst::Ftow { dst, a } => format!("%{dst} = ftow {a}"),
+        Inst::Wtof { dst, format, a } => {
+            format!("%{dst} = wtof{} {a}", format.suffix().to_ascii_lowercase())
+        }
+        Inst::LoadReal {
+            dst,
+            format,
+            base,
+            off,
+        } => format!("%{dst} = fl{} {off}({base})", letter(*format)),
+        Inst::StoreReal {
+            format,
+            val,
+            base,
+            off,
+        } => format!("fs{} {val}, {off}({base})", letter(*format)),
+        Inst::ParamReal { dst, place } => match place {
+            RealPlace::Register(i) => format!("%{dst} = param real {i}"),
+            RealPlace::Stack(word, format) => {
+                format!("%{dst} = param stack {word} {}", letter(*format))
+            }
+        },
     }
 }
 

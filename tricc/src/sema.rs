@@ -4,6 +4,8 @@
 //! The parser calls these functions as it builds each expression, because C
 //! needs types while it parses (`sizeof`, array sizes, `case` labels).
 
+use tisa::real::{self, F54, Format};
+
 use crate::ast::{BinOp, Const, Expr, ExprKind, Storage, UnOp};
 use crate::diag::{Diagnostic, Pos, Result};
 use crate::parse::Parser;
@@ -83,6 +85,71 @@ fn convert_real(kind: &ExprKind, to: &Type) -> Option<ExprKind> {
     })
 }
 
+/// A constant converted between arithmetic types, one of them a ternary real.
+/// What a type cannot hold gives the nearest that it can, as at run time.
+fn convert_ternary(kind: &ExprKind, to: &Type) -> Option<ExprKind> {
+    let format = to.real_format();
+    let v = match (kind, format) {
+        (ExprKind::Int(v), Some(f)) => {
+            return Some(ExprKind::Ternary(real::from_integer(*v, f)));
+        }
+        (ExprKind::Real(v), Some(f)) => {
+            return Some(ExprKind::Ternary(real::from_f64(*v).cut(f)));
+        }
+        (ExprKind::Ternary(v), Some(f)) => return Some(ExprKind::Ternary(v.cut(f))),
+        (ExprKind::Ternary(v), None) => *v,
+        _ => return None,
+    };
+    Some(match to {
+        Type::Float => ExprKind::Real(real::to_f32(v).into()),
+        Type::Double => ExprKind::Real(real::to_f64(v)),
+        _ => {
+            // To a word, or to 64 bits, and then wrapped to the type.
+            let (least, most) = if to.is_pair() {
+                to.range()
+            } else {
+                Type::Tword.range()
+            };
+            let whole = real::to_integer(v).unwrap_or(most).clamp(least, most);
+            ExprKind::Int(wrap(whole, to))
+        }
+    })
+}
+
+/// Whether `e` is an integer constant that the ternary real type `ty` holds.
+fn is_held(e: &Expr, ty: &Type) -> bool {
+    let (Some(v), Some(f)) = (e.int(), ty.real_format()) else {
+        return false;
+    };
+    real::to_integer(real::from_integer(v, f)) == Some(v)
+}
+
+/// Whether a value of `e` becomes one of the ternary real type `ty` without a
+/// cast: it is an integer or a ternary real, and stays the same (spec §11.7).
+fn becomes(e: &Expr, ty: &Type) -> bool {
+    match &*e.ty {
+        Type::TFloat => true,
+        Type::TDouble => matches!(ty, Type::TDouble),
+        t if t.is_pair() || matches!(t, Type::Tword) => {
+            t.is_integer() && (matches!(ty, Type::TDouble) || is_held(e, ty))
+        }
+        t => t.is_integer(),
+    }
+}
+
+/// The error for a conversion that can lose a value, to or from a ternary real.
+fn needs_cast(from: &Type, to: &Type, pos: &Pos) -> Diagnostic {
+    let hint = if matches!((from, to), (Type::TDouble, Type::TFloat)) {
+        ", or the suffix tf for a constant"
+    } else {
+        ""
+    };
+    Diagnostic::error(
+        pos,
+        format!("{from} to {to} may lose its value: write a cast, ({to})x{hint}"),
+    )
+}
+
 /// Whether `e` is a null pointer constant: an integer constant 0, or one
 /// cast to `void *`.
 fn is_null(e: &Expr) -> bool {
@@ -120,8 +187,13 @@ impl Parser {
             let pos = e.pos.clone();
             return Expr::new(ExprKind::Cast(Box::new(e)), ty.clone(), pos);
         }
-        if matches!(&**ty, Type::Bool) && e.ty.is_real() {
+        if matches!(&**ty, Type::Bool) && (e.ty.is_real() || e.ty.is_ternary_real()) {
             return Self::convert(Self::truth(e), ty);
+        }
+        if ty.is_ternary_real() || e.ty.is_ternary_real() {
+            let pos = e.pos.clone();
+            let kind = convert_ternary(&e.kind, ty).unwrap_or_else(|| ExprKind::Cast(Box::new(e)));
+            return Expr::new(kind, ty.clone(), pos);
         }
         if ty.is_real() || e.ty.is_real() {
             let pos = e.pos.clone();
@@ -153,11 +225,15 @@ impl Parser {
 
     /// A scalar as a condition: a real one is compared with 0.
     pub(crate) fn truth(e: Expr) -> Expr {
-        if !e.ty.is_real() {
+        let zero = if e.ty.is_ternary_real() {
+            ExprKind::Ternary(F54::ZERO)
+        } else if e.ty.is_real() {
+            ExprKind::Real(0.0)
+        } else {
             return e;
-        }
+        };
         let (ty, pos) = (e.ty.clone(), e.pos.clone());
-        let zero = Expr::new(ExprKind::Real(0.0), ty, pos.clone());
+        let zero = Expr::new(zero, ty, pos.clone());
         let kind = ExprKind::Binary(BinOp::Ne, Box::new(e), Box::new(zero));
         fold(Expr::new(kind, basic::int(), pos))
     }
@@ -170,6 +246,23 @@ impl Parser {
     pub(crate) fn usual(a: Expr, b: Expr, pos: &Pos) -> Result<(Expr, Expr, Ty)> {
         if !a.ty.is_arithmetic() || !b.ty.is_arithmetic() {
             return Err(Diagnostic::error(pos, "operands must have arithmetic type"));
+        }
+        if a.ty.is_ternary_real() || b.ty.is_ternary_real() {
+            if a.ty.is_real() || b.ty.is_real() {
+                return Err(no_mix(&a.ty, &b.ty, pos));
+            }
+            let is_double = |e: &Expr| matches!(*e.ty, Type::TDouble);
+            let ty = if is_double(&a) || is_double(&b) {
+                basic::tdouble()
+            } else {
+                basic::tfloat()
+            };
+            for e in [&a, &b] {
+                if !becomes(e, &ty) {
+                    return Err(needs_cast(&e.ty, &ty, &e.pos));
+                }
+            }
+            return Ok((Self::convert(a, &ty), Self::convert(b, &ty), ty));
         }
         if a.ty.is_real() || b.ty.is_real() {
             if a.ty.is_ternary() || b.ty.is_ternary() {
@@ -256,6 +349,18 @@ impl Parser {
     pub(crate) fn assign_convert(&mut self, e: Expr, ty: &Ty, what: &str) -> Result<Expr> {
         let e = Self::decay(e);
         let pos = e.pos.clone();
+        if ty.is_arithmetic()
+            && e.ty.is_arithmetic()
+            && (ty.is_ternary_real() || e.ty.is_ternary_real())
+        {
+            if ty.is_real() || e.ty.is_real() {
+                return Err(no_mix(&e.ty, ty, &pos));
+            }
+            if !ty.is_ternary_real() || !becomes(&e, ty) {
+                return Err(needs_cast(&e.ty, ty, &pos));
+            }
+            return Ok(Self::convert(e, ty));
+        }
         if ty.is_arithmetic() && e.ty.is_arithmetic() && (ty.is_real() || e.ty.is_real()) {
             if ty.is_ternary() || e.ty.is_ternary() {
                 return Err(no_mix(&e.ty, ty, &pos));
@@ -335,7 +440,8 @@ impl Parser {
                 format!("cannot cast {} to {ty}", e.ty),
             ));
         }
-        if ty.is_ptr() && e.ty.is_real() || ty.is_real() && e.ty.is_ptr() {
+        let is_real = |t: &Ty| t.is_real() || t.is_ternary_real();
+        if ty.is_ptr() && is_real(&e.ty) || is_real(ty) && e.ty.is_ptr() {
             return Err(Diagnostic::error(
                 pos,
                 format!("cannot cast {} to {ty}", e.ty),
@@ -382,11 +488,12 @@ impl Parser {
                 pos.clone(),
             ));
         }
-        if op == UnOp::Neg && e.ty.is_real() {
+        if op == UnOp::Neg && (e.ty.is_real() || e.ty.is_ternary_real()) {
             let ty = e.ty.clone();
-            let kind = match e.real() {
-                Some(v) => ExprKind::Real(-v),
-                None => ExprKind::Unary(op, Box::new(e)),
+            let kind = match e.kind {
+                ExprKind::Real(v) => ExprKind::Real(-v),
+                ExprKind::Ternary(v) => ExprKind::Ternary(real::sub(F54::ZERO, v, Format::F54)),
+                _ => ExprKind::Unary(op, Box::new(e)),
             };
             return Ok(Expr::new(kind, ty, pos.clone()));
         }
@@ -482,7 +589,7 @@ impl Parser {
         }
         let (a, b, ty) = Self::usual(a, b, pos)?;
         let of_reals = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
-        if ty.is_real() && !of_reals && !op.is_comparison() {
+        if (ty.is_real() || ty.is_ternary_real()) && !of_reals && !op.is_comparison() {
             return Err(Diagnostic::error(
                 pos,
                 format!("{} needs integers, not {ty}", op.symbol()),
@@ -596,7 +703,8 @@ impl Parser {
             ));
         };
         if let Some(v) = c.int() {
-            let constant = |e: &Expr| e.int().is_some() || e.real().is_some();
+            let constant =
+                |e: &Expr| e.int().is_some() || e.real().is_some() || e.ternary().is_some();
             if constant(&a) && constant(&b) {
                 return Ok(if v != 0 { a } else { b });
             }
@@ -654,6 +762,12 @@ fn fold(e: Expr) -> Expr {
             None => e,
         };
     }
+    if let (Some(x), Some(y)) = (a.ternary(), b.ternary()) {
+        return match fold_ternary_real(*op, x, y, &a.ty) {
+            Some(kind) => Expr::new(kind, e.ty, e.pos),
+            None => e,
+        };
+    }
     let (Some(x), Some(y)) = (a.int(), b.int()) else {
         return e;
     };
@@ -704,6 +818,28 @@ fn fold_real(op: BinOp, x: f64, y: f64, ty: &Type) -> Option<ExprKind> {
     } else {
         v
     }))
+}
+
+/// An operator on constants of the ternary real type `ty`, as the instructions do
+/// it (spec §13.5).
+fn fold_ternary_real(op: BinOp, x: F54, y: F54, ty: &Type) -> Option<ExprKind> {
+    let format = ty.real_format()?;
+    let v = match op {
+        BinOp::Add => real::add(x, y, format),
+        BinOp::Sub => real::sub(x, y, format),
+        BinOp::Mul => real::mul(x, y, format),
+        BinOp::Div => real::div(x, y, format),
+        _ => {
+            // 2 is no order, and only `!=` is true of it.
+            let yes = match (op, real::compare(x, y).value()) {
+                (BinOp::Ne, order) => order != 0,
+                (_, 2) => false,
+                (_, order) => return compare(op, order.into(), 0).map(ExprKind::Int),
+            };
+            return Some(ExprKind::Int(yes.into()));
+        }
+    };
+    Some(ExprKind::Ternary(v))
 }
 
 /// The error for a ternary and a real type together (spec §11.7).
@@ -776,6 +912,7 @@ pub fn const_value(e: &Expr) -> Option<Const> {
     match &e.kind {
         ExprKind::Int(v) => Some(Const::Int(*v)),
         ExprKind::Real(v) => Some(Const::Int(real_bits(*v, &e.ty).into())),
+        ExprKind::Ternary(v) => Some(Const::Ternary(*v)),
         ExprKind::Decay(inner) | ExprKind::Addr(inner) => address(inner),
         ExprKind::Cast(inner) => {
             let v = const_value(inner)?;
@@ -814,6 +951,7 @@ fn address(e: &Expr) -> Option<Const> {
         ExprKind::Member(s, f) => match address(s)? {
             Const::Addr(l, o) => Some(Const::Addr(l, o + f.offset)),
             Const::Int(a) => Some(Const::Int(a + i128::from(f.offset))),
+            Const::Ternary(_) => None,
         },
         ExprKind::Deref(p) => const_value(p),
         _ => None,

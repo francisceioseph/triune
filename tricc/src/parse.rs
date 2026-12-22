@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use tisa::real::F54;
+
 use crate::ast::{
     BinOp, Const, Expr, ExprKind, Field, FuncDef, GlobalDef, Init, InitItem, Stmt, Storage, UnOp,
     Unit, Var,
@@ -104,6 +106,38 @@ pub fn integer_literal(s: &str) -> core::result::Result<(i128, LitType), String>
         .find(|t| fits(**t))
         .map(|t| (v as i128, *t))
         .ok_or_else(|| format!("{s} is too large for any integer type"))
+}
+
+/// The value and type of a ternary real constant (spec §11.7): `0.1t`, `0.1tf`,
+/// `0t1.T` or `0t1p-3f`; `None` if `s` is another number.
+fn ternary_real_literal(s: &str) -> Option<core::result::Result<(F54, Ty), String>> {
+    let lower = s.to_ascii_lowercase();
+    let (digits, ty) = if s.starts_with("0t") {
+        if !lower.contains(['.', 'p']) {
+            return None;
+        }
+        // Here a T is a digit.
+        s.strip_suffix(['f', 'F'])
+            .map_or((s, basic::tdouble()), |d| (d, basic::tfloat()))
+    } else {
+        if lower.starts_with("0x") || lower.starts_with("0h") || !lower.contains(['.', 'e']) {
+            return None;
+        }
+        if let Some(d) = lower.strip_suffix("tf") {
+            (&s[..d.len()], basic::tfloat())
+        } else {
+            let d = lower.strip_suffix('t')?;
+            (&s[..d.len()], basic::tdouble())
+        }
+    };
+    let format = ty.real_format().expect("a ternary real type");
+    // As in an integer, `_` may part the digits of a ternary literal only.
+    let v =
+        tisa::real::parse(digits, format).filter(|_| s.starts_with("0t") || !digits.contains('_'));
+    Some(
+        v.map(|v| (v, ty))
+            .ok_or_else(|| format!("bad real constant {s}")),
+    )
 }
 
 /// The value and type of a floating constant (C11 §6.4.4.2), or `None` if the
@@ -545,6 +579,8 @@ const TYPE_WORDS: &[&str] = &[
     "__trit",
     "__tryte",
     "__tword",
+    "__tfloat",
+    "__tdouble",
     "float",
     "double",
     "_Alignas",
@@ -1083,6 +1119,10 @@ impl Parser {
             basic::tryte()
         } else if c("__tword") == 1 && total == 1 {
             basic::tword()
+        } else if c("__tfloat") == 1 && total == 1 {
+            basic::tfloat()
+        } else if c("__tdouble") == 1 && total == 1 {
+            basic::tdouble()
         } else if c("char") == 1 && total == 1 + sign_words {
             if signed {
                 basic::schar()
@@ -2290,7 +2330,7 @@ impl Parser {
         let probe = self.binary(op, lhs.clone(), rhs, &pos)?;
         let (common, rhs) = match probe.kind {
             ExprKind::Binary(_, a, b) => (a.ty.clone(), *b),
-            ExprKind::Int(_) | ExprKind::Real(_) => {
+            ExprKind::Int(_) | ExprKind::Real(_) | ExprKind::Ternary(_) => {
                 return Err(Diagnostic::error(
                     &pos,
                     format!("the left side of {sym} must be a modifiable lvalue"),
@@ -2303,7 +2343,17 @@ impl Parser {
                 ));
             }
         };
-        if ty.is_ternary() != common.is_ternary() || !ty.is_arithmetic() {
+        if common.is_ternary_real() && !same(&ty, &common) {
+            return Err(Diagnostic::error(
+                &pos,
+                format!(
+                    "{sym}: {common} to {ty} may lose its value: write the operator and a cast"
+                ),
+            ));
+        }
+        if ty.is_ternary() != common.is_ternary() && !common.is_ternary_real()
+            || !ty.is_arithmetic()
+        {
             return Err(Diagnostic::error(
                 &pos,
                 format!("invalid operands to {sym}"),
@@ -2679,6 +2729,8 @@ impl Parser {
                 // A `float` is passed as a `double` (C11 §6.5.2.2p6).
                 if a.ty.is_real() {
                     a = Self::convert(a, &basic::double());
+                } else if a.ty.is_ternary_real() {
+                    a = Self::convert(a, &basic::tdouble());
                 }
                 if a.ty.is_void() {
                     return Err(Diagnostic::error(
@@ -2723,6 +2775,10 @@ impl Parser {
             }
             Kind::Number(s) => {
                 self.at += 1;
+                if let Some(real) = ternary_real_literal(s) {
+                    let (v, ty) = real.map_err(|m| Diagnostic::error(&pos, m))?;
+                    return Ok(Expr::new(ExprKind::Ternary(v), ty, pos));
+                }
                 if let Some(real) = real_literal(s) {
                     let (v, ty) = real.map_err(|m| Diagnostic::error(&pos, m))?;
                     return Ok(Expr::new(ExprKind::Real(v), ty, pos));
@@ -2879,7 +2935,9 @@ impl Parser {
                 "va_arg supports scalar types only in this version of tricc",
             ));
         }
-        if matches!(*ty, Type::Float) || ty.is_binary() && ty.rank() < Type::Int.rank() {
+        if matches!(*ty, Type::Float | Type::TFloat)
+            || ty.is_binary() && ty.rank() < Type::Int.rank()
+        {
             self.warnings.push(Diagnostic::warning(
                 pos,
                 format!("{ty} is promoted when passed through ..."),

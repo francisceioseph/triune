@@ -5,6 +5,8 @@ use core::cell::RefCell;
 use core::fmt;
 use std::rc::Rc;
 
+use tisa::real::Format;
+
 /// A shared, immutable type.
 pub type Ty = Rc<Type>;
 
@@ -41,6 +43,10 @@ pub enum Type {
     Float,
     /// `double` and `long double`: binary64.
     Double,
+    /// `__tfloat`: the ternary real format of a word, `F27` (spec §13.1).
+    TFloat,
+    /// `__tdouble`: that of a doubleword, `F54`.
+    TDouble,
     /// `__trit`: one trit, stored in a tryte.
     Trit,
     /// `__tryte`: 9 trits.
@@ -250,7 +256,7 @@ pub mod basic {
         void => Void, bool_ => Bool, char_ => Char, schar => SChar, uchar => UChar,
         short => Short, ushort => UShort, int => Int, uint => UInt, long => Long,
         ulong => ULong, llong => LongLong, ullong => ULongLong, float => Float,
-        double => Double, trit => Trit,
+        double => Double, tfloat => TFloat, tdouble => TDouble, trit => Trit,
         tryte => Tryte, tword => Tword,
     }
 
@@ -327,7 +333,8 @@ impl Type {
             Self::Bool | Self::Char | Self::SChar | Self::UChar | Self::Trit | Self::Tryte => 1,
             Self::Short | Self::UShort => 2,
             Self::Int | Self::UInt | Self::Float => 4,
-            Self::Tword => 3,
+            Self::Tword | Self::TFloat => 3,
+            Self::TDouble => 6,
             Self::Long
             | Self::ULong
             | Self::LongLong
@@ -347,6 +354,7 @@ impl Type {
             Self::Array(t, _) => t.align(),
             Self::Struct(s) => s.def.borrow().as_ref().map_or(1, |d| d.align),
             Self::Void | Self::Func(_) => 1,
+            Self::TDouble => 3,
             _ => self.size(),
         }
     }
@@ -400,10 +408,26 @@ impl Type {
         matches!(self.plain(), Self::Float | Self::Double)
     }
 
+    /// Whether the type is `__tfloat` or `__tdouble`.
+    #[must_use]
+    pub fn is_ternary_real(&self) -> bool {
+        self.real_format().is_some()
+    }
+
+    /// The format of a ternary real type.
+    #[must_use]
+    pub fn real_format(&self) -> Option<Format> {
+        match self.plain() {
+            Self::TFloat => Some(Format::F27),
+            Self::TDouble => Some(Format::F54),
+            _ => None,
+        }
+    }
+
     /// Whether the type is an arithmetic type: an integer or a real one.
     #[must_use]
     pub fn is_arithmetic(&self) -> bool {
-        self.is_integer() || self.is_real()
+        self.is_integer() || self.is_real() || self.is_ternary_real()
     }
 
     /// Whether the type is a scalar: an arithmetic type or a pointer.
@@ -531,10 +555,11 @@ impl Type {
 
     /// The number of argument registers a value of the type takes (spec §11.5):
     /// 2 for a 64-bit value, 1 for another scalar, and for a structure 1 or 2
-    /// if it is passed in registers, else 1 (a pointer to a copy).
+    /// if it is passed in registers, else 1 (a pointer to a copy). For a ternary
+    /// real, the words of memory it takes.
     #[must_use]
     pub fn words(&self) -> usize {
-        if self.is_pair() {
+        if self.is_pair() || matches!(self.plain(), Self::TDouble) {
             2
         } else {
             self.struct_in_registers().unwrap_or(1)
@@ -583,6 +608,8 @@ impl Type {
             Self::ULongLong => Self::ULongLong,
             Self::Float => Self::Float,
             Self::Double => Self::Double,
+            Self::TFloat => Self::TFloat,
+            Self::TDouble => Self::TDouble,
             Self::Trit => Self::Trit,
             Self::Tryte => Self::Tryte,
             Self::Tword => Self::Tword,
@@ -643,6 +670,8 @@ impl fmt::Display for Type {
             Self::ULongLong => f.write_str("unsigned long long"),
             Self::Float => f.write_str("float"),
             Self::Double => f.write_str("double"),
+            Self::TFloat => f.write_str("__tfloat"),
+            Self::TDouble => f.write_str("__tdouble"),
             Self::Trit => f.write_str("__trit"),
             Self::Tryte => f.write_str("__tryte"),
             Self::Tword => f.write_str("__tword"),

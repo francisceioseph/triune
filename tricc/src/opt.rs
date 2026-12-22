@@ -18,7 +18,8 @@
 use std::collections::{HashMap, HashSet};
 
 use tisa::Word;
-use tisa::instruction::{Imm15, RegOp, StoreOp};
+use tisa::instruction::{DivMode, Imm15, RealOp, RegOp, StoreOp};
+use tisa::real::{self, F54};
 use tisa::semantics;
 
 use crate::ir::{Alu, B, Block, Callee, Function, Inst, Operand, Phi, Term, V};
@@ -80,6 +81,7 @@ fn substitute(f: &mut Function, subst: &HashMap<V, Operand>) {
 pub fn propagate(f: &mut Function) -> bool {
     let mut subst: HashMap<V, Operand> = HashMap::new();
     let mut changed = false;
+    let reals = &f.reals;
     loop {
         let mut again = false;
         for block in &mut f.blocks {
@@ -104,7 +106,12 @@ pub fn propagate(f: &mut Function) -> bool {
                     }
                     same = Some(a);
                 }
-                subst.insert(phi.dst, same.unwrap_or(Operand::K(0)));
+                let nothing = if reals.contains(&phi.dst) {
+                    Operand::R(F54::ZERO)
+                } else {
+                    Operand::K(0)
+                };
+                subst.insert(phi.dst, same.unwrap_or(nothing));
                 again = true;
                 false
             });
@@ -136,6 +143,10 @@ fn eval(op: Alu, a: i128, b: i128) -> Option<i128> {
 
 /// Constant folding and a few identities (`x + 0`, `x × 1`), and branches
 /// on constants.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one kind of instruction after the other"
+)]
 pub fn fold(f: &mut Function) -> bool {
     let mut changed = false;
     for block in &mut f.blocks {
@@ -188,6 +199,47 @@ pub fn fold(f: &mut Function) -> bool {
                 } => Some(Inst::Copy {
                     dst: *dst,
                     a: Operand::K(semantics::wrap_to(word(*a), *width).into()),
+                }),
+                Inst::Real {
+                    dst,
+                    op,
+                    format,
+                    a: Operand::R(a),
+                    b: Operand::R(b),
+                } => {
+                    let compute = match op {
+                        RealOp::Fadd => real::add,
+                        RealOp::Fsub => real::sub,
+                        RealOp::Fmul => real::mul,
+                        RealOp::Fdiv => real::div,
+                    };
+                    Some(Inst::Copy {
+                        dst: *dst,
+                        a: Operand::R(compute(*a, *b, *format)),
+                    })
+                }
+                Inst::Fcmp {
+                    dst,
+                    a: Operand::R(a),
+                    b: Operand::R(b),
+                } => Some(Inst::Copy {
+                    dst: *dst,
+                    a: Operand::K(real::compare(*a, *b).into()),
+                }),
+                Inst::Ftow {
+                    dst,
+                    a: Operand::R(a),
+                } => Some(Inst::Copy {
+                    dst: *dst,
+                    a: Operand::K(real::to_word(*a, DivMode::Truncate).into()),
+                }),
+                Inst::Wtof {
+                    dst,
+                    format,
+                    a: Operand::K(a),
+                } => Some(Inst::Copy {
+                    dst: *dst,
+                    a: Operand::R(real::from_word(word(*a), *format)),
                 }),
                 _ => None,
             };
@@ -270,7 +322,10 @@ pub fn addresses(f: &mut Function) -> bool {
     let mut changed = false;
     for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
         match inst {
-            Inst::Load { base, off, .. } | Inst::Store { base, off, .. } => {
+            Inst::Load { base, off, .. }
+            | Inst::Store { base, off, .. }
+            | Inst::LoadReal { base, off, .. }
+            | Inst::StoreReal { base, off, .. } => {
                 while let Some(Base::Plus(x, k)) = of(base)
                     && let Some(sum) = offset(*off, *k)
                 {
@@ -442,7 +497,7 @@ pub fn dce(f: &mut Function) -> bool {
                 .iter()
                 .filter_map(|(_, o)| match o {
                     Operand::V(v) => Some(*v),
-                    Operand::K(_) | Operand::F(..) => None,
+                    Operand::K(_) | Operand::F(..) | Operand::R(_) => None,
                 })
                 .collect();
             defs.insert(phi.dst, uses);
@@ -577,7 +632,7 @@ fn sequentialize(f: &mut Function, copies: Vec<(V, Operand)>) -> Vec<Inst> {
         } else {
             // A cycle: save one destination and read the saved copy instead.
             let d = pending[0].0;
-            let t = f.new_value();
+            let t = f.new_like(d);
             out.push(Inst::Copy {
                 dst: t,
                 a: Operand::V(d),
@@ -605,6 +660,7 @@ mod tests {
             blocks: Vec::new(),
             slots: Vec::new(),
             values: 2,
+            reals: HashSet::new(),
         };
         let seq = sequentialize(&mut f, vec![(0, Operand::V(1)), (1, Operand::V(0))]);
         assert_eq!(
@@ -628,7 +684,7 @@ mod tests {
 
     #[test]
     fn constants_fold_with_the_machine_semantics() {
-        use tisa::instruction::{DivMode, Width};
+        use tisa::instruction::Width;
         assert_eq!(eval(Alu::R(RegOp::Cmp), 3, 5), Some(-1));
         assert_eq!(eval(Alu::Div(DivMode::Truncate), -7, 2), Some(-3));
         assert_eq!(eval(Alu::Div(DivMode::Truncate), 1, 0), None);

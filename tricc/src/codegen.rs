@@ -12,6 +12,11 @@
 //! can, and a copy into the register of its source. `t4` and `t5` are kept as scratch
 //! registers for spilled values and large constants (spec §11.4, §11.5).
 //!
+//! Reals have registers of their own, so the scan runs once for each class of
+//! values, with the same rules: `g1` … `g13` across calls, else `f7` … `f11`, then
+//! `f1` … `f6`; `f12` and `f13` are scratch. A real constant that is not a small
+//! integer is a doubleword in `.rodata`.
+//!
 //! The frame, from `sp` upward: outgoing stack arguments, spill slots,
 //! local objects, saved registers and, in a variadic function, the six
 //! words where `a0` … `a5` are saved just below the incoming stack
@@ -21,14 +26,39 @@ use core::fmt::Write as _;
 use std::collections::{HashMap, HashSet};
 
 use tisa::instruction::{Imm15, RegOp};
+use tisa::real::{self, F54, Format};
 
 use crate::diag::{Diagnostic, Result};
-use crate::ir::{Alu, B, Callee, Data, Function, Inst, Module, Operand, Term, V};
+use crate::ir::{Alu, B, Callee, Data, Function, Inst, Module, Operand, RealPlace, Term, V};
 use crate::types::align_to;
 
-const TEMPS: [&str; 4] = ["t0", "t1", "t2", "t3"];
 const SAVED: [&str; 10] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
 const ARGS: [&str; 6] = ["a0", "a1", "a2", "a3", "a4", "a5"];
+const REAL_ARGS: [&str; 6] = ["f1", "f2", "f3", "f4", "f5", "f6"];
+
+/// The registers of a class of values.
+struct Class {
+    temps: &'static [&'static str],
+    args: &'static [&'static str; 6],
+    saved: &'static [&'static str],
+}
+
+const WORDS: Class = Class {
+    temps: &["t0", "t1", "t2", "t3"],
+    args: &ARGS,
+    saved: &SAVED,
+};
+const REALS: Class = Class {
+    temps: &["f7", "f8", "f9", "f10", "f11"],
+    args: &REAL_ARGS,
+    saved: &[
+        "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10", "g11", "g12", "g13",
+    ],
+};
+
+/// The real constants of a file, each with the number of its label.
+type Constants = HashMap<F54, usize>;
+
 /// The largest constant `LI` loads in one instruction (spec §10.6).
 const LI_ONE: i128 = 7_174_453;
 /// The farthest a `B3` offset reaches, in instructions (spec §10.4).
@@ -42,12 +72,22 @@ const B3_REACH: i64 = 121;
 pub fn emit(m: &Module, source: &str) -> Result<String> {
     let mut out = format!("; Compiled by tricc from {source}.\n");
     let mut labels = 0;
+    let mut constants = Constants::new();
     // Each function and each item of data in a section of its own, so that
     // a linker can leave out what a program does not use (spec §12.4,
     // ADR-0040).
     for f in &m.funcs {
         let _ = write!(out, "\n        .section .text.{}", f.name);
-        out.push_str(&function(f, &mut labels)?);
+        out.push_str(&function(f, &mut labels, &mut constants)?);
+    }
+    let mut constants: Vec<(F54, usize)> = constants.into_iter().collect();
+    constants.sort_by_key(|c| c.1);
+    for (x, n) in constants {
+        let (high, low) = x.to_words();
+        let _ = write!(
+            out,
+            "\n        .section .rodata.__R{n}\n        .align  3\n__R{n}:\n        .word   {low}, {high}\n"
+        );
     }
     for section in [".rodata", ".data", ".bss"] {
         for d in m.data.iter().filter(|d| d.section == section) {
@@ -83,7 +123,7 @@ fn data(out: &mut String, d: &Data) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Loc {
     Reg(&'static str),
-    /// A stack word, at this offset from `sp`.
+    /// A stack word, or two for a real, at this offset from `sp`.
     Spill(i64),
 }
 
@@ -124,6 +164,10 @@ struct Intervals {
     copies: HashMap<V, Vec<V>>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one kind of instruction after the other"
+)]
 fn liveness(f: &Function, order: &[B]) -> Intervals {
     let mut pos = 0;
     let mut start = HashMap::new();
@@ -158,10 +202,13 @@ fn liveness(f: &Function, order: &[B]) -> Intervals {
                 touch(&mut ranges, d, pos + 1);
             }
             match inst {
-                Inst::Call { dsts, args, .. } => {
+                Inst::Call {
+                    dsts, args, reals, ..
+                } => {
                     calls.push(pos);
                     fixed.push(pos);
                     leave(args, pos);
+                    leave(reals, pos);
                     arrives.extend(dsts.iter().enumerate().map(|(i, d)| (*d, i)));
                     if let [first, _] = dsts[..] {
                         paired.insert(first);
@@ -172,6 +219,13 @@ fn liveness(f: &Function, order: &[B]) -> Intervals {
                     params = pos + 1;
                     if *index < ARGS.len() {
                         arrives.insert(*dst, *index);
+                    }
+                }
+                Inst::ParamReal { dst, place } => {
+                    fixed.extend(0..=pos + 1);
+                    params = pos + 1;
+                    if let RealPlace::Register(i) = place {
+                        arrives.insert(*dst, *i);
                     }
                 }
                 Inst::VaBase { .. } => {
@@ -304,19 +358,28 @@ fn live_sets(f: &Function, order: &[B]) -> (HashMap<B, HashSet<V>>, HashMap<B, H
     (live_in, live_out)
 }
 
-/// Linear-scan allocation. Returns each value's location as a register or
-/// a spill index, and the number of spill words.
-fn allocate(iv: &Intervals) -> (HashMap<V, Result2>, usize) {
-    let mut list: Vec<(V, usize, usize)> =
-        iv.ranges.iter().map(|(v, (s, e))| (*v, *s, *e)).collect();
+/// Linear-scan allocation of the values of a class, which `is_in` tells. Returns
+/// each one's location as a register or a spill index, and the number of spills.
+fn allocate(
+    iv: &Intervals,
+    regs: &Class,
+    is_in: impl Fn(V) -> bool,
+) -> (HashMap<V, Result2>, usize) {
+    let mut list: Vec<(V, usize, usize)> = iv
+        .ranges
+        .iter()
+        .filter(|(v, _)| is_in(**v))
+        .map(|(v, (s, e))| (*v, *s, *e))
+        .collect();
     list.sort_by_key(|(v, s, _)| (*s, *v));
     let crosses = |s: usize, e: usize| iv.calls.iter().any(|&c| s < c && c < e);
     let touches_fixed = |s: usize, e: usize| iv.fixed.iter().any(|&c| s <= c && c <= e);
     let mut active: Vec<(V, usize, &'static str)> = Vec::new();
-    let order: Vec<&'static str> = TEMPS
+    let order: Vec<&'static str> = regs
+        .temps
         .iter()
-        .chain(ARGS.iter())
-        .chain(SAVED.iter())
+        .chain(regs.args)
+        .chain(regs.saved)
         .copied()
         .collect();
     let mut free = order.clone();
@@ -336,13 +399,13 @@ fn allocate(iv: &Intervals) -> (HashMap<V, Result2>, usize) {
         let own = (!saved_only)
             .then(|| iv.own_register(v, s, e))
             .flatten()
-            .map(|i| ARGS[i]);
+            .map(|i| regs.args[i]);
         let paired = iv.paired.contains(&v);
         let ok = |r: &str| {
-            let kept = SAVED.contains(&r);
-            let argument = ARGS.contains(&r);
+            let kept = regs.saved.contains(&r);
+            let argument = regs.args.contains(&r);
             // The first of two results must not land on the second.
-            let clash = paired && r == ARGS[1];
+            let clash = paired && r == regs.args[1];
             (kept || !saved_only) && (own == Some(r) || !(argument && no_args)) && !clash
         };
         let copied = iv
@@ -405,27 +468,40 @@ struct Emitter<'f> {
     labels: HashMap<B, String>,
     /// The label of the epilogue, once it is written.
     exit: Option<String>,
+    constants: &'f mut Constants,
 }
 
-fn function(f: &Function, counter: &mut usize) -> Result<String> {
+/// The trytes a register takes when it is saved, and what saves and loads it.
+fn saving(r: &str) -> (i64, &'static str, &'static str) {
+    if r.starts_with('g') {
+        (6, "FSD", "FLD")
+    } else {
+        (3, "SW", "LW")
+    }
+}
+
+fn function(f: &Function, counter: &mut usize, constants: &mut Constants) -> Result<String> {
     let order = f.reverse_postorder();
     let iv = liveness(f, &order);
-    let (alloc, spills) = allocate(&iv);
+    let (alloc, spills) = allocate(&iv, &WORDS, |v| !f.reals.contains(&v));
+    let (real_alloc, real_spills) = allocate(&iv, &REALS, |v| f.reals.contains(&v));
     let has_call = !iv.calls.is_empty();
     let out_words = f
         .blocks
         .iter()
         .flat_map(|b| &b.insts)
         .filter_map(|i| match i {
-            Inst::Call { args, .. } => Some(args.len().saturating_sub(6)),
+            Inst::Call { stack, .. } => stack.iter().map(|s| s.word + s.words()).max(),
             _ => None,
         })
         .max()
-        .unwrap_or(0) as i64;
+        .unwrap_or(0);
     // Lay out the frame.
     let mut at = out_words * 3;
     let spill_base = at;
     at += spills as i64 * 3;
+    let real_base = at;
+    at += real_spills as i64 * 6;
     let mut slots = Vec::new();
     for s in &f.slots {
         at = align_to(at, s.align);
@@ -433,12 +509,15 @@ fn function(f: &Function, counter: &mut usize) -> Result<String> {
         at += s.size;
     }
     at = align_to(at, 3);
-    let mut used: Vec<&'static str> = SAVED
+    let mut used: Vec<&'static str> = WORDS
+        .saved
         .iter()
+        .chain(REALS.saved)
         .copied()
         .filter(|r| {
             alloc
                 .values()
+                .chain(real_alloc.values())
                 .any(|l| matches!(l, Result2::Reg(x) if x == r))
         })
         .collect();
@@ -448,7 +527,7 @@ fn function(f: &Function, counter: &mut usize) -> Result<String> {
     let mut saved = Vec::new();
     for r in used {
         saved.push((r, at));
-        at += 3;
+        at += saving(r).0;
     }
     let frame = align_to(at + if f.variadic { 18 } else { 0 }, 24);
     if frame > i64::from(Imm15::MAX) {
@@ -457,17 +536,16 @@ fn function(f: &Function, counter: &mut usize) -> Result<String> {
             f.name
         )));
     }
+    let place = |base: i64, size: i64| {
+        move |(v, r): (V, Result2)| match r {
+            Result2::Reg(r) => (v, Loc::Reg(r)),
+            Result2::Spill(i) => (v, Loc::Spill(base + size * i as i64)),
+        }
+    };
     let loc = alloc
         .into_iter()
-        .map(|(v, r)| {
-            (
-                v,
-                match r {
-                    Result2::Reg(r) => Loc::Reg(r),
-                    Result2::Spill(i) => Loc::Spill(spill_base + 3 * i as i64),
-                },
-            )
-        })
+        .map(place(spill_base, 3))
+        .chain(real_alloc.into_iter().map(place(real_base, 6)))
         .collect();
     let mut labels = HashMap::new();
     for &b in &order {
@@ -483,6 +561,7 @@ fn function(f: &Function, counter: &mut usize) -> Result<String> {
         saved,
         labels,
         exit: None,
+        constants,
     };
     e.prologue();
     for (i, &b) in order.iter().enumerate() {
@@ -530,7 +609,7 @@ impl Emitter<'_> {
             self.line(format!("ADDI sp, sp, {}", -self.frame));
         }
         for (r, off) in self.saved.clone() {
-            self.line(format!("SW {r}, {off}(sp)"));
+            self.line(format!("{} {r}, {off}(sp)", saving(r).1));
         }
         if self.f.variadic {
             for (i, a) in ARGS.iter().enumerate() {
@@ -551,7 +630,7 @@ impl Emitter<'_> {
             self.exit = Some(label);
         }
         for (r, off) in self.saved.clone() {
-            self.line(format!("LW {r}, {off}(sp)"));
+            self.line(format!("{} {r}, {off}(sp)", saving(r).2));
         }
         if self.frame > 0 {
             self.line(format!("ADDI sp, sp, {}", self.frame));
@@ -580,6 +659,59 @@ impl Emitter<'_> {
                 // A value that is never live is never read.
                 None => "zero",
             },
+            Operand::R(_) => unreachable!("a real is not in a word"),
+        }
+    }
+
+    /// The register holding the real `o`, loading it into `scratch` if needed.
+    fn read_real(&mut self, o: Operand, scratch: &'static str) -> &'static str {
+        match o {
+            Operand::V(v) => match self.loc.get(&v).copied() {
+                Some(Loc::Reg(r)) => r,
+                Some(Loc::Spill(off)) => {
+                    self.line(format!("FLD {scratch}, {off}(sp)"));
+                    scratch
+                }
+                None => "f0",
+            },
+            Operand::R(F54::ZERO) => "f0",
+            Operand::R(x) => {
+                self.real_constant(scratch, x);
+                scratch
+            }
+            Operand::K(_) | Operand::F(..) => unreachable!("a word is not a real"),
+        }
+    }
+
+    /// Loads a constant into `r`, by way of `t5`.
+    fn real_constant(&mut self, r: &str, x: F54) {
+        let whole = real::to_integer(x).filter(|k| k.abs() <= LI_ONE);
+        if let Some(k) = whole.filter(|k| real::from_integer(*k, Format::F54) == x) {
+            self.line(format!("LI t5, {k}"));
+            self.line(format!("WTOF.D {r}, t5"));
+            return;
+        }
+        let next = self.constants.len() + 1;
+        let n = *self.constants.entry(x).or_insert(next);
+        self.line(format!("LA t5, __R{n}"));
+        self.line(format!("FLD {r}, 0(t5)"));
+    }
+
+    /// Moves the real `o` into register `r`.
+    fn move_real(&mut self, r: &str, o: Operand) {
+        match o {
+            Operand::R(x) if x != F54::ZERO => self.real_constant(r, x),
+            Operand::V(v) if matches!(self.loc.get(&v), Some(Loc::Spill(_))) => {
+                if let Some(Loc::Spill(off)) = self.loc.get(&v).copied() {
+                    self.line(format!("FLD {r}, {off}(sp)"));
+                }
+            }
+            o => {
+                let x = self.read_real(o, "f12");
+                if x != r {
+                    self.line(format!("FMV {r}, {x}"));
+                }
+            }
         }
     }
 
@@ -600,6 +732,7 @@ impl Emitter<'_> {
     fn target(&self, v: V) -> &'static str {
         match self.loc.get(&v) {
             Some(Loc::Reg(r)) => r,
+            _ if self.f.reals.contains(&v) => "f12",
             _ => "t4",
         }
     }
@@ -607,7 +740,9 @@ impl Emitter<'_> {
     /// Stores `v` if it is spilled, after it was computed into its target.
     fn written(&mut self, v: V) {
         if let Some(Loc::Spill(off)) = self.loc.get(&v).copied() {
-            self.line(format!("SW t4, {off}(sp)"));
+            let real = self.f.reals.contains(&v);
+            let store = if real { "FSD f12" } else { "SW t4" };
+            self.line(format!("{store}, {off}(sp)"));
         }
     }
 
@@ -624,6 +759,7 @@ impl Emitter<'_> {
                 Some(Loc::Spill(off)) => self.line(format!("LW {r}, {off}(sp)")),
                 None => self.line(format!("LI {r}, 0")),
             },
+            Operand::R(_) => unreachable!("a real is not in a word"),
         }
     }
 
@@ -677,7 +813,11 @@ impl Emitter<'_> {
             }
             Inst::Copy { dst, a } => {
                 let rd = self.target(*dst);
-                self.move_to(rd, *a);
+                if self.f.reals.contains(dst) {
+                    self.move_real(rd, *a);
+                } else {
+                    self.move_to(rd, *a);
+                }
                 self.written(*dst);
             }
             Inst::Addr { dst, sym, off } => {
@@ -723,13 +863,35 @@ impl Emitter<'_> {
                 self.line(format!("ADDI {rd}, sp, {}", self.frame - 18));
                 self.written(*dst);
             }
-            Inst::Call { dsts, callee, args } => {
-                for (i, a) in args.iter().enumerate().skip(6) {
-                    let r = self.read(*a, "t4");
-                    self.line(format!("SW {r}, {}(sp)", 3 * (i as i64 - 6)));
+            Inst::Real { .. }
+            | Inst::Fcmp { .. }
+            | Inst::Ftow { .. }
+            | Inst::Wtof { .. }
+            | Inst::LoadReal { .. }
+            | Inst::StoreReal { .. }
+            | Inst::ParamReal { .. } => self.real(inst),
+            Inst::Call {
+                dsts,
+                callee,
+                args,
+                reals,
+                stack,
+            } => {
+                for s in stack {
+                    let at = 3 * s.word;
+                    if let Some(format) = s.format {
+                        let r = self.read_real(s.val, "f12");
+                        self.line(format!("{} {r}, {at}(sp)", store(format)));
+                    } else {
+                        let r = self.read(s.val, "t4");
+                        self.line(format!("SW {r}, {at}(sp)"));
+                    }
                 }
-                for (i, a) in args.iter().enumerate().take(6) {
+                for (i, a) in args.iter().enumerate() {
                     self.move_to(ARGS[i], *a);
+                }
+                for (i, a) in reals.iter().enumerate() {
+                    self.move_real(REAL_ARGS[i], *a);
                 }
                 match callee {
                     Callee::Direct(s) => self.line(format!("CALL {s}")),
@@ -737,6 +899,16 @@ impl Emitter<'_> {
                         let r = self.read(*o, "t5");
                         self.line(format!("JALR ra, {r}, 0"));
                     }
+                }
+                if let [d] = dsts[..]
+                    && self.f.reals.contains(&d)
+                {
+                    match self.loc.get(&d).copied() {
+                        Some(Loc::Reg("f1")) | None => {}
+                        Some(Loc::Reg(r)) => self.line(format!("FMV {r}, f1")),
+                        Some(Loc::Spill(off)) => self.line(format!("FSD f1, {off}(sp)")),
+                    }
+                    return;
                 }
                 for (i, d) in dsts.iter().enumerate() {
                     match self.loc.get(d).copied() {
@@ -747,6 +919,82 @@ impl Emitter<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// The instructions of extension "F" (spec §13.5, §13.6).
+    fn real(&mut self, inst: &Inst) {
+        match inst {
+            Inst::Real {
+                dst,
+                op,
+                format,
+                a,
+                b,
+            } => {
+                let rd = self.target(*dst);
+                let ra = self.read_real(*a, "f12");
+                let rb = self.read_real(*b, "f13");
+                let name = op.opcode().mnemonic();
+                self.line(format!("{name}{} {rd}, {ra}, {rb}", format.suffix()));
+                self.written(*dst);
+            }
+            Inst::Fcmp { dst, a, b } => {
+                let rd = self.target(*dst);
+                let ra = self.read_real(*a, "f12");
+                let rb = self.read_real(*b, "f13");
+                self.line(format!("FCMP {rd}, {ra}, {rb}"));
+                self.written(*dst);
+            }
+            Inst::Ftow { dst, a } => {
+                let rd = self.target(*dst);
+                let ra = self.read_real(*a, "f12");
+                self.line(format!("FTOW {rd}, {ra}"));
+                self.written(*dst);
+            }
+            Inst::Wtof { dst, format, a } => {
+                let rd = self.target(*dst);
+                let ra = self.read(*a, "t4");
+                self.line(format!("WTOF{} {rd}, {ra}", format.suffix()));
+                self.written(*dst);
+            }
+            Inst::LoadReal {
+                dst,
+                format,
+                base,
+                off,
+            } => {
+                let rd = self.target(*dst);
+                let at = self.place(*base, *off);
+                self.line(format!("{} {rd}, {at}", load(*format)));
+                self.written(*dst);
+            }
+            Inst::StoreReal {
+                format,
+                val,
+                base,
+                off,
+            } => {
+                let rv = self.read_real(*val, "f12");
+                let at = self.place(*base, *off);
+                self.line(format!("{} {rv}, {at}", store(*format)));
+            }
+            Inst::ParamReal { dst, place } => {
+                let rd = self.target(*dst);
+                match place {
+                    RealPlace::Register(i) => {
+                        if rd != REAL_ARGS[*i] {
+                            self.line(format!("FMV {rd}, {}", REAL_ARGS[*i]));
+                        }
+                    }
+                    RealPlace::Stack(word, format) => {
+                        let off = self.frame + 3 * word;
+                        self.line(format!("{} {rd}, {off}(sp)", load(*format)));
+                    }
+                }
+                self.written(*dst);
+            }
+            _ => unreachable!("not of reals"),
         }
     }
 
@@ -783,7 +1031,11 @@ impl Emitter<'_> {
             }
             Term::Ret(words) => {
                 for (i, w) in words.iter().enumerate() {
-                    self.move_to(ARGS[i], *w);
+                    if self.f.is_real(*w) {
+                        self.move_real(REAL_ARGS[i], *w);
+                    } else {
+                        self.move_to(ARGS[i], *w);
+                    }
                 }
                 self.epilogue();
             }
@@ -868,6 +1120,22 @@ impl Emitter<'_> {
             }
         }
         s
+    }
+}
+
+/// The load of a real of a format.
+const fn load(f: Format) -> &'static str {
+    match f {
+        Format::F27 => "FLW",
+        Format::F54 => "FLD",
+    }
+}
+
+/// The store of a real of a format.
+const fn store(f: Format) -> &'static str {
+    match f {
+        Format::F27 => "FSW",
+        Format::F54 => "FSD",
     }
 }
 

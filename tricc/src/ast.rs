@@ -9,6 +9,8 @@ use core::cell::Cell;
 use core::fmt::Write as _;
 use std::rc::Rc;
 
+use tisa::real::F54;
+
 use crate::diag::{Diagnostic, Pos, Result};
 use crate::types::{Bits, Ty, Type};
 
@@ -162,6 +164,8 @@ pub enum ExprKind {
     Int(i128),
     /// A constant of the type `float` or `double`.
     Real(f64),
+    /// A constant of the type `__tfloat` or `__tdouble`.
+    Ternary(F54),
     /// A string literal: its index in [`Unit::strings`]. An array lvalue.
     Str(usize),
     /// A variable or function. An lvalue (a function designator for functions).
@@ -269,6 +273,15 @@ impl Expr {
     pub const fn real(&self) -> Option<f64> {
         match self.kind {
             ExprKind::Real(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of a constant of a ternary real type.
+    #[must_use]
+    pub const fn ternary(&self) -> Option<F54> {
+        match self.kind {
+            ExprKind::Ternary(v) => Some(v),
             _ => None,
         }
     }
@@ -404,6 +417,8 @@ pub enum Const {
     Int(i128),
     /// The address of a symbol plus an offset.
     Addr(String, i64),
+    /// A ternary real.
+    Ternary(F54),
 }
 
 /// A function definition.
@@ -468,6 +483,7 @@ impl Unit {
                     let _ = match c {
                         Const::Int(v) => write!(s, " [{off}] ({ty}) {v}"),
                         Const::Addr(l, o) => write!(s, " [{off}] ({ty}) &{l}{o:+}"),
+                        Const::Ternary(v) => write!(s, " [{off}] ({ty}) {}", v.integer()),
                     };
                 }
             }
@@ -594,6 +610,7 @@ pub fn expr(e: &Expr) -> String {
     let inner = match &e.kind {
         ExprKind::Int(v) => return format!("{v}:{}", e.ty),
         ExprKind::Real(v) => return format!("{v:?}:{}", e.ty),
+        ExprKind::Ternary(v) => return format!("real {}:{}", v.integer(), e.ty),
         ExprKind::Str(i) => format!("string {i}"),
         ExprKind::Var(v) => return v.name.clone(),
         ExprKind::Decay(a) => format!("decay {}", expr(a)),

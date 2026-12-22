@@ -12,15 +12,20 @@
 //! The C types are lowered here, following spec chapters 6 and 11: binary
 //! values are wrapped to their width after each operation, 64-bit values
 //! become pairs of 32-bit halves (spec §6.11), and memory accesses use the
-//! octet layout of spec §11.1 and §11.2.
+//! octet layout of spec §11.1 and §11.2. A ternary real is one value, of the
+//! class of the registers for them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use tisa::instruction::{DivMode, LoadOp, RegOp, StoreOp, Width};
+use tisa::instruction::{DivMode, LoadOp, RealOp, RegOp, StoreOp, Width};
+use tisa::real::{F54, Format};
 
 use crate::ast::{BinOp, Const, Expr, ExprKind, FuncDef, Init, Stmt, Storage, UnOp, Unit};
 use crate::diag::{Diagnostic, Result};
-use crate::ir::{Alu, B, Block, Callee, Data, Function, Inst, Module, Operand, Phi, Slot, Term, V};
+use crate::ir::{
+    Alu, B, Block, Callee, Data, Function, Inst, Module, Operand, Phi, RealPlace, Slot, StackArg,
+    Term, V,
+};
 use crate::parse::string_label;
 use crate::types::{Bits, Ty, Type, all_binary};
 
@@ -78,6 +83,13 @@ fn data_directive(ty: &Type, c: &Const) -> String {
         Const::Addr(l, 0) => l.clone(),
         Const::Addr(l, o) if *o > 0 => format!("{l} + {o}"),
         Const::Addr(l, o) => format!("{l} - {}", -o),
+        Const::Ternary(v) => {
+            if ty.real_format() == Some(Format::F27) {
+                return format!(".word {}", v.to_f27());
+            }
+            let (high, low) = v.to_words();
+            return format!(".word {low}, {high}");
+        }
     };
     let d = if ty.is_ternary() {
         if matches!(ty, Type::Tword) {
@@ -96,12 +108,80 @@ fn data_directive(ty: &Type, c: &Const) -> String {
     format!("{d} {v}")
 }
 
+/// How the arguments of a function are given places (spec §11.5).
+#[derive(Default)]
+struct Places {
+    words: usize,
+    reals: usize,
+    stack: i64,
+}
+
+impl Places {
+    /// The place of the next word: 0 … 5 are `a0` … `a5`, then the stack.
+    /// A variadic argument after one on the stack is there too, so that a
+    /// `va_list` finds them all in a row.
+    fn word(&mut self, variadic: bool) -> usize {
+        if self.words < 6 && !(variadic && self.stack > 0) {
+            self.words += 1;
+            return self.words - 1;
+        }
+        self.stack += 1;
+        5 + usize::try_from(self.stack).expect("counted from 0")
+    }
+
+    fn real(&mut self, format: Format) -> RealPlace {
+        if self.reals < 6 {
+            self.reals += 1;
+            return RealPlace::Register(self.reals - 1);
+        }
+        let word = self.stack;
+        self.stack += match format {
+            Format::F27 => 1,
+            Format::F54 => 2,
+        };
+        RealPlace::Stack(word, format)
+    }
+}
+
+/// The arguments of a call, in their places.
+#[derive(Default)]
+struct Args {
+    places: Places,
+    words: Vec<Operand>,
+    reals: Vec<Operand>,
+    stack: Vec<StackArg>,
+}
+
+impl Args {
+    fn word(&mut self, val: Operand, variadic: bool) {
+        match self.places.word(variadic) {
+            0..=5 => self.words.push(val),
+            i => self.stack.push(StackArg {
+                word: i as i64 - 6,
+                val,
+                format: None,
+            }),
+        }
+    }
+
+    fn real(&mut self, val: Operand, format: Format) {
+        match self.places.real(format) {
+            RealPlace::Register(_) => self.reals.push(val),
+            RealPlace::Stack(word, format) => self.stack.push(StackArg {
+                word,
+                val,
+                format: Some(format),
+            }),
+        }
+    }
+}
+
 /// A C value in IR terms.
 #[derive(Clone, Copy, Debug)]
 enum Val {
     /// No value (`void`).
     None,
-    /// One word.
+    /// One word, or a ternary real.
     W(Operand),
     /// A 64-bit value: low and high halves.
     P(Operand, Operand),
@@ -148,6 +228,7 @@ enum Place {
 }
 
 const K0: Operand = Operand::K(0);
+const R0: Operand = Operand::R(F54::ZERO);
 
 fn width(bits: u8, signed: bool) -> Width {
     if signed {
@@ -175,6 +256,7 @@ struct Gen {
     defs: HashMap<(usize, B), Operand>,
     incomplete: HashMap<B, Vec<(usize, V)>>,
     vars: usize,
+    real_vars: HashSet<usize>,
     locs: Vec<Loc>,
     breaks: Vec<B>,
     continues: Vec<B>,
@@ -182,6 +264,7 @@ struct Gen {
     cases: Vec<HashMap<usize, B>>,
     ret: Ty,
     hidden: Option<Operand>,
+    /// Where the first variadic argument is, from the saved `a0`, in words.
     named_words: usize,
 }
 
@@ -196,6 +279,7 @@ impl Gen {
                 blocks: Vec::new(),
                 slots: Vec::new(),
                 values: 0,
+                reals: HashSet::new(),
             },
             cur: 0,
             done: Vec::new(),
@@ -204,6 +288,7 @@ impl Gen {
             defs: HashMap::new(),
             incomplete: HashMap::new(),
             vars: 0,
+            real_vars: HashSet::new(),
             locs: Vec::new(),
             breaks: Vec::new(),
             continues: Vec::new(),
@@ -220,8 +305,7 @@ impl Gen {
             let loc = if v.in_memory() {
                 Loc::Slot(g.slot(v.ty.size().max(1), v.ty.align()))
             } else {
-                let n = if v.ty.is_pair() { 2 } else { 1 };
-                Loc::Ssa((0..n).map(|_| g.new_var()).collect())
+                Loc::Ssa(g.vars_for(&v.ty))
             };
             g.locs.push(loc);
         }
@@ -232,8 +316,8 @@ impl Gen {
         if !g.done[g.cur] {
             // Falling off the end returns 0: C requires it of main (C11
             // §5.1.2.2.3), and for other functions the value is unspecified.
-            let zeros = if g.ret.is_void() { 0 } else { g.ret.words() };
-            g.terminate(Term::Ret(vec![K0; zeros]));
+            let zeros = g.zeros();
+            g.terminate(Term::Ret(zeros));
         }
         for b in 0..g.f.blocks.len() {
             if !g.sealed[b] {
@@ -260,6 +344,27 @@ impl Gen {
     fn new_var(&mut self) -> usize {
         self.vars += 1;
         self.vars - 1
+    }
+
+    /// The variables that hold a scalar.
+    fn vars_for(&mut self, ty: &Type) -> Vec<usize> {
+        let n = if ty.is_pair() { 2 } else { 1 };
+        let vars: Vec<usize> = (0..n).map(|_| self.new_var()).collect();
+        if ty.is_ternary_real() {
+            self.real_vars.extend(&vars);
+        }
+        vars
+    }
+
+    /// What a function returns when it ends without a value.
+    fn zeros(&self) -> Vec<Operand> {
+        if self.ret.is_void() {
+            Vec::new()
+        } else if self.ret.is_ternary_real() {
+            vec![R0]
+        } else {
+            vec![K0; self.ret.words()]
+        }
     }
 
     fn slot(&mut self, size: i64, align: i64) -> usize {
@@ -299,7 +404,7 @@ impl Gen {
             return *v;
         }
         let v = if !self.sealed[b] {
-            let phi = self.new_phi(b);
+            let phi = self.new_phi(var, b);
             self.incomplete.entry(b).or_default().push((var, phi));
             Operand::V(phi)
         } else if self.preds[b].len() == 1 {
@@ -307,9 +412,13 @@ impl Gen {
             self.read_var(var, p)
         } else if self.preds[b].is_empty() {
             // Read before any write: the value is unspecified.
-            K0
+            if self.real_vars.contains(&var) {
+                R0
+            } else {
+                K0
+            }
         } else {
-            let phi = self.new_phi(b);
+            let phi = self.new_phi(var, b);
             self.write_var(var, b, Operand::V(phi));
             self.add_phi_operands(var, phi, b);
             Operand::V(phi)
@@ -318,8 +427,12 @@ impl Gen {
         v
     }
 
-    fn new_phi(&mut self, b: B) -> V {
-        let dst = self.f.new_value();
+    fn new_phi(&mut self, var: usize, b: B) -> V {
+        let dst = if self.real_vars.contains(&var) {
+            self.f.new_real()
+        } else {
+            self.f.new_value()
+        };
         self.f.blocks[b].phis.push(Phi {
             dst,
             args: Vec::new(),
@@ -362,6 +475,22 @@ impl Gen {
         Operand::V(v)
     }
 
+    fn real_value(&mut self, make: impl FnOnce(V) -> Inst) -> Operand {
+        let v = self.f.new_real();
+        self.emit(make(v));
+        Operand::V(v)
+    }
+
+    fn real_op(&mut self, op: RealOp, format: Format, a: Operand, b: Operand) -> Operand {
+        self.real_value(|dst| Inst::Real {
+            dst,
+            op,
+            format,
+            a,
+            b,
+        })
+    }
+
     fn bin(&mut self, op: Alu, a: Operand, b: Operand) -> Operand {
         self.value(|dst| Inst::Bin { dst, op, a, b })
     }
@@ -389,10 +518,20 @@ impl Gen {
 
     fn call_words(&mut self, callee: Callee, args: Vec<Operand>, results: usize) -> Vec<Operand> {
         let dsts: Vec<V> = (0..results).map(|_| self.f.new_value()).collect();
+        let mut placed = Args::default();
+        for a in args {
+            placed.word(a, false);
+        }
+        self.call_placed(callee, placed, dsts)
+    }
+
+    fn call_placed(&mut self, callee: Callee, args: Args, dsts: Vec<V>) -> Vec<Operand> {
         self.emit(Inst::Call {
             dsts: dsts.clone(),
             callee,
-            args,
+            args: args.words,
+            reals: args.reals,
+            stack: args.stack,
         });
         dsts.into_iter().map(Operand::V).collect()
     }
@@ -471,6 +610,9 @@ impl Gen {
         }
         if to.is_struct() || from.is_struct() {
             return v;
+        }
+        if to.is_ternary_real() || from.is_ternary_real() {
+            return self.convert_ternary(v, from, to);
         }
         if to.is_real() || from.is_real() {
             return self.convert_real(v, from, to);
@@ -582,6 +724,78 @@ impl Gen {
         }
     }
 
+    // ----- ternary reals: the instructions of extension "F" -----
+
+    /// Converts between arithmetic types of which one at least is a ternary real.
+    /// One conversion through a `__tdouble`, which is exact or cut there, gives
+    /// what a single cut would.
+    fn convert_ternary(&mut self, v: Val, from: &Type, to: &Type) -> Val {
+        const FULL: Format = Format::F54;
+        let Some(format) = to.real_format() else {
+            return self.ternary_to(v.w(), to);
+        };
+        let x = if from.is_ternary_real() {
+            if matches!((from, to), (Type::TDouble, Type::TFloat)) {
+                return Val::W(self.real_op(RealOp::Fadd, format, v.w(), R0));
+            }
+            return v;
+        } else if from.is_real() {
+            let (lo, hi) = self.convert_real(v, from, &Type::Double).p();
+            let mut args = Args::default();
+            args.word(lo, false);
+            args.word(hi, false);
+            let dst = self.f.new_real();
+            let callee = Callee::Direct("__tricc_double_to_real".into());
+            self.call_placed(callee, args, vec![dst])[0]
+        } else if let Val::P(lo, hi) = v {
+            let hi = self.real_value(|dst| Inst::Wtof {
+                dst,
+                format: FULL,
+                a: hi,
+            });
+            let lo = self.real_value(|dst| Inst::Wtof {
+                dst,
+                format: FULL,
+                a: lo,
+            });
+            let two32 = Operand::R(tisa::real::from_integer(1 << 32, FULL));
+            let hi = self.real_op(RealOp::Fmul, FULL, hi, two32);
+            return Val::W(self.real_op(RealOp::Fadd, format, hi, lo));
+        } else {
+            let a = v.w();
+            return Val::W(self.real_value(|dst| Inst::Wtof { dst, format, a }));
+        };
+        Val::W(if format == FULL {
+            x
+        } else {
+            self.real_op(RealOp::Fadd, format, x, R0)
+        })
+    }
+
+    /// A ternary real as a value of another type: toward 0, and to an integer
+    /// type of at most 32 bits or a ternary one by way of a word.
+    fn ternary_to(&mut self, x: Operand, to: &Type) -> Val {
+        let (name, results) = match to {
+            Type::Float => ("__tricc_real_to_float", 1),
+            Type::Double => ("__tricc_real_to_double", 2),
+            Type::ULong | Type::ULongLong => ("__tricc_real_to_ulong", 2),
+            _ if to.is_pair() => ("__tricc_real_to_long", 2),
+            _ => {
+                let w = self.value(|dst| Inst::Ftow { dst, a: x });
+                return self.convert(Val::W(w), &Type::Tword, to);
+            }
+        };
+        let mut args = Args::default();
+        args.real(x, Format::F54);
+        let dsts = (0..results).map(|_| self.f.new_value()).collect();
+        let r = self.call_placed(Callee::Direct(name.into()), args, dsts);
+        if results == 2 {
+            Val::P(r[0], r[1])
+        } else {
+            Val::W(r[0])
+        }
+    }
+
     /// An operator on two reals of type `ty`. Those on floats are done as
     /// doubles, which loses nothing: a double has more than twice the bits,
     /// so rounding twice gives what rounding once does.
@@ -607,7 +821,7 @@ impl Gen {
     /// the operator to use on them. A value that is not a number is after
     /// every other one, so `>` and `>=` exchange their operands.
     fn compare(&mut self, op: BinOp, ty: &Type, a: Val, b: Val) -> (BinOp, Operand, Operand) {
-        if !ty.is_real() {
+        if !ty.is_real() && !ty.is_ternary_real() {
             let (x, y) = self.compare_operands(a, b);
             return (op, x, y);
         }
@@ -616,6 +830,10 @@ impl Gen {
             BinOp::Ge => (BinOp::Le, b, a),
             _ => (op, a, b),
         };
+        if ty.is_ternary_real() {
+            let (a, b) = (a.w(), b.w());
+            return (op, self.value(|dst| Inst::Fcmp { dst, a, b }), K0);
+        }
         let c = if matches!(ty, Type::Float) {
             self.call_word("__cmpsf2", vec![a.w(), b.w()])
         } else {
@@ -628,6 +846,14 @@ impl Gen {
     // ----- memory -----
 
     fn load_scalar(&mut self, a: Operand, off: i64, ty: &Type) -> Val {
+        if let Some(format) = ty.real_format() {
+            return Val::W(self.real_value(|dst| Inst::LoadReal {
+                dst,
+                format,
+                base: a,
+                off,
+            }));
+        }
         match ty {
             Type::Bool | Type::Char | Type::UChar => Val::W(self.load(LoadOp::Lo8u, a, off)),
             Type::SChar => Val::W(self.load(LoadOp::Lo8s, a, off)),
@@ -657,6 +883,15 @@ impl Gen {
     }
 
     fn store_scalar(&mut self, a: Operand, off: i64, ty: &Type, v: Val) {
+        if let Some(format) = ty.real_format() {
+            self.emit(Inst::StoreReal {
+                format,
+                val: v.w(),
+                base: a,
+                off,
+            });
+            return;
+        }
         match ty {
             Type::Trit | Type::Tryte => self.store(StoreOp::St, v.w(), a, off),
             Type::Tword => self.store(StoreOp::Sw, v.w(), a, off),
@@ -1008,6 +1243,7 @@ impl Gen {
                     Val::W(Operand::K(bits))
                 }
             }
+            ExprKind::Ternary(v) => Val::W(Operand::R(*v)),
             ExprKind::Var(_)
             | ExprKind::Deref(_)
             | ExprKind::Member(..)
@@ -1072,8 +1308,7 @@ impl Gen {
                 Val::W(self.read_var(var, join))
             }
             ExprKind::Cond(c, a, b) => {
-                let n = if ty.is_pair() { 2 } else { 1 };
-                let vars: Vec<usize> = (0..n).map(|_| self.new_var()).collect();
+                let vars = self.vars_for(ty);
                 let (t, f, join) = (self.new_block(), self.new_block(), self.new_block());
                 self.cond_branch(c, t, f)?;
                 self.seal(t);
@@ -1095,7 +1330,7 @@ impl Gen {
                 self.seal(join);
                 if ty.is_void() {
                     Val::None
-                } else if n == 2 {
+                } else if vars.len() == 2 {
                     Val::P(self.read_var(vars[0], join), self.read_var(vars[1], join))
                 } else if ty.is_struct() {
                     Val::M(self.read_var(vars[0], join))
@@ -1162,13 +1397,15 @@ impl Gen {
             ExprKind::VaArg(ap) => {
                 let p = self.place(ap)?;
                 let cur = self.load_place(&p, &ap.ty).w();
-                let lo = self.load(LoadOp::Lw, cur, 0);
                 let words = ty.words();
-                let v = if words == 2 {
+                let v = if ty.is_ternary_real() {
+                    self.load_scalar(cur, 0, ty)
+                } else if words == 2 {
+                    let lo = self.load(LoadOp::Lw, cur, 0);
                     let hi = self.load(LoadOp::Lw, cur, 3);
                     Val::P(lo, hi)
                 } else {
-                    Val::W(lo)
+                    Val::W(self.load(LoadOp::Lw, cur, 0))
                 };
                 let next = self.offset(cur, 3 * words as i64);
                 self.store_place(&p, &ap.ty, Val::W(next));
@@ -1183,7 +1420,9 @@ impl Gen {
         let d = match i {
             Operand::K(k) => Operand::K(tisa::ternary::wrap(k * i128::from(scale), 27)),
             _ if scale == 1 => i,
-            Operand::V(_) | Operand::F(..) => self.r(RegOp::Mul, i, Operand::K(scale.into())),
+            Operand::V(_) | Operand::F(..) | Operand::R(_) => {
+                self.r(RegOp::Mul, i, Operand::K(scale.into()))
+            }
         };
         self.r(RegOp::Add, p, d)
     }
@@ -1192,6 +1431,10 @@ impl Gen {
         let d = Operand::K(delta.into());
         if ty.is_ptr() {
             return Val::W(self.r(RegOp::Add, v.w(), d));
+        }
+        if ty.is_ternary_real() {
+            let d = Operand::R(tisa::real::from_integer(delta.into(), Format::F54));
+            return self.arith(BinOp::Add, ty, v, Val::W(d));
         }
         if ty.is_real() {
             #[allow(clippy::cast_precision_loss)]
@@ -1266,6 +1509,9 @@ impl Gen {
                 Val::W(self.bool_of(BinOp::Eq, c))
             }
             _ if ty.is_ternary() => Val::W(self.r(RegOp::Sub, K0, v.w())),
+            UnOp::Neg if ty.is_ternary_real() => {
+                Val::W(self.real_op(RealOp::Fsub, Format::F54, R0, v.w()))
+            }
             UnOp::Neg if ty.is_real() => {
                 let sign = Operand::K(1 << 31);
                 match v {
@@ -1305,6 +1551,16 @@ impl Gen {
     fn arith(&mut self, op: BinOp, ty: &Type, a: Val, b: Val) -> Val {
         if ty.is_ternary() {
             return Val::W(self.ternary(op, ty, a.w(), b));
+        }
+        if let Some(format) = ty.real_format() {
+            let op = match op {
+                BinOp::Add => RealOp::Fadd,
+                BinOp::Sub => RealOp::Fsub,
+                BinOp::Mul => RealOp::Fmul,
+                BinOp::Div => RealOp::Fdiv,
+                _ => unreachable!("not of reals: {op:?}"),
+            };
+            return Val::W(self.real_op(op, format, a.w(), b.w()));
         }
         if ty.is_real() {
             return self.real(op, ty, a, b);
@@ -1498,34 +1754,51 @@ impl Gen {
             },
             _ => Callee::Indirect(self.expr(f)?.w()),
         };
-        let mut words = Vec::new();
+        // Arguments after the named ones of a variadic function.
+        let named = match &*f.ty {
+            Type::Ptr(t) => t.func().filter(|t| t.variadic).map(|t| t.params.len()),
+            _ => None,
+        };
+        let mut words = Args::default();
         let big_ret = ret.is_struct() && ret.struct_in_registers().is_none();
         let hidden = if big_ret {
             let s = self.slot(ret.size(), ret.align());
             let a = self.frame(s);
-            words.push(a);
+            words.word(a, false);
             Some(a)
         } else {
             None
         };
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
             let v = self.expr(a)?;
+            let extra = named.is_some_and(|n| i >= n);
+            if let Some(format) = a.ty.real_format() {
+                if extra {
+                    for w in self.real_words(v.w()) {
+                        words.word(w, true);
+                    }
+                } else {
+                    words.real(v.w(), format);
+                }
+                continue;
+            }
             if a.ty.is_struct() {
                 if a.ty.struct_in_registers().is_some() {
-                    let ws = self.struct_words(v.w(), &a.ty);
-                    words.extend(ws);
+                    for w in self.struct_words(v.w(), &a.ty) {
+                        words.word(w, extra);
+                    }
                 } else {
                     let s = self.slot(a.ty.size(), a.ty.align());
                     let tmp = self.frame(s);
                     self.copy(tmp, v.w(), a.ty.size());
-                    words.push(tmp);
+                    words.word(tmp, extra);
                 }
                 continue;
             }
             match v {
                 Val::P(lo, hi) => {
-                    words.push(lo);
-                    words.push(hi);
+                    words.word(lo, extra);
+                    words.word(hi, extra);
                 }
                 Val::None => {
                     return Err(Diagnostic::error(
@@ -1533,8 +1806,12 @@ impl Gen {
                         "a void value cannot be an argument",
                     ));
                 }
-                v => words.push(v.w()),
+                v => words.word(v.w(), extra),
             }
+        }
+        if ret.is_ternary_real() {
+            let dst = self.f.new_real();
+            return Ok(Val::W(self.call_placed(callee, words, vec![dst])[0]));
         }
         let results = if ret.is_void() {
             0
@@ -1543,7 +1820,8 @@ impl Gen {
         } else {
             ret.words()
         };
-        let r = self.call_words(callee, words, results);
+        let dsts = (0..results).map(|_| self.f.new_value()).collect();
+        let r = self.call_placed(callee, words, dsts);
         Ok(if ret.is_void() {
             Val::None
         } else if let Some(h) = hidden {
@@ -1558,6 +1836,19 @@ impl Gen {
         } else {
             Val::W(r[0])
         })
+    }
+
+    /// The two words of a `__tdouble`, low first. No instruction moves them from
+    /// one kind of register to the other, so they go by the stack.
+    fn real_words(&mut self, x: Operand) -> [Operand; 2] {
+        if let Operand::R(x) = x {
+            let (high, low) = x.to_words();
+            return [low, high].map(|w| Operand::K(w.into()));
+        }
+        let s = self.slot(6, 3);
+        let base = self.frame(s);
+        self.store_scalar(base, 0, &Type::TDouble, Val::W(x));
+        [0, 3].map(|off| self.load(LoadOp::Lw, base, off))
     }
 
     /// Branches to `t` if `e` is true, else to `f`.
@@ -1616,14 +1907,13 @@ impl Gen {
 
     fn params(&mut self, fd: &FuncDef) {
         let ft = fd.ty.func().expect("a function");
-        let mut idx = 0;
-        let mut param = |g: &mut Self| {
-            idx += 1;
-            let index = idx - 1;
+        let mut places = Places::default();
+        let param = |g: &mut Self, places: &mut Places| {
+            let index = places.word(false);
             g.value(|dst| Inst::Param { dst, index })
         };
         if ft.ret.is_struct() && ft.ret.struct_in_registers().is_none() {
-            self.hidden = Some(param(self));
+            self.hidden = Some(param(self, &mut places));
         }
         for v in &fd.params {
             let Storage::Local(i) = v.storage else {
@@ -1632,23 +1922,26 @@ impl Gen {
             let ty = &v.ty;
             if ty.is_struct() {
                 if let Some(n) = ty.struct_in_registers() {
-                    let ws: Vec<Operand> = (0..n).map(|_| param(self)).collect();
+                    let ws: Vec<Operand> = (0..n).map(|_| param(self, &mut places)).collect();
                     let Loc::Slot(s) = self.locs[i] else {
                         unreachable!()
                     };
                     let a = self.frame(s);
                     self.words_to_struct(a, ty, &ws);
                 } else {
-                    self.locs[i] = Loc::Indirect(param(self));
+                    self.locs[i] = Loc::Indirect(param(self, &mut places));
                 }
                 continue;
             }
-            let val = if ty.is_pair() {
-                let lo = param(self);
-                let hi = param(self);
+            let val = if let Some(format) = ty.real_format() {
+                let place = places.real(format);
+                Val::W(self.real_value(|dst| Inst::ParamReal { dst, place }))
+            } else if ty.is_pair() {
+                let lo = param(self, &mut places);
+                let hi = param(self, &mut places);
                 Val::P(lo, hi)
             } else {
-                Val::W(param(self))
+                Val::W(param(self, &mut places))
             };
             let place = match self.locs[i].clone() {
                 Loc::Ssa(vars) => Place::Ssa(vars),
@@ -1657,7 +1950,11 @@ impl Gen {
             };
             self.store_place(&place, ty, val);
         }
-        self.named_words = idx;
+        self.named_words = if places.stack > 0 {
+            6 + usize::try_from(places.stack).expect("counted from 0")
+        } else {
+            places.words
+        };
     }
 
     fn init(&mut self, v: &crate::ast::Var, init: &Init) -> Result<()> {
@@ -1780,13 +2077,7 @@ impl Gen {
             }
             Stmt::Return(e, _) => {
                 let words = match e {
-                    None => {
-                        if self.ret.is_void() {
-                            Vec::new()
-                        } else {
-                            vec![K0; self.ret.words()]
-                        }
-                    }
+                    None => self.zeros(),
                     Some(e) => {
                         let v = self.expr(e)?;
                         let ret = self.ret.clone();

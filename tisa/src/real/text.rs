@@ -5,11 +5,58 @@ use super::{Exact, F54, Format};
 
 /// A natural number of any size, in 32 bits a limb, the lowest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Natural(Vec<u32>);
+pub(super) struct Natural(Vec<u32>);
 
 impl Natural {
+    /// `self` × `by`ⁿ, for a `by` under 4.
+    pub(super) fn raise(&mut self, by: u32, n: u32) {
+        for _ in 0..n / 16 {
+            self.times(by.pow(16), 0);
+        }
+        self.times(by.pow(n % 16), 0);
+    }
+
+    pub(super) fn add(&mut self, other: &Self) {
+        let mut carry = 0;
+        for i in 0..self.0.len().max(other.0.len()) {
+            if i == self.0.len() {
+                self.0.push(0);
+            }
+            carry += u64::from(self.0[i]) + u64::from(other.0.get(i).copied().unwrap_or(0));
+            self.0[i] = carry as u32;
+            carry >>= 32;
+        }
+        if carry != 0 {
+            self.0.push(carry as u32);
+        }
+    }
+
+    pub(super) fn bits(&self) -> usize {
+        let top = self.0.last().map_or(32, |l| l.leading_zeros() as usize);
+        (32 * self.0.len()).saturating_sub(top)
+    }
+
+    /// The quotient by `d`, which fits 64 bits, and the rest.
+    pub(super) fn divided(mut self, d: &Self) -> (u64, Self) {
+        let mut steps = vec![d.clone()];
+        while self.at_least(&steps[steps.len() - 1]) {
+            let mut twice = steps[steps.len() - 1].clone();
+            twice.times(2, 0);
+            steps.push(twice);
+        }
+        let mut q = 0;
+        for step in steps.iter().rev() {
+            q *= 2;
+            if self.at_least(step) {
+                self.less(step);
+                q += 1;
+            }
+        }
+        (q, self)
+    }
+
     /// `self` × `by` + `plus`.
-    fn times(&mut self, by: u32, plus: u32) {
+    pub(super) fn times(&mut self, by: u32, plus: u32) {
         let mut carry = u64::from(plus);
         for limb in &mut self.0 {
             carry += u64::from(*limb) * u64::from(by);
@@ -21,7 +68,7 @@ impl Natural {
         }
     }
 
-    fn at_least(&self, other: &Self) -> bool {
+    pub(super) fn at_least(&self, other: &Self) -> bool {
         // No limb at the top is 0.
         self.0.len().cmp(&other.0.len()).then_with(|| {
             let (a, b) = (self.0.iter().rev(), other.0.iter().rev());
@@ -44,12 +91,22 @@ impl Natural {
     }
 }
 
+impl From<u64> for Natural {
+    fn from(v: u64) -> Self {
+        let mut limbs = vec![v as u32, (v >> 32) as u32];
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        Self(limbs)
+    }
+}
+
 /// Trits of a quotient: more than any format has.
 const TRITS: i32 = 60;
 
 /// `n` / `d`, to nearest at a place below those of any format. Cutting it again
 /// gives what one cut would.
-fn ratio(mut n: Natural, mut d: Natural) -> Exact {
+pub(super) fn ratio(mut n: Natural, mut d: Natural) -> Exact {
     let mut place = 1 - TRITS;
     while n.at_least(&d) {
         d.times(3, 0);

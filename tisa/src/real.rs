@@ -12,8 +12,10 @@
 // The names of the formulas: numbers a, b and c are m × 3ᵖ, n × 3ᑫ and o × 3ʳ.
 #![allow(clippy::many_single_char_names)]
 
+mod binary;
 mod text;
 
+pub use binary::{from_f64, from_integer, to_f32, to_f64, to_integer};
 pub use text::parse;
 
 use core::cmp::Ordering;

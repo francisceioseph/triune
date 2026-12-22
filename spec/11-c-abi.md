@@ -29,6 +29,8 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 | `__trit` | 1 | 1 | −1 … 1 | the value |
 | `__tryte` | 1 | 1 | −9 841 … 9 841 | the value |
 | `__tword` | 3 | 3 | ±3 812 798 742 493 | the value |
+| `__tfloat` | 3 | 3 | `F27` ([§13.1](13-ternary-reals.md#131-formats)) | the number, in a register of real numbers (§11.4) |
+| `__tdouble` | 6 | 3 | `F54` | the number, in a register of real numbers |
 
 - Plain `char` MUST be unsigned.
 - `size_t` MUST be `unsigned int` and `ptrdiff_t` MUST be `int` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)). `uintptr_t` MUST be `unsigned long` and `intptr_t` MUST be `long`.
@@ -38,6 +40,7 @@ A `char` is one tryte, so `sizeof` counts trytes. Binary types are stored as oct
 - A `float` or `double` is held and stored as the unsigned integer of its bits: the sign, the exponent and the fraction, from the highest bit down ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)). `1.0` is 1 072 693 248 × 2³² as a `double`, stored as the octets 0, 0, 0, 0, 0, 0, 240, 63.
 - An operation on real numbers MUST give the exact result rounded to the nearest value of its type, and to the one with an even last bit if two are as near. An operation that gives a NaN MUST give the one with only the highest bit of its fraction set and no sign: 2 146 959 360 × 2³² as a `double`, 2 143 289 344 as a `float`.
 - A real number converts to an integer type by dropping its fraction. If the result is outside `long`, or `unsigned long` for a conversion to that type, it is the nearest value inside, and the largest for a NaN; then it is wrapped to a narrower type.
+- A `__tfloat` or `__tdouble` is stored as `FSW` or `FSD` store it, so the low word of a `__tdouble` comes first ([§13.6](13-ternary-reals.md#136-loads-and-stores)). `__tdouble` has the alignment of a word, so it does not change that of a structure of words. In this chapter, a **ternary type** is one of the three integer types `__trit`, `__tryte` and `__tword`; these two are the **ternary real types**, and `float` and `double` the binary ones.
 
 > **Note.** The sizes and alignments of the binary types are those of LP64 platforms, such as Linux on x86-64 or RISC-V, so structures have the same layout there and here. Natural alignment brings no speed on TRIUNE, because octet accesses have no alignment requirement. Only `__tword` must be aligned, because `LW` and `SW` require it.
 
@@ -100,7 +103,16 @@ A structure is laid out as in C: members in order, each at the lowest offset tha
 | `n1`–`n10` | `s0`–`s9` | saved registers | yes |
 | `n11`–`n13` | `t3`–`t5` | temporaries | no |
 
-- A function MUST return with `sp` and `s0`–`s9` as it found them. It MUST NOT change `gp` or `tp`.
+The registers of real numbers ([§13.4](13-ternary-reals.md#134-registers)) hold the ternary real types only:
+
+| Registers | Role | Preserved across a call |
+|-----------|------|:-----------------------:|
+| `f0` | constant 0 | n/a |
+| `f1`–`f6` | arguments; `f1` is the return value | no |
+| `f7`–`f13` | temporaries | no |
+| `g1`–`g13` | saved registers | yes |
+
+- A function MUST return with `sp`, `s0`–`s9` and `g1`–`g13` as it found them. It MUST NOT change `gp` or `tp`.
 - When a function uses a frame pointer, it MUST be `s0`, holding the value `sp` had on entry.
 - A 64-bit value in registers is a **pair**: the low half, in 0 … 2³² − 1, in one register and the high half in the next ([§6.11](06-binary-extension.md#611-values-wider-than-32-bits-informative)). The high half is unsigned or signed according to the type.
 
@@ -113,11 +125,12 @@ Arguments are assigned in order, from left to right, to `a0` … `a5`:
 - A scalar or pointer takes the next register.
 - A 64-bit value takes the next two registers, low half first, with no alignment to an even register. If only `a5` is left, the low half goes in `a5` and the high half is the first stack argument.
 - A structure or union of at most 8 octets whose members all have binary types is passed as the unsigned integer formed by its octets, with padding octets taken as 0. It takes one register if it has at most 4 octets, otherwise a pair. Members without a value yet MUST NOT make the call fail: a tryte that holds no octet gives unspecified bits.
-- Any other structure or union is copied by the caller, and the copy's address is passed as a pointer.
+- Any other structure or union is copied by the caller, and the copy's address is passed as a pointer. One with a member of a ternary real type is among these.
+- A value of a ternary real type takes the next of `f1` … `f6`, which are counted apart from `a0` … `a5`.
 
-Arguments that do not fit in the registers are **stack arguments**. Each takes one word per register it would have taken, holding the value that register would have held, stored as by `SW`. The first stack argument is at the `sp` of the call, the next at `sp + 3`, and so on.
+Arguments that do not fit in the registers are **stack arguments**. Each takes one word per register it would have taken, holding the value that register would have held, stored as by `SW`. The first stack argument is at the `sp` of the call, the next at `sp + 3`, and so on. A `__tfloat` without a register is a stack argument of one word, as `FSW` stores it, and a `__tdouble` one of two words, as `FSD` does.
 
-**Example.** For `f(int a, long b, char *p, long c, int d)`: `a` is in `a0`, `b` in `a1` (low) and `a2` (high), `p` in `a3`, `c` in `a4` and `a5`, and `d` is the word at `sp`.
+**Example.** For `f(int a, long b, char *p, long c, int d)`: `a` is in `a0`, `b` in `a1` (low) and `a2` (high), `p` in `a3`, `c` in `a4` and `a5`, and `d` is the word at `sp`. For `g(__tdouble x, int n, __tfloat y)`, `x` is in `f1`, `n` in `a0` and `y` in `f2`.
 
 ### Return values
 
@@ -125,6 +138,7 @@ Arguments that do not fit in the registers are **stack arguments**. Each takes o
 |---------------|-------|
 | a scalar or pointer | `a0` |
 | a 64-bit value | `a0` (low), `a1` (high) |
+| a ternary real type | `f1` |
 | a structure or union passed in registers (§11.5) | as an argument would be: `a0`, or `a0` and `a1` |
 | any other structure or union | in memory provided by the caller |
 
@@ -132,7 +146,12 @@ In the last case the caller passes the address of the memory as a hidden first a
 
 ### Variadic functions
 
-Variadic arguments are passed like any others, after the promotions of C: a `float` becomes a `double`. A variadic function can store `a0` … `a5` in the six words just below its stack arguments. Its arguments are then contiguous words in memory, and a `va_list` can be a pointer that moves through them.
+Variadic arguments are passed like any others, after the promotions of C: a `float` becomes a `double`. There are two exceptions, so that a `va_list` finds every argument in one place:
+
+- A `__tfloat` becomes a `__tdouble`, and a `__tdouble` is passed as its two words, low word first, where a `long` would go ([ADR-0104](../docs/adr/0104-ternary-real-types.md)). (A function without a prototype is not variadic: its argument becomes a `__tdouble` too, and goes to a register of real numbers.)
+- If a named argument is a stack argument, every variadic one is.
+
+A variadic function can store `a0` … `a5` in the six words just below its stack arguments. Its arguments are then contiguous words in memory, and a `va_list` can be a pointer that moves through them.
 
 ## 11.6 The stack
 
@@ -146,7 +165,7 @@ Memory returned by `malloc` MUST also be aligned to 24.
 
 ## 11.7 Tri-C extensions
 
-This section defines what Tri-C adds to standard C ([ADR-0019](../docs/adr/0019-tri-c-ternary-operators.md)).
+This section defines what Tri-C adds to standard C ([ADR-0019](../docs/adr/0019-tri-c-ternary-operators.md), [ADR-0104](../docs/adr/0104-ternary-real-types.md)).
 
 ### Deviation from C11
 
@@ -155,6 +174,17 @@ This section defines what Tri-C adds to standard C ([ADR-0019](../docs/adr/0019-
 ### Literals
 
 An integer literal MAY be written in balanced ternary or heptavintimal, with the prefixes `0t` and `0h` of [§1.4](01-data-types.md#14-textual-notation). Such a literal has type `__tword`. For example, `0t1T0` (= 6) and `0h1Z` (= 26).
+
+A literal of a ternary real type is one of these, and its value is the exact one cut to the type ([§13.2](13-ternary-reals.md#132-results)):
+
+| Literal | Type | Value |
+|---------|------|-------|
+| a decimal floating constant of C with the suffix `t`: `0.1t`, `6.02e23t` | `__tdouble` | 1/10, 602 × 10²¹ |
+| the same with the suffix `tf`: `0.1tf` | `__tfloat` | 1/10 |
+| balanced ternary with a point, an exponent of 3 after `p`, or both: `0t1.T`, `0t1p-3` | `__tdouble` | 2/3, 1/27 |
+| the same with the suffix `f`: `0t1.Tf` | `__tfloat` | 2/3 |
+
+The exponent after `p` is a decimal number. Upper and lower case of the suffix, of `e` and of `p` mean the same.
 
 ### Operators
 
@@ -172,6 +202,8 @@ On operands of a ternary type, C's operators have these meanings:
 
 The result of an arithmetic operator on a `__tryte` or `__trit` MUST be wrapped to 9 trits or 1 trit: its low trits are kept, as `wrap27` keeps 27.
 
+On operands of a ternary real type, `+`, `-`, `*` and `/` are `FADD`, `FSUB`, `FMUL` and `FDIV` with the result in the format of the common type, and unary `-` is 0 − *a*. The comparisons use `FCMP`: with a NaN only `!=` is true. A NaN is true as a condition, and 0 is false. `++` and `--` add and subtract 1. The other operators do not apply. A compiler MUST NOT join a product and a sum in one `FMA`, whose result can differ.
+
 ### Conversions
 
 A conversion between a ternary type and a binary type MUST keep the value when the target type can represent it. Otherwise the result is wrapped: modulo 2ⁿ for an *n*-bit binary type, or to the low trits of a ternary type.
@@ -184,6 +216,10 @@ A conversion between a ternary type and a binary type MUST keep the value when t
 - When both operands of an operator are ternary, the narrower converts to the wider type.
 - A conversion between a ternary type and `float` or `double` MUST be written as a cast, constants included. From a real number it goes by `long`, whose value is then wrapped.
 - A pointer MUST convert to and from `__tword` by a cast, keeping its address, since both are one word ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)). A cast between a pointer and `__trit` or `__tryte` MUST be rejected.
+- To a ternary real type, a value of `__trit`, `__tryte` or a binary integer type of at most 32 bits MUST convert implicitly. A `long`, an `unsigned long` or a `__tword` MUST convert implicitly to `__tdouble`, which holds each of them, and needs a cast to `__tfloat`, unless it is an integer constant that this holds. A `__tfloat` MUST convert implicitly to `__tdouble`, and back only by a cast, a constant included.
+- With one operand of a ternary real type, the common type is `__tdouble` if either operand is one, and else `__tfloat`; the other operand MUST be one that converts to it implicitly. So `x + n` with a `__tfloat` and a `long` is an error.
+- A ternary real value MUST convert to an integer type, binary or ternary, only by a cast, which drops the fraction. To a type of 64 bits, a value outside is the nearest one inside, and a NaN the largest. To any other type the value goes by `__tword`, in the same way (`FTOW`), and is then wrapped.
+- A conversion between a ternary real type and `float` or `double` MUST be written as a cast, and an operator MUST NOT have one operand of each. The cast MUST round once, from the exact value: to a ternary real type by cutting, and to a binary one to the nearest, with an even last bit if two are as near. A NaN stays one, and the zero of a ternary type has no sign.
 - The right operand of `<<` and `>>` may be binary or ternary, as C does not convert it with the left one.
 
 > **Rationale.** A cast marks each crossing between the binary and the ternary world that can lose a value ([ADR-0003](../docs/adr/0003-posix-and-binary-interop.md)). A 32-bit value always fits a word, so its conversion needs none. Without a cast, `i & t` with an `int` and a `__tword` would silently mean either binary AND or Kleene AND, so that mix stays an error.
@@ -225,4 +261,3 @@ Each argument read by `__builtin_va_arg` takes as many words as the registers it
 ## 11.8 Open questions
 
 - Thread-local storage and the use of `gp` and `tp` (milestone M3).
-- Floating point in ternary, with an extension of the instruction set ([ADR-0095](../docs/adr/0095-floating-point-in-software.md#a-ternary-format)).

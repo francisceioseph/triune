@@ -1,4 +1,5 @@
-/* float.c: floating point for tricc (ADR-0095), in software.
+/* float.c: floating point for tricc (ADR-0095), in software, and the ways between
+ * it and the ternary reals (ADR-0104), at the end.
  *
  * The values are the binary32 and binary64 formats of IEEE 754, held as
  * integers: a `float` as an `unsigned`, a `double` as an `unsigned long`.
@@ -409,4 +410,268 @@ unsigned long __fixunsdfdi(unsigned long a) {
     if (hi & SIGN)
         return 0;
     return hi >= 0x43f00000u ? 0xfffffffffffffffful : whole(hi, lo);
+}
+
+/* ----- ternary reals ----- */
+
+/* Naturals of any size, as the ways between a power of 2 and one of 3 need: 24
+   bits a limb, the lowest first. A limb times 3^11 or 2^17, with what is carried,
+   fits a __tword. The largest needs 51 limbs. */
+#define LIMB ((__tword)0x1000000)
+#define LIMBS 56
+
+struct natural {
+    int n;
+    __tword limb[LIMBS];
+};
+
+/* a * by + plus. */
+static void times(struct natural *a, __tword by, __tword plus) {
+    for (int i = 0; i < a->n; i++) {
+        plus = plus + a->limb[i] * by;
+        a->limb[i] = plus % LIMB;
+        plus = plus / LIMB;
+    }
+    while (plus > 0) {
+        a->limb[a->n] = plus % LIMB;
+        a->n++;
+        plus = plus / LIMB;
+    }
+}
+
+/* a / by, and whether anything is left. */
+static int over(struct natural *a, __tword by) {
+    __tword rest = 0;
+    for (int i = a->n - 1; i >= 0; i--) {
+        rest = rest * LIMB + a->limb[i];
+        a->limb[i] = rest / by;
+        rest = rest % by;
+    }
+    while (a->n > 0 && a->limb[a->n - 1] == 0)
+        a->n--;
+    return rest != 0;
+}
+
+/* a * base^n, where base^step is what times takes at once. */
+static void raise(struct natural *a, int base, int step, int n) {
+    __tword power = 1;
+    for (int i = 0; i < step; i++)
+        power = power * base;
+    for (; n >= step; n -= step)
+        times(a, power, 0);
+    for (; n > 0; n--)
+        times(a, base, 0);
+}
+
+/* a / base^n, and whether anything is left. */
+static int lower(struct natural *a, int base, int step, int n) {
+    __tword power = 1;
+    int left = 0;
+    for (int i = 0; i < step; i++)
+        power = power * base;
+    for (; n >= step; n -= step)
+        left |= over(a, power);
+    for (; n > 0; n--)
+        left |= over(a, base);
+    return left;
+}
+
+/* 3^(2^i). */
+static const __tdouble powers[] = {0t1p1, 0t1p2, 0t1p4, 0t1p8, 0t1p16,
+                                   0t1p32, 0t1p64, 0t1p128, 0t1p256, 0t1p512};
+
+/* x * 3^n: exact, for no result here is near the ends of the format. */
+static __tdouble scaled(__tdouble x, int n) {
+    int down = n < 0;
+    if (down)
+        n = -n;
+    for (int i = 0; n > 0; i++, n >>= 1) {
+        if (n & 1)
+            x = down ? x / powers[i] : x * powers[i];
+    }
+    return x;
+}
+
+/* The bits of a double as a ternary real, cut once from its exact value. */
+__tdouble __tricc_double_to_real(unsigned long a) {
+    unsigned hi = (unsigned)(a >> 32), lo = (unsigned)a;
+    int negative = hi >= SIGN;
+    int e = hi >> 20 & 0x7ff;
+    hi &= 0xfffff;
+    if (e == 0x7ff) {
+        if (hi | lo)
+            return 0.0t / 0.0t;
+        return negative ? -1.0t / 0.0t : 1.0t / 0.0t;
+    }
+    if (e) hi |= 0x100000; else e = 1;
+    e -= 1075;
+    /* The number is hi.lo * 2^e. */
+    __tdouble x = hi * 4294967296.0t + lo;
+    if (x == 0.0t)
+        return x;
+    if (e < -71 || e > 18) {
+        int bits = hi ? 64 - zeros(hi) : 32 - zeros(lo);
+        struct natural n;
+        n.n = 0;
+        times(&n, 1, hi);
+        times(&n, 0x10000, 0);
+        times(&n, 0x10000, lo);
+        /* The s for which n * 2^e / 3^s has 46 trits: twice that is from 3^45 to
+           below 3^46. Twice, to see the half. The first s tried is that one or one
+           above it: log3(2) = 0.63093, and 10000 keeps the division positive. */
+        int s = (int)(((__tword)(bits + e) * 63093 + 1000000000) / 100000) - 10044;
+        struct natural q;
+        int left;
+        for (;; s--) {
+            q = n;
+            times(&q, 2, 0);
+            if (e > 0) raise(&q, 2, 17, e);
+            if (s < 0) raise(&q, 3, 11, -s);
+            left = 0;
+            if (e < 0) left |= lower(&q, 2, 17, -e);
+            if (s > 0) left |= lower(&q, 3, 11, s);
+            x = 0.0t;
+            for (int i = q.n - 1; i >= 0; i--)
+                x = x * 16777216.0t + q.limb[i];
+            if (x >= 0t1p45)
+                break;
+        }
+        /* Half of a unit goes toward 0, as after a division. */
+        int up = left && q.limb[0] % 2 == 1;
+        over(&q, 2);
+        x = 0.0t;
+        for (int i = q.n - 1; i >= 0; i--)
+            x = x * 16777216.0t + q.limb[i];
+        x = scaled(up ? x + 1 : x, s);
+    } else {
+        /* Both are exact, and so is the product, or the quotient is cut once. */
+        __tdouble power = 1;
+        for (int i = e < 0 ? -e : e; i > 0; i--)
+            power = power * 2;
+        x = e < 0 ? x / power : x * power;
+    }
+    return negative ? -x : x;
+}
+
+/* x > 0 as 64 bits of which the first is 1 and worth 2^e, the last one set if
+   there are others below. x is between 3^-700 and 3^700. */
+static int to_bits(__tdouble x, unsigned *hi, unsigned *lo) {
+    /* x = y * 3^n, with a y of 46 trits. */
+    int n = 0;
+    __tdouble y = x;
+    for (int i = 9; i >= 0; i--) {
+        if (x < 1.0t && y * powers[i] < 0t1p45) {
+            y = y * powers[i];
+            n -= 1 << i;
+        } else if (x >= 1.0t && y / powers[i] >= 1.0t) {
+            y = y / powers[i];
+            n += 1 << i;
+        }
+    }
+    if (x >= 1.0t) {
+        y = y * 0t1p45;
+        n -= 45;
+    }
+    /* Its integer may have one trit too few to be whole: one more, then. */
+    y = y * 3;
+    n--;
+    __tword upper = (__tword)(y / 0t1p23);
+    __tword rest = (__tword)(y - upper * 0t1p23);
+    struct natural a;
+    a.n = 0;
+    times(&a, 1, upper);
+    raise(&a, 3, 11, 23);
+    times(&a, 1, rest);
+    int k = 0, left = 0;
+    if (n >= 0) {
+        raise(&a, 3, 11, n);
+    } else {
+        /* Times 2^k, so that the quotient has more than 64 bits. */
+        k = 70 - (n + 44) * 1585 / 1000;
+        if (k < 0) k = 0;
+        raise(&a, 2, 17, k);
+        left = lower(&a, 3, 11, -n);
+    }
+    /* The first bit goes to the top of three limbs, then eight bits come out. */
+    unsigned top[4];
+    for (int i = 0; i < 4; i++)
+        top[i] = a.n > i ? (unsigned)a.limb[a.n - 1 - i] : 0;
+    for (int i = a.n - 5; i >= 0; i--)
+        left |= a.limb[i] != 0;
+    int up = zeros(top[0]) - 8;
+    unsigned low = top[2] << 8 | top[3] >> 16;
+    left |= (top[3] & 0xffff) != 0;
+    /* 80 bits: top[0], top[1], low. */
+    unsigned h = top[0] << 8 | top[1] >> 16;
+    unsigned l = top[1] << 16 | low >> 16;
+    unsigned m = low << 16;
+    if (up) {
+        h = h << up | l >> (32 - up);
+        l = l << up | m >> (32 - up);
+        m <<= up;
+    }
+    if (m || left)
+        l |= 1;
+    *hi = h;
+    *lo = l;
+    return 24 * a.n - up - 1 - k;
+}
+
+/* A ternary real as the bits of the nearest double, or of the nearest float: of
+   two as near, the even one. */
+unsigned long __tricc_real_to_double(__tdouble x) {
+    if (x != x)
+        return NAN_BITS;
+    if (x == 0.0t)
+        return 0;
+    unsigned sign = x < 0.0t ? SIGN : 0;
+    if (sign)
+        x = -x;
+    if (x >= 0t1p700)
+        return PAIR(sign | 0x7ff00000u, 0u);
+    if (x <= 0t1p-700)
+        return PAIR(sign, 0u);
+    unsigned hi, lo;
+    int e = to_bits(x, &hi, &lo);
+    return pack(sign, e + 1023, hi, lo);
+}
+
+unsigned __tricc_real_to_float(__tdouble x) {
+    if (x != x)
+        return 0x7fc00000u;
+    if (x == 0.0t)
+        return 0;
+    unsigned sign = x < 0.0t ? SIGN : 0;
+    if (sign)
+        x = -x;
+    if (x >= 0t1p700)
+        return sign | 0x7f800000u;
+    if (x <= 0t1p-700)
+        return sign;
+    unsigned hi, lo;
+    int e = to_bits(x, &hi, &lo);
+    return pack_float(sign, e + 127, hi, lo);
+}
+
+/* x toward 0, for |x| < 2^64: the word of its trits from the 21st up, and the one
+   of those below, each exact. */
+static unsigned long parts(__tdouble x) {
+    __tword upper = (__tword)(x / 0t1p20);
+    __tword rest = (__tword)(x - upper * 0t1p20);
+    return (unsigned long)((long)upper * 3486784401l + (long)rest);
+}
+
+/* A value outside the type gives the nearest one inside, and NaN the largest. */
+long __tricc_real_to_long(__tdouble x) {
+    if (x != x || x >= 9223372036854775808.0t)
+        return 0x7fffffffffffffffl;
+    if (x <= -9223372036854775808.0t)
+        return -0x7fffffffffffffffl - 1;
+    return (long)parts(x);
+}
+
+unsigned long __tricc_real_to_ulong(__tdouble x) {
+    if (x != x || x >= 18446744073709551616.0t)
+        return 0xfffffffffffffffful;
+    return x <= 0.0t ? 0 : parts(x);
 }

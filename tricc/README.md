@@ -28,6 +28,7 @@ The first version accepts the subset of ADR-0022:
 
 - every integer type of the LP64 model of [spec §11.1](../spec/11-c-abi.md#111-data-types), with 32-bit `size_t` and `ptrdiff_t` ([ADR-0050](../docs/adr/0050-32-bit-sizes.md)), 64-bit arithmetic included, and the ternary types `__trit`, `__tryte` and `__tword` with their operators, literals and built-ins;
 - `float` and `double`, in the formats of IEEE 754 and in software ([ADR-0095](../docs/adr/0095-floating-point-in-software.md)); a `long double` is a `double`;
+- `__tfloat` and `__tdouble`, real numbers in balanced ternary, with the instructions of extension "F" ([spec chapter 13](../spec/13-ternary-reals.md), [ADR-0104](../docs/adr/0104-ternary-real-types.md));
 - pointers, arrays (of any dimension), structures, unions, bit-fields, `enum` and `typedef` ([ADR-0094](../docs/adr/0094-the-rest-of-c.md));
 - functions, pointers to functions and variadic functions (`<stdarg.h>`);
 - every statement: `if`, `while`, `do`, `for`, `switch`, `goto`, `break`, `continue` and `return`;
@@ -46,7 +47,7 @@ The headers are built into the compiler (`include/`): `<stddef.h>`, `<stdint.h>`
 | `int __write(int fd, const void *buf, int n)` | the `write` service |
 | `int __read(int fd, void *buf, int n)` | the `read` service |
 
-The runtime is written in TAS (`runtime/`) and linked into every program. `crt0.s` defines `_start`: it rounds `sp` down to a multiple of 24, calls `main(0, 0)` and exits with its result. `rt.s` holds the functions above and the routines the compiler calls: `__tricc_copy` and `__tricc_zero` for memory, `__divdi3`, `__udivdi3`, `__moddi3` and `__umoddi3` for 64-bit division, and `__ashldi3`, `__lshrdi3` and `__ashrdi3` for 64-bit shifts.
+The runtime is written in TAS (`runtime/`) and linked into every program. `crt0.s` defines `_start`: it rounds `sp` down to a multiple of 24, turns the registers of real numbers on, calls `main(0, 0)` and exits with its result. `rt.s` holds the functions above and the routines the compiler calls: `__tricc_copy` and `__tricc_zero` for memory, `__divdi3`, `__udivdi3`, `__moddi3` and `__umoddi3` for 64-bit division, and `__ashldi3`, `__lshrdi3` and `__ashrdi3` for 64-bit shifts. `float.c` is C: floating point in software, and the exact conversions between it and the ternary reals. Only a program that calls something of it is linked with it.
 
 ## Design
 
@@ -64,7 +65,7 @@ The parser calls the semantic functions as it builds each expression, because C 
 
 **SSA construction.** Each scalar local whose address is never taken is an SSA variable. The IR generator builds SSA form directly from the AST with the algorithm of Braun et al., *Simple and Efficient Construction of Static Single Assignment Form* (CC 2013). Writing a variable records its value in the current block. Reading it looks the value up through the predecessors and creates φ functions where control merges. Copy propagation then removes the trivial φ functions. Other locals live in stack slots.
 
-**Lowering.** An IR value is one word. A binary value is wrapped to its type after each operation (`WRAPU`, `WRAPS`, `BMULU`, `BMULS`), and a `__tryte` or `__trit` result is wrapped to its trits with two shifts. A 64-bit value is two IR values, its 32-bit halves, and is added, subtracted and multiplied inline as in [spec §6.11](../spec/06-binary-extension.md#611-values-wider-than-32-bits-informative). Comparisons use `CMP` and branches use one `B3`. A `switch` is a balanced ternary search: each `B3` sends control below, to, or above one case value.
+**Lowering.** An IR value is one word, or a ternary real. A binary value is wrapped to its type after each operation (`WRAPU`, `WRAPS`, `BMULU`, `BMULS`), and a `__tryte` or `__trit` result is wrapped to its trits with two shifts. A 64-bit value is two IR values, its 32-bit halves, and is added, subtracted and multiplied inline as in [spec §6.11](../spec/06-binary-extension.md#611-values-wider-than-32-bits-informative). Comparisons use `CMP` and branches use one `B3`. A `switch` is a balanced ternary search: each `B3` sends control below, to, or above one case value.
 
 **Out of SSA.** Critical edges are split, and each φ function becomes a parallel copy at the end of each predecessor, ordered so that no value is overwritten before it is read.
 
@@ -72,7 +73,7 @@ The parser calls the semantic functions as it builds each expression, because C 
 
 **After SSA.** A jump to a block that only jumps goes on to its target. A jump to a short block that ends in a branch, such as the test of a loop, is replaced by a copy of the block.
 
-**Register allocation.** Registers are assigned by linear scan (Poletto and Sarkar, *Linear Scan Register Allocation*, TOPLAS 1999). Each value has one live range, computed from block liveness. A value live across a call gets `s0`–`s9`. Other values prefer `t0`–`t3`, then `a0`–`a5` where those registers carry no arguments or results. A value that arrives as a parameter or a result, or leaves as an argument or a result, takes the register that carries it when the two lives allow it, and a copy prefers the register of its source. `t4` and `t5` are scratch registers for spilled values and large constants. When no register is free, the interval that ends last is spilled to a stack word.
+**Register allocation.** Registers are assigned by linear scan (Poletto and Sarkar, *Linear Scan Register Allocation*, TOPLAS 1999). Each value has one live range, computed from block liveness. A value live across a call gets `s0`–`s9`. Other values prefer `t0`–`t3`, then `a0`–`a5` where those registers carry no arguments or results. A value that arrives as a parameter or a result, or leaves as an argument or a result, takes the register that carries it when the two lives allow it, and a copy prefers the register of its source. `t4` and `t5` are scratch registers for spilled values and large constants. When no register is free, the interval that ends last is spilled to a stack word. The ternary reals are a class of values of their own, and the scan runs once for each class, with the same rules: `g1`–`g13` across calls, then `f7`–`f11`, then `f1`–`f6`, with `f12` and `f13` as scratch registers and two words for a spill. A real constant is `f0`, a small integer converted by `WTOF`, or a doubleword in `.rodata`.
 
 **Epilogues.** A function that saves more than one register has one epilogue. Its later `return`s jump to it.
 
@@ -113,6 +114,9 @@ b4:
 | `%n = lo32u off(a)`, `sw v, off(a)` | loads and stores, named like their instructions |
 | `%n, %m = call f(args)`, `call *%p(args)` | a call; the arguments are words, as spec §11.5 assigns them |
 | `%n = param i`, `vabase` | incoming argument word `i`; the address of the saved `a0` of a variadic function |
+| `%n = fadd.d a, b`, `fcmp a, b`, `ftow a`, `wtof.w a` | an operation on reals, cut to a doubleword (`.d`) or a word (`.w`); `real h:l` is a constant, by its two words |
+| `%n = fld off(a)`, `fsw v, off(a)` | loads and stores of reals |
+| `%n = param real i`, `param stack i d` | incoming real argument `i`; one at word `i` of the stack |
 | `%n = phi bP: x, …` | the value from the predecessor control came from |
 | `jump bN`, `b3 a, b, bL, bE, bG`, `ret a, b` | terminators; `b3` goes to the block for less, equal or greater |
 
@@ -122,4 +126,5 @@ The IR is internal to `tricc`. Its form may change without an ADR (ADR-0022).
 
 - Unit tests check the lexer, the preprocessor, literal types, layouts, the ternary typing rules, constant folding and the ordering of parallel copies.
 - `tests/programs.rs` compiles C programs, links them with the runtime and runs them on TVM. Each test checks the output and exit status. The programs cover arithmetic, recursion, pointers, arrays, strings, structures, statics, `switch` and `goto`, 64-bit arithmetic, the ternary types, function pointers, stack arguments, variadic calls and register spills.
+- `tests/reals.rs` does the same for the ternary reals: operators, more live values than registers, arguments of every kind, and conversions of random numbers, which `tisa::real` checks.
 - `tests/cli.rs` runs the `tricc` command at each stage and runs the M2 demo, `examples/demo.c`, checking its whole output.
