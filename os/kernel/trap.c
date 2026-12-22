@@ -49,6 +49,7 @@ static word devintr(word cause) {
         clocktick();
         signal_tick();
         consoletick();
+        tty_tick();
         pollwake();
         return 2;
     }

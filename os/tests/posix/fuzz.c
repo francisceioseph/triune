@@ -49,9 +49,10 @@ static const char *const paths[] = {
     "/w/0123456/0123456/0123456/0123456/0123456/0123456/0123456/0123456/0123456/0123456"
     "/0123456/0123456/0123456/0123456/0123456/0123456",
     "/bin/true", "/dev/null", "/dev/console", "/dev/screen", "/dev/pointer",
+    "/dev/tty", "/dev/ptmx", "/dev/ptmx", "/dev/pts/0", "/dev/pts/0", "/dev/pts/1",
 };
 #define NPATHS ((word)(sizeof paths / sizeof paths[0]))
-#define KEPT 5                    /* the last ones, not to be removed */
+#define KEPT 11                   /* the last ones, not to be removed */
 
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
@@ -175,6 +176,11 @@ static word owner(void) {
     return k == 0 ? -1 : k == 1 ? odd_number() : k < 4 ? 1000 : 0;
 }
 
+/* The flag O_CLOEXEC, or now and then another. */
+static word close_on_exec(void) {
+    return pick(9) == 0 ? odd_number() : pick(2) * 524288;
+}
+
 /* One call. Those that may wait for ever get an alarm first. */
 static void call(word depth) {
     word n = pick(30) == 0 ? pick(500) : calls[pick(NCALLS)];
@@ -202,10 +208,11 @@ static void call(word depth) {
     case 24:
         a = descriptor();
         b = descriptor();
+        c = close_on_exec();
         break;
     case 29:
         a = descriptor();
-        b = pick(2) == 0 ? 0x5401 + pick(24) : 0x7401 + pick(3);
+        b = pick(2) == 0 ? 0x5401 + pick(48) : pick(3) == 0 ? 0x80045430 : 0x7401 + pick(3);
         c = address();
         break;
     case 34:
@@ -273,11 +280,12 @@ static void call(word depth) {
         a = -100;
         b = path();
         c = pick(3) + pick(2) * 64 + pick(2) * 512 + pick(2) * 1024 + (pick(9) == 0 ? 128 : 0)
-            + (pick(9) == 0 ? 131072 : 0);
+            + (pick(9) == 0 ? 131072 : 0) + pick(2) * 256 + close_on_exec();
         d = pick(4096);
         break;
     case 59:
         a = address();
+        b = close_on_exec();
         break;
     case 61:
     case 63:

@@ -13,7 +13,7 @@ Source code
   License: MIT OR Apache-2.0, at your option.
   See LICENSE-MIT and LICENSE-APACHE.
 
-Noto Sans, the font of the kit over pixels
+Noto Sans and Noto Sans Mono, the fonts of the kit over pixels
   os/fonts/noto-sans.txt, and os/user/lib/to/Font.to, which is made from it.
   License: SIL Open Font License 1.1. Copyright 2015 Google LLC.
   See os/fonts/OFL.txt.

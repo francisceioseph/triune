@@ -22,6 +22,7 @@ extern unsigned int __handled;
 #define CLOSE 1
 #define DUP2 2
 #define TCSETPGRP 3
+#define CHDIR 4
 
 struct __spawn_action {
     int kind, fd, to, flags;
@@ -55,6 +56,8 @@ static int act(const struct __spawn_action *a) {
     }
     if (a->kind == TCSETPGRP)
         return tcsetpgrp(a->fd, getpgrp());
+    if (a->kind == CHDIR)
+        return chdir(a->path);
     if (a->kind == DUP2)
         return a->fd == a->to ? 0 : dup2(a->fd, a->to);
     int fd = open(a->path, a->flags, 0666);
@@ -198,6 +201,10 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fd) {
 
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fd, int to) {
     return add(fa, DUP2, fd, to, NULL, 0);
+}
+
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fa, const char *path) {
+    return add(fa, CHDIR, 0, 0, path, 0);
 }
 
 int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *fa, int fd) {

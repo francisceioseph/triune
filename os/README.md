@@ -31,7 +31,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `cat`, `chmod`, `chown`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `readlink`, `rm`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `TUI` and `Canvas` | the window of Paint alone on the screen: it draws pictures with the mouse, and `workspace` shows the same window among its others (milestones M14 and M20, [ADR-0075](../docs/adr/0075-pictures-in-windows.md)) |
-| `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery` and `paint`, a menu for the window in front, and windows that move and overlap (milestones M15 to M19, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
+| `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery`, `paint` and Terminal, which runs `sh` in a window ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)), a menu for the window in front, and windows that move and overlap (milestones M15 to M25, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
 | `su` | Tri-C | it runs as `root` for whoever starts it, so it holds as little as it can ([ADR-0086](../docs/adr/0086-owners-and-modes.md)) |
 | `zoo`, `shapes` | TObjC | demos of the language |
 | `init` | Tri-C | the first process: it must work when everything else fails ([ADR-0033](../docs/adr/0033-tobjc-userland.md#what-is-written-in-tobjc-and-what-stays-in-c)) |
@@ -40,7 +40,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-The libraries `libc`, `libtobjc` and `libkit` take 54 282, 75 440 and 780 812 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 17 000 octets and `sh` 206 902; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+The libraries `libc`, `libtobjc` and `libkit` take 57 502, 76 986 and 856 152 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 17 000 octets and `sh` 233 496; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 ## Running it
 
@@ -90,7 +90,8 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 | `time.c` | the clocks: `clock_gettime`, `nanosleep` and `utimensat` |
 | `cred.c` | users, groups and modes ([ADR-0086](../docs/adr/0086-owners-and-modes.md)) |
 | `screen.c`, `poll.c` | `/dev/screen` and `/dev/pointer` (ADR-0055), and `ppoll` |
-| `console.c`, `disk.c` | the console's line discipline and the disk driver |
+| `tty.c` | terminals: the line discipline, sessions, pseudo-terminals ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)) |
+| `console.c`, `disk.c` | the drivers of the console and of the disk |
 | `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes |
 | `printf.c`, `string.c` | output and memory routines |
 

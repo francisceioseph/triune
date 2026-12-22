@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "os/fonts/noto-sans.txt"
 MODULE = ROOT / "os/user/lib/to/Font.to"
-FACES = ["regular", "bold", "display"]
+FACES = ["regular", "bold", "display", "fixed", "fixed-bold"]
 LEVELS = ".123#"
 # A mask holds two levels, as its 1s and its −1s: a drawing is two masks.
 PAIR = ({"#": 1, "2": -1}, {"3": 1, "1": -1})
@@ -94,15 +94,16 @@ def module(faces):
         "// letters are under the SIL Open Font License: see os/fonts/OFL.txt.\n"
         "//\n"
         "// Character c, 32 to 126, is entry c - 32, its bold form is 95 entries after,\n"
-        "// and its large form, for the value that a window is about, 190. Its two masks\n"
-        "// start at fontMasks[fontStarts[i]], one after the other, each as GLYPH of\n"
+        "// and its large form, for the value that a window is about, 190. In the font of\n"
+        "// terminals, whose letters are all as wide, it is 285 after, or 380 in bold. Its\n"
+        "// two masks start at fontMasks[fontStarts[i]], one after the other, each as GLYPH of\n"
         "// /dev/screen takes it. In the first 1 is the color of the text, and -1 half of\n"
         "// it; in the second 1 is three quarters, and -1 one.\n"
         "module Font;\n\n"
         f"public int fontHeight = {faces['regular'][0]};\n"
         f"public int displayHeight = {faces['display'][0]};\n"
         "// The most words that one mask takes, of a letter and of a large one.\n"
-        f"public int fontWords = {most(faces, 'regular', 'bold')};\n"
+        f"public int fontWords = {most(faces, 'regular', 'bold', 'fixed', 'fixed-bold')};\n"
         f"public int displayWords = {most(faces, 'display')};\n\n"
         + table("fontAdvances", advances, "tryte")
         + table("fontLefts", lefts, "tryte")

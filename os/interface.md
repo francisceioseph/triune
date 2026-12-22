@@ -74,8 +74,8 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 |-----:|------|-----------|-------------------------|
 | 17 | `getcwd` | buffer, size | the length of the path with its 0, as it is now, also after a rename; `ERANGE` if it does not fit, `ENOENT` if the directory was removed |
 | 23 | `dup` | fd | the lowest free descriptor |
-| 24 | `dup3` | fd, to, flags | `to`; flags are ignored |
-| 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on the console: `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
+| 24 | `dup3` | fd, to, flags | `to`; flags is 0 or 524288 (`O_CLOEXEC`), else `EINVAL`; `EINVAL` if fd is `to` |
+| 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on a terminal (§3): `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; the directory gets mode, without the bits of the `umask` |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory |
 | 36 | `symlinkat` | target, newdirfd, new | 0; makes a symbolic link that holds the target, 1 … 1023 octets, which need not exist |
@@ -90,11 +90,11 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 55 | `fchown` | fd, uid, gid | 0; as `fchownat` for an open file |
 | 56 | `openat` | dirfd, path, flags, mode | a descriptor; see §3; a file that it makes gets mode, without the bits of the `umask`; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
-| 59 | `pipe2` | address of two `int`, flags | 0; flags are ignored |
+| 59 | `pipe2` | address of two `int`, flags | 0; flags is 0 or 524288 (`O_CLOEXEC`), else `EINVAL` |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
-| 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
+| 73 | `ppoll` | fds, nfds, timeout, sigmask | how many of the `struct pollfd`s at fds (§5), at most 16, are ready: `POLLIN` (1) when a read would not wait, `POLLOUT` (4) when the file is open for writing, `POLLHUP` (16), asked or not, for a master whose slaves have all closed, `POLLNVAL` (32) for a descriptor that is not open; waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0; sigmask MUST be 0 |
 | 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 78 | `readlinkat` | dirfd, path, buffer, size | the octets of the target written, without a 0, cut at size; `EINVAL` for what is not a symbolic link |
 | 79 | `newfstatat` | dirfd, path, address, flags | 0; writes `struct stat` (§5); flags 256 (`AT_SYMLINK_NOFOLLOW`) gives the link itself; other flags are `EINVAL` |
@@ -200,10 +200,12 @@ Paths are octet strings of at most 1023 octets, and names have at most 255; a lo
 | `O_RDONLY`, `O_WRONLY`, `O_RDWR` | 0, 1, 2 | the access |
 | `O_CREAT` | 64 | create a file that does not exist |
 | `O_EXCL` | 128 | with `O_CREAT`, fail with `EEXIST` if it exists |
+| `O_NOCTTY` | 256 | a terminal does not become that of the caller's session |
 | `O_TRUNC` | 512 | empty a file opened for writing |
 | `O_APPEND` | 1024 | each `write` goes to the end of the file, wherever the offset is, and leaves the offset after it |
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
 | `O_NOFOLLOW` | 131072 | fail with `ELOOP` if the last element is a symbolic link |
+| `O_CLOEXEC` | 524288 | `execve` closes the descriptor |
 
 A call that needs a block that the disk cannot read or write fails with `EIO`.
 
@@ -258,7 +260,7 @@ The machine may stop at any moment ([ADR-0084](../docs/adr/0084-a-journal.md)). 
 
 ### The console
 
-`/dev/console` is the device with major number 1. Its **line discipline** follows a `struct termios` (ADR-0047), which `TCGETS` gives and `TCSETS` sets. The layout and the numbers are Linux's:
+`/dev/console` is the device with major number 1. What this section says of it is true of the slave of a [pseudo-terminal](#pseudo-terminals) too, except where that section says otherwise. Its **line discipline** follows a `struct termios` (ADR-0047), which `TCGETS` gives and `TCSETS` sets. The layout and the numbers are Linux's:
 
 | Octets | Field | |
 |-------:|-------|-|
@@ -294,7 +296,7 @@ The console is the terminal of one **session** at a time (ADR-0088), or of none,
 
 | Request | Value | Does |
 |---------|------:|------|
-| `TIOCSCTTY` | 0x540E | gives a free console to the session that the caller leads, with the caller's group in the foreground; else `EPERM` |
+| `TIOCSCTTY` | 0x540E | gives a free console to the session that the caller leads, if it has no terminal, with the caller's group in the foreground; else `EPERM` |
 | `TIOCNOTTY` | 0x5422 | the leader gives it up |
 | `TIOCGSID` | 0x5429 | writes the session, an `int` |
 
@@ -303,6 +305,20 @@ The console is the terminal of one **session** at a time (ADR-0088), or of none,
 A process of the session that is not in the foreground group is in the **background**. If it reads, its group gets `SIGTTIN`; `EIO` if it ignores or blocks that signal. If it sets the modes or the foreground group, drops the input, or writes while `c_lflag` has `TOSTOP` (0400), its group gets `SIGTTOU`; it may go on if it ignores or blocks that signal. In an orphaned group both are `EIO`.
 
 The console has a **window size**, which `TIOCGWINSZ` gives as a `struct winsize` of 8 octets: four `unsigned short`s, `ws_row`, `ws_col`, `ws_xpixel` and `ws_ypixel`, the last two 0. It comes from the console's `ROWS` and `COLUMNS` ([spec §9.8](../spec/09-platform.md#console)), read at boot and at each timer interrupt; a register that reads 0 gives 24 rows or 80 columns. When the size changes, from the host or by `TIOCSWINSZ`, the foreground group gets `SIGWINCH` (ADR-0046).
+
+A process that leads a session without a terminal gets the first one that it opens without `O_NOCTTY`, if no session has it. `/dev/tty`, the device with major number 5, is the terminal of the caller's session; opening it is `ENXIO` if there is none.
+
+### Pseudo-terminals
+
+A **pseudo-terminal** (ADR-0089) has two sides. The **slave** is a terminal as the console is. The **master** is its keyboard and its screen: what is written to it is typed, and what the slave shows is read from it.
+
+- Opening `/dev/ptmx`, the device with major number 6, makes one and gives its master. There are at most 8; one more is `ENOSPC`.
+- `TIOCGPTN` (0x80045430) on the master writes the number *n* of the slave, an `int`. The slave is `/dev/pts/`*n*, the device with major number 7 and minor number *n*. Opening it is `EIO` without a master, and `EACCES` unless the effective user is 0 or the one that opened the master.
+- `TIOCGWINSZ`, `TIOCSWINSZ` and `TCGETS` … `TCSETSF` work on both sides, and `TIOCGPGRP` on the master of any session. A slave starts with 24 rows and 80 columns.
+- With `OPOST` and `ONLCR`, a new line that the slave writes is read as a carriage return and a new line.
+- A slave holds 512 octets typed and 1024 shown. A write waits while they are full, and `ppoll` says of the master when it would. What is echoed while there is no room is lost.
+- A read of the master waits for something shown, and gives `EIO` once every slave that was open has closed and nothing is left.
+- When the last descriptor of the master closes, the leader of the session gets `SIGHUP`, and the foreground group `SIGHUP`, then `SIGCONT`. From then on, reading the slave gives 0, and writing to it is `EIO`.
 
 ### The null device
 
@@ -351,6 +367,7 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 | 3 | `ESRCH` | | 21 | `EISDIR` |
 | 4 | `EINTR` | | 22 | `EINVAL` |
 | 5 | `EIO` | | 23 | `ENFILE` |
+| 6 | `ENXIO` | | 25 | `ENOTTY` |
 | 7 | `E2BIG` | | 24 | `EMFILE` |
 | 8 | `ENOEXEC` | | 27 | `EFBIG` |
 | 9 | `EBADF` | | 28 | `ENOSPC` |
@@ -416,6 +433,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | processes | 32 |
 | open descriptors per process | 16 |
 | open files in the system | 64 |
+| pseudo-terminals | 8 |
 | octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
 | octets in a path, and in a symbolic link | 1 023 |
 | octets in a name | 255 |

@@ -28,6 +28,7 @@ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa, int fd, con
                                      int flags, mode_t mode);
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa, int fd);
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa, int fd, int to);
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fa, const char *path);
 /* Makes the group of the new process the foreground one of the terminal fd, as
    in glibc. */
 int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *fa, int fd);

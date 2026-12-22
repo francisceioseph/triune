@@ -180,6 +180,15 @@ word signal_group(word pgid, word s) {
     return n;
 }
 
+/* Sends s to process pid, if it lives. */
+void signal_process(word pid, word s) {
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = proc_at(i);
+        if (lives(p) && p->pid == pid)
+            signal_send(p, s);
+    }
+}
+
 /* kill(pid, sig): pid > 0 a process, 0 the caller's group, −1 every
    process but init, −pgid a group. sig 0 only checks that there is one. It goes to those that the
    caller may signal, and fails if there is none. */

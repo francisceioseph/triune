@@ -251,6 +251,7 @@ word kfork(word borrow, word stack) {
     for (word i = 0; i < NOFILE; i++) {
         if (p->ofile[i] != NULL)
             np->ofile[i] = filedup(p->ofile[i]);
+        np->cloexec[i] = p->cloexec[i];
     }
     np->cwd = idup(p->cwd);
     strncpy_k(np->name, p->name, 16);
@@ -337,7 +338,7 @@ _Noreturn void kexit(word status) {
     for (word i = 0; stopped && i < NPROC; i++)
         was_orphaned[i] = (word)(procs[i].state == STOPPED && orphaned(procs[i].pgid, procs[i].sid));
     if (p->sid == p->pid)
-        console_hangup(p->sid);
+        tty_hangup(p->sid);
     reparent(p);
     wakeup(p->parent);
     p->xstate = status;

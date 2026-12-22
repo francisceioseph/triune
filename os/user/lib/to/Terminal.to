@@ -1,0 +1,1163 @@
+// Terminal: a window that runs a program on a terminal of its own, a
+// pseudo-terminal (milestone M25, ADR-0089). TOCells is the terminal that the
+// program sees: a grid of letters that follows the sequences of a VT100 and those
+// of xterm that programs use. TOCellsView shows it, and gives it the keys and the
+// mouse; and TOTerminalWindow starts the shell and passes on what both sides say.
+//
+// Alt C copies what the mouse selected, Alt V types what was copied, and the
+// wheel goes back over the lines that left the top.
+module Terminal;
+
+cimport "errno.h";
+cimport "fcntl.h";
+cimport "poll.h";
+cimport "pty.h";
+cimport "signal.h";
+cimport "spawn.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/ioctl.h";
+cimport "sys/wait.h";
+cimport "unistd.h";
+import Editor;
+import System;
+import TUI;
+
+// The lines that a window keeps after they leave its top.
+private int keptLines = 200;
+
+// The most numbers of a sequence that are looked at.
+private int mostNumbers = 16;
+
+// The lines of a screen, some of them above its top: a letter and a style for
+// each cell. To scroll moves the numbers in order, and no letter.
+class TOPage {
+    readonly int rows;
+    readonly int columns;
+    // How many lines there are place for above the top, and how many there are.
+    readonly int above;
+    readonly int kept;
+    private char *letters;
+    private tryte *styles;
+    private int *order;
+
+    init(rows r: int, columns c: int, above n: int) {
+        super.init();
+        _rows = r;
+        _columns = c;
+        _above = n;
+        _kept = 0;
+        letters = (char *)malloc((r + n) * c);
+        styles = (tryte *)malloc((r + n) * c * sizeof(tryte));
+        order = (int *)malloc((r + n) * sizeof(int));
+        for (int i = 0; i < r + n; i++) {
+            order[i] = i;
+        }
+        for (int i = 0; i < r; i++) {
+            self.clear(i, from: 0, to: c, 0);
+        }
+    }
+
+    func dealloc() {
+        free(letters);
+        free(styles);
+        free(order);
+    }
+
+    // The letters and the styles of row r, from the top; negative above it.
+    func letters(of r: int) -> char * {
+        return letters + order[_above + r] * _columns;
+    }
+
+    func styles(of r: int) -> tryte * {
+        return styles + order[_above + r] * _columns;
+    }
+
+    func clear(_ r: int, from a: int, to b: int, _ style: int) {
+        char *s = self.letters(of: r);
+        tryte *t = self.styles(of: r);
+        for (int i = a; i < b; i++) {
+            s[i] = ' ';
+            t[i] = (tryte)style;
+        }
+    }
+
+    // Rows top to bottom go up by n, or down if n is negative, and new ones are
+    // blank. What leaves the top of a whole page is kept above it.
+    func scroll(top: int, bottom: int, by n: int, _ style: int) {
+        bool keeps = n > 0 && top == 0 && _above > 0;
+        for (int i = 0; i < (n > 0 ? n : -n); i++) {
+            int first = keeps ? 0 : _above + top;
+            int last = _above + bottom - 1;
+            if (n > 0) {
+                int line = order[first];
+                memmove(order + first, order + first + 1, (last - first) * sizeof(int));
+                order[last] = line;
+                self.clear(bottom - 1, from: 0, to: _columns, style);
+                if (keeps && _kept < _above) {
+                    _kept = _kept + 1;
+                }
+            } else {
+                int line = order[last];
+                memmove(order + first + 1, order + first, (last - first) * sizeof(int));
+                order[first] = line;
+                self.clear(top, from: 0, to: _columns, style);
+            }
+        }
+    }
+
+    func forget() {
+        _kept = 0;
+    }
+}
+
+// What the parser is in the middle of.
+private int inText = 0;
+private int inEscape = 1;
+private int inSequence = 2;
+private int inString = 3;
+private int inStringEscape = 4;
+private int inCharset = 5;
+
+public class TOCells {
+    public readonly int rows;
+    public readonly int columns;
+    // The cursor, from the top left; column may be columns, after a letter in
+    // the last one: the next one goes to a new line.
+    public readonly int row;
+    public readonly int column;
+    public readonly bool cursorShown;
+    // What the program asked for: that the cursor keys start with ESC O, and to
+    // hear of the mouse.
+    public readonly bool keysOfApplication;
+    public readonly bool mouse;
+    // The title that the program gave, if it did.
+    public readonly TOString? title;
+    // Gets what the terminal answers to a question of the program.
+    public ((TOString) -> void)? answer;
+    private TOPage main;
+    private TOPage other;
+    // Whether it shows the other screen, that of a program that takes it all,
+    // which keeps no lines.
+    public readonly bool onOther;
+    // The first row of what scrolls, and the row after the last.
+    private int top;
+    private int bottom;
+    private int style;
+    private int savedRow;
+    private int savedColumn;
+    private int savedStyle;
+    private int state;
+    private int *numbers;
+    private int count;
+    private int mark;           // ? or > at the start of a sequence, or 0
+    private int left;           // octets of a letter of UTF-8 still to come
+    private TOString text;      // of an OSC
+
+    public init(rows r: int, columns c: int) {
+        super.init();
+        _rows = r;
+        _columns = c;
+        numbers = (int *)malloc(mostNumbers * sizeof(int));
+        self.reset();
+    }
+
+    func dealloc() {
+        free(numbers);
+    }
+
+    private func reset() {
+        main = TOPage(rows: _rows, columns: _columns, above: keptLines);
+        other = TOPage(rows: _rows, columns: _columns, above: 0);
+        _onOther = false;
+        _row = 0;
+        _column = 0;
+        _cursorShown = true;
+        _keysOfApplication = false;
+        _mouse = false;
+        top = 0;
+        bottom = _rows;
+        style = 0;
+        savedRow = 0;
+        savedColumn = 0;
+        savedStyle = 0;
+        state = inText;
+        count = 0;
+        mark = 0;
+        left = 0;
+        text = "";
+    }
+
+    private func page() -> TOPage {
+        return _onOther ? other : main;
+    }
+
+    // How many lines are above the top.
+    public func linesAbove() -> int {
+        return self.page().kept;
+    }
+
+    public func letters(of r: int) -> const char * {
+        return self.page().letters(of: r);
+    }
+
+    public func styles(of r: int) -> const tryte * {
+        return self.page().styles(of: r);
+    }
+
+    // Takes n octets that the program wrote.
+    public func take(_ s: const char *, count n: int) {
+        int i = 0;
+        while (i < n) {
+            int c = (int)(unsigned char)s[i];
+            if (state == inText && c >= 32 && c < 127) {
+                int from = i;
+                while (i < n && (int)(unsigned char)s[i] >= 32 && (int)(unsigned char)s[i] < 127) {
+                    i++;
+                }
+                self.put(s + from, i - from);
+                continue;
+            }
+            i++;
+            if (state == inText) {
+                self.control(c);
+            } else if (state == inEscape) {
+                self.escape(c);
+            } else if (state == inSequence) {
+                self.sequence(c);
+            } else if (state == inCharset) {
+                state = inText;
+            } else {
+                self.string(c);
+            }
+        }
+    }
+
+    // Letters at the cursor.
+    private func put(_ s: const char *, _ n: int) {
+        int i = 0;
+        left = 0;
+        while (i < n) {
+            if (_column >= _columns) {
+                _column = 0;
+                self.feedLine();
+            }
+            int m = _columns - _column;
+            if (m > n - i) {
+                m = n - i;
+            }
+            TOPage p = self.page();
+            memcpy(p.letters(of: _row) + _column, s + i, (size_t)m);
+            tryte *t = p.styles(of: _row) + _column;
+            for (int k = 0; k < m; k++) {
+                t[k] = (tryte)style;
+            }
+            _column = _column + m;
+            i = i + m;
+        }
+    }
+
+    // The color behind what is blank from now on.
+    private func blank() -> int {
+        return style / 256 % 16 * 256;
+    }
+
+    // Down a line, and what scrolls goes up at its end.
+    private func feedLine() {
+        if (_row == bottom - 1) {
+            self.page().scroll(top: top, bottom: bottom, by: 1, self.blank());
+        } else if (_row < _rows - 1) {
+            _row = _row + 1;
+        }
+    }
+
+    // An octet that is no letter of ASCII.
+    private func control(_ c: int) {
+        if (c >= 128) {
+            // The font has the letters of ASCII only.
+            if (c >= 192) {
+                left = c >= 240 ? 3 : (c >= 224 ? 2 : 1);
+                self.unknown();
+                left = c >= 240 ? 3 : (c >= 224 ? 2 : 1);
+            } else if (left > 0) {
+                left--;
+            } else {
+                self.unknown();
+            }
+            return;
+        }
+        if (c == 27) {
+            state = inEscape;
+        } else if (c == 13) {
+            _column = 0;
+        } else if (c >= 10 && c <= 12) {
+            self.feedLine();
+        } else if (c == 8) {
+            if (_column >= _columns) {
+                _column = _columns - 1;
+            }
+            if (_column > 0) {
+                _column = _column - 1;
+            }
+        } else if (c == 9) {
+            int to = (_column / 8 + 1) * 8;
+            _column = to < _columns ? to : _columns - 1;
+        }
+    }
+
+    private func unknown() {
+        char s[1];
+        s[0] = '?';
+        self.put(s, 1);
+    }
+
+    private func escape(_ c: int) {
+        state = inText;
+        switch (c) {
+        case '[':
+            state = inSequence;
+            count = 0;
+            mark = 0;
+            for (int i = 0; i < mostNumbers; i++) {
+                numbers[i] = -1;
+            }
+            break;
+        case ']':
+        case 'P':
+        case '^':
+        case '_':
+            state = inString;
+            text = "";
+            // Only an OSC says something that matters here.
+            mark = c;
+            break;
+        case '(':
+        case ')':
+        case '#':
+            state = inCharset;
+            break;
+        case '7':
+            self.keep();
+            break;
+        case '8':
+            self.goBack();
+            break;
+        case 'D':
+            self.feedLine();
+            break;
+        case 'E':
+            _column = 0;
+            self.feedLine();
+            break;
+        case 'M':
+            if (_row == top) {
+                self.page().scroll(top: top, bottom: bottom, by: -1, self.blank());
+            } else if (_row > 0) {
+                _row = _row - 1;
+            }
+            break;
+        case 'c':
+            self.reset();
+            break;
+        default:
+            break;
+        }
+    }
+
+    private func keep() {
+        savedRow = _row;
+        savedColumn = _column;
+        savedStyle = style;
+    }
+
+    private func goBack() {
+        _row = savedRow;
+        _column = savedColumn;
+        style = savedStyle;
+    }
+
+    // An OSC ends with BEL, or with ESC \.
+    private func string(_ c: int) {
+        if (c == 7 || state == inStringEscape) {
+            state = inText;
+            if (mark == ']' && (text.hasPrefix("0;") || text.hasPrefix("2;"))) {
+                _title = text.substring(from: 2);
+            }
+            text = "";
+            if (c != 7 && c != 92) {
+                self.escape(c);
+            }
+        } else if (c == 27) {
+            state = inStringEscape;
+        } else if (c >= 32 && text.length() < 80) {
+            char s[2];
+            s[0] = (char)c;
+            s[1] = 0;
+            text = text.appending(TOString(cString: s));
+        }
+    }
+
+    // Number i of the sequence, or otherwise if it has none.
+    private func number(_ i: int, _ otherwise: int) -> int {
+        return numbers[i] < 0 ? otherwise : numbers[i];
+    }
+
+    // The same, at least 1.
+    private func times() -> int {
+        int n = self.number(0, 1);
+        return n < 1 ? 1 : n;
+    }
+
+    private func sequence(_ c: int) {
+        if (c >= '0' && c <= '9') {
+            if (count < mostNumbers) {
+                int n = numbers[count] < 0 ? 0 : numbers[count];
+                numbers[count] = n > 9999 ? n : n * 10 + (c - '0');
+            }
+        } else if (c == ';' || c == ':') {
+            count++;
+        } else if (c == '?' || c == '>' || c == '=' || c == '<') {
+            mark = c;
+        } else if (c == 27) {
+            state = inEscape;
+        } else if (c < 32) {
+            self.control(c);
+        } else if (c >= 64) {
+            state = inText;
+            self.obey(c);
+        }
+    }
+
+    private func move(_ r: int, _ c: int) {
+        _row = r < 0 ? 0 : (r > _rows - 1 ? _rows - 1 : r);
+        _column = c < 0 ? 0 : (c > _columns - 1 ? _columns - 1 : c);
+    }
+
+    // A sequence ended with c.
+    private func obey(_ c: int) {
+        int n = self.times();
+        // After a letter in the last column, it is still there for these.
+        int column = _column < _columns ? _column : _columns - 1;
+        if (mark == '?') {
+            if (c == 'h' || c == 'l') {
+                for (int i = 0; i <= count && i < mostNumbers; i++) {
+                    self.set(self.number(i, 0), c == 'h');
+                }
+            }
+            return;
+        }
+        if (mark != 0) {
+            return;
+        }
+        switch (c) {
+        case 'A':
+            // It stops at the edge of what scrolls, if it starts inside.
+            self.move(_row >= top && _row - n < top ? top : _row - n, column);
+            break;
+        case 'B':
+        case 'e':
+            self.move(_row < bottom && _row + n >= bottom ? bottom - 1 : _row + n, column);
+            break;
+        case 'C':
+        case 'a':
+            self.move(_row, column + n);
+            break;
+        case 'D':
+            self.move(_row, column - n);
+            break;
+        case 'E':
+            self.move(_row + n, 0);
+            break;
+        case 'F':
+            self.move(_row - n, 0);
+            break;
+        case 'G':
+        case '`':
+            self.move(_row, n - 1);
+            break;
+        case 'd':
+            self.move(n - 1, column);
+            break;
+        case 'H':
+        case 'f':
+            self.move(n - 1, self.number(1, 1) - 1);
+            break;
+        case 'J':
+            self.eraseScreen(self.number(0, 0));
+            break;
+        case 'K':
+            self.eraseLine(self.number(0, 0));
+            break;
+        case 'L':
+        case 'M':
+            if (_row >= top && _row < bottom) {
+                int most = bottom - _row;
+                int by = n < most ? n : most;
+                self.shift(top: _row, by: c == 'M' ? by : -by);
+                _column = 0;
+            }
+            break;
+        case 'S':
+        case 'T':
+            n = n < bottom - top ? n : bottom - top;
+            self.shift(top: top, by: c == 'S' ? n : -n);
+            break;
+        case 'P':
+        case '@':
+        case 'X':
+            self.shiftLetters(c, n, column);
+            break;
+        case 'm':
+            for (int i = 0; i <= count && i < mostNumbers; i++) {
+                i = self.paint(i);
+            }
+            break;
+        case 'r':
+            self.setScroll(self.number(0, 1), self.number(1, _rows));
+            break;
+        case 's':
+            self.keep();
+            break;
+        case 'u':
+            self.goBack();
+            break;
+        case 'n':
+            if (self.number(0, 0) == 6) {
+                self.say("\x1b[\(_row + 1);\(column + 1)R");
+            } else if (self.number(0, 0) == 5) {
+                self.say("\x1b[0n");
+            }
+            break;
+        case 'c':
+            // A VT102.
+            self.say("\x1b[?6c");
+            break;
+        default:
+            break;
+        }
+    }
+
+    // Only lines first to last, from 1, scroll.
+    private func setScroll(_ first: int, _ last: int) {
+        int a = first < 1 ? 1 : first;
+        int b = last < 1 || last > _rows ? _rows : last;
+        if (a < b) {
+            top = a - 1;
+            bottom = b;
+            self.move(0, 0);
+        }
+    }
+
+    private func say(_ s: TOString) {
+        guard let tell = _answer else {
+            return;
+        }
+        tell(s);
+    }
+
+    // Rows top to the end of what scrolls, which are not kept above the top.
+    private func shift(top t: int, by n: int) {
+        TOPage p = self.page();
+        if (t == 0 && n > 0 && !_onOther) {
+            // Lines that a program takes out are not lines that went by.
+            for (int i = 0; i < n; i++) {
+                for (int r = 0; r < bottom - 1; r++) {
+                    memcpy(p.letters(of: r), p.letters(of: r + 1), (size_t)_columns);
+                    memcpy(p.styles(of: r), p.styles(of: r + 1), _columns * sizeof(tryte));
+                }
+                p.clear(bottom - 1, from: 0, to: _columns, self.blank());
+            }
+            return;
+        }
+        p.scroll(top: t, bottom: bottom, by: n, self.blank());
+    }
+
+    // P takes n letters out at the cursor, @ puts n blanks in, and X makes n
+    // blank.
+    private func shiftLetters(_ c: int, _ count: int, _ at: int) {
+        TOPage p = self.page();
+        int rest = _columns - at;
+        int n = count < rest ? count : rest;
+        char *s = p.letters(of: _row) + at;
+        tryte *t = p.styles(of: _row) + at;
+        if (c == 'P') {
+            memmove(s, s + n, (size_t)(rest - n));
+            memmove(t, t + n, (rest - n) * sizeof(tryte));
+            p.clear(_row, from: _columns - n, to: _columns, self.blank());
+            return;
+        }
+        if (c == '@') {
+            memmove(s + n, s, (size_t)(rest - n));
+            memmove(t + n, t, (rest - n) * sizeof(tryte));
+        }
+        p.clear(_row, from: at, to: at + n, self.blank());
+    }
+
+    private func eraseLine(_ how: int) {
+        int column = _column < _columns ? _column : _columns - 1;
+        self.page().clear(_row, from: how == 0 ? column : 0, to: how == 1 ? column + 1 : _columns,
+                          self.blank());
+    }
+
+    private func eraseScreen(_ how: int) {
+        TOPage p = self.page();
+        if (how == 3) {
+            p.forget();
+            return;
+        }
+        if (how != 2) {
+            self.eraseLine(how);
+        }
+        for (int r = how == 0 ? _row + 1 : 0; r < (how == 1 ? _row : _rows); r++) {
+            p.clear(r, from: 0, to: _columns, self.blank());
+        }
+    }
+
+    // A mode of ESC [ ? n h or l.
+    private func set(_ n: int, _ on: bool) {
+        switch (n) {
+        case 1:
+            _keysOfApplication = on;
+            break;
+        case 25:
+            _cursorShown = on;
+            break;
+        case 1000:
+        case 1002:
+        case 1003:
+            _mouse = on;
+            break;
+        case 47:
+        case 1047:
+        case 1049:
+            if (on == _onOther) {
+                break;
+            }
+            if (on) {
+                self.keep();
+                other = TOPage(rows: _rows, columns: _columns, above: 0);
+            }
+            _onOther = on;
+            if (!on) {
+                self.goBack();
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    private func bit(_ b: int, _ on: bool) {
+        bool was = style / b % 2 == 1;
+        if (was != on) {
+            style = on ? style + b : style - b;
+        }
+    }
+
+    // The attribute that number i of ESC [ ... m asks for; returns the last
+    // number that it took.
+    private func paint(_ i: int) -> int {
+        int n = self.number(i, 0);
+        int fg = style / 16 % 16;
+        int bg = style / 256 % 16;
+        if (n == 0) {
+            style = 0;
+        } else if (n == 1) {
+            self.bit(styleBold, true);
+        } else if (n == 2) {
+            self.bit(styleQuiet, true);
+        } else if (n == 4) {
+            self.bit(styleUnderline, true);
+        } else if (n == 7) {
+            self.bit(styleReverse, true);
+        } else if (n == 22) {
+            self.bit(styleBold, false);
+            self.bit(styleQuiet, false);
+        } else if (n == 24) {
+            self.bit(styleUnderline, false);
+        } else if (n == 27) {
+            self.bit(styleReverse, false);
+        } else if (n >= 30 && n <= 37 || n >= 90 && n <= 97) {
+            style = style + (n % 10 + 1 - fg) * 16;
+        } else if (n == 39) {
+            style = style - fg * 16;
+        } else if (n >= 40 && n <= 47 || n >= 100 && n <= 107) {
+            style = style + (n % 10 + 1 - bg) * 256;
+        } else if (n == 49) {
+            style = style - bg * 256;
+        } else if (n == 38 || n == 48) {
+            // One of 256 colors, or a mix: there are eight here, so none.
+            return i + (i + 1 < mostNumbers && self.number(i + 1, 0) == 2 ? 4 : 2);
+        }
+        return i;
+    }
+}
+
+// The octets that a terminal sends for key k; empty if it has none.
+private func octetsOf(_ k: int, _ application: bool) -> TOString {
+    if (k > keyAlt && k < keyAlt + 128) {
+        return "\x1b".appending(octetsOf(k - keyAlt, application));
+    }
+    bool shift = k > keyShift;
+    int key = shift ? k - keyShift : k;
+    if (key >= 0 && key < 256) {
+        char s[2];
+        s[0] = (char)key;
+        s[1] = 0;
+        return TOString(cString: s);
+    }
+    TOString letter = key == keyUp ? "A" : key == keyDown ? "B" : key == keyRight ? "C"
+                      : key == keyLeft ? "D" : key == keyHome ? "H" : key == keyEnd ? "F" : "";
+    if (letter.length() > 0) {
+        return shift ? "\x1b[1;2\(letter)" : application ? "\x1bO\(letter)" : "\x1b[\(letter)";
+    }
+    if (key == keyBackTab) {
+        return "\x1b[Z";
+    }
+    int number = key == keyInsert ? 2 : key == keyDelete ? 3 : key == keyPageUp ? 5
+                 : key == keyPageDown ? 6 : 0;
+    if (number == 0) {
+        return "";
+    }
+    return shift ? "\x1b[\(number);2~" : "\x1b[\(number)~";
+}
+
+public class TOCellsView : TOView {
+    public readonly TOCells cells;
+    // Gets what is typed.
+    public ((TOString) -> void)? typed;
+    // How many lines above the top it shows.
+    private int back;
+    // Where the button went down and where it is, in cells, the row from the top
+    // of what is kept; and whether that selects something.
+    private int fromRow;
+    private int fromColumn;
+    private int toRow;
+    private int toColumn;
+    private bool selects;
+
+    public init(cells c: TOCells) {
+        TOContext x = drawingContext();
+        super.init(row: 0, column: 0, height: c.rows * x.cellHeight(), width: c.columns * x.cellWidth());
+        _cells = c;
+        back = 0;
+        selects = false;
+    }
+
+    public func acceptsFirstResponder() -> bool {
+        return true;
+    }
+
+    // Something new shows: at the bottom, and nothing is selected any more.
+    public func follow() {
+        back = 0;
+        selects = false;
+    }
+
+    private func type(_ s: TOString) {
+        self.follow();
+        guard let tell = _typed else {
+            return;
+        }
+        if (s.length() > 0) {
+            tell(s);
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        // The commands of the window and of the kit.
+        if (k == keyAlt + 'c' || k == keyAlt + 'v' || k == keyAlt + 'w' || k == keyAlt + 'q'
+            || k == keyEndOfInput) {
+            return false;
+        }
+        self.type(octetsOf(k, _cells.keysOfApplication));
+        return true;
+    }
+
+    public func scrollWheel(_ lines: int) -> bool {
+        int most = _cells.linesAbove();
+        if (_cells.onOther) {
+            // A program that has the whole screen moves by itself.
+            for (int i = 0; i < 3; i++) {
+                self.type(octetsOf(lines < 0 ? keyUp : keyDown, _cells.keysOfApplication));
+            }
+            return true;
+        }
+        back = back - lines;
+        back = back < 0 ? 0 : (back > most ? most : back);
+        return true;
+    }
+
+    private func rowAt(_ r: int) -> int {
+        int at = r < 0 ? 0 : r / drawingContext().cellHeight();
+        return (at < _cells.rows ? at : _cells.rows - 1) - back;
+    }
+
+    private func columnAt(_ c: int) -> int {
+        int at = c < 0 ? 0 : c / drawingContext().cellWidth();
+        return at < _cells.columns ? at : _cells.columns - 1;
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        selects = false;
+        fromRow = self.rowAt(r);
+        fromColumn = self.columnAt(c);
+        if (_cells.mouse) {
+            self.type("\x1b[<0;\(fromColumn + 1);\(fromRow + 1)M");
+        }
+        return true;
+    }
+
+    public func mouseDragged(row r: int, column c: int) -> bool {
+        if (_cells.mouse) {
+            return false;
+        }
+        toRow = self.rowAt(r);
+        toColumn = self.columnAt(c);
+        selects = toRow != fromRow || toColumn != fromColumn;
+        return true;
+    }
+
+    public func mouseUp(row r: int, column c: int) -> bool {
+        if (_cells.mouse) {
+            self.type("\x1b[<0;\(self.columnAt(c) + 1);\(self.rowAt(r) + 1)m");
+        }
+        return true;
+    }
+
+    public func hasSelection() -> bool {
+        return selects;
+    }
+
+    // Where the selection starts and ends in row r, or 0 and 0.
+    private func chosen(_ r: int, into out: int *) {
+        out[0] = 0;
+        out[1] = 0;
+        if (!selects) {
+            return;
+        }
+        bool down = fromRow < toRow || fromRow == toRow && fromColumn <= toColumn;
+        int first = down ? fromRow : toRow;
+        int last = down ? toRow : fromRow;
+        if (r < first || r > last) {
+            return;
+        }
+        out[0] = r == first ? (down ? fromColumn : toColumn) : 0;
+        out[1] = r == last ? (down ? toColumn : fromColumn) + 1 : _cells.columns;
+    }
+
+    // What is selected, without the blanks at the ends of its lines.
+    public func selected() -> TOString {
+        int lines = _cells.linesAbove() + _cells.rows;
+        char *all = (char *)malloc(lines * (_cells.columns + 1) + 1);
+        int n = 0;
+        for (int r = -_cells.linesAbove(); r < _cells.rows; r++) {
+            int part[2];
+            self.chosen(r, into: part);
+            if (part[1] == 0) {
+                continue;
+            }
+            const char *s = _cells.letters(of: r);
+            int end = part[1];
+            while (end > part[0] && s[end - 1] == ' ') {
+                end--;
+            }
+            if (n > 0) {
+                all[n] = '\n';
+                n++;
+            }
+            if (end > part[0]) {
+                memcpy(all + n, s + part[0], (size_t)(end - part[0]));
+                n = n + end - part[0];
+            }
+        }
+        all[n] = 0;
+        TOString text = TOString(cString: all);
+        free(all);
+        return text;
+    }
+
+    public func draw(on screen: TOContext) {
+        int h = screen.cellHeight();
+        int w = screen.cellWidth();
+        int n = _cells.columns;
+        for (int i = 0; i < _cells.rows; i++) {
+            const char *s = _cells.letters(of: i - back);
+            const tryte *t = _cells.styles(of: i - back);
+            int part[2];
+            self.chosen(i - back, into: part);
+            int a = 0;
+            while (a < n) {
+                bool inside = a >= part[0] && a < part[1];
+                int style = (int)t[a];
+                int b = a + 1;
+                while (b < n && (int)t[b] == style && (b >= part[0] && b < part[1]) == inside) {
+                    b++;
+                }
+                screen.drawCells(s + a, count: b - a, row: i * h, column: a * w,
+                                 style: inside ? styleSelected : style);
+                a = b;
+            }
+        }
+        int row = _cells.row + back;
+        int column = _cells.column < n ? _cells.column : n - 1;
+        if (_cells.cursorShown && row < _cells.rows) {
+            TOWindow? mine = (TOWindow?)self.window();
+            screen.drawCellCursor(octet: (int)_cells.letters(of: _cells.row)[column], row: row * h,
+                                  column: column * w, focused: mine?.key && self.isFocused());
+        }
+    }
+}
+
+// The programs whose windows closed, and that may not have ended yet: a process
+// that ended is here until its parent asks.
+private TOArray<TONumber>? leaving = nil;
+
+private func reap(_ pid: int) {
+    TOArray<TONumber> all = leaving ?? TOArray();
+    leaving = all;
+    if (pid > 0) {
+        all.add(#(pid));
+    }
+    for (int i = all.count() - 1; i >= 0; i--) {
+        int status;
+        if (waitpid((int)all.at(i).longValue, &status, WNOHANG) != 0) {
+            all.remove(at: i);
+        }
+    }
+}
+
+public class TOTerminalWindow : TOWindow {
+    public readonly TOCellsView view;
+    private TOCells cells;
+    private int master;
+    private int pid;
+    // What was typed and the program has not taken yet.
+    private TOString waiting;
+    private bool closed;
+
+    // Runs program, with its arguments, in a window of rows × columns cells.
+    public init(program: TOArray<TOString>, rows r: int, columns c: int, row: int, column: int) {
+        TOContext x = drawingContext();
+        int edge = x.drawsPixels() ? 4 : 0;
+        super.init(title: "Terminal", row: row, column: column,
+                   height: r * x.cellHeight() + 2 * edge + x.frameTop() + x.frameBottom(),
+                   width: c * x.cellWidth() + 2 * edge + 2 * x.frameSide());
+        cells = TOCells(rows: r, columns: c);
+        _view = TOCellsView(cells: cells);
+        _view.setFrame(row: edge, column: edge, height: r * x.cellHeight(), width: c * x.cellWidth());
+        self.contentView.addSubview(TOPaper(row: 0, column: 0, height: self.contentView.height,
+                                            width: self.contentView.width));
+        self.contentView.addSubview(_view);
+        self.makeFirstResponder(_view);
+        waiting = "";
+        master = -1;
+        pid = -1;
+        closed = false;
+        _view.typed = { [weak self] (s: TOString) in
+            self?.type(s);
+        };
+        cells.answer = { [weak self] (s: TOString) in
+            self?.type(s);
+        };
+        self.start(program, r, c);
+    }
+
+    func dealloc() {
+        if (master >= 0) {
+            close(master);
+        }
+    }
+
+    // Starts the program as the leader of a session on the slave's side.
+    private func start(_ program: TOArray<TOString>, _ r: int, _ c: int) {
+        reap(0);
+        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        char *name = master < 0 ? NULL : ptsname(master);
+        if (name == NULL) {
+            self.tell("There is no terminal for it: \(TOString(cString: strerror(errno)))\r\n");
+            return;
+        }
+        struct winsize size;
+        memset(&size, 0, sizeof size);
+        size.ws_row = (unsigned short)r;
+        size.ws_col = (unsigned short)c;
+        ioctl(master, TIOCSWINSZ, &size);
+        int n = program.count();
+        char **argv = (char **)malloc((n + 1) * sizeof(char *));
+        for (int i = 0; i < n; i++) {
+            argv[i] = (char *)program.at(i).cString();
+        }
+        argv[n] = NULL;
+        TOString folder = TOProcess.variable(named: "HOME") ?? "/";
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        sigset_t all = 0;
+        sigfillset(&all);
+        posix_spawnattr_setsigdefault(&attr, &all);
+        posix_spawnattr_setflags(&attr, (short)(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF));
+        // The first terminal that the leader opens is that of its session.
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_addopen(&files, 0, name, O_RDWR, 0);
+        posix_spawn_file_actions_adddup2(&files, 0, 1);
+        posix_spawn_file_actions_adddup2(&files, 0, 2);
+        posix_spawn_file_actions_addchdir(&files, folder.cString());
+        int err = posix_spawnp(&pid, argv[0], &files, &attr, argv, environ);
+        posix_spawn_file_actions_destroy(&files);
+        free(argv);
+        if (err != 0) {
+            pid = -1;
+            self.tell("\(program.at(0)): \(TOString(cString: strerror(err)))\r\n");
+        }
+    }
+
+    private func tell(_ s: TOString) {
+        cells.take(s.cString(), count: s.length());
+    }
+
+    // Whether the application watches the master.
+    private bool watched;
+
+    public func listen(in app: TOApplication) {
+        if (master < 0 || watched) {
+            return;
+        }
+        watched = true;
+        app.watch(master, action: { [weak self] () in
+            self?.hear();
+        });
+    }
+
+    // The program wrote something, or every process of it is gone.
+    private func hear() {
+        char buf[1024];
+        ssize_t n = read(master, buf, sizeof buf);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) {
+                return;
+            }
+            self.close();
+            return;
+        }
+        cells.take(buf, count: (int)n);
+        _view.follow();
+        guard let name = cells.title else {
+            self.send();
+            return;
+        }
+        self.title = name.length() > 0 ? name : "Terminal";
+        self.send();
+    }
+
+    private func type(_ s: TOString) {
+        if (master < 0) {
+            return;
+        }
+        waiting = waiting.length() > 0 ? waiting.appending(s) : s;
+        self.send();
+    }
+
+    // Gives the program what it has room for. The rest goes once it has written
+    // something, or with the next key: a program that reads nothing does not
+    // stop the desktop.
+    private func send() {
+        while (waiting.length() > 0) {
+            struct pollfd p;
+            p.fd = master;
+            p.events = POLLOUT;
+            p.revents = 0;
+            if (poll(&p, 1, 0) <= 0 || (p.revents & POLLOUT) == 0) {
+                return;
+            }
+            ssize_t n = write(master, waiting.cString(), (size_t)waiting.length());
+            if (n <= 0) {
+                waiting = "";
+                return;
+            }
+            waiting = waiting.substring(from: (int)n);
+        }
+    }
+
+    // Whether another program than the first one has the terminal.
+    public func isBusy() -> bool {
+        if (master < 0 || pid < 0) {
+            return false;
+        }
+        int front = tcgetpgrp(master);
+        return front > 0 && front != pid;
+    }
+
+    // Asks before it ends what runs.
+    public func mayEnd() -> bool {
+        TOApplication? app = (TOApplication?)self.application;
+        if (!self.isBusy() || app == nil) {
+            return true;
+        }
+        TOAlert alert = TOAlert(title: "Terminal", message: "A program runs in this window.\nEnd it?",
+                                buttons: ["End It", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        return app?.runModal(alert) == 0;
+    }
+
+    public func close() {
+        // A program that ended leaves nothing to ask about.
+        struct pollfd p;
+        p.fd = master;
+        p.events = 0;
+        p.revents = 0;
+        bool over = master < 0 || poll(&p, 1, 0) > 0;
+        // The program may end while the question is there.
+        if (!over && !self.mayEnd() || closed) {
+            return;
+        }
+        closed = true;
+        TOApplication? app = (TOApplication?)self.application;
+        if (master >= 0) {
+            app?.ignore(master);
+            // Its session gets SIGHUP.
+            close(master);
+            master = -1;
+            reap(pid);
+        }
+        super.close();
+    }
+
+    public func menuItems() -> TOArray<TOMenuItem> {
+        TOMenuItem copy = TOMenuItem(title: "Copy", key: keyAlt + 'c',
+                                     action: { [weak self] (item: TOMenuItem) in
+            self?.copy();
+        });
+        TOMenuItem paste = TOMenuItem(title: "Paste", key: keyAlt + 'v',
+                                      action: { [weak self] (item: TOMenuItem) in
+            self?.paste();
+        });
+        copy.enabled = _view.hasSelection();
+        paste.enabled = takenText() != nil;
+        return [TOMenuItem(title: "Edit", items: [copy, paste])];
+    }
+
+    private func copy() {
+        if (_view.hasSelection()) {
+            keepText(_view.selected());
+        }
+    }
+
+    // As typed: a new line is Return.
+    private func paste() {
+        TOString s = takenText() ?? "";
+        TOArray<TOString> lines = s.components(separatedBy: "\n");
+        TOString all = "";
+        for (int i = 0; i < lines.count(); i++) {
+            all = i == 0 ? lines.at(0) : all.appending("\r").appending(lines.at(i));
+        }
+        self.type(all);
+    }
+}
+
+// What is behind the letters.
+class TOPaper : TOView {
+    func draw(on screen: TOContext) {
+        screen.drawPaper(height: self.height, width: self.width);
+    }
+}

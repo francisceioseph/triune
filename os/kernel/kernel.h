@@ -68,6 +68,7 @@ typedef __tryte tryte;
 #define ESRCH 3
 #define EINTR 4
 #define EIO 5
+#define ENXIO 6
 #define E2BIG 7
 #define ENOEXEC 8
 #define EBADF 9
@@ -250,6 +251,7 @@ struct proc {
     struct trapframe tf;
     struct context ctx;
     struct file *ofile[NOFILE];
+    char cloexec[NOFILE];         /* close it when a program runs */
     struct inode *cwd;
     char name[16];
     word pgid, sid;               /* the process group and the session */
@@ -290,9 +292,6 @@ word proc_count(void);
 word kkill(word pid, word sig);
 struct proc *proc_at(word i);
 
-word consoleioctl(word request, word arg);
-void console_hangup(word sid);
-
 /* signal.c */
 word interrupted(struct proc *p);
 void signal_send(struct proc *p, word s);
@@ -302,6 +301,7 @@ word group_in(word pgid, word sid);
 word signal_refused(struct proc *p, word s);
 word start_again(struct proc *p, word deadline);
 word signal_group(word pgid, word s);
+void signal_process(word pid, word s);
 word signal_killed(struct proc *p);
 void signal_reset(struct proc *p);
 void signal_fork(struct proc *from, struct proc *to);
@@ -317,6 +317,9 @@ word signal_fault(struct proc *p, word s, word address);
 #define SCREEN_MAJOR 2
 #define POINTER_MAJOR 3
 #define NULL_MAJOR 4
+#define TTY_MAJOR 5               /* the terminal of the session */
+#define PTMX_MAJOR 6              /* a new pseudo-terminal, from its master */
+#define PTS_MAJOR 7               /* the slave whose number is the minor one */
 
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
@@ -351,11 +354,35 @@ word pointerread(word dst, word n);
 void pollwake(void);
 /* console.c */
 void consoleinit(void);
-word console_readable(void);
 void consoleintr(void);
 void consoletick(void);
-word consoleread(word dst, word n);
-word consolewrite(word src, word n);
+
+/* tty.c */
+#define NPTY 8
+struct tty;
+void ttyinit(void);
+struct tty *tty_console(void);
+struct tty *tty_mine(void);
+void tty_resize(struct tty *t, word rows, word columns);
+void tty_tick(void);
+void tty_hangup(word sid);
+word tty_full(struct tty *t);
+void tty_end(struct tty *t);
+void tty_input(struct tty *t, word c);
+void tty_opened(struct tty *t, word noctty);
+void tty_close(struct tty *t, word master);
+word tty_readable(struct tty *t);
+word tty_read(struct tty *t, word dst, word n);
+word tty_write(struct tty *t, word src, word n);
+word tty_ioctl(struct tty *t, word request, word arg);
+struct tty *pty_new(word *err);
+struct tty *pty_slave(word n, word *err);
+word pty_over(struct tty *t);
+word pty_readable(struct tty *t);
+word pty_writable(struct tty *t);
+word pty_read(struct tty *t, word dst, word n);
+word pty_write(struct tty *t, word src, word n);
+word pty_ioctl(struct tty *t, word request, word arg);
 
 /* disk.c */
 word disk_rw(word block, word pa, word write);
@@ -451,6 +478,9 @@ word change_mode(struct inode *ip, word mode);
 word change_owner(struct inode *ip, word uid, word gid);
 void cred_fork(struct proc *p, struct proc *np);
 
+/* sysfile.c */
+void close_on_exec(struct proc *p);
+
 /* file.c */
 #define FD_NONE 0
 #define FD_PIPE 1
@@ -462,6 +492,8 @@ struct file {
     word append;                  /* O_APPEND: each write goes to the end */
     struct pipe *pipe;
     struct inode *ip;
+    struct tty *tty;              /* the terminal, or NULL; */
+    word master;                  /* and whether it is the other side of it */
 };
 struct file *filealloc(void);
 struct file *filedup(struct file *f);

@@ -25,6 +25,15 @@ import Views;
 // What Cut and Copy took, for every text of the program.
 private TOString? taken = nil;
 
+// What was cut or copied last, in any window, or nil.
+public func takenText() -> TOString? {
+    return taken;
+}
+
+public func keepText(_ s: TOString) {
+    taken = s;
+}
+
 private func isWord(_ c: int) -> bool {
     return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c > 127;
 }

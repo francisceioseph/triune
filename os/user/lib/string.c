@@ -168,6 +168,7 @@ char *strerror(int err) {
     case EMFILE: return "Too many open files";
     case ENOTTY: return "Inappropriate ioctl for device";
     case EFBIG: return "File too large";
+    case ENXIO: return "No such device or address";
     case ENODEV: return "No such device";
     case ENOTSUP: return "Operation not supported";
     case ETXTBSY: return "Text file busy";

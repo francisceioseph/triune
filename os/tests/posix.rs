@@ -125,6 +125,7 @@ fn disk_of(program: &tisa::exec::Executable) -> Fs {
     if !program.uses.is_empty() {
         tos::add_libraries(&mut fs).unwrap();
     }
+    tos::add_terminals(&mut fs).unwrap();
     fs
 }
 
@@ -977,6 +978,44 @@ fn signals_and_groups() {
     );
 }
 
+/// Pseudo-terminals, `/dev/tty`, and what closes when a program runs
+/// (ADR-0089).
+#[test]
+fn pseudo_terminals() {
+    let (stop, output) = run("pty");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "/dev/pts/0, /dev/pts/0\n\
+         starts: /dev/pts/0, leader 1, front 1, 10 by 40^M^J\n\
+         echo: one\n\
+         a line: ^M^J<one>^M^J\n\
+         echo: tx\n\
+         erased: ^H ^Hwo^M^J<two>^M^J\n\
+         echo: gone\n\
+         Ctrl-C: ^C^M^JInterrupted system call^M^J\n\
+         front: 1\n\
+         quiet: 4\n\
+         Ctrl-D: end after 2^M^J\n\
+         child: exit 3\n\
+         over: 17\n\
+         read: Input/output error\n\
+         raw: 5000 in 50 lines\n\
+         writer: exit 0\n\
+         as typed: 3 13\n\
+         no master: read 0, write Input/output error\n\
+         slave alone: Input/output error\n\
+         starts: up^M^J\n\
+         hung up: signal 1\n\
+         8 at once, then No space left on device\n\
+         another user: Permission denied\n\
+         no terminal: No such device or address\n\
+         O_NOCTTY: -1, then 1\n\
+         other: exit 0\n\
+         3: Bad file descriptor, 4: ok\n"
+    );
+}
+
 /// Stopping and continuing, what starts a call again, `siginfo_t`, sessions and
 /// the background (ADR-0088).
 #[test]
@@ -1374,7 +1413,7 @@ fn letters_are_as_drawn() {
         let picture = system.picture();
         keep("letters", &picture);
         let faces = faces();
-        assert_eq!(faces.len(), 3);
+        assert_eq!(faces.len(), 5);
         // The face of each group of lines, its ink and its paper, by channel.
         let dark = [-10; 3];
         let groups = [
@@ -1382,6 +1421,8 @@ fn letters_are_as_drawn() {
             (1, dark, [10; 3]),
             (2, dark, [10; 3]),
             (0, [9, 4, -10], [-12, -4, 9]),
+            (3, dark, [10; 3]),
+            (4, dark, [10; 3]),
         ];
         let mut top = 0;
         let mut inked = 0;
@@ -2875,6 +2916,203 @@ fn the_workspace_saves_a_drawing() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     // Three octets for each pixel, and 14 before them.
     assert!(output.contains("540686 /home/me/Untitled.ppm"), "{output}");
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
+}
+
+/// The sequences that the terminal of a window follows (ADR-0089).
+#[test]
+#[expect(clippy::too_many_lines, reason = "one line for each that it shows")]
+fn a_terminal_follows_sequences() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/cells.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_program(&program, 0, b"", |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let expected = [
+        "letters:",
+        "  one|",
+        "  two|",
+        "  |",
+        "  |",
+        "  at 1, 3",
+        "the last column waits:",
+        "  0123456789|",
+        "  |",
+        "  at 2, 10",
+        "and then wraps:",
+        "  0123456789|",
+        "  ac|",
+        "  at 3, 2",
+        "a line goes up:",
+        "  one|",
+        "  two|",
+        "  0123456789|",
+        "  ac|",
+        "  new     x|",
+        "  at 3, 9",
+        "erase:",
+        "  tw|",
+        "    23456789|",
+        "  ac|",
+        "  n|",
+        "  at 3, 1",
+        "scrolls in part:",
+        "  a|",
+        "  c|",
+        "  e|",
+        "  d|",
+        "  at 2, 1",
+        "and back:",
+        "  a|",
+        "  f|",
+        "  c|",
+        "  d|",
+        "  at 0, 0",
+        "a line in, one out:",
+        "  a|",
+        "  |",
+        "  f|",
+        "  |",
+        "  at 3, 0",
+        "letters in and out:",
+        "  1 45|",
+        "  |",
+        "  f|",
+        "  |",
+        "  at 0, 4",
+        "moves stop at the edges:",
+        "  1 45|",
+        "        !|",
+        "  f|",
+        "  |",
+        "  at 1, 7",
+        "letters with styles:",
+        "  ABCDEF!|",
+        "  f|",
+        "  |",
+        "  at 1, 6",
+        "styles: 33 37 1280 1280 2 0",
+        "another screen:",
+        "  full|",
+        "  |",
+        "  |",
+        "  |",
+        "  at 0, 4",
+        "and the first again:",
+        "  1 45|",
+        "  ABCDEF!|",
+        "  f|",
+        "  |",
+        "  at 1, 6",
+        "UTF-8:",
+        "  ??z|",
+        "  |",
+        "  |",
+        "  |",
+        "  at 0, 3",
+        "answer: ESC[1;4R",
+        "answer: ESC[?6c",
+        "answer: ESC[0n",
+        "questions:",
+        "  |",
+        "  at 0, 3",
+        "a title, and what is not known:",
+        "  |",
+        "  at 0, 3",
+        "title hello, cursor false, keys true",
+        "cut in the middle:",
+        "  |",
+        "  at 0, 3",
+        ":",
+        "     .|",
+        "  |",
+        "  at 2, 4",
+        "above: 1",
+    ];
+    assert_eq!(output.lines().collect::<Vec<_>>(), expected);
+}
+
+/// Terminal (ADR-0089): a shell in a window, whose jobs stop and go on, with a
+/// full-screen program in it, and what it does while the desktop goes on.
+#[test]
+fn the_workspace_runs_a_shell() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"workspace; cat out; exit\n";
+    let (stop, output, disk) = run_keeping(disk, 0, session, |system, input| {
+        let at = (760 * WIDTH_PIXELS + 630) as usize;
+        while i64::from(system.picture().pixels[at].value()) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle(system)?;
+        let click = |system: &mut System<Typed, Vec<u8>>, x, y| {
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            system.run(Some(system.steps() + 12_000_000))
+        };
+        click(system, 982, 495)?;
+        keep("terminal-0", &system.picture());
+        let steps: [(&str, &[u8]); 7] = [
+            ("ls", b"ls -l /\r"),
+            ("size", b"stty size >out; cat\r"),
+            ("stop", b"one\r\x1a"),
+            ("jobs", b"jobs; jobs >>out; kill %1\r"),
+            ("edit", b"edit out\r"),
+            ("typed", b"first \x13"),
+            ("back", b"\x11"),
+        ];
+        for (name, keys) in steps {
+            let before = system.steps();
+            input.type_in(keys);
+            system.run(Some(system.steps() + 25_000_000))?;
+            eprintln!("{name}: {}", system.steps() - before);
+            keep(&format!("terminal-{name}"), &system.picture());
+        }
+        // The first line, "/home/me $ ls -l /", from its seventh letter on:
+        // the mouse selects "me", and two keys copy it and type it.
+        for e in [
+            PointerEvent::Press {
+                x: 193 + 6 * 8,
+                y: 104,
+                button: 1,
+            },
+            PointerEvent::Move {
+                x: 193 + 7 * 8,
+                y: 104,
+            },
+            PointerEvent::Release {
+                x: 193 + 7 * 8,
+                y: 104,
+                button: 1,
+            },
+        ] {
+            system.push_pointer(e);
+            system.run(Some(system.steps() + 5_000_000))?;
+        }
+        for (name, keys) in [
+            ("copied", &b"\x1bc"[..]),
+            ("pasted", b"echo >>out \x1bv; sleep 1000\r"),
+            ("closing", b"\x1bw"),
+            ("closed", b"\r"),
+        ] {
+            input.type_in(keys);
+            system.run(Some(system.steps() + 25_000_000))?;
+            keep(&format!("terminal-{name}"), &system.picture());
+        }
+        // The system's tile, and Log Out in its menu.
+        click(system, 982, 40)?;
+        click(system, 900, 72)?;
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let out = output.split("cat out; exit\n").nth(1);
+    assert_eq!(
+        out,
+        Some("first 24 80\n[1]+ stopped  cat\nme\n"),
+        "{output:?}"
+    );
     assert_eq!(tos::mkfs::check(&disk), [""; 0]);
 }
 

@@ -8,12 +8,14 @@
 #define O_ACCMODE 3
 #define O_WRONLY 1
 #define O_RDWR 2
+#define O_NOCTTY 256              /* 0400 */
 #define O_CREAT 64
 #define O_EXCL 128
 #define O_TRUNC 512
 #define O_APPEND 1024
 #define O_DIRECTORY 65536
 #define O_NOFOLLOW 131072
+#define O_CLOEXEC 524288          /* 02000000 */
 #define AT_SYMLINK_FOLLOW 1024
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -43,10 +45,21 @@ static word fdalloc(struct file *f) {
     for (word fd = 0; fd < NOFILE; fd++) {
         if (p->ofile[fd] == NULL) {
             p->ofile[fd] = f;
+            p->cloexec[fd] = 0;
             return fd;
         }
     }
     return -EMFILE;
+}
+
+/* execve: closes the descriptors with O_CLOEXEC. */
+void close_on_exec(struct proc *p) {
+    for (word fd = 0; fd < NOFILE; fd++) {
+        if (p->ofile[fd] != NULL && p->cloexec[fd]) {
+            fileclose(p->ofile[fd]);
+            p->ofile[fd] = NULL;
+        }
+    }
 }
 
 /* Copies the path of arg n, checking the dirfd of arg d if d ≥ 0. */
@@ -116,12 +129,13 @@ word sys_dup3(void) {
     word to = arg(1);
     if (f == NULL)
         return -EBADF;
-    if (to < 0 || to >= NOFILE || to == arg(0))
+    if (to < 0 || to >= NOFILE || to == arg(0) || (arg(2) != 0 && arg(2) != O_CLOEXEC))
         return -EINVAL;
     struct proc *p = myproc();
     if (p->ofile[to] != NULL)
         fileclose(p->ofile[to]);
     p->ofile[to] = filedup(f);
+    p->cloexec[to] = (char)(arg(2) != 0);
     return to;
 }
 
@@ -198,6 +212,30 @@ static struct inode *create(const char *pth, word type, word mode, word excl, wo
     return ip;
 }
 
+/* Finds the terminal of device ip, which f opens; the first that the leader of
+   a session opens becomes that of the session, unless flags has O_NOCTTY. */
+static word open_terminal(struct file *f, struct inode *ip, int flags) {
+    word err = -ENXIO;
+    struct tty *t = NULL;
+    if (ip->major == CONSOLE_MAJOR)
+        t = tty_console();
+    else if (ip->major == TTY_MAJOR)
+        t = tty_mine();
+    else if (ip->major == PTS_MAJOR)
+        t = pty_slave(ip->minor, &err);
+    else if (ip->major == PTMX_MAJOR)
+        t = pty_new(&err);
+    else
+        return 0;
+    if (t == NULL)
+        return err;
+    f->tty = t;
+    f->master = (word)(ip->major == PTMX_MAJOR);
+    if (!f->master)
+        tty_opened(t, (word)((flags & O_NOCTTY) != 0));
+    return 0;
+}
+
 /* Opens path, which argpath has copied. */
 static word open_path(int flags, word perm) {
     int mode = flags & O_ACCMODE;
@@ -252,6 +290,13 @@ static word open_path(int flags, word perm) {
         iput(ip);
         return fd;
     }
+    word there = ip->type == T_DEV ? open_terminal(f, ip, flags) : 0;
+    if (there < 0) {
+        myproc()->ofile[fd] = NULL;
+        fileclose(f);
+        iput(ip);
+        return there;
+    }
     f->type = FD_INODE;
     if (ip->type == T_DEV)
         f->type = FD_DEVICE;
@@ -263,6 +308,7 @@ static word open_path(int flags, word perm) {
         itrunc(ip);
     }
     f->append = (word)((flags & O_APPEND) != 0);
+    myproc()->cloexec[fd] = (char)((flags & O_CLOEXEC) != 0);
     return fd;
 }
 
@@ -769,6 +815,8 @@ static void put_octets(tryte *dst, word v, word n) {
 }
 
 word sys_pipe2(void) {
+    if (arg(1) != 0 && arg(1) != O_CLOEXEC)
+        return -EINVAL;
     struct file *f0;
     struct file *f1;
     word r = pipealloc(&f0, &f1);
@@ -791,6 +839,8 @@ word sys_pipe2(void) {
             return -EMFILE;
         return -EFAULT;
     }
+    myproc()->cloexec[fd0] = (char)(arg(1) != 0);
+    myproc()->cloexec[fd1] = (char)(arg(1) != 0);
     return 0;
 }
 
@@ -932,8 +982,8 @@ word sys_ioctl(void) {
         return -EBADF;
     if (f->type != FD_DEVICE)
         return -ENOTTY;
-    if (f->ip->major == CONSOLE_MAJOR)
-        return consoleioctl(arg(1), arg(2));
+    if (f->tty != NULL)
+        return f->master ? pty_ioctl(f->tty, arg(1), arg(2)) : tty_ioctl(f->tty, arg(1), arg(2));
     if (f->ip->major == SCREEN_MAJOR)
         return screenioctl(arg(1), arg(2));
     return -ENOTTY;

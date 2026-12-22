@@ -9,6 +9,7 @@
 // events. See os/tui.md.
 module TUI;
 
+cimport "poll.h";
 cimport "signal.h";
 cimport "stdlib.h";
 cimport "string.h";
@@ -42,6 +43,8 @@ public int keyWheelDown = 1015;
 // The mouse moved with a button held, where the context reports it: the
 // terminal does not.
 public int keyMouseDragged = 1016;
+// A descriptor that the keyboard watches can be read: its source says which.
+public int keySource = 1017;
 // Alt and another key: keyAlt plus that key, as keyAlt + 'c'. Alt is the key of
 // commands; letters alone are typed, or look for a name in a list.
 public int keyAlt = 2000;
@@ -398,6 +401,28 @@ public class TOContext {
     }
 
     // Blanks everything.
+    // A cell of a terminal, whose letters are all as wide.
+    public func cellHeight() -> int {
+        return 1;
+    }
+
+    public func cellWidth() -> int {
+        return 1;
+    }
+
+    // n octets of a terminal, one to a cell.
+    public func drawCells(_ s: const char *, count n: int, row: int, column: int, style: int) {
+        self.put(octets: s, count: (tword)n, row: row, column: column, style: style);
+    }
+
+    // The cell of a terminal's cursor, which shows octet c: whole where the keys
+    // go, else its edges.
+    public func drawCellCursor(octet c: int, row: int, column: int, focused: bool) {
+        if (focused) {
+            self.showCursor(row: row, column: column);
+        }
+    }
+
     public func clear() {
     }
 
@@ -1057,7 +1082,25 @@ public class TOScreen : TOContext {
 }
 
 // Keys from the terminal on standard input, which must be in raw mode.
+// A descriptor that the loop of events watches besides the keys, as that of a
+// program in a window: its action runs when it can be read, or has ended.
+public class TOSource {
+    public readonly int descriptor;
+    public readonly () -> void action;
+
+    public init(descriptor fd: int, action act: () -> void) {
+        super.init();
+        _descriptor = fd;
+        _action = act;
+    }
+}
+
 public class TOKeyboard {
+    // What else to wait for; and the one that ended the last wait, if next()
+    // gave keySource.
+    public readonly TOArray<TOSource> sources;
+    public TOSource? source;
+    private int turn;
     private TOTerminal terminal;
     private int waiting;      // the tenths the terminal waits now, or −1
     private int held;         // an octet read too soon, or −1
@@ -1079,6 +1122,8 @@ public class TOKeyboard {
         waiting = -2;
         held = -1;
         _slop = 0;
+        _sources = TOArray();
+        turn = 0;
     }
 
     // Notes that a button went down at row and column.
@@ -1108,6 +1153,45 @@ public class TOKeyboard {
     public func noteMouse(row: int, column: int) {
         _mouseRow = row;
         _mouseColumn = column;
+    }
+
+    // Writes the descriptors to watch at fds, which has room for them.
+    public func watch(into fds: struct pollfd *) {
+        for (int i = 0; i < _sources.count(); i++) {
+            fds[i].fd = _sources.at(i).descriptor;
+            fds[i].events = POLLIN;
+            fds[i].revents = 0;
+        }
+    }
+
+    // Sets source to one that the poll of fds found ready, each in its turn;
+    // false if there is none.
+    public func take(from fds: const struct pollfd *) -> bool {
+        int n = _sources.count();
+        for (int i = 0; i < n; i++) {
+            int at = (turn + i) % n;
+            if (fds[at].revents != 0) {
+                turn = at + 1;
+                _source = _sources.at(at);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Waits for a key or a source, as long as next() does; keySource if one
+    // came and no key.
+    private func waitForSource(_ tenths: int) -> int {
+        int n = _sources.count();
+        struct pollfd fds[17];
+        fds[0].fd = 0;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        self.watch(into: fds + 1);
+        if (poll(fds, (nfds_t)(n + 1), tenths > 0 ? tenths * 100 : -1) <= 0 || fds[0].revents != 0) {
+            return keyNone;
+        }
+        return self.take(from: fds + 1) ? keySource : keyNone;
     }
 
     // Forgets how long reads wait, after another program has used the
@@ -1180,7 +1264,13 @@ public class TOKeyboard {
     public func next(timeout tenths: int) -> int {
         int c = held;
         held = -1;
-        if (c < 0) {
+        if (c < 0 && _sources.count() > 0) {
+            if (self.waitForSource(tenths) == keySource) {
+                return keySource;
+            }
+            self.wait(1);
+            c = self.octet();
+        } else if (c < 0) {
             self.wait(tenths);
             c = self.octet();
         }
@@ -2820,6 +2910,24 @@ public class TOApplication : TOResponder {
         siginterrupt(SIGQUIT, 1);
     }
 
+    // Runs act each time that descriptor fd can be read, or has ended, until
+    // ignore(_:); at most 14 at once, since ppoll takes 16.
+    public func watch(_ fd: int, action act: () -> void) {
+        self.ignore(fd);
+        if (_keyboard.sources.count() < 14) {
+            _keyboard.sources.add(TOSource(descriptor: fd, action: act));
+        }
+    }
+
+    public func ignore(_ fd: int) {
+        TOArray<TOSource> all = _keyboard.sources;
+        for (int i = all.count() - 1; i >= 0; i--) {
+            if (all.at(i).descriptor == fd) {
+                all.remove(at: i);
+            }
+        }
+    }
+
     // Adds view to the main window.
     public func add(_ view: TOView) {
         _mainWindow.contentView.addSubview(view);
@@ -3170,6 +3278,14 @@ public class TOApplication : TOResponder {
                 self.tick();
                 stale = true;
             }
+            return;
+        }
+        if (k == keySource) {
+            guard let s = _keyboard.source else {
+                return;
+            }
+            (s.action)();
+            stale = true;
             return;
         }
         if (k == keyMouseDragged || k == keyMouse && !_keyboard.mousePressed) {

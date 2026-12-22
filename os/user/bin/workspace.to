@@ -18,6 +18,7 @@ import Paint;
 import Preferences;
 import System;
 import TUI;
+import Terminal;
 import Trits;
 import Undo;
 import Editor;
@@ -84,7 +85,10 @@ class Workspace : TOApplication {
         TODockItem paint = TODockItem(title: "Paint", icon: iconPaint, start: { [weak self] () in
             self?.picture(nil);
         });
-        programs = [files, editors, calculator, trits, gallery, paint];
+        TODockItem terminal = TODockItem(title: "Terminal", icon: iconTerminal, start: { [weak self] () in
+            self?.runShell();
+        });
+        programs = [files, editors, calculator, trits, gallery, paint, terminal];
         dock = TODock(items: programs);
         dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
             return self?.systemMenu() ?? TOArray();
@@ -196,6 +200,13 @@ class Workspace : TOApplication {
             self?.refresh(except: nil);
         };
         self.open(p, of: painters);
+    }
+
+    // A shell on a terminal of its own (ADR-0089).
+    func runShell() {
+        TOTerminalWindow t = TOTerminalWindow(program: ["/bin/sh"], rows: 24, columns: 80, row: 0, column: 0);
+        self.open(t, of: programs.at(6));
+        t.listen(in: self);
     }
 
     func showControls() {

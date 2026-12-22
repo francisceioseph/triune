@@ -1,0 +1,68 @@
+// What a terminal shows after the sequences that programs send (ADR-0089).
+module Main;
+
+cimport "string.h";
+import System;
+import TUI;
+import Terminal;
+
+private func say(_ s: TOString) {
+    try? TOFile.standardOutput().write(s.appending("\n"));
+    TOFile.standardOutput().flush();
+}
+
+// Sends s to t, and shows the rows from first on, their ends as |, and the
+// cursor.
+private func show(_ t: TOCells, _ what: TOString, _ s: TOString, _ first: int) {
+    t.take(s.cString(), count: s.length());
+    say("\(what):");
+    for (int r = first; r < t.rows; r++) {
+        char line[11];
+        memcpy(line, t.letters(of: r), 10);
+        int n = 10;
+        while (n > 0 && line[n - 1] == ' ') {
+            n--;
+        }
+        line[n] = 0;
+        say("  \(TOString(cString: line))|");
+    }
+    say("  at \(t.row), \(t.column)");
+}
+
+// The styles of the first n cells of row r.
+private func styles(_ t: TOCells, _ r: int, _ n: int) {
+    TOString out = "styles:";
+    for (int i = 0; i < n; i++) {
+        out = out.appending(" \((int)t.styles(of: r)[i])");
+    }
+    say(out);
+}
+
+func main() -> int {
+    TOCells t = TOCells(rows: 4, columns: 10);
+    t.answer = { (s: TOString) in
+        say("answer: ESC\(s.substring(from: 1))");
+    };
+    show(t, "letters", "one\r\ntwo", 0);
+    show(t, "the last column waits", "\r\n0123456789", 2);
+    show(t, "and then wraps", "ab\bc", 2);
+    show(t, "a line goes up", "\r\nnew\tx", -1);
+    show(t, "erase", "\x1b[1;3H\x1b[K\x1b[2;2H\x1b[1K\x1b[4;2H\x1b[J", 0);
+    show(t, "scrolls in part", "\x1b[2J\x1b[Ha\r\nb\r\nc\r\nd\x1b[2;3r\x1b[3;1H\ne", 0);
+    show(t, "and back", "\x1b[2;1H\x1bMf\x1b[r", 0);
+    show(t, "a line in, one out", "\x1b[2;1H\x1b[L\x1b[4;1H\x1b[M", 0);
+    show(t, "letters in and out", "\x1b[H123456\x1b[1;2H\x1b[2P\x1b[@\x1b[3C\x1b[X", 0);
+    show(t, "moves stop at the edges", "\x1b[99;99H\x1b[2A\x1b[3D!", 0);
+    show(t, "letters with styles", "\x1b[2;1H\x1b[1;31mA\x1b[7mB\x1b[22;27;39;44mC\x1b[38;5;9mD\x1b[0;4mE\x1b[mF", 1);
+    styles(t, 1, 6);
+    show(t, "another screen", "\x1b[?1049h\x1b[2J\x1b[Hfull", 0);
+    show(t, "and the first again", "\x1b[?1049l", 0);
+    show(t, "UTF-8", "\x1b[2J\x1b[H\xc3\xa9\xe2\x88\x92z", 0);
+    show(t, "questions", "\x1b[6n\x1b[c\x1b[5n", 3);
+    show(t, "a title, and what is not known", "\x1b]0;hello\x07\x1b[99z\x1b(B\x1b[?25l\x1b[?1h", 3);
+    say("title \(t.title ?? "none"), cursor \(t.cursorShown), keys \(t.keysOfApplication)");
+    show(t, "cut in the middle", "\x1b[", 3);
+    show(t, "", "3;4H.", 2);
+    say("above: \(t.linesAbove())");
+    return 0;
+}

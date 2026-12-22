@@ -98,3 +98,4 @@ Rules:
 | [0086](0086-owners-and-modes.md) | Give files owners, groups and modes, and the session a user of its own | Proposed |
 | [0087](0087-a-disk-that-takes-time.md) | Let the disk take time, and one process hold the kernel meanwhile | Proposed |
 | [0088](0088-sessions-and-job-control.md) | Sessions, job control, and calls that start again | Proposed |
+| [0089](0089-pseudo-terminals-and-terminal.md) | Pseudo-terminals, and Terminal | Proposed |

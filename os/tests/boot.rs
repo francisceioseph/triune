@@ -57,6 +57,7 @@ fn disk(programs: &[(&str, &str)]) -> SharedDisk {
 fn disk_with(programs: &[(&str, &str)], files: &[(&str, &str)]) -> SharedDisk {
     let mut fs = Fs::new(1100, 100);
     fs.add_device("/dev/console", 1).unwrap();
+    tos::add_terminals(&mut fs).unwrap();
     fs.mkdir("/tmp").unwrap();
     tos::add_libraries(&mut fs).unwrap();
     for (path, name) in programs {
@@ -266,6 +267,9 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ ls /tmp\na\n\
          / $ ls -a /tmp\n.\n..\n.b\na\n\
          / $ ls -l /tmp /dev\n-rw-r--r--   1 0     0           27 1970-01-01 a\ncrw-rw-rw-   1 0     0            0 1970-01-01 console\n\
+         crw-rw-rw-   1 0     0            0 1970-01-01 ptmx\n\
+         drwxr-xr-x   2 0     0         2187 1970-01-01 pts\n\
+         crw-rw-rw-   1 0     0            0 1970-01-01 tty\n\
          / $ ls -al /tmp/a\n-rw-r--r--   1 0     0           27 1970-01-01 /tmp/a\n\
          / $ ls /\nbin\ndev\nlib\ntmp\n\
          / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\

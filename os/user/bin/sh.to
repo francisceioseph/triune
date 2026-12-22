@@ -3600,6 +3600,10 @@ class LineEditor {
         try? terminal.makeRaw(signals: false);
         TOString? result = self.edit(prompt);
         terminal.restore();
+        if (result != nil) {
+            // Not before: a raw terminal takes it for one line down only.
+            self.write("\n");
+        }
         out.flush();
         return result;
     }
@@ -3676,12 +3680,11 @@ class LineEditor {
                 return nil;
             }
             if (k == 13 || k == 10) {
-                self.write("\n");
                 self.remember(line);
                 return line.appending("\n");
             }
             if (k == 3) {
-                self.write("^C\n");
+                self.write("^C");
                 return "\n";
             }
             if (k == 127 || k == 8) {

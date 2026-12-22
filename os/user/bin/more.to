@@ -6,7 +6,7 @@
 // G or End, the bottom; /TEXT and Enter, the next line holding TEXT, and
 // n, the one after; q or Ctrl-C, quit. The wheel scrolls. Without a terminal on standard
 // output, more copies its input, as cat does. When standard input is a
-// pipe, more reads the keys from /dev/console.
+// pipe, more reads the keys from /dev/tty.
 module More;
 
 cimport "fcntl.h";
@@ -242,7 +242,7 @@ func main(argc: int, argv: char **) -> int {
         return status;
     }
     if (!TOTerminal.standardInput().isTerminal()) {
-        int fd = open(c"/dev/console", O_RDONLY);
+        int fd = open(c"/dev/tty", O_RDONLY);
         if (fd < 0) {
             try? TOFile.standardError().write("more: no terminal to read keys from\n");
             return 1;

@@ -90,6 +90,15 @@ int main(void) {
     unlink("/dev/screen");
     unlink("/dev/pointer");
     unlink("/dev/null");
+    unlink("/dev/tty");
+    unlink("/dev/ptmx");
+    for (int i = 0; i < 8; i++) {
+        char name[16];
+        sprintf(name, "/dev/pts/%d", i);
+        unlink(name);
+    }
+    rmdir("/dev/pts");
+    one("/x");                    /* takes the block of pts */
     show("rmdir dev", rmdir("/dev"));
     show("write", one("/v"));
     unlink("/v");

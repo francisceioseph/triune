@@ -349,7 +349,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 
 - [ ] The tests of [os-test](https://sortix.org/os-test/), a public suite for POSIX.1-2024 under the ISC license, built on the host and run on Triune OS by a harness of our own, since its own reaches each system over ssh; the result goes in [os/posix.md](../../os/posix.md); that page moves from POSIX.1-2017 to the edition of 2024
 - [x] Sessions, job control (Ctrl-Z, `fg`, `bg`, `jobs`), `SA_RESTART` and `SA_SIGINFO` ([ADR-0088](../adr/0088-sessions-and-job-control.md))
-- [ ] Pseudo-terminals, and **Terminal**, `sh` in a window of the Workspace
+- [x] Pseudo-terminals, and **Terminal**, `sh` in a window of the Workspace ([ADR-0089](../adr/0089-pseudo-terminals-and-terminal.md))
 - [ ] `fcntl`, `select`, `poll` on every kind of file, calls relative to a directory descriptor, `sysconf`
 - [ ] The shell: `${NAME:-word}`, `IFS`, `trap`, `set -e`, `eval`, `local`, `getopts`
 - [ ] The utilities a Unix user misses first: `find`, `sed`, `cut`, `tr`, `xargs`, `ps`, `diff`, `tar`, `make`, `man`, and `grep` with regular expressions

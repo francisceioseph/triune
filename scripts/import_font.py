@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Draws Noto Sans as text, os/fonts/noto-sans.txt (ADR-0063).
+"""Draws Noto Sans and Noto Sans Mono as text, os/fonts/noto-sans.txt (ADR-0063,
+ADR-0089).
 
     python3 scripts/import_font.py DIRECTORY
 
-DIRECTORY holds NotoSans-Regular.ttf and NotoSans-Bold.ttf, as the package
-fonts-noto-core of Debian installs them in /usr/share/fonts/truetype/noto.
+DIRECTORY holds NotoSans-Regular.ttf, NotoSans-Bold.ttf and the same two of
+NotoSansMono, as the packages fonts-noto-core and fonts-noto-mono of Debian
+install them in /usr/share/fonts/truetype/noto.
 This needs Pillow, and is the only script here that needs more than Python.
-It was run once: nothing that builds or checks TRIUNE runs it. To change a
+It was run once for each of the two: nothing that builds or checks TRIUNE runs it. To change a
 letter, change the text.
 """
 
@@ -23,11 +25,13 @@ FACES = [
     ("regular", "NotoSans-Regular.ttf", 13, 16, 12),
     ("bold", "NotoSans-Bold.ttf", 13, 16, 12),
     ("display", "NotoSans-Regular.ttf", 28, 32, 25),
+    ("fixed", "NotoSansMono-Regular.ttf", 13, 16, 12),
+    ("fixed-bold", "NotoSansMono-Bold.ttf", 13, 16, 12),
 ]
 HEADER = """\
 # The fonts of the kit over pixels (ADR-0063): the 94 visible characters of
-# ASCII in Noto Sans, Copyright 2015 Google LLC, under the SIL Open Font
-# License 1.1: see OFL.txt. Drawn by scripts/import_font.py; scripts/font.py
+# ASCII in Noto Sans and Noto Sans Mono, Copyright 2015 Google LLC, under the
+# SIL Open Font License 1.1: see OFL.txt. Drawn by scripts/import_font.py; scripts/font.py
 # packs them into os/user/lib/to/Font.to.
 #
 # A face is a line with its name, the height of its line of text, and how far

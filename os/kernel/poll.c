@@ -4,11 +4,12 @@
 
    A poller sleeps on one channel, which every device interrupt and every
    tick of the timer wake: it then looks at its files again. A pipe that
-   gets data is seen at the next tick. */
+   gets data is seen at the next tick; a terminal wakes it at once. */
 #include "kernel.h"
 
 #define POLLIN 1
 #define POLLOUT 4
+#define POLLHUP 16
 #define POLLNVAL 32
 #define NPOLL NOFILE
 
@@ -35,18 +36,24 @@ static word ready(word fd, word asked) {
     if (fd < 0 || fd >= NOFILE || myproc()->ofile[fd] == NULL)
         return POLLNVAL;
     struct file *f = myproc()->ofile[fd];
-    word in = 1;
+    word in = 1, out = 1, over = 0;
     if (f->type == FD_PIPE)
         in = pipe_readable(f->pipe);
-    else if (f->type == FD_DEVICE && f->ip->major == CONSOLE_MAJOR)
-        in = console_readable();
+    else if (f->tty != NULL && f->master) {
+        in = pty_readable(f->tty);
+        out = pty_writable(f->tty);
+        over = pty_over(f->tty);
+    } else if (f->tty != NULL)
+        in = tty_readable(f->tty);
     else if (f->type == FD_DEVICE && f->ip->major == POINTER_MAJOR)
         in = pointer_readable();
     word got = 0;
     if (in && f->readable && asked % 2 == 1)
         got = POLLIN;
-    if (f->writable && asked / 4 % 2 == 1)
+    if (out && f->writable && asked / 4 % 2 == 1)
         got = got + POLLOUT;
+    if (over)
+        got = got + POLLHUP;      /* asked or not */
     return got;
 }
 

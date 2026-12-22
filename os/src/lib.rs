@@ -53,6 +53,9 @@ pub const WORKSPACE_SESSION: &str = "workspace && exit\n";
 /// The inodes of the system disk.
 pub const DISK_INODES: usize = 729;
 
+/// The pseudo-terminals there can be at once (ADR-0089).
+const PTYS: i64 = 8;
+
 /// The `os/` directory.
 #[must_use]
 pub fn os_dir() -> PathBuf {
@@ -707,6 +710,7 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_device("/dev/screen", 2).map_err(err)?;
     fs.add_device("/dev/pointer", 3).map_err(err)?;
     fs.add_device("/dev/null", 4).map_err(err)?;
+    add_terminals(&mut fs).map_err(err)?;
     let tmp = fs.mkdir("/tmp").map_err(err)?;
     fs.set_mode(tmp, 0o1777);
     // The user of the session, whose line is in /etc/passwd (ADR-0086).
@@ -731,6 +735,21 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
     }
     fs.image().map_err(err)
+}
+
+/// Adds `/dev/tty`, `/dev/ptmx` and the slaves in `/dev/pts` (ADR-0089).
+///
+/// # Errors
+///
+/// Returns an error if the disk has no room for them.
+pub fn add_terminals(fs: &mut mkfs::Fs) -> Result<(), mkfs::FsError> {
+    fs.add_device("/dev/tty", 5)?;
+    fs.add_device("/dev/ptmx", 6)?;
+    fs.mkdir("/dev/pts")?;
+    for n in 0..PTYS {
+        fs.add_device_at(&format!("/dev/pts/{n}"), 7, n)?;
+    }
+    Ok(())
 }
 
 /// Adds the files under `dir` at `prefix`.

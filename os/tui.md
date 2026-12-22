@@ -151,6 +151,10 @@ The screen is drawn again only after a key, a click, a tick, a resize, or a wind
 
 It returns the exit status, 128 plus the signal that ended the program, or 127 if the program could not run.
 
+### Waiting for something else
+
+`watch(_:action:)` of `TOApplication` runs an action whenever a descriptor can be read, or its other side has gone, until `ignore(_:)` ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)). The action reads what there is, once, and the application draws after it. Keys and the mouse come first. At most 14 descriptors can be watched.
+
 ## In pixels
 
 Since milestone M15 the same kit draws on the screen of the full platform ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)). Views do not know which: they draw on a `TOContext`.
@@ -179,7 +183,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
 - **Paint** is `TOPaint`, of the module [Paint](user/lib/to/Paint.to), a scene like Edit's. Its tools are at its left: pencil, eraser, line, rectangle, ellipse, fill and text, also as Alt 1 to Alt 7. The 27 colors under the picture are those whose channels are −13, 0 or 13; the trits of the chosen color's red, green and blue are under them, and a click on a trit changes it. A stroke draws on the picture, and Undo keeps the rectangle that it changed, before and after, up to 512 000 trytes for all. Pictures are kept in PPM files ([ADR-0076](../docs/adr/0076-pictures-in-ppm-files.md)), with New, Open, Save, Save As and Revert in its menu; Files opens a `.ppm` file in Paint.
 - **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
 - **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
-- **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
+- **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, and Noto Sans Mono at 13, regular and bold, for `drawCells`, under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
 
 ### Colors
 
@@ -282,6 +286,24 @@ class Counter : TOScene {
 Any node has `key(_:)`, `width(_:)` in digits, `least(_:)`, which is the height it has at least, in steps, `fill()`, `fillAcross()` and `fillDown()`. A **step** of space is 4 pixels, and half a column in a terminal; 4 steps or more are a line there.
 
 `drawsPixels()` of the context tells the screen from a terminal, for a body that shows less there, as that of [Browser](user/lib/to/Browser.to) does.
+
+## A terminal in a window
+
+The module [Terminal](user/lib/to/Terminal.to) has three classes ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)):
+
+- `TOCells` is a terminal without a screen: `take(_:count:)` gets what a program writes, and `letters(of:)`, `styles(of:)`, `row` and `column` say what it shows. `answer` gets what the terminal says to the program.
+- `TOCellsView` shows a `TOCells`, and gives `typed` the octets for each key.
+- `TOTerminalWindow` runs a program in a window. After it is shown, `listen(in:)` tells the application to watch it.
+
+| Kind | Sequences that `TOCells` follows |
+|------|----------------------------------|
+| Moves | `ESC [` with `A` to `H`, `a`, `d`, `e`, `f` and `` ` ``; `ESC 7`, `ESC 8`, `ESC [ s` and `ESC [ u` keep the place and go back |
+| Erasing, in and out | `ESC [` with `J`, `K`, `X`, `P`, `@`, `L` and `M` |
+| Scrolling | `ESC [ r` for a part of the rows; `ESC [ S`, `ESC [ T`, `ESC D`, `ESC E` and `ESC M` |
+| Styles | `ESC [ m` with 0, 1, 2, 4, 7, 22, 24, 27, 30 to 49 and 90 to 107; one of 256 colors changes nothing |
+| Modes | `ESC [ ?` with 1, 25, 47, 1000, 1002, 1003, 1047 and 1049 |
+| Questions | `ESC [ 5 n`, `ESC [ 6 n` and `ESC [ c` |
+| Other | `ESC ] 0 ;` and `ESC ] 2 ;` give the title; `ESC c` starts again |
 
 ## Text and what is kept of it
 

@@ -1,11 +1,21 @@
 // Every letter of the fonts of the kit over pixels (ADR-0063), for the test to
-// compare with their drawing: three lines of ASCII in each style, then one in
-// other colors. q quits.
+// compare with their drawing: three lines of ASCII in each style, then in other
+// colors, then in the cells of a terminal (ADR-0089). q quits.
 module Main;
 
 import Canvas;
 import System;
 import TUI;
+
+class Cells : TOView {
+    public TOString text;
+    public int style;
+
+    func draw(on screen: TOContext) {
+        screen.drawCells(self.text.cString(), count: self.text.length(), row: 1, column: 0,
+                         style: self.style);
+    }
+}
 
 class Letters : TOApplication {
     init(canvas c: TOCanvas) {
@@ -28,6 +38,13 @@ class Letters : TOApplication {
                 self.add(l);
                 row = row + l.height;
             }
+        }
+        for (int i = 0; i < 6; i++) {
+            Cells v = Cells(row: row, column: 10, height: 18, width: 1000);
+            v.text = lines.at(i % 3);
+            v.style = i < 3 ? 0 : styleBold;
+            self.add(v);
+            row = row + 18;
         }
     }
 }

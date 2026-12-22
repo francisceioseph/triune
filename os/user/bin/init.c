@@ -36,7 +36,7 @@ static struct passwd *session(void) {
 }
 
 int main(void) {
-    if (open("/dev/console", O_RDWR) != 0)
+    if (open("/dev/console", O_RDWR | O_NOCTTY) != 0)
         return 1;
     dup(0);
     dup(0);

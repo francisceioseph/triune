@@ -29,7 +29,7 @@ static long ret(word r) {
     return (long)r;
 }
 
-int ioctl(int fd, int request, void *arg) {
+int ioctl(int fd, unsigned long request, void *arg) {
     return (int)ret(__syscall(29, fd, (word)request, (word)arg, 0, 0));
 }
 
@@ -74,8 +74,16 @@ int dup2(int fd, int to) {
     return (int)ret(__syscall(24, fd, (word)to, 0, 0, 0));
 }
 
+int dup3(int fd, int to, int flags) {
+    return (int)ret(__syscall(24, fd, (word)to, flags, 0, 0));
+}
+
+int pipe2(int fds[2], int flags) {
+    return (int)ret(__syscall(59, (word)fds, flags, 0, 0, 0));
+}
+
 int pipe(int fds[2]) {
-    return (int)ret(__syscall(59, (word)fds, 0, 0, 0, 0));
+    return pipe2(fds, 0);
 }
 
 pid_t fork(void) {

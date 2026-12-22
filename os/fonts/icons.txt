@@ -36,6 +36,10 @@ icon Paint 2.5
 fill M36 7l5 5-18 19-8 3 3-8z
 line M29 14l5 5M8 41h32
 
+icon Terminal 2.5
+fill M9 8h30q4 0 4 4v24q0 4-4 4h-30q-4 0-4-4v-24q0-4 4-4z
+line M12 17l7 7-7 7M23 32h12
+
 icon Trits 2.5
 fill M8 13h32q3 0 3 3v16q0 3-3 3h-32q-3 0-3-3v-16q0-3 3-3z
 line M17.5 13v22M30.5 13v22M9 24h5

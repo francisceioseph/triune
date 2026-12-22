@@ -63,6 +63,7 @@ pub enum Kind {
 struct Inode {
     kind: Kind,
     major: i64,
+    minor: i64,
     nlink: i64,
     mode: i64,
     uid: i64,
@@ -205,6 +206,7 @@ impl Fs {
         fs.inodes[ROOT] = Some(Inode {
             kind: Kind::Dir,
             major: 0,
+            minor: 0,
             nlink: 2,
             mode: 0o755,
             uid: 0,
@@ -241,6 +243,7 @@ impl Fs {
         self.inodes[inum] = Some(Inode {
             kind,
             major: 0,
+            minor: 0,
             nlink: 1,
             mode: match kind {
                 Kind::Dir => 0o755,
@@ -390,12 +393,23 @@ impl Fs {
     ///
     /// Returns an error if the path exists or the inodes run out.
     pub fn add_device(&mut self, path: &str, major: i64) -> Result<usize, FsError> {
+        self.add_device_at(path, major, 0)
+    }
+
+    /// As [`Self::add_device`], with the minor number, which tells the devices
+    /// of one kind apart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_device`].
+    pub fn add_device_at(&mut self, path: &str, major: i64, minor: i64) -> Result<usize, FsError> {
         let (dir, name) = self.parent(path)?;
         if self.inode(dir).entries.contains_key(name) {
             return Err(FsError::Path(path.to_owned()));
         }
         let inum = self.alloc(Kind::Device)?;
         self.inode(inum).major = major;
+        self.inode(inum).minor = minor;
         self.link(dir, name, inum);
         Ok(inum)
     }
@@ -458,7 +472,7 @@ impl Fs {
             let fields = [
                 inode.kind as i64,
                 inode.major,
-                0,
+                inode.minor,
                 inode.nlink,
                 data.len() as i64,
                 inode.mode,

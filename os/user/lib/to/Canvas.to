@@ -7,6 +7,7 @@
 // they differ, from the back to the front. See os/tui.md.
 module Canvas;
 
+cimport "poll.h";
 cimport "stdlib.h";
 cimport "string.h";
 cimport "sys/screen.h";
@@ -23,7 +24,7 @@ import TUI;
 //   fill: the color and the weight;
 //   text: the row and column where it starts, its color, the colors half,
 //         three quarters and one quarter of the way to it from what is
-//         behind, 95 if it is bold or 190 if it is large, how many octets,
+//         behind, where its letters start in Font, how many octets,
 //         and the octets, three to a word;
 //   round: the color and the weight, then the whole rectangle, which may be
 //         larger than what shows of it, the radius of its corners, and 1 if
@@ -50,6 +51,7 @@ private int lookAhead = 24;
 private int mostRectangles = 8;
 
 private int margin = 1;             // above and below a line of text
+private int fixedFace = 285;        // the letters of terminals, in Font
 
 private func clamped(_ c: int) -> int {
     return c < 32 ? 0 : (c > 126 ? '?' - 32 : c - 32);
@@ -573,7 +575,7 @@ public class TOCanvas : TOContext {
     }
 
     private func paperOf(_ style: int) -> tword {
-        if (style >= styleSelected) {
+        if (style / styleSelected % 2 == 1) {
             return active ? selection : selectionIdle;
         }
         return style / 4 % 2 == 1 ? ansi(style / 16 % 16, surfaceBar)
@@ -935,6 +937,48 @@ public class TOCanvas : TOContext {
     public func drawPaper(height: int, width: int) {
         self.paint(0, 0, height, width, surfaceSunken);
         self.surface = -1;
+    }
+
+    public func cellHeight() -> int {
+        return fontHeight;
+    }
+
+    public func cellWidth() -> int {
+        return (int)fontAdvances[fixedFace];
+    }
+
+    public func drawCells(_ s: const char *, count n: int, row: int, column: int, style: int) {
+        tword color = self.inkOf(style);
+        tword behind = self.paperOf(style);
+        int w = n * self.cellWidth();
+        if (behind != self.here()) {
+            self.paint(row, column, fontHeight, w, behind);
+        }
+        int from = 0;
+        int to = n;
+        while (from < to && s[from] == ' ') {
+            from++;
+        }
+        while (to > from && s[to - 1] == ' ') {
+            to--;
+        }
+        self.write(s + from, to - from, row, column + from * self.cellWidth(), color, behind,
+                   fixedFace + (style % 2 == 1 ? 95 : 0));
+        if (style / 2 % 2 == 1) {
+            self.paint(row + 13, column, 1, w, color);
+        }
+    }
+
+    public func drawCellCursor(octet c: int, row: int, column: int, focused: bool) {
+        int w = self.cellWidth();
+        if (!focused) {
+            self.box(row: row, column: column, height: fontHeight, width: w, style: styleQuiet);
+            return;
+        }
+        self.paint(row, column, fontHeight, w, accent);
+        char s[1];
+        s[0] = (char)c;
+        self.write(s, 1, row, column, onAccent, accent, fixedFace);
     }
 
     public func drawSelection(row: int, column: int, width: int, focused: bool) {
@@ -1730,7 +1774,13 @@ public class TOCanvasKeyboard : TOKeyboard {
             if (left < 0) {
                 return keyNone;
             }
-            int w = pointer.wait(milliseconds: limit > 0 ? left * 100 : -1);
+            int n = self.sources.count();
+            struct pollfd fds[16];
+            self.watch(into: fds);
+            int w = pointer.wait(milliseconds: limit > 0 ? left * 100 : -1, watching: fds, count: n);
+            if (w == waitedOther) {
+                return self.take(from: fds) ? keySource : keyNone;
+            }
             if (w == waitedKey) {
                 return super.next(timeout: 0);
             }
