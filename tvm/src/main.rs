@@ -37,6 +37,8 @@ of 4374-octet blocks; the machine's writes reach it at once.
 Options:
   --firmware <FILE>  run the full platform with this firmware image
   --disk <FILE>      attach this disk image to the full platform
+  --disk-latency <N> let each transfer of the disk take N ticks of the timer,
+                     instead of none
   --epoch <SECONDS>  the real-time clock's time at reset, in seconds since
                      1970 [default: the host's time]
   --realtime         TIME follows the host's clock, and WFI waits for real
@@ -56,6 +58,7 @@ struct Options {
     image: Option<String>,
     firmware: Option<String>,
     disk: Option<String>,
+    disk_latency: u32,
     epoch: Option<i64>,
     realtime: bool,
     config: Config,
@@ -81,6 +84,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut image = None;
     let mut firmware = None;
     let mut disk = None;
+    let mut disk_latency = 0;
     let mut epoch = None;
     let mut realtime = false;
     let mut config = Config::default();
@@ -95,6 +99,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--trace" => trace = true,
             "--firmware" => firmware = Some(args.next().ok_or("--firmware needs a value")?),
             "--disk" => disk = Some(args.next().ok_or("--disk needs a value")?),
+            "--disk-latency" => disk_latency = number("--disk-latency", args.next())?,
             "--epoch" => epoch = Some(number("--epoch", args.next())?),
             "--realtime" => realtime = true,
             flag if flag.starts_with('-') && flag != "-" => {
@@ -120,6 +125,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         image,
         firmware,
         disk,
+        disk_latency,
         epoch,
         realtime,
         config,
@@ -207,8 +213,9 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
                 .write(true)
                 .open(path)
                 .map_err(|e| (status::IO, format!("{path}: {e}")))?;
-            let disk = Disk::new(Box::new(file))
+            let mut disk = Disk::new(Box::new(file))
                 .map_err(|e| (status::BAD_IMAGE, format!("{path}: {e}")))?;
+            disk.set_latency(options.disk_latency);
             system.attach_disk(disk);
         }
         drive(system, options)

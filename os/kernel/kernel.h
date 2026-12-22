@@ -18,8 +18,9 @@ typedef __tryte tryte;
 #define NFILE 64                  /* open files in the system */
 /* Inodes in memory: one for each open file, one for the working directory
    of each process, one for each object, and some for the call that runs.
-   Calls about files never sleep, so only one runs, and it holds at most six:
-   the table cannot fill (ADR-0077). */
+   Calls about files sleep only for the disk, and no other goes on meanwhile
+   (ADR-0087). So only one runs, and it holds at most six: the table cannot
+   fill (ADR-0077). */
 #define NINODE (NFILE + NPROC + NOBJECT + 12)
 #define NSPACE (NPROC + 1)        /* address spaces: execve makes one before it frees one */
 #define NREGION 48                /* regions of an address space */
@@ -235,6 +236,7 @@ struct proc {
     void *chan;
     struct proc *parent;
     struct space *space;
+    word in_kernel;               /* it stopped in the middle of a call or a fault */
     word borrows;                 /* it runs in its parent's memory, which waits */
     word minflt, majflt;          /* faults that gave a page, without and with the disk */
     word cminflt, cmajflt;        /* those of the children waited for, and theirs */
@@ -262,6 +264,8 @@ void userinit(void);
 _Noreturn void scheduler(void);
 void sched(void);
 void yield(void);
+void enter_kernel(void);
+void leave_kernel(void);
 void sleep(void *chan);
 void wakeup(void *chan);
 word kfork(word borrow, word stack);
@@ -282,6 +286,7 @@ word signal_killed(struct proc *p);
 void signal_reset(struct proc *p);
 void signal_fork(struct proc *from, struct proc *to);
 void signal_exec(struct proc *p);
+word signal_waits(struct proc *p);
 void signal_deliver(struct proc *p);
 void signal_tick(void);
 void signal_pipe(void);
@@ -297,6 +302,7 @@ void signal_keyboard(word pgid, word quit);
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
 #define SOURCE_CONSOLE 3          /* source 1: 0t10 */
+#define SOURCE_DISK 9             /* source 2: 0t100 */
 #define SOURCE_POINTER 27         /* source 3: 0t1000 */
 void source_enable(word source, word on);
 void trapinit(void);
@@ -334,6 +340,8 @@ word consolewrite(word src, word n);
 
 /* disk.c */
 word disk_rw(word block, word pa, word write);
+extern struct proc *disk_waiter;
+void diskintr(void);
 word disk_blocks(void);
 
 /* bio.c */

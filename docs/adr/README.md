@@ -96,3 +96,4 @@ Rules:
 | [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Proposed |
 | [0085](0085-names-links-and-times.md) | Keep longer names, larger files, symbolic links and three times | Proposed |
 | [0086](0086-owners-and-modes.md) | Give files owners, groups and modes, and the session a user of its own | Proposed |
+| [0087](0087-a-disk-that-takes-time.md) | Let the disk take time, and one process hold the kernel meanwhile | Proposed |

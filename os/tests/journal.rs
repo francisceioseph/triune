@@ -88,7 +88,9 @@ fn run(
         Vec::new(),
     )
     .expect("boots");
-    system.attach_disk(Disk::new(Box::new(recorded)).expect("a disk"));
+    let mut disk = Disk::new(Box::new(recorded)).expect("a disk");
+    disk.set_latency(500); // so that processes meet at each transfer (ADR-0087)
+    system.attach_disk(disk);
     // TVM tells of a write that the host refuses, once the command has failed:
     // the machine goes on.
     let stop = loop {

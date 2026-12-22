@@ -136,6 +136,27 @@ fill:   ADD     t2, a4, t0
         SC.W    a0, t0, (s3)
         LI      a1, 1
         CALL    check                   ; 22: SC.W fails
+        ; A command right after another is ignored, whether the first goes on or
+        ; has finished, and the first keeps the block it was given: block 0,
+        ; which is 0, and not block 2.
+        SW      zero, 0(a3)
+        LI      t0, 1
+        SW      t0, 6(a3)
+        LI      t1, 2
+        SW      t1, 0(a3)
+        SW      t0, 6(a3)
+        CALL    wait
+        LI      a1, 1
+        CALL    check                   ; 23: the first command is done
+        SW      zero, 9(a3)
+        MV      a0, a4
+        MV      a1, s3
+        CALL    compare
+        LI      a1, 0
+        CALL    check                   ; 24: page B is 0, as page A
+        LW      a0, 9(a3)
+        LI      a1, 0
+        CALL    check                   ; 25: and the second never ends
         ; The interrupt: enable source 2, S external and SIE.
         LI      t0, INTC
         LI      t1, 9
@@ -146,19 +167,19 @@ fill:   ADD     t2, a4, t0
         CSRS    sstatus, t0
         MV      a0, s2
         LI      a1, 0
-        CALL    check                   ; 23: nothing pending yet
+        CALL    check                   ; 26: nothing pending yet
         LI      t0, -1
         SW      t0, 6(a3)
-        NOP
+irq:    BEQ     s2, zero, irq
         MV      a0, s2
         LI      a1, 1
-        CALL    check                   ; 24: one interrupt
+        CALL    check                   ; 27: one interrupt
         MV      a0, s1
         LI      a1, -5
-        CALL    check                   ; 25: scause = −5, S external
+        CALL    check                   ; 28: scause = −5, S external
         LW      a0, 9(a3)
         LI      a1, 0
-        CALL    check                   ; 26: the handler cleared STATUS
+        CALL    check                   ; 29: the handler cleared STATUS
         LI      a0, 111
         LI      a5, PUTCHAR
         ECALL
@@ -182,7 +203,7 @@ fails:  ADDI    sp, sp, -3
         SW      a1, 3(a3)
         LI      t0, 1
         SW      t0, 6(a3)
-        LW      a0, 9(a3)
+        CALL    wait
         SW      zero, 9(a3)
         LI      a1, -1
         CALL    check

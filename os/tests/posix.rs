@@ -141,6 +141,10 @@ fn run_on(
     (stop, output)
 }
 
+/// The ticks of a transfer of the disk: processes meet in these tests while
+/// one waits (ADR-0087). The disk of the other tests takes none.
+const LATENCY: u32 = 700;
+
 /// Runs as `run_on` does, and returns the disk as the machine left it too.
 fn run_keeping(
     disk: Vec<u8>,
@@ -156,7 +160,9 @@ fn run_keeping(
     let config = Config { ram_size: RAM };
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input.clone(), Vec::new()).expect("boots");
-    system.attach_disk(Disk::new(Box::new(disk.clone())).expect("a disk"));
+    let mut device = Disk::new(Box::new(disk.clone())).expect("a disk");
+    device.set_latency(LATENCY);
+    system.attach_disk(device);
     system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
     let stop = drive(&mut system, &input).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
@@ -789,9 +795,11 @@ fn fuzz(calls: u64, seed: u64) {
         "seed {seed}: {end:#?}"
     );
     let mut wrong = tos::mkfs::check(&disk);
-    // A call may find the path of the console, the third inode of this disk, in
-    // the memory, and take its name away. Init has it open to the end.
-    wrong.retain(|w| *w != format!("inode 3 {}", tos::mkfs::NO_NAME));
+    // A call may find a path in the memory and take its name away: that of the
+    // console, inode 3 of this disk, or of /bin/init, inode 8. Init has the one
+    // open and runs the other, to the end.
+    let held = [3, 8].map(|inode| format!("inode {inode} {}", tos::mkfs::NO_NAME));
+    wrong.retain(|w| !held.contains(w));
     assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
 }
 
@@ -836,6 +844,25 @@ fn the_libraries_make_the_programs_small() {
         total += of(&exec);
     }
     assert!(total < 2_283_965, "{total} octets");
+}
+
+/// While a process waits for the disk, others run (ADR-0087): one that only
+/// counts goes on, two that read get their octets, and one that calls the
+/// kernel gets its turns.
+#[test]
+fn others_run_while_the_disk_works() {
+    let (stop, output) = run("slow");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "alone: right\n\
+         beside a program that counts: right\n\
+         it counted meanwhile: yes\n\
+         the reader is not held up: yes\n\
+         two readers at once: right\n\
+         a third makes calls: yes\n\
+         ended while they read: 20 of 20, and the file is right\n"
+    );
 }
 
 /// On a full disk `mkdir` gives `ENOSPC`, and no inode, block or link is

@@ -20,8 +20,8 @@ use tisa::{Reg, Tryte, Word};
 
 use crate::bus::{Bus, Ram, Unbacked};
 use crate::device::{
-    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, TVM_FREQUENCY,
-    Timer, WindowSize, source_mask,
+    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, TIME,
+    TVM_FREQUENCY, Timer, WindowSize, source_mask,
 };
 use crate::hart::Hart;
 use crate::image::{self, Image};
@@ -197,6 +197,16 @@ impl<R: Input, W: Write> Bus for Board<R, W> {
 }
 
 impl<R: Input, W: Write> Board<R, W> {
+    /// Finishes the disk's transfer if its time has come.
+    #[inline]
+    fn advance_disk(&mut self) {
+        let now = self.timer.read(TIME);
+        if self.disk.ticks_left(now) == Some(0) {
+            self.dma |= self.disk.advance(now, &mut self.ram);
+            self.touched.set(true);
+        }
+    }
+
     /// Reads the device register at `addr`, where there is no RAM.
     #[cold]
     fn read_register(&self, addr: Word) -> Result<Word, Unbacked> {
@@ -224,7 +234,10 @@ impl<R: Input, W: Write> Board<R, W> {
             Some(Register::Timer(o)) => self.timer.write(o, value),
             Some(Register::Power(o)) => self.power.write(o, value),
             Some(Register::Interrupt(o)) => self.interrupts.write(o, value),
-            Some(Register::Disk(o)) => self.dma |= self.disk.write(o, value, &mut self.ram),
+            Some(Register::Disk(o)) => {
+                let now = self.timer.read(TIME);
+                self.dma |= self.disk.write(o, value, now, &mut self.ram);
+            }
             Some(Register::Rtc(_)) => {}
             Some(Register::Screen(o)) => {
                 self.dma |= self.screen.write(o, value, &mut self.ram);
@@ -341,10 +354,14 @@ impl<R: Input, W: Write> System<R, W> {
     /// or for [`LONGEST_WAIT`].
     fn wait(&mut self, start: Instant) {
         self.board.touched.set(true);
+        if self.hart.interrupt_ready() {
+            return; // since before the `WFI`
+        }
         let limit = Instant::now() + LONGEST_WAIT;
         loop {
             self.board.pointer.poll();
             self.board.timer.advance_to(Self::host_ticks(start));
+            self.board.advance_disk();
             if self.board.timer.pending() || self.board.external() {
                 return;
             }
@@ -352,7 +369,12 @@ impl<R: Input, W: Write> System<R, W> {
             if now >= limit {
                 return;
             }
-            thread::sleep((limit - now).min(Duration::from_millis(1)));
+            let mut nap = (limit - now).min(Duration::from_millis(1));
+            if let Some(ticks) = self.board.disk.ticks_left(self.board.timer.read(TIME)) {
+                // A tick is a microsecond.
+                nap = nap.min(Duration::from_micros(ticks));
+            }
+            thread::sleep(nap);
         }
     }
 
@@ -416,6 +438,10 @@ impl<R: Input, W: Write> System<R, W> {
     ///
     /// Returns a host I/O error from the console.
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
+        self.board.advance_disk();
+        if core::mem::take(&mut self.board.dma) {
+            self.hart.clear_reservation();
+        }
         let timer = self.board.timer.pending();
         self.hart.csrs.set_pending(Interrupt::MachineTimer, timer);
         let looked = self.board.touched.replace(false);
@@ -505,8 +531,14 @@ impl<R: Input, W: Write> System<R, W> {
         }
         if self.realtime.is_some() {
             budget = budget.min(u64::from(SYNC_STEPS - 1 - self.since_sync));
-        } else if !seen {
-            budget = budget.min(self.board.timer.ticks_left());
+        } else {
+            if !seen {
+                budget = budget.min(self.board.timer.ticks_left());
+            }
+            let now = self.board.timer.read(TIME);
+            if let Some(ticks) = self.board.disk.ticks_left(now) {
+                budget = budget.min(ticks);
+            }
         }
         if budget == 0 {
             return;

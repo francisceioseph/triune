@@ -243,10 +243,12 @@ For example, writing 12 = `0t110` to `ENABLE` enables sources 1 and 2.
 | 12 | `COUNT` | the number of blocks | ignored |
 
 - A **block** is 3⁷ = 2187 trytes, the size of a page ([§8.2](08-virtual-memory.md#82-pages)). The blocks are numbered 0 … `COUNT` − 1.
-- A command is accepted only while `STATUS` is 0. Otherwise it is ignored.
+- A command is accepted only while `STATUS` is 0 and no transfer goes on. Otherwise it is ignored.
+- An accepted command uses the `BLOCK` and the `ADDRESS` of its moment. Writing a register later does not change or stop its transfer.
 - An accepted command **fails** if `BLOCK` is not in 0 … `COUNT` − 1, if `ADDRESS` is not a multiple of 2187, or if the 2187 trytes from `ADDRESS` are not all RAM. A failed command sets `STATUS` to −1 and changes no memory and no block.
 - Otherwise the disk moves the whole block, then sets `STATUS` to 1. It reads and writes physical memory: no translation ([chapter 8](08-virtual-memory.md)) and no permission check applies.
-- The transfer MAY finish at any time after the command. Software MUST wait for `STATUS` to change, by reading it or by taking the interrupt of source 2. On TVM it finishes before the next instruction starts.
+- The transfer MAY finish at any time after the command. Software MUST wait for `STATUS` to change, by reading it or by taking the interrupt of source 2. Until then it MUST NOT write to the page at `ADDRESS`, nor rely on what a page that is being read holds.
+- On TVM a transfer finishes a number of ticks of the timer after the command, which `--disk-latency` gives. The default is 0: before the next instruction starts.
 - A transfer into RAM ends the hart's reservation ([§8.11](08-virtual-memory.md#811-atomic-access)).
 - At reset `BLOCK`, `ADDRESS` and `STATUS` are 0. A platform without a disk shows `COUNT` = 0, so every command fails.
 
@@ -254,7 +256,7 @@ For example, writing 12 = `0t110` to `ENABLE` enables sources 1 and 2.
 
 ### Disk images
 
-TVM keeps the disk in a host file. Each tryte of a block takes 2 octets: a little-endian two's-complement integer in −9841 … 9841. Block *b* starts at octet 4374*b*, and 4374 = `0h600`. The file's length MUST be a multiple of 4374. A block that holds an integer outside the range of a tryte cannot be read: the command fails. A write reaches the file before `STATUS` becomes 1.
+TVM keeps the disk in a host file. Each tryte of a block takes 2 octets: a little-endian two's-complement integer in −9841 … 9841. Block *b* starts at octet 4374*b*, and 4374 = `0h600`. The file's length MUST be a multiple of 4374. A block that holds an integer outside the range of a tryte cannot be read: the command fails. A write reaches the file before `STATUS` becomes 1; if the machine stops first, the block MAY hold its old contents, or a part of each.
 
 > **Note.** A file of zero octets of the right length is a disk whose trytes are all 0. TVM takes the disk with `--disk FILE`.
 
@@ -411,6 +413,5 @@ A trap that reaches the firmware and is none of the above, such as an exception 
 ## 9.11 Open questions
 
 - Whether the minimal environment needs more services (time, command-line arguments) for the conformance tests.
-- A disk that takes time to finish a transfer, so that kernels must use its interrupt.
 - Physical memory protection, so that the firmware region cannot be written from S.
 - A way to pass the kernel arguments or a description of the machine.

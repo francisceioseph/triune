@@ -23,7 +23,7 @@ void source_enable(word source, word on) {
         console_on = on;
     else if (source == SOURCE_POINTER)
         pointer_on = on;
-    *ENABLE = console_on * SOURCE_CONSOLE + pointer_on * SOURCE_POINTER;
+    *ENABLE = console_on * SOURCE_CONSOLE + SOURCE_DISK + pointer_on * SOURCE_POINTER;
 }
 
 /* Whether trit n of v is 1. */
@@ -39,7 +39,10 @@ void trapinit(void) {
     sbi_set_timer(sbi_time() + QUANTUM);
 }
 
-/* Handles an interrupt. Returns 2 for the timer, 1 for a device, else 0. */
+/* Handles an interrupt, also while a process waits for the disk in the middle
+   of a call: a handler may only wake processes, and change what no call
+   keeps across a copy to or from its program. Returns 2 if another process
+   should have a turn, after the timer or the disk; else 1. */
 static word devintr(word cause) {
     if (cause == CAUSE_TIMER) {
         sbi_set_timer(sbi_time() + QUANTUM);
@@ -51,14 +54,20 @@ static word devintr(word cause) {
     }
     if (cause == CAUSE_EXTERNAL) {
         word pending = *PENDING;
-        if (trit_set(pending, 1))
+        word keys = trit_set(pending, 1);
+        word pointer = trit_set(pending, 3);
+        if (keys)
             consoleintr();
-        if (trit_set(pending, 3))
+        if (pointer)
             pointerintr();
-        pollwake();
-        return 1;
+        if (keys || pointer)
+            pollwake();
+        if (trit_set(pending, 2)) {
+            diskintr();
+            return 2;
+        }
     }
-    return 0;
+    return 1;
 }
 
 /* The signal of an exception (os/interface.md §2): a program that did what
@@ -76,7 +85,7 @@ static word fault_signal(word cause) {
 }
 
 /* Says on the console why the process ends. */
-static void report_fault(struct proc *p, word cause) {
+static void report_fault(struct proc *p, word cause, word address) {
     kputs("[kernel] pid ");
     kputnum(p->pid);
     kputs(" (");
@@ -93,7 +102,7 @@ static void report_fault(struct proc *p, word cause) {
         kputnum(cause);
     }
     kputs(" at address ");
-    kputnum(r_stval());
+    kputnum(address);
     kputs("\n");
 }
 
@@ -102,28 +111,37 @@ static void report_fault(struct proc *p, word cause) {
 void usertrap(void) {
     struct proc *p = myproc();
     word cause = r_scause();
+    word address = r_stval();     /* before another process traps */
     if (cause == CAUSE_ECALL_U) {
+        enter_kernel();
         p->tf.epc = p->tf.epc + 3;
         syscall();
+        leave_kernel();
     } else if (cause < 0) {
         if (devintr(cause) == 2) {
-            log_tick();
+            if (disk_waiter == NULL)
+                log_tick();
             yield();
         }
     } else {
+        enter_kernel();
         word fault = -EFAULT;
         if (cause >= 14 && cause <= 16)
-            fault = space_fault(p->space, r_stval(),
+            fault = space_fault(p->space, address,
                                 cause == 14 ? ACCESS_FETCH : cause == 16 ? ACCESS_WRITE : ACCESS_READ);
         if (fault < 0) {
             word s = fault == -EIO ? SIGBUS : fault_signal(cause);
             if (!signal_fault(p, s)) {
-                report_fault(p, cause);
+                report_fault(p, cause, address);
                 kexit(s);
             }
         }
+        leave_kernel();
     }
-    signal_deliver(p);
+    if (signal_waits(p)) {
+        enter_kernel();
+        signal_deliver(p);
+    }
     usertrapret();
 }
 

@@ -426,10 +426,14 @@ word pointerread(word dst, word n) {
     }
     word done = 0;
     while (er != ew && done + 15 <= n) {
-        word at = er % NEVENT * 5;
-        if (copyout(p->space, dst + done, (tryte *)&events[at], 15) < 0)
-            return done > 0 ? done : -EFAULT;
+        /* Out of the ring first: the copy may wait for the disk, and more
+           events come meanwhile. */
+        word e[5];
+        for (word i = 0; i < 5; i++)
+            e[i] = events[er % NEVENT * 5 + i];
         er++;
+        if (copyout(p->space, dst + done, (tryte *)e, 15) < 0)
+            return done > 0 ? done : -EFAULT;
         done = done + 15;
     }
     return done;

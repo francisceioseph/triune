@@ -3,7 +3,9 @@
 
    The kernel is not preemptive: it runs with interrupts off and gives up
    the processor only in sleep, yield and exit. So sleep needs no lock: a
-   wakeup cannot slip in between testing a condition and sleeping on it. */
+   wakeup cannot slip in between testing a condition and sleeping on it.
+   While a process waits for the disk, only it goes on in the kernel; the
+   others run their programs (ADR-0087). */
 #include "kernel.h"
 
 static struct proc procs[NPROC];
@@ -12,6 +14,7 @@ static struct proc *current;
 static struct context scheduler_ctx;
 static word nextpid = 1;
 static struct proc *initproc;
+static word wanted;               /* a process waits to go on in the kernel */
 
 struct proc *myproc(void) {
     return current;
@@ -49,6 +52,7 @@ struct proc *allocproc(void) {
     p->pid = nextpid;
     nextpid++;
     p->state = USED;
+    p->in_kernel = 0;
     p->pgid = 0;
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
@@ -102,40 +106,83 @@ void userinit(void) {
     p->state = RUNNABLE;
 }
 
-/* Runs the runnable processes in turn, forever. With none, it waits for an
-   interrupt with interrupts on: only here does the kernel take one. */
+/* Runs p until it gives up the processor. */
+static void run(struct proc *p) {
+    p->state = RUNNING;
+    current = p;
+    w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
+    swtch(&scheduler_ctx, &p->ctx);
+    current = NULL;
+}
+
+/* Runs the runnable processes in turn, forever. One whose transfer has ended
+   goes first, since others may wait for it to leave the kernel, and the turn
+   goes on after it. With none to run, the kernel waits for an interrupt with
+   interrupts on: only here does it take one. */
 _Noreturn void scheduler(void) {
+    struct proc *next = procs;
+    word passed = 0;              /* how many could not run, one after another */
     for (;;) {
-        word found = 0;
-        for (word i = 0; i < NPROC; i++) {
-            struct proc *p = &procs[i];
-            if (p->state != RUNNABLE)
+        struct proc *p = next;
+        if (disk_waiter != NULL && disk_waiter->state == RUNNABLE)
+            p = disk_waiter;
+        next = p + 1;
+        if (next == procs + NPROC)
+            next = procs;
+        if (p->state == RUNNABLE) {
+            if (disk_waiter == NULL || p == disk_waiter || !p->in_kernel) {
+                run(p);
+                passed = 0;
                 continue;
-            found = 1;
-            p->state = RUNNING;
-            current = p;
-            w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
-            swtch(&scheduler_ctx, &p->ctx);
-            current = NULL;
+            }
+            wanted = 1;
         }
-        if (!found) {
+        passed++;
+        if (passed < NPROC)
+            continue;
+        passed = 0;
+        if (disk_waiter == NULL)
             log_commit();         /* an error waits for fsync */
-            intr_on();
-            wfi();
-            intr_off();
-        }
+        /* First to wait: an interrupt that came just now would be taken before
+           WFI, which would then wait for the next. */
+        wfi();
+        intr_on();
+        intr_off();
     }
 }
 
 /* Returns to the scheduler. The caller has changed the process's state. */
 void sched(void) {
     struct proc *p = myproc();
+    p->in_kernel = 1;
     swtch(&p->ctx, &scheduler_ctx);
 }
 
+/* Lets others run. The process is on its way back to its program, and needs
+   nothing of the kernel. */
 void yield(void) {
-    myproc()->state = RUNNABLE;
-    sched();
+    struct proc *p = myproc();
+    p->state = RUNNABLE;
+    p->in_kernel = 0;
+    swtch(&p->ctx, &scheduler_ctx);
+}
+
+/* The current process comes from its program: waits until the kernel is
+   free. */
+void enter_kernel(void) {
+    while (disk_waiter != NULL) {
+        myproc()->state = RUNNABLE;
+        sched();
+    }
+}
+
+/* It goes back: if others waited for the kernel, they go first, so that a
+   process that reads the disk all the time leaves them their turn. */
+void leave_kernel(void) {
+    if (wanted) {
+        wanted = 0;
+        yield();
+    }
 }
 
 /* Sleeps until a wakeup on chan. */
@@ -238,9 +285,12 @@ _Noreturn void kexit(word status) {
         iput(p->cwd);
     p->cwd = NULL;
     /* Only the process table's entry waits for the parent. */
-    w_satp(kvm_satp());
-    space_put(p->space);
+    /* It may sleep while a mapped file goes to the disk, and wake without
+       the space. */
+    struct space *s = p->space;
     p->space = NULL;
+    w_satp(kvm_satp());
+    space_put(s);
     give_back(p);
     reparent(p);
     wakeup(p->parent);

@@ -50,9 +50,10 @@ fn run(firmware: &Image, kernel: Option<&Image>, input: &[u8]) -> (Stop, String)
     run_with(MIN_RAM_SIZE, firmware, kernel, input)
 }
 
-/// As [`run`], with a disk of `blocks` blocks whose trytes are all 0.
+/// As [`run`], with a disk of `blocks` blocks whose trytes are all 0, and whose
+/// transfers take `latency` ticks.
 fn run_with_disk(
-    blocks: u64,
+    (blocks, latency): (u64, u32),
     firmware: &Image,
     kernel: Option<&Image>,
     input: &[u8],
@@ -62,7 +63,9 @@ fn run_with_disk(
     };
     let mut system = System::boot(config, firmware, kernel, input, Vec::new()).expect("boots");
     let image = io::Cursor::new(vec![0_u8; (blocks * BLOCK_OCTETS) as usize]);
-    system.attach_disk(Disk::new(Box::new(image)).expect("a whole number of blocks"));
+    let mut disk = Disk::new(Box::new(image)).expect("a whole number of blocks");
+    disk.set_latency(latency);
+    system.attach_disk(disk);
     let stop = system.run(Some(LIMIT)).expect("no host I/O error");
     let output = String::from_utf8(system.into_output()).expect("ASCII output");
     (stop, output)
@@ -84,6 +87,11 @@ fn run_with(
 
 /// Runs one program of `conformance/platform` and checks its expectations.
 fn check(name: &str, input: &[u8]) {
+    check_with(name, input, 0);
+}
+
+/// As [`check`], with a disk whose transfers take `latency` ticks.
+fn check_with(name: &str, input: &[u8], latency: u32) {
     let path = root().join("conformance/platform").join(name);
     let source = fs::read_to_string(&path).expect("readable");
     let status: u8 = header(&source, "expect")
@@ -97,7 +105,7 @@ fn check(name: &str, input: &[u8]) {
     } else {
         let kernel = assemble(&path, KERNEL_BASE.into());
         match blocks {
-            Some(blocks) => run_with_disk(blocks, &firmware(), Some(&kernel), input),
+            Some(blocks) => run_with_disk((blocks, latency), &firmware(), Some(&kernel), input),
             None => run(&firmware(), Some(&kernel), input),
         }
     };
@@ -122,12 +130,17 @@ fn the_interrupt_controller_raises_s_external() {
 
 #[test]
 fn the_disk_moves_blocks() {
-    check("disk.s", b"");
+    // Any time that a transfer takes is right (spec §9.8).
+    for latency in [0, 1, 50, 3000] {
+        check_with("disk.s", b"", latency);
+    }
 }
 
 #[test]
 fn a_fetch_sees_code_that_changed() {
-    check("code.s", b"");
+    for latency in [0, 50] {
+        check_with("code.s", b"", latency);
+    }
 }
 
 /// Every program in `conformance/platform` is run by a test above.

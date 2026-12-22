@@ -220,12 +220,14 @@ static word on_altstack(struct proc *p) {
     return (word)(p->altsize > 0 && p->tf.sp > p->altstack && p->tf.sp <= p->altstack + p->altsize);
 }
 
+/* Whether signal_deliver may have something to do: mostly not. */
+word signal_waits(struct proc *p) {
+    return (word)(p->sigpending != 0 || p->sigsuspended);
+}
+
 /* Acts on the signals p may take, before it returns to U: ends it, or
    starts the handler of one signal. */
 void signal_deliver(struct proc *p) {
-    /* Every return to user mode passes here, mostly with nothing to do. */
-    if (p->sigpending == 0 && !p->sigsuspended)
-        return;
     for (word s = 1; s < NSIG; s++) {
         if (!has(p->sigpending, s) || (has(p->sigblocked, s) && catchable(s)))
             continue;

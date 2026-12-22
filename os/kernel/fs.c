@@ -568,21 +568,24 @@ word iwriteback(struct inode *ip, word k, const tryte *page, word n) {
     word i = 0;
     while (i < n && page[i] == old[i])
         i++;
-    word r = 0;
-    word differ = (word)(i < n);
+    word r = i < n ? begin_op() : 0;
+    if (i == n || r < 0) {
+        brelse(b);
+        return r;
+    }
+    /* From here on nothing waits for the disk, so that no program changes the
+       page between the check and the copy. */
     for (; i < n && r == 0; i++) {
         if (page[i] < 0 || page[i] > 255)
             r = -EINVAL;
     }
-    if (r == 0 && differ)
-        r = begin_op();
-    if (r == 0 && differ) {
+    if (r == 0) {
         memmove_t((tryte *)b->data, page, n);
         bwrite(b);
         changed_now(ip);
         r = iupdate(ip);
-        end_op();
     }
+    end_op();
     brelse(b);
     return r;
 }

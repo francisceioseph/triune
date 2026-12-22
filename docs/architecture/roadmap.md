@@ -338,12 +338,12 @@ No program can stop the machine or lose data without an error. It comes first be
 - [x] A journal, so that each call happens whole or not at all; `fsync` and `sync`; `fsck`, as `tos fsck` on the host
 - [x] Larger files, names of 255 octets, symbolic links, and the times of access and of change of status
 - [x] Owners, groups, modes and `umask`, with users in `/etc/passwd` ([ADR-0086](../adr/0086-owners-and-modes.md))
-- [ ] A disk that takes time, by interrupt, so that other programs run meanwhile ([spec §9.11](../../spec/09-platform.md#911-open-questions)); the kernel gains locks that sleep
+- [x] A disk that takes time, by interrupt, so that other programs run meanwhile; while one waits for it, the kernel is its own ([ADR-0087](../adr/0087-a-disk-that-takes-time.md))
 - [x] A test that stops the machine after each write to the disk in a session, and checks the file system every time
 
-*Open:* a journal, as in xv6 and ext3, or copy-on-write, as in ZFS. A journal is smaller and changes less; copy-on-write gives snapshots. The journal is recommended.
+A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-0084](../adr/0084-a-journal.md)).
 
-**Demo:** the machine is stopped in the middle of copying a folder. It starts again, and every file is either there or not.
+**Demo:** the machine is stopped in the middle of copying a folder. It starts again with every file whole that was copied before the last one, and nothing wrong with the disk.
 
 ### M25: POSIX by measure
 

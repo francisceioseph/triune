@@ -19,7 +19,8 @@ use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 
 const USAGE: &str = "\
 Usage: tos [DIR]
-       tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime] [--ram TRYTES] [DIR]
+       tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime]
+               [--disk-latency TICKS] [--ram TRYTES] [DIR]
        tos fsck IMAGE
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
@@ -48,6 +49,9 @@ Options of run:
                      [default: the host's time]
   --no-realtime      let the clock count instructions, as tests do, instead
                      of following this computer's clock
+  --disk-latency <TICKS>
+                     how long a transfer of the disk takes, in microseconds
+                     [default: 100]
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]";
 
 /// The status for a usage error, as `tvm` uses.
@@ -74,6 +78,7 @@ struct RunOptions {
     fresh: bool,
     epoch: i64,
     realtime: bool,
+    disk_latency: u32,
     display: Display,
     config: Config,
 }
@@ -84,6 +89,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         fresh: false,
         epoch: now(),
         realtime: true,
+        disk_latency: 100,
         display: Display::None,
         config: Config::default(),
     };
@@ -102,6 +108,11 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
             "--display" => display = true,
             "--shell" => shell = true,
             "--epoch" => options.epoch = value("--epoch")?,
+            "--disk-latency" => {
+                let ticks = value("--disk-latency")?;
+                options.disk_latency = u32::try_from(ticks)
+                    .map_err(|_| format!("--disk-latency: invalid value {ticks}"))?;
+            }
             "--ram" => {
                 let ram = value("--ram")?;
                 options.config.ram_size =
@@ -214,7 +225,9 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
         .write(true)
         .open(&path)
         .map_err(|e| vec![format!("{}: {e}", path.display())])?;
-    let disk = Disk::new(Box::new(file)).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    let mut disk =
+        Disk::new(Box::new(file)).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    disk.set_latency(options.disk_latency);
     let window = if options.display == Display::None {
         None
     } else {

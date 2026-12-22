@@ -1,6 +1,6 @@
 # ADR-0026: Add an interrupt controller, console interrupts and a disk with DMA to the full platform
 
-- **Status:** Accepted
+- **Status:** Accepted; what a command does while a transfer goes on, and TVM's latency, settled by [ADR-0087](0087-a-disk-that-takes-time.md)
 - **Date:** 2026-12-09
 - **Affects:** spec chapters 7 and 9, TVM, conformance tests
 

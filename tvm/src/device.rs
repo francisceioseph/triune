@@ -641,13 +641,30 @@ pub const BLOCK_OCTETS: u64 = 2 * BLOCK_TRYTES as u64;
 
 /// The disk: `BLOCK`, `ADDRESS`, `COMMAND`, `STATUS` and `COUNT` at offsets
 /// 0 to 12 (spec §9.8). It is interrupt source 2.
+///
+/// A transfer takes the ticks of its latency, 0 unless
+/// [`set_latency`](Self::set_latency) says more (ADR-0087). The block moves
+/// at the end of them, all at once: software that looks at the page before,
+/// or changes it, gets what the spec does not promise.
 pub struct Disk {
     storage: Option<Box<dyn Storage>>,
     count: u64,
     block: Word,
     address: Word,
     status: Word,
+    latency: u64,
+    /// The transfer that goes on, if any.
+    going: Option<Transfer>,
     error: Option<io::Error>,
+}
+
+/// A command that was accepted, and when it finishes.
+#[derive(Clone, Copy, Debug)]
+struct Transfer {
+    into_ram: bool,
+    block: Word,
+    address: Word,
+    due: Word,
 }
 
 impl core::fmt::Debug for Disk {
@@ -705,8 +722,15 @@ impl Disk {
             block: Word::ZERO,
             address: Word::ZERO,
             status: Word::ZERO,
+            latency: 0,
+            going: None,
             error: None,
         }
+    }
+
+    /// Makes each transfer from now on take `ticks` of the timer.
+    pub fn set_latency(&mut self, ticks: u32) {
+        self.latency = ticks.into();
     }
 
     /// A disk kept in `storage`, a disk image of spec §9.8.
@@ -745,26 +769,56 @@ impl Disk {
         }
     }
 
-    /// Writes a register. A command moves a block to or from `ram` at once;
-    /// the result is whether it wrote RAM, which ends the hart's reservation.
-    pub fn write(&mut self, offset: Offset, value: Word, ram: &mut crate::bus::Ram) -> bool {
+    /// Writes a register, when the timer's `TIME` is `now`. Without latency a
+    /// command moves its block to or from `ram` at once; the result is
+    /// whether it wrote RAM, which ends the hart's reservation.
+    pub fn write(
+        &mut self,
+        offset: Offset,
+        value: Word,
+        now: Word,
+        ram: &mut crate::bus::Ram,
+    ) -> bool {
         match offset {
             BLOCK => self.block = value,
             ADDRESS => self.address = value,
             STATUS => self.status = Word::ZERO,
-            COMMAND if self.status == Word::ZERO => {
+            COMMAND if self.status == Word::ZERO && self.going.is_none() => {
                 let into_ram = match value.value() {
                     1 => true,
                     -1 => false,
                     _ => return false,
                 };
-                let ok = self.transfer(into_ram, ram);
-                self.status = small(if ok { 1 } else { -1 });
-                return ok && into_ram;
+                let due = i128::from(now.value()) + i128::from(self.latency);
+                self.going = Some(Transfer {
+                    into_ram,
+                    block: self.block,
+                    address: self.address,
+                    due: Word::new(due).unwrap_or(Word::MAX),
+                });
+                return self.advance(now, ram);
             }
             _ => {}
         }
         false
+    }
+
+    /// The ticks after `now` until the transfer that goes on finishes.
+    #[must_use]
+    pub fn ticks_left(&self, now: Word) -> Option<u64> {
+        let left = |t: Transfer| u64::try_from(t.due.value() - now.value()).unwrap_or(0);
+        self.going.map(left)
+    }
+
+    /// Finishes the transfer that goes on, if `TIME` has reached its end.
+    /// Returns whether it wrote RAM.
+    pub fn advance(&mut self, now: Word, ram: &mut crate::bus::Ram) -> bool {
+        let Some(t) = self.going.take_if(|t| t.due <= now) else {
+            return false;
+        };
+        let ok = self.transfer(t, ram);
+        self.status = small(if ok { 1 } else { -1 });
+        ok && t.into_ram
     }
 
     /// Whether interrupt source 2 is pending: `STATUS` is not 0.
@@ -778,22 +832,22 @@ impl Disk {
         self.error.take()
     }
 
-    /// Moves block `BLOCK` to or from the page at `ADDRESS`. Returns whether
-    /// the command succeeded.
-    fn transfer(&mut self, into_ram: bool, ram: &mut crate::bus::Ram) -> bool {
-        let Ok(block) = u64::try_from(self.block.value()) else {
+    /// Moves the block of `t` to or from its page. Returns whether the command
+    /// succeeded.
+    fn transfer(&mut self, t: Transfer, ram: &mut crate::bus::Ram) -> bool {
+        let Ok(block) = u64::try_from(t.block.value()) else {
             return false;
         };
-        if block >= self.count || self.address.value() % BLOCK_TRYTES as i64 != 0 {
+        if block >= self.count || t.address.value() % BLOCK_TRYTES as i64 != 0 {
             return false;
         }
         let (Some(storage), Some(page)) = (
             self.storage.as_mut(),
-            ram.range_mut(self.address, BLOCK_TRYTES),
+            ram.range_mut(t.address, BLOCK_TRYTES),
         ) else {
             return false;
         };
-        let result = if into_ram {
+        let result = if t.into_ram {
             read_block(storage.as_mut(), block, page)
         } else {
             write_block(storage.as_mut(), block, page)
@@ -933,22 +987,57 @@ mod tests {
         {
             *t = Tryte::new(i as i128 - 1000).unwrap();
         }
-        d.write(BLOCK, w(1), &mut ram);
-        d.write(ADDRESS, w(19683), &mut ram);
+        d.write(BLOCK, w(1), w(0), &mut ram);
+        d.write(ADDRESS, w(19683), w(0), &mut ram);
         assert!(
-            !d.write(COMMAND, w(-1), &mut ram),
+            !d.write(COMMAND, w(-1), w(0), &mut ram),
             "a write leaves RAM alone"
         );
         assert_eq!(d.read(STATUS), w(1));
         assert!(d.pending());
         // A command while STATUS is not 0 is ignored.
-        d.write(ADDRESS, w(21870), &mut ram);
-        assert!(!d.write(COMMAND, w(1), &mut ram));
-        d.write(STATUS, w(5), &mut ram);
+        d.write(ADDRESS, w(21870), w(0), &mut ram);
+        assert!(!d.write(COMMAND, w(1), w(0), &mut ram));
+        d.write(STATUS, w(5), w(0), &mut ram);
         assert!(!d.pending());
-        assert!(d.write(COMMAND, w(1), &mut ram));
+        assert!(d.write(COMMAND, w(1), w(0), &mut ram));
         let page = ram.as_slice();
         assert_eq!(page[BLOCK_TRYTES..2 * BLOCK_TRYTES], page[..BLOCK_TRYTES]);
+    }
+
+    #[test]
+    fn a_transfer_takes_its_latency() {
+        let base = Word::new(19683).unwrap();
+        let mut ram = crate::bus::Ram::new(base, 2 * BLOCK_TRYTES);
+        let mut d = disk(2);
+        d.set_latency(10);
+        ram.range_mut(base, 1).unwrap()[0] = Tryte::new(7).unwrap();
+        d.write(ADDRESS, base, w(5), &mut ram);
+        assert!(!d.write(COMMAND, w(-1), w(5), &mut ram));
+        assert_eq!((d.read(STATUS), d.pending()), (Word::ZERO, false));
+        assert_eq!(d.ticks_left(w(6)), Some(9));
+        // Neither the registers nor another command change what goes on.
+        d.write(BLOCK, w(1), w(6), &mut ram);
+        d.write(COMMAND, w(1), w(6), &mut ram);
+        d.write(STATUS, w(0), w(6), &mut ram);
+        assert!(!d.advance(w(14), &mut ram));
+        assert_eq!(d.read(STATUS), Word::ZERO);
+        assert!(!d.advance(w(15), &mut ram), "a write leaves RAM alone");
+        assert_eq!((d.read(STATUS), d.ticks_left(w(15))), (w(1), None));
+        // Block 0 has it: read it into the next page.
+        d.write(STATUS, w(0), w(15), &mut ram);
+        d.write(BLOCK, w(0), w(15), &mut ram);
+        d.write(ADDRESS, w(21870), w(15), &mut ram);
+        d.write(COMMAND, w(1), w(15), &mut ram);
+        assert!(d.advance(w(30), &mut ram), "RAM changed");
+        assert_eq!(ram.as_slice()[BLOCK_TRYTES], Tryte::new(7).unwrap());
+        // A command that fails takes as long.
+        d.write(STATUS, w(0), w(30), &mut ram);
+        d.write(BLOCK, w(2), w(30), &mut ram);
+        d.write(COMMAND, w(1), w(30), &mut ram);
+        assert_eq!(d.read(STATUS), Word::ZERO);
+        assert!(!d.advance(w(40), &mut ram));
+        assert_eq!(d.read(STATUS), w(-1));
     }
 
     #[test]
@@ -957,10 +1046,10 @@ mod tests {
         let mut ram = crate::bus::Ram::new(base, BLOCK_TRYTES);
         let mut d = disk(1);
         let mut fails = |d: &mut Disk, block, address| {
-            d.write(STATUS, Word::ZERO, &mut ram);
-            d.write(BLOCK, w(block), &mut ram);
-            d.write(ADDRESS, w(address), &mut ram);
-            d.write(COMMAND, w(1), &mut ram);
+            d.write(STATUS, Word::ZERO, w(0), &mut ram);
+            d.write(BLOCK, w(block), w(0), &mut ram);
+            d.write(ADDRESS, w(address), w(0), &mut ram);
+            d.write(COMMAND, w(1), w(0), &mut ram);
             d.read(STATUS) == w(-1)
         };
         assert!(!fails(&mut d, 0, 19683));
@@ -978,14 +1067,14 @@ mod tests {
         let base = Word::new(19683).unwrap();
         let mut ram = crate::bus::Ram::new(base, BLOCK_TRYTES);
         let mut d = Disk::new(Box::new(io::Cursor::new(image.clone()))).unwrap();
-        d.write(ADDRESS, base, &mut ram);
-        d.write(COMMAND, w(1), &mut ram);
+        d.write(ADDRESS, base, w(0), &mut ram);
+        d.write(COMMAND, w(1), w(0), &mut ram);
         assert_eq!(ram.as_slice()[..2], [Tryte::new(-809).unwrap(), Tryte::MAX]);
         // 9842 is not a tryte: 0x2672.
         image[2] = 0x72;
         let mut d = Disk::new(Box::new(io::Cursor::new(image))).unwrap();
-        d.write(ADDRESS, base, &mut ram);
-        d.write(COMMAND, w(1), &mut ram);
+        d.write(ADDRESS, base, w(0), &mut ram);
+        d.write(COMMAND, w(1), w(0), &mut ram);
         assert_eq!(d.read(STATUS), w(-1));
         let odd = Disk::new(Box::new(io::Cursor::new(vec![0_u8; 3])));
         assert!(matches!(odd, Err(DiskError::Length(3))));
