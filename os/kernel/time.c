@@ -8,6 +8,7 @@
 #define BILLION 1000000000
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
+#define CLOCK_PROCESS_CPUTIME_ID 2
 #define UTIME_NOW 1073741823
 #define UTIME_OMIT 1073741822
 
@@ -76,12 +77,13 @@ static word fetch_timespec(word addr, word *sec, word *nsec) {
 }
 
 /* clock_gettime(clockid, ts): CLOCK_REALTIME, from the real-time clock,
-   or CLOCK_MONOTONIC, since the machine started. */
+   CLOCK_MONOTONIC, since the machine started, or CLOCK_PROCESS_CPUTIME_ID, the
+   time that the process ran. */
 word sys_clock_gettime(void) {
     word id = arg(0);
-    if (id != CLOCK_REALTIME && id != CLOCK_MONOTONIC)
+    if (id != CLOCK_REALTIME && id != CLOCK_MONOTONIC && id != CLOCK_PROCESS_CPUTIME_ID)
         return -EINVAL;
-    word t = sbi_time();
+    word t = id == CLOCK_PROCESS_CPUTIME_ID ? proc_ticks(myproc()) : sbi_time();
     word sec = t / frequency;
     if (id == CLOCK_REALTIME)
         sec = sec + epoch;

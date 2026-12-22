@@ -1,67 +1,260 @@
-// grep: writes the lines of files, or standard input, that hold a string.
-// -v writes the others; -c counts them.
+// grep: writes the lines of files, or of standard input, that a regular
+// expression matches: -E an extended one, -F strings, -e and -f several.
+// -v takes the other lines, -i no case, -x whole lines, -w whole words. -c
+// counts, -l names the files, -n numbers the lines, -q writes nothing and -s
+// tells of no missing file; -h and -H leave out and add the names of the files;
+// -r goes through directories (ADR-0092).
 module Grep;
 
 import System;
 
-private bool invert = false;
-private bool counting = false;
+func isWord(_ s: TOString, _ i: int) -> bool {
+    if (i < 0 || i >= s.length()) {
+        return false;
+    }
+    int c = s.octet(at: i);
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
 
-// The lines of f that hold s, or do not with -v, written unless counting;
-// returns how many there are.
-func scan(_ f: TOFile, _ s: TOString) throws -> long {
-    TOFile out = TOFile.standardOutput();
-    long found = 0;
-    for (;;) {
-        guard let line = try f.readLine() else {
-            break;
+// The search that a command line asks for.
+class Search {
+    private TOArray<TOPattern> patterns;
+    private TOArray<TOString> strings;
+    private bool extended;
+    private bool fixed;
+    private bool ignoringCase;
+    private bool invert;
+    private bool counting;
+    private bool naming;
+    private bool numbering;
+    private bool quiet;
+    private bool silent;
+    private bool whole;
+    private bool words;
+    private bool withNames;
+    private bool recursive;
+    private bool found;
+    private int status;
+
+    init() {
+        super.init();
+        patterns = TOArray();
+        strings = TOArray();
+    }
+
+    // Whether the line, without its new line, is one of those looked for.
+    func matches(_ line: TOString) -> bool {
+        for (int i = 0; i < strings.count(); i++) {
+            if (whole ? line.isEqual(strings.at(i)) : line.contains(strings.at(i))) {
+                return true;
+            }
         }
-        if (line.contains(s) != invert) {
-            found++;
+        for (int i = 0; i < patterns.count(); i++) {
+            TOPattern p = patterns.at(i);
+            if (!whole && !words) {
+                if (p.isFound(in: line)) {
+                    return true;
+                }
+                continue;
+            }
+            // The longest match that begins first is not always the one wanted, so
+            // those after it are tried too.
+            for (int at = 0; at <= line.length() && p.find(in: line, from: at); at = p.start(of: 0) + 1) {
+                int start = p.start(of: 0);
+                int end = p.end(of: 0);
+                if (whole ? start == 0 && end == line.length()
+                          : end > start && !isWord(line, start - 1) && !isWord(line, end)) {
+                    return true;
+                }
+                if (whole) {
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Goes through the lines of f, which is called name.
+    func scan(_ f: TOFile, _ name: TOString) throws {
+        TOFile out = TOFile.standardOutput();
+        TOString before = withNames ? name.appending(":") : "";
+        long count = 0;
+        long number = 0;
+        for (;;) {
+            guard let line = try f.readLine() else {
+                break;
+            }
+            number++;
+            int n = line.length();
+            bool ends = line.octet(at: n - 1) == '\n';
+            if (self.matches(ends ? line.substring(from: 0, to: n - 1) : line) == invert) {
+                continue;
+            }
+            found = true;
+            count++;
+            if (quiet) {
+                return;
+            }
+            if (naming) {
+                try out.write(name.appending("\n"));
+                return;
+            }
             if (!counting) {
+                if (withNames) {
+                    try out.write(before);
+                }
+                if (numbering) {
+                    try out.write(#(number).description().appending(":"));
+                }
                 try out.write(line);
+                if (!ends) {
+                    try out.write("\n");
+                }
+            }
+        }
+        if (counting && !naming) {
+            try out.write(before.appending(#(count).description()).appending("\n"));
+        }
+    }
+
+    // Goes through what path names.
+    func visit(_ path: TOString) {
+        if (quiet && found) {
+            return;
+        }
+        do {
+            if (recursive && !path.isEqual("-")) {
+                TOFileStatus st = try TOFileStatus.of(path);
+                if (st.isDirectory) {
+                    TOArray<TOString> names = try TODirectory.names(at: path);
+                    names = names.sorted();
+                    for (int i = 0; i < names.count(); i++) {
+                        TOString name = names.at(i);
+                        if (name.isEqual(".") || name.isEqual("..")) {
+                            continue;
+                        }
+                        TOString inside = TOPath.joining(path, name);
+                        TOFileStatus? link = try? TOFileStatus.ofLink(inside);
+                        if (!link?.isLink) {
+                            self.visit(inside);
+                        }
+                    }
+                    return;
+                }
+            }
+            TOFile f = try TOFile.input(path);
+            try self.scan(f, path.isEqual("-") ? "(standard input)" : path);
+            f.close();
+        } catch let e {
+            status = 2;
+            if (!silent) {
+                e.report(program: "grep");
             }
         }
     }
-    return found;
+
+    // Adds the expressions in text, one in each line.
+    func add(_ text: TOString) throws {
+        TOArray<TOString> lines = text.components(separatedBy: "\n");
+        for (int i = 0; i < lines.count(); i++) {
+            TOString line = lines.at(i);
+            if (fixed && !ignoringCase && !words) {
+                strings.add(line);
+                continue;
+            }
+            if (fixed) {
+                // The string as an expression.
+                TOString made = "";
+                for (int k = 0; k < line.length(); k++) {
+                    TOString c = line.substring(from: k, to: k + 1);
+                    made = made.appending("\\.[]*^$".contains(c) ? "\\".appending(c) : c);
+                }
+                line = made;
+            }
+            if (whole) {
+                line = extended ? "^(".appending(line).appending(")$") : "^\\(".appending(line).appending("\\)$");
+            }
+            TOPattern p = try TOPattern.make(line, extended: extended, ignoringCase: ignoringCase);
+            patterns.add(p);
+        }
+    }
+
+    // Does what the command line asks for; returns the exit status.
+    func run(argc: int, argv: char **) -> int {
+        TOString form = "grep [-EF] [-chHilnqrsvwx] [-e EXPRESSION] [-f FILE] [EXPRESSION] [FILE...]";
+        TOOptions options = TOOptions(argc: argc, argv: argv, letters: "EFe:f:chHilnqrRsvwx");
+        TOArray<TOString> given = TOArray();
+        bool noNames = false;
+        bool several = false;
+        bool any = false;
+        for (int c = options.next(); c != 0; c = options.next()) {
+            switch (c) {
+            case 'E': extended = true; break;
+            case 'F': fixed = true; break;
+            case 'c': counting = true; break;
+            case 'h': noNames = true; break;
+            case 'H': several = true; break;
+            case 'i': ignoringCase = true; break;
+            case 'l': naming = true; break;
+            case 'n': numbering = true; break;
+            case 'q': quiet = true; break;
+            case 'r':
+            case 'R': recursive = true; break;
+            case 's': silent = true; break;
+            case 'v': invert = true; break;
+            case 'w': words = true; break;
+            case 'x': whole = true; break;
+            case 'e':
+                any = true;
+                given.add(options.value());
+                break;
+            case 'f':
+                any = true;
+                do {
+                    TOFile f = try TOFile.input(options.value());
+                    for (;;) {
+                        guard let line = try f.readLine() else {
+                            break;
+                        }
+                        bool ends = line.octet(at: line.length() - 1) == '\n';
+                        given.add(ends ? line.substring(from: 0, to: line.length() - 1) : line);
+                    }
+                } catch let e {
+                    e.report(program: "grep");
+                    return 2;
+                }
+                break;
+            default:
+                return usage(form);
+            }
+        }
+        TOArray<TOString> args = options.rest();
+        if (!any) {
+            if (args.count() == 0) {
+                return usage(form);
+            }
+            given.add(args.at(0));
+            args.remove(at: 0);
+        }
+        do {
+            for (int i = 0; i < given.count(); i++) {
+                try self.add(given.at(i));
+            }
+        } catch let e {
+            e.report(program: "grep");
+            return 2;
+        }
+        withNames = !noNames && (several || recursive || args.count() > 1);
+        if (args.count() == 0) {
+            args.add(recursive ? "." : "-");
+        }
+        for (int i = 0; i < args.count(); i++) {
+            self.visit(args.at(i));
+        }
+        return status != 0 && !(quiet && found) ? status : found ? 0 : 1;
+    }
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    int i = 1;
-    for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
-        TOString flag = args.at(i);
-        if (flag.isEqual("-v")) {
-            invert = true;
-        } else if (flag.isEqual("-c")) {
-            counting = true;
-        } else {
-            break;
-        }
-    }
-    if (i == args.count()) {
-        try? TOFile.standardError().write("usage: grep [-v] [-c] STRING [FILE...]\n");
-        return 2;
-    }
-    TOString s = args.at(i);
-    i++;
-    long found = 0;
-    do {
-        if (i == args.count()) {
-            found = try scan(TOFile.standardInput(), s);
-        }
-        for (; i < args.count(); i++) {
-            TOFile f = try TOFile.reading(args.at(i));
-            long n = try scan(f, s);
-            found += n;
-            f.close();
-        }
-        if (counting) {
-            try TOFile.standardOutput().write(#(found).description().appending("\n"));
-        }
-    } catch let e {
-        e.report(program: "grep");
-        return 2;
-    }
-    return found > 0 ? 0 : 1;
+    return Search().run(argc: argc, argv: argv);
 }

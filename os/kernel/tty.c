@@ -135,14 +135,21 @@ static struct tty *tty_at(word i) {
     return i == NPTY ? &console : ptys[i];
 }
 
-/* The terminal of session sid, or NULL. */
-static struct tty *tty_of(word sid) {
+/* The number of the terminal of session sid: that of its slave, NPTY for the
+   console, or −1 if the session has none. */
+word tty_number(word sid) {
     for (word i = 0; i <= NPTY; i++) {
         struct tty *t = tty_at(i);
         if (t != NULL && t->session == sid)
-            return t;
+            return i;
     }
-    return NULL;
+    return -1;
+}
+
+/* The terminal of session sid, or NULL. */
+static struct tty *tty_of(word sid) {
+    word i = tty_number(sid);
+    return i < 0 ? NULL : tty_at(i);
 }
 
 /* Whether the slave can show c without losing any of it: a new line takes two

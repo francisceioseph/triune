@@ -1,0 +1,16 @@
+// dirname: writes a path without its last name (ADR-0092).
+module Dirname;
+
+import System;
+
+cimport "libgen.h";
+cimport "string.h";
+
+func main(argc: int, argv: char **) -> int {
+    int i = argc > 1 && strcmp(argv[1], c"--") == 0 ? 2 : 1;
+    if (argc - i != 1) {
+        return usage("dirname PATH");
+    }
+    try? TOFile.standardOutput().write(TOString(cString: dirname(argv[i])).appending("\n"));
+    return 0;
+}

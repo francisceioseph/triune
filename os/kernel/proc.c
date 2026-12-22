@@ -18,6 +18,7 @@ static struct proc *current;
 static struct context scheduler_ctx;
 static word nextpid = 1;
 static struct proc *initproc;
+static word mark;                 /* until when the processor's time is given out */
 static word wanted;               /* a process waits to go on in the kernel */
 
 struct proc *myproc(void) {
@@ -53,6 +54,9 @@ struct proc *allocproc(void) {
     p->cminflt = 0;
     p->borrows = 0;
     p->cmajflt = 0;
+    p->cpu = 0;
+    p->ccpu = 0;
+    p->born = sbi_time();
     p->pid = nextpid;
     nextpid++;
     p->state = USED;
@@ -116,13 +120,18 @@ void userinit(void) {
     p->state = RUNNABLE;
 }
 
-/* Runs p until it gives up the processor. */
+/* Runs p until it gives up the processor. Its time is all that passed since
+   another stopped, or since the last wait for an interrupt: so one look at the
+   clock is enough for each turn. */
 static void run(struct proc *p) {
     p->state = RUNNING;
     current = p;
     w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
     swtch(&scheduler_ctx, &p->ctx);
     current = NULL;
+    word now = sbi_time();
+    p->cpu = p->cpu + now - mark;
+    mark = now;
 }
 
 /* Runs the runnable processes in turn, forever. One whose transfer has ended
@@ -132,6 +141,7 @@ static void run(struct proc *p) {
 _Noreturn void scheduler(void) {
     struct proc *next = procs;
     word passed = 0;              /* how many could not run, one after another */
+    mark = sbi_time();
     for (;;) {
         struct proc *p = next;
         if (disk_waiter != NULL && disk_waiter->state == RUNNABLE)
@@ -158,6 +168,7 @@ _Noreturn void scheduler(void) {
         wfi();
         intr_on();
         intr_off();
+        mark = sbi_time();
     }
 }
 
@@ -401,6 +412,7 @@ word kwait(word pid, word status_addr, word options) {
                     return -EFAULT;
                 p->cminflt = p->cminflt + c->minflt + c->cminflt;
                 p->cmajflt = p->cmajflt + c->majflt + c->cmajflt;
+                p->ccpu = p->ccpu + c->cpu + c->ccpu;
                 freeproc(c);
                 return cpid;
             }
@@ -431,4 +443,85 @@ word proc_count(void) {
             n++;
     }
     return n;
+}
+
+/* The ticks that p has run. */
+word proc_ticks(struct proc *p) {
+    return p->state == RUNNING ? p->cpu + sbi_time() - mark : p->cpu;
+}
+
+/* Adds v and a blank to the line at s, whose length is n; returns the new
+   length. */
+static word put_field(char *s, word n, word v) {
+    char digits[20];
+    word k = 0;
+    if (v < 0) {
+        s[n] = '-';
+        n++;
+        v = -v;
+    }
+    do {
+        digits[k] = (char)('0' + v % 10);
+        v = v / 10;
+        k++;
+    } while (v > 0);
+    while (k > 0) {
+        k--;
+        s[n] = digits[k];
+        n++;
+    }
+    s[n] = ' ';
+    return n + 1;
+}
+
+/* Milliseconds in ticks. */
+static word milliseconds(word ticks) {
+    word f = clock_frequency();
+    return ticks / f * 1000 + ticks % f * 1000 / f;
+}
+
+/* Reads /dev/processes (os/interface.md §3): writes to user address dst the
+   lines of the processes from the one at *off in the table on, as many as fit
+   in n octets, and moves *off. So a line is always whole, and 0 is the end. */
+word proc_table(word dst, word n, word *off) {
+    char line[256];
+    word done = 0;
+    word i = *off;
+    for (; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == UNUSED || p->state == USED)
+            continue;
+        word k = put_field(line, 0, p->pid);
+        k = put_field(line, k, p->parent != NULL ? p->parent->pid : 0);
+        k = put_field(line, k, p->pgid);
+        k = put_field(line, k, p->sid);
+        k = put_field(line, k, p->uid);
+        k = put_field(line, k, p->euid);
+        k = put_field(line, k, p->gid);
+        k = put_field(line, k, p->egid);
+        k = put_field(line, k, tty_number(p->sid));
+        line[k] = p->state == ZOMBIE ? 'Z' : p->state == STOPPED ? 'T'
+                : p == disk_waiter ? 'D' : p->state == SLEEPING ? 'S' : 'R';
+        line[k + 1] = ' ';
+        k = k + 2;
+        k = put_field(line, k, milliseconds(p->born));
+        k = put_field(line, k, milliseconds(proc_ticks(p)));
+        k = put_field(line, k, p->space != NULL ? space_size(p->space) : 0);
+        for (word c = 0; c < 16 && p->name[c] != 0; c++) {
+            /* A name is what a file is called, and may have any octet. */
+            line[k] = p->name[c] == '\n' ? '?' : p->name[c];
+            k++;
+        }
+        line[k] = '\n';
+        k++;
+        if (k > n - done)
+            break;
+        if (copyout(myproc()->space, dst + done, (tryte *)line, k) < 0)
+            return -EFAULT;
+        done = done + k;
+    }
+    if (done == 0 && i < NPROC)
+        return -EINVAL;
+    *off = i;
+    return done;
 }

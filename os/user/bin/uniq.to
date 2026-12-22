@@ -1,67 +1,96 @@
 // uniq: writes the lines of a file, or of standard input, leaving out each
-// line that repeats the one before it; -c writes before each line how many
-// times it came (ADR-0042).
+// line that repeats the one before it (ADR-0042). -c writes before each line
+// how many times it came, -d writes only the lines that repeat and -u only
+// those that do not. -f and -s leave so many fields and then octets out of the
+// comparison. A second name is the file to write.
 module Uniq;
 
 import System;
 
 private bool counting = false;
+private bool repeated = false;
+private bool single = false;
+private long fields = 0;
+private long octets = 0;
 
 // Writes line, which came count times.
 func emit(_ out: TOFile, _ line: TOString, _ count: long) throws {
-    if (counting) {
-        try out.write(#(count).description().padded(toWidth: 7).appending(" ").appending(line));
-    } else {
-        try out.write(line);
-    }
-}
-
-func uniq(_ f: TOFile) throws {
-    TOFile out = TOFile.standardOutput();
-    TOString? last = nil;
-    long count = 0;
-    for (;;) {
-        guard let line = try f.readLine() else {
-            break;
-        }
-        guard let previous = last else {
-            last = line;
-            count = 1;
-            continue;
-        }
-        if (line.isEqual(previous)) {
-            count++;
-        } else {
-            try emit(out, previous, count);
-            last = line;
-            count = 1;
-        }
-    }
-    guard let previous = last else {
+    if ((repeated && count == 1) || (single && count > 1)) {
         return;
     }
-    try emit(out, previous, count);
+    if (counting) {
+        try out.write(#(count).description().padded(toWidth: 7).appending(" "));
+    }
+    try out.write(line);
+    try out.write("\n");
+}
+
+// The part of line that is compared.
+func compared(_ line: TOString) -> TOString {
+    int i = 0;
+    int n = line.length();
+    for (long k = 0; k < fields; k++) {
+        while (i < n && (line.octet(at: i) == ' ' || line.octet(at: i) == '\t')) {
+            i++;
+        }
+        while (i < n && line.octet(at: i) != ' ' && line.octet(at: i) != '\t') {
+            i++;
+        }
+    }
+    i = i + octets > n ? n : i + (int)octets;
+    return i == 0 ? line : line.substring(from: i);
+}
+
+func uniq(_ f: TOFile, _ out: TOFile) throws {
+    TOString? last = nil;
+    TOString key = "";
+    long count = 0;
+    for (;;) {
+        guard let read = try f.readLine() else {
+            break;
+        }
+        TOString line = read.withoutNewLine();
+        TOString now = compared(line);
+        if (last && now.isEqual(key)) {
+            count++;
+            continue;
+        }
+        if (last) {
+            try emit(out, last ?? "", count);
+        }
+        last = line;
+        key = now;
+        count = 1;
+    }
+    if (last) {
+        try emit(out, last ?? "", count);
+    }
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    int i = 1;
-    if (i < args.count() && args.at(i).isEqual("-c")) {
-        counting = true;
-        i++;
+    TOString form = "uniq [-c | -d | -u] [-f FIELDS] [-s OCTETS] [FILE [TARGET]]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cdf:s:u");
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'c': counting = true; break;
+        case 'd': repeated = true; break;
+        case 'f': fields = options.value().longValue(); break;
+        case 's': octets = options.value().longValue(); break;
+        case 'u': single = true; break;
+        default: return usage(form);
+        }
     }
-    if (args.count() - i > 1 || (i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1)) {
-        try? TOFile.standardError().write("usage: uniq [-c] [FILE]\n");
-        return 2;
+    TOArray<TOString> args = options.rest();
+    if (args.count() > 2) {
+        return usage(form);
     }
     do {
-        if (i == args.count()) {
-            try uniq(TOFile.standardInput());
-        } else {
-            TOFile f = try TOFile.reading(args.at(i));
-            try uniq(f);
-            f.close();
+        TOFile f = try TOFile.input(args.count() == 0 ? "-" : args.at(0));
+        TOFile out = TOFile.standardOutput();
+        if (args.count() == 2) {
+            out = try TOFile.writing(args.at(1));
         }
+        try uniq(f, out);
     } catch let e {
         e.report(program: "uniq");
         return 1;

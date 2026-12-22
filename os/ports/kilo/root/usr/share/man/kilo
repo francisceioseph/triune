@@ -1,0 +1,7 @@
+kilo: edits a file in the terminal. It is a port of the editor of Salvatore
+Sanfilippo.
+
+    kilo FILE
+
+Ctrl-S saves, Ctrl-Q quits and Ctrl-F finds. It knows only ASCII, and has no
+undo: edit is the editor of this system.

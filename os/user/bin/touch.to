@@ -1,25 +1,113 @@
-// touch: sets the time of the last change of each file to now, creating
-// the files that do not exist, empty (ADR-0042, ADR-0044).
+// touch: sets the times of files to now, creating the files that do not exist,
+// empty (ADR-0042, ADR-0044). -a and -m set only the time of the last use or
+// change, -c creates nothing, -r takes the times of a file and -d those of a
+// date, YYYY-MM-DDThh:mm:ss in UTC, or @SECONDS since 1970.
 module Touch;
 
 import System;
 
+cimport "stdlib.h";
+cimport "string.h";
+cimport "time.h";
+
+// The seconds of a date, or -1.
+func seconds(_ text: TOString) -> long {
+    const char *p = text.cString();
+    char *end = NULL;
+    if (*p == '@') {
+        long n = strtol(p + 1, &end, 10);
+        return *end || end == p + 1 ? -1 : n;
+    }
+    long parts[6] = {0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 6; i++) {
+        parts[i] = strtol(p, &end, 10);
+        if (end == p) {
+            return -1;
+        }
+        p = end;
+        if ((i == 2 || i == 5) && (!*p || strcmp(p, c"Z") == 0)) {
+            break;
+        }
+        if (!*p || !strchr(i < 2 ? c"-" : i == 2 ? c"T " : c":", *p)) {
+            return -1;
+        }
+        p++;
+    }
+    struct tm t;
+    memset(&t, 0, sizeof t);
+    t.tm_year = (int)parts[0] - 1900;
+    t.tm_mon = (int)parts[1] - 1;
+    t.tm_mday = (int)parts[2];
+    t.tm_hour = (int)parts[3];
+    t.tm_min = (int)parts[4];
+    t.tm_sec = (int)parts[5];
+    return timegm(&t);
+}
+
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    if (args.count() < 2) {
-        try? TOFile.standardError().write("usage: touch FILE...\n");
-        return 2;
+    TOString form = "touch [-acm] [-r FILE | -d DATE] FILE...";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "acd:mr:");
+    bool used = false;
+    bool changed = false;
+    bool creates = true;
+    bool given = false;
+    long accessed = TODate.now().seconds;
+    long modified = accessed;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'a': used = true; break;
+        case 'c': creates = false; break;
+        case 'm': changed = true; break;
+        case 'd':
+            given = true;
+            accessed = seconds(options.value());
+            modified = accessed;
+            if (accessed < 0) {
+                try? TOFile.standardError().write("touch: not a date: ".appending(options.value()).appending("\n"));
+                return 1;
+            }
+            break;
+        case 'r':
+            given = true;
+            do {
+                TOFileStatus st = try TOFileStatus.of(options.value());
+                accessed = st.accessed;
+                modified = st.modified;
+            } catch let e {
+                e.report(program: "touch");
+                return 1;
+            }
+            break;
+        default:
+            return usage(form);
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        return usage(form);
+    }
+    if (used != changed) {
+        accessed = used ? accessed : -1;
+        modified = changed ? modified : -1;
     }
     int status = 0;
-    for (int i = 1; i < args.count(); i++) {
+    for (int i = 0; i < args.count(); i++) {
         TOString path = args.at(i);
         do {
-            if (TOFile.exists(path)) {
-                try TOFile.touch(path);
-            } else {
+            if (!TOFile.exists(path)) {
+                if (!creates) {
+                    continue;
+                }
                 TOFile f = try TOFile.appending(path);
                 f.close();
             }
+            if (!given && used == changed) {
+                // Whoever may write the file may do this too, and not only its
+                // owner.
+                try TOFile.touch(path);
+                continue;
+            }
+            try TOFile.setTimes(accessed: accessed, modified: modified, of: path);
         } catch let e {
             e.report(program: "touch");
             status = 1;

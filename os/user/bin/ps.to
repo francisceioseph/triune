@@ -1,0 +1,290 @@
+// ps: lists processes: those of the user on this terminal, or others:
+//
+//     ps [-aAdefjl] [-o FORMAT]... [-p PIDS] [-t TERMINALS] [-u USERS] [-g SESSIONS]
+//
+// -A or -e lists all, -a those of any terminal but the leaders of sessions, and
+// -d all but those leaders. -p, -t, -u and -g take lists with commas or blanks.
+// -f, -j and -l show more, and -o the columns that it names, each with "=HEADING"
+// if another is wanted: pid ppid pgid sid user ruser group rgroup uid ruid tty s
+// time etime pcpu vsz comm args. A process is R when it runs or could, S when it
+// waits, D when it waits for the disk, T when it is stopped and Z when it ended
+// and its parent does not know yet.
+//
+// The processes come from /dev/processes, a line for each (ADR-0092). The system
+// keeps the name of a program, and not its arguments: comm and args are the same.
+module Ps;
+
+import System;
+
+cimport "stdlib.h";
+cimport "time.h";
+cimport "unistd.h";
+
+class Process {
+    // pid ppid pgid sid uid euid gid egid terminal
+    TOArray<TONumber> numbers;
+    TOString state;
+    long born;
+    long cpu;
+    long pages;
+    TOString name;
+
+    func number(_ i: int) -> int {
+        return (int)_numbers.at(i).longValue();
+    }
+}
+
+func terminal(_ n: int) -> TOString {
+    return n < 0 ? "?" : n == 8 ? "console" : "pts/\(n)";
+}
+
+func processes() throws -> TOArray<Process> {
+    TOFile f = try TOFile.reading("/dev/processes");
+    TOArray<Process> out = TOArray();
+    for (;;) {
+        guard let whole = try f.readLine() else {
+            break;
+        }
+        TOString line = whole.withoutNewLine();
+        Process p = Process();
+        TOArray<TONumber> numbers = TOArray();
+        int from = 0;
+        int field = 0;
+        for (int i = 0; field < 13; i++) {
+            if (line.octet(at: i) != ' ') {
+                continue;
+            }
+            TOString one = line.substring(from: from, to: i);
+            if (field < 9) {
+                numbers.add(#(one.longValue()));
+            } else if (field == 9) {
+                p.state = one;
+            } else if (field == 10) {
+                p.born = one.longValue();
+            } else if (field == 11) {
+                p.cpu = one.longValue();
+            } else {
+                p.pages = one.longValue();
+            }
+            from = i + 1;
+            field++;
+        }
+        p.numbers = numbers;
+        p.name = from < line.length() ? line.substring(from: from) : "";
+        out.add(p);
+    }
+    f.close();
+    return out;
+}
+
+func twoDigits(_ n: long) -> TOString {
+    return n < 10 ? "0\(n)" : "\(n)";
+}
+
+// [[DD-]hh:]mm:ss, the hours always if full.
+func duration(_ ms: long, _ full: bool) -> TOString {
+    long s = ms / 1000;
+    TOString out = twoDigits(s / 60 % 60).appending(":").appending(twoDigits(s % 60));
+    if (full || s >= 3600) {
+        out = twoDigits(s / 3600 % 24).appending(":").appending(out);
+    }
+    return s >= 86400 ? "\(s / 86400)-".appending(out) : out;
+}
+
+private long now = 0;             // in milliseconds since the start
+
+class Column {
+    TOString name;
+    TOString heading;
+    bool left;                    // text, and not a number
+
+    // nil if there is no column called name.
+    class func make(_ name: TOString) -> Column? {
+        const char *known[36] = {
+            c"pid", c"PID", c"ppid", c"PPID", c"pgid", c"PGID", c"sid", c"SID", c"uid", c"UID", c"ruid", c"RUID",
+            c"user", c"USER", c"ruser", c"RUSER", c"group", c"GROUP", c"rgroup", c"RGROUP", c"tty", c"TT",
+            c"s", c"S", c"time", c"TIME", c"etime", c"ELAPSED", c"pcpu", c"%CPU", c"vsz", c"VSZ",
+            c"comm", c"COMMAND", c"args", c"COMMAND"
+        };
+        for (int i = 0; i < 36; i += 2) {
+            if (name.isEqual(TOString(cString: known[i]))) {
+                Column c = Column();
+                c.name = name;
+                c.heading = TOString(cString: known[i + 1]);
+                c.left = (i >= 12 && i < 24) || i >= 32;
+                return c;
+            }
+        }
+        return nil;
+    }
+
+    func value(_ p: Process) -> TOString {
+        TOString n = _name;
+        if (n.isEqual("pid")) { return "\(p.number(0))"; }
+        if (n.isEqual("ppid")) { return "\(p.number(1))"; }
+        if (n.isEqual("pgid")) { return "\(p.number(2))"; }
+        if (n.isEqual("sid")) { return "\(p.number(3))"; }
+        if (n.isEqual("ruid")) { return "\(p.number(4))"; }
+        if (n.isEqual("uid")) { return "\(p.number(5))"; }
+        if (n.isEqual("ruser")) { return TOUser.name(ofUser: p.number(4)); }
+        if (n.isEqual("user")) { return TOUser.name(ofUser: p.number(5)); }
+        if (n.isEqual("rgroup")) { return TOUser.name(ofGroup: p.number(6)); }
+        if (n.isEqual("group")) { return TOUser.name(ofGroup: p.number(7)); }
+        if (n.isEqual("tty")) { return terminal(p.number(8)); }
+        if (n.isEqual("s")) { return p.state; }
+        if (n.isEqual("time")) { return duration(p.cpu, true); }
+        if (n.isEqual("etime")) { return duration(now - p.born, false); }
+        if (n.isEqual("pcpu")) {
+            long tenths = now > p.born ? p.cpu * 1000 / (now - p.born) : 0;
+            return "\(tenths / 10).\(tenths % 10)";
+        }
+        // In units of 1024, as elsewhere; a page has 2187 trytes.
+        if (n.isEqual("vsz")) { return "\(p.pages * 2187 / 1024)"; }
+        return p.state.isEqual("Z") ? p.name.appending(" <defunct>") : p.name;
+    }
+}
+
+// Adds the columns that list names. Text after a = is the heading, up to the end.
+func add(_ list: TOString, _ columns: TOArray<Column>) throws {
+    int from = 0;
+    while (from < list.length()) {
+        int i = from;
+        while (i < list.length() && list.octet(at: i) != ',' && list.octet(at: i) != ' ' && list.octet(at: i) != '=') {
+            i++;
+        }
+        if (i > from) {
+            TOString name = list.substring(from: from, to: i);
+            Column? found = Column.make(name);
+            guard let c = found else {
+                throw TOError(message: "there is no column \(name)");
+            }
+            columns.add(c);
+            if (i < list.length() && list.octet(at: i) == '=') {
+                c.heading = list.substring(from: i + 1);
+                return;
+            }
+        }
+        from = i + 1;
+    }
+}
+
+// Adds the parts of list, which commas or blanks separate.
+func gather(_ list: TOString, _ out: TOArray<TOString>) {
+    TOArray<TOString> all = list.components(separatedBy: ",").joined(separator: " ").components(separatedBy: " ");
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).length() > 0) {
+            out.add(all.at(i));
+        }
+    }
+}
+
+func has(_ list: TOArray<TOString>, _ a: TOString) -> bool {
+    for (int i = 0; i < list.count(); i++) {
+        if (list.at(i).isEqual(a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+func pad(_ s: TOString, _ width: int) -> TOString {
+    TOString out = s;
+    while (out.length() < width) {
+        out = out.appending(" ");
+    }
+    return out;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "ps [-aAdefjl] [-o FORMAT]... [-p PIDS] [-t TERMINALS] [-u USERS] [-g SESSIONS]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "aAdefg:jlo:p:t:u:U:");
+    TOArray<Column> columns = TOArray();
+    TOArray<TOString> pids = TOArray();
+    TOArray<TOString> terminals = TOArray();
+    TOArray<TOString> users = TOArray();
+    TOArray<TOString> sessions = TOArray();
+    int which = 0;                // the letters of what to list: A, a, d, or 1 for lists
+    TOString format = "pid,tty,time,comm";
+    do {
+        for (int c = options.next(); c != 0; c = options.next()) {
+            switch (c) {
+            case 'A': which = 'A'; break;
+            case 'e': which = 'A'; break;
+            case 'a': which = which == 'A' ? 'A' : 'a'; break;
+            case 'd': which = which == 'A' ? 'A' : 'd'; break;
+            case 'f': format = "user,pid,ppid,etime,tty,time,args"; break;
+            case 'j': format = "pid,pgid,sid,tty,time,comm"; break;
+            case 'l': format = "s,uid,pid,ppid,pcpu,vsz,tty,time,comm"; break;
+            case 'o': try add(options.value(), columns); break;
+            case 'p': gather(options.value(), pids); break;
+            case 't': gather(options.value(), terminals); break;
+            case 'u': gather(options.value(), users); break;
+            case 'U': gather(options.value(), users); break;
+            case 'g': gather(options.value(), sessions); break;
+            default: return usage(form);
+            }
+        }
+        if (options.rest().count() > 0) {
+            return usage(form);
+        }
+        if (columns.count() == 0) {
+            try add(format, columns);
+        }
+        bool listed = pids.count() + terminals.count() + users.count() + sessions.count() > 0;
+        TOArray<Process> all = try processes();
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        now = t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        int mine = -2;
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).number(0) == getpid()) {
+                mine = all.at(i).number(8);
+            }
+        }
+        TOArray<Process> chosen = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            Process p = all.at(i);
+            bool leads = p.number(0) == p.number(3);
+            TOString tty = terminal(p.number(8));
+            bool wanted = which == 'A' || (which == 'a' && !leads && p.number(8) >= 0) || (which == 'd' && !leads)
+                || has(pids, "\(p.number(0))") || has(terminals, tty) || has(terminals, "/dev/".appending(tty))
+                || has(users, "\(p.number(5))") || has(users, TOUser.name(ofUser: p.number(5))) || has(sessions, "\(p.number(3))")
+                || (which == 0 && !listed && p.number(5) == geteuid() && p.number(8) == mine);
+            if (wanted) {
+                chosen.add(p);
+            }
+        }
+        // As wide as the widest, but for text at the end.
+        TOArray<TOString> lines = TOArray();
+        bool headed = false;
+        for (int i = 0; i <= chosen.count(); i++) {
+            lines.add("");
+        }
+        for (int k = 0; k < columns.count(); k++) {
+            Column c = columns.at(k);
+            headed = headed || c.heading.length() > 0;
+            int width = c.heading.length();
+            TOArray<TOString> values = TOArray();
+            values.add(c.heading);
+            for (int i = 0; i < chosen.count(); i++) {
+                TOString v = c.value(chosen.at(i));
+                values.add(v);
+                width = v.length() > width ? v.length() : width;
+            }
+            for (int i = 0; i < values.count(); i++) {
+                TOString v = values.at(i);
+                v = !c.left ? v.padded(toWidth: width) : k + 1 < columns.count() ? pad(v, width) : v;
+                TOString line = lines.at(i).appending(k > 0 ? " " : "").appending(v);
+                lines.remove(at: i);
+                lines.insert(line, at: i);
+            }
+        }
+        for (int i = headed ? 0 : 1; i < lines.count(); i++) {
+            try TOFile.standardOutput().write(lines.at(i).appending("\n"));
+        }
+        return chosen.count() > 0 ? 0 : 1;
+    } catch let e {
+        e.report(program: "ps");
+        return 1;
+    }
+}

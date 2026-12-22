@@ -1,0 +1,173 @@
+Apple 7
+apple 10
+fig 2
+fig 2
+pear 3
+pear 3
+fig 2
+fig 2
+apple 10
+Apple 7
+Apple 7
+apple 10
+fig 2
+pear 3
+apple 10
+Apple 7
+fig 2
+fig 2
+pear 3
+apple 10
+fig 2
+fig 2
+pear 3
+Apple 7
+fig 2
+fig 2
+pear 3
+Apple 7
+apple 10
+apple 10
+Apple 7
+pear 3
+fig 2
+fig 2
+apple 10
+Apple 7
+pear 3
+fig 2
+fig 2
+a:10:y
+c:1:z
+a:2:w
+b:2:x
+c:1:z
+a:2:w
+b:2:x
+a:10:y
+a:10:y
+a:2:w
+b:2:x
+c:1:z
+a:2:w
+b:2:x
+a:10:y
+c:1:z
+pear 3
+fig 2
+fig 2
+Apple 7
+apple 10
+Apple 7
+apple 10
+fig 2
+fig 2
+pear 3
+-1
+
+x
+1.25
+1.5
+9
+10
+a
+ b
+  c
+  c
+ b
+a
+1
+0
+1
+fig 2
+pear 3
+Apple 7
+apple 10
+Apple 7
+apple 10
+fig 2
+fig 2
+pear 3
+Apple 7
+a:10:y
+a:2:w
+apple 10
+b:2:x
+c:1:z
+fig 2
+fig 2
+pear 3
+2
+9
+no end
+Apple 7
+apple 10
+fig 2
+pear 3
+1 Apple 7
+1 apple 10
+2 fig 2
+1 pear 3
+fig 2
+Apple 7
+apple 10
+pear 3
+a x
+c y
+ax
+cy
+Apple 7
+apple 10
+fig 2
+pear 3
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+1
+2
+==> n <==
+1
+2
+
+==> g <==
+b:2:x
+a:10:y
+1
+2
+36
+7
+8
+9
+10
+11
+12
+13
+14
+15
+14
+15
+14
+15
+4
+15
+
+15
+b
+==> n <==
+1
+1
+1
+15
+36 n
+15 15 36 n
+4 4 25 g
+19 19 61 total
+15 15 n
+status 0

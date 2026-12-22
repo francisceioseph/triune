@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (sessions and job control) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (sessions and job control) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md) (`/dev/processes`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -108,7 +108,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 93, 94 | `exit`, `exit_group` | status | does not return |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
-| 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, or 1 (`CLOCK_MONOTONIC`), the time since the machine started; `EINVAL` for any other clock |
+| 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, 1 (`CLOCK_MONOTONIC`), the time since the machine started, or 2 (`CLOCK_PROCESS_CPUTIME_ID`), the time that the process ran; `EINVAL` for any other clock |
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31, `EPERM` if none of them may get it: a process may signal those whose real or saved user is its real or effective one, and user 0 all |
 | 132 | `sigaltstack` | new, old | 0; writes the `stack_t` (§5) at old and sets it from new, each unless it is 0; `EPERM` while a handler runs on it, `ENOMEM` for a size under 2048 (`MINSIGSTKSZ`), `EINVAL` for flags other than 0 and `SS_DISABLE` (2) |
@@ -328,6 +328,23 @@ A **pseudo-terminal** (ADR-0089) has two sides. The **slave** is a terminal as t
 
 `/dev/null` is the device with major number 4 (ADR-0074). A read gives 0, the end of the file; a write takes any trytes and gives the count; `ppoll` finds it always ready.
 
+### The processes
+
+`/dev/processes` is the device with major number 8 ([ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)). It gives a line of text for each process, of these fields with one blank between them:
+
+| Field | Meaning |
+|-------|---------|
+| 1–4 | the process, its parent, or 0, its group and its session |
+| 5–8 | the real and the effective user, the real and the effective group |
+| 9 | the terminal of the session: *n* for `/dev/pts/`*n*, 8 for the console, −1 for none, written `-1` |
+| 10 | the state: `R` it runs or could, `S` it waits, `D` it waits for the disk, `T` it is stopped, `Z` it ended, and its parent has not waited for it |
+| 11 | when it began, in milliseconds since the machine started |
+| 12 | how long it ran, in milliseconds |
+| 13 | the pages of its address space, 0 once it ended |
+| 14 | the name of its program, at most 15 octets, up to the end of the line; it may have blanks, and a new line in it is written `?` |
+
+A read gives as many whole lines as fit, and 0 after the last; `EINVAL` if not even one fits. A write is `EINVAL`, and the mode of the file on the system disk lets nobody try.
+
 ### The screen and the pointer
 
 `/dev/screen`, major number 2, and `/dev/pointer`, major number 3, give programs the screen and the pointer of the full platform ([spec §9.8](../spec/09-platform.md#screen), ADR-0055). Unlike other files, they read and write **trytes**, not octets: a count is in trytes, and the data are words.
@@ -424,7 +441,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 
 `struct pollfd`, 8 octets: `fd` (4, `int`), `events` (2, `short`) and `revents` (2, `short`), which `ppoll` writes.
 
-`struct rusage`, 144 octets: the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
+`struct rusage`, 144 octets: the time that the processor worked for the process, in its program and in the kernel, at 0–15 (`ru_utime`, a `struct timeval`: seconds and microseconds, `long`), the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
 
 `struct sysinfo`, 112 octets: `uptime` in seconds (0–7), `totalram` (32–39), the memory that programs may use, `freeram` (40–47), `bufferram` (56–63), the pages of programs that no process runs, which are free when they are wanted, `procs` (80–81), the processes, and `mem_unit` (104–107), the trytes of the unit of memory: 2187. The rest is 0.
 

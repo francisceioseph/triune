@@ -66,6 +66,8 @@ word fileread(struct file *f, word dst, word n) {
                              : tty_read(f->tty, dst, n, f->nonblock);
         if (f->ip->major == POINTER_MAJOR)
             return pointerread(dst, n, f->nonblock);
+        if (f->ip->major == PROCESSES_MAJOR)
+            return proc_table(dst, n, &f->off);
         if (f->ip->major == NULL_MAJOR)
             return 0;
         return -EINVAL;

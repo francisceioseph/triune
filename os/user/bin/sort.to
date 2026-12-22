@@ -1,78 +1,338 @@
-// sort: writes the lines of files, or of standard input, in order: by
-// their octets, or with -n by the number they begin with; -r reverses the
-// order (ADR-0042).
+// sort: writes the lines of files, or of standard input, in order: by their
+// octets, or by the keys of -k (ADR-0042, ADR-0092).
+//
+//     sort [-cmu] [-bfnr] [-t SEPARATOR] [-k KEY]... [-o FILE] [FILE...]
+//
+// -n compares the numbers that keys begin with, -f takes small letters for
+// capitals, -b leaves out the blanks before a key and -r reverses the order. A
+// key is FIELD[.OCTET][bfnr][,FIELD[.OCTET][bfnr]]: where it begins and where it
+// ends, or the end of the line. -t gives what separates fields, in place of the
+// change from an octet to a blank. -u writes one of the lines that are the
+// same; -c only tells whether the lines are in order; -m is taken, for it is
+// what sort does.
 module Sort;
 
 import System;
 
-// A line and the key it is sorted by.
+// A key: where it is, and how it is compared.
+class Key {
+    int field;
+    int octet;
+    int lastField;                // 0 if the key goes to the end of the line
+    int lastOctet;                // 0 for all of the field
+    bool blanks;
+    bool folds;
+    bool numeric;
+    bool reverse;
+    bool own;                     // it has letters of its own, and not those of all
+
+    // Takes a letter; returns whether there is such a one.
+    func take(_ c: int) -> bool {
+        _blanks = _blanks || c == 'b';
+        _folds = _folds || c == 'f';
+        _numeric = _numeric || c == 'n';
+        _reverse = _reverse || c == 'r';
+        return c == 'b' || c == 'f' || c == 'n' || c == 'r';
+    }
+}
+
+// A line and the text and number of each key.
 class Line {
     readonly TOString text;
-    readonly long number;
+    TOArray<TOString> keys;
+    long number;                  // of the first key
 
     init(text: TOString) {
         super.init();
         _text = text;
-        _number = text.longValue();
+        _keys = TOArray();
     }
 }
 
-// Adds the lines of f to lines, each ending with a new line.
-func gather(_ f: TOFile, _ lines: TOArray<Line>) throws {
-    for (;;) {
-        guard let line = try f.readLine() else {
-            return;
-        }
-        TOString text = line;
-        if (text.octet(at: text.length() - 1) != '\n') {
-            text = text.appending("\n");
-        }
-        lines.add(Line(text: text));
+private int separator = -1;
+
+// The number that s begins with, times 10^6, so that six of its decimals count.
+func number(_ s: TOString) -> long {
+    int i = 0;
+    int n = s.length();
+    while (i < n && (s.octet(at: i) == ' ' || s.octet(at: i) == '\t')) {
+        i++;
     }
+    bool negative = i < n && s.octet(at: i) == '-';
+    i += negative ? 1 : 0;
+    long v = 0;
+    int decimals = -1;
+    for (; i < n && decimals < 6; i++) {
+        int c = s.octet(at: i);
+        if (c == '.' && decimals < 0) {
+            decimals = 0;
+        } else if (c >= '0' && c <= '9') {
+            v = v * 10 + c - '0';
+            decimals += decimals < 0 ? 0 : 1;
+        } else {
+            break;
+        }
+    }
+    for (int k = decimals < 0 ? 0 : decimals; k < 6; k++) {
+        v *= 10;
+    }
+    return negative ? -v : v;
+}
+
+func isBlank(_ c: int) -> bool {
+    return c == ' ' || c == '\t';
+}
+
+// Where the field k of s begins, from 1 on; its length if there is none. The
+// blanks before a field are a part of it.
+func start(_ s: TOString, _ k: int) -> int {
+    int n = s.length();
+    int i = 0;
+    for (; k > 1 && i < n; k--) {
+        if (separator >= 0) {
+            while (i < n && s.octet(at: i) != separator) {
+                i++;
+            }
+            if (i == n) {
+                return n;
+            }
+            i++;
+        } else {
+            while (i < n && isBlank(s.octet(at: i))) {
+                i++;
+            }
+            while (i < n && !isBlank(s.octet(at: i))) {
+                i++;
+            }
+        }
+    }
+    return i;
+}
+
+// The octet after the field that begins at i.
+func finish(_ s: TOString, _ from: int) -> int {
+    int i = from;
+    int n = s.length();
+    if (separator < 0) {
+        while (i < n && isBlank(s.octet(at: i))) {
+            i++;
+        }
+    }
+    while (i < n && (separator < 0 ? !isBlank(s.octet(at: i)) : s.octet(at: i) != separator)) {
+        i++;
+    }
+    return i;
+}
+
+// The part of s that k is.
+func part(_ s: TOString, _ k: Key) -> TOString {
+    int n = s.length();
+    int from = start(s, k.field);
+    if (k.blanks) {
+        while (from < n && isBlank(s.octet(at: from))) {
+            from++;
+        }
+    }
+    from = from + k.octet - 1 > n ? n : from + k.octet - 1;
+    int to = n;
+    if (k.lastField > 0) {
+        to = start(s, k.lastField);
+        if (k.lastOctet == 0) {
+            to = finish(s, to);
+        } else {
+            if (k.blanks) {
+                while (to < n && isBlank(s.octet(at: to))) {
+                    to++;
+                }
+            }
+            to = to + k.lastOctet > n ? n : to + k.lastOctet;
+        }
+    }
+    TOString text = to <= from ? "" : s.substring(from: from, to: to);
+    return k.folds ? text.lowercased() : text;
+}
+
+// Reads a key as -k gives it; nil if it is wrong.
+func key(_ text: TOString) -> Key? {
+    Key k = Key();
+    int i = 0;
+    int n = text.length();
+    int found[4] = {0, 0, 0, 0};
+    for (int side = 0; side < 2; side++) {
+        for (int m = 0; m < 2; m++) {
+            if (m == 1) {
+                if (i == n || text.octet(at: i) != '.') {
+                    break;
+                }
+                i++;
+            }
+            int from = i;
+            while (i < n && text.octet(at: i) >= '0' && text.octet(at: i) <= '9') {
+                found[2 * side + m] = found[2 * side + m] * 10 + text.octet(at: i) - '0';
+                i++;
+            }
+            if (i == from) {
+                return nil;
+            }
+        }
+        while (i < n && text.octet(at: i) != ',') {
+            if (!k.take(text.octet(at: i))) {
+                return nil;
+            }
+            k.own = true;
+            i++;
+        }
+        if (i == n) {
+            break;
+        }
+        if (side == 1) {
+            return nil;
+        }
+        i++;
+    }
+    if (found[0] == 0 || (i > 0 && text.octet(at: n - 1) == ',')) {
+        return nil;
+    }
+    k.field = found[0];
+    k.octet = found[1] == 0 ? 1 : found[1];
+    k.lastField = found[2];
+    k.lastOctet = found[3];
+    return k;
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    bool reverse = false;
-    bool numeric = false;
-    int i = 1;
-    for (; i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1; i++) {
-        TOString flag = args.at(i);
-        for (int k = 1; k < flag.length(); k++) {
-            int c = flag.octet(at: k);
-            if (c == 'r') {
-                reverse = true;
-            } else if (c == 'n') {
-                numeric = true;
-            } else {
-                try? TOFile.standardError().write("usage: sort [-rn] [FILE...]\n");
+    TOString form = "sort [-cmu] [-bfnr] [-t SEPARATOR] [-k KEY]... [-o FILE] [FILE...]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "bcfk:mno:rt:u");
+    Key whole = Key();
+    whole.field = 1;
+    whole.octet = 1;
+    TOArray<Key> keys = TOArray();
+    bool checks = false;
+    bool unique = false;
+    TOString? target = nil;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'c': checks = true; break;
+        case 'm': break;
+        case 'u': unique = true; break;
+        case 'o': target = options.value(); break;
+        case 't':
+            if (options.value().length() != 1) {
+                return usage(form);
+            }
+            separator = options.value().octet(at: 0);
+            break;
+        case 'k': {
+            guard let k = key(options.value()) else {
+                try? TOFile.standardError().write("sort: not a key: ".appending(options.value()).appending("\n"));
                 return 2;
+            }
+            keys.add(k);
+            break;
+        }
+        default:
+            if (!whole.take(c)) {
+                return usage(form);
             }
         }
     }
-    TOArray<Line> lines = TOArray();
-    do {
-        if (i == args.count()) {
-            try gather(TOFile.standardInput(), lines);
+    for (int i = 0; i < keys.count(); i++) {
+        Key k = keys.at(i);
+        if (!k.own) {
+            k.blanks = whole.blanks;
+            k.folds = whole.folds;
+            k.numeric = whole.numeric;
+            k.reverse = whole.reverse;
         }
-        for (; i < args.count(); i++) {
-            TOFile f = try TOFile.reading(args.at(i));
-            try gather(f, lines);
+    }
+    // Without a letter or a key, the lines are compared and nothing else.
+    bool plain = keys.count() == 0 && !whole.blanks && !whole.folds && !whole.numeric;
+    if (keys.count() == 0) {
+        keys.add(whole);
+    }
+    bool backwards = whole.reverse;
+    Key first = keys.at(0);
+    // The order of two lines by their keys.
+    (Line, Line) -> trit byKeys = { (a: Line, b: Line) -> trit in
+        if (plain) {
+            trit order = a.text.compare(b.text);
+            return backwards ? -order : order;
+        }
+        if (first.numeric) {
+            trit order = a.number <=> b.number;
+            if (order != 0) {
+                return first.reverse ? -order : order;
+            }
+        }
+        for (int i = first.numeric ? 1 : 0; i < keys.count(); i++) {
+            Key k = keys.at(i);
+            trit order = k.numeric ? number(a.keys.at(i)) <=> number(b.keys.at(i)) : a.keys.at(i).compare(b.keys.at(i));
+            if (order != 0) {
+                return k.reverse ? -order : order;
+            }
+        }
+        return 0;
+    };
+    TOArray<Line> lines = TOArray();
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        args.add("-");
+    }
+    do {
+        for (int i = 0; i < args.count(); i++) {
+            TOFile f = try TOFile.input(args.at(i));
+            for (;;) {
+                guard let text = try f.readLine() else {
+                    break;
+                }
+                Line line = Line(text: text.withoutNewLine());
+                for (int k = 0; k < keys.count() && !plain; k++) {
+                    line.keys.add(part(line.text, keys.at(k)));
+                }
+                if (first.numeric) {
+                    line.number = number(line.keys.at(0));
+                }
+                lines.add(line);
+            }
             f.close();
         }
-        // By the number with -n, then by the octets, so that the order is
-        // the same whatever the order of the input.
-        lines.sort(by: { (a: Line, b: Line) -> trit in
-            trit order = numeric ? a.number <=> b.number : 0;
-            if (order == 0) {
-                order = a.text.compare(b.text);
+        if (checks) {
+            for (int i = 1; i < lines.count(); i++) {
+                trit order = byKeys(lines.at(i - 1), lines.at(i));
+                if (order > 0 || (order == 0 && unique)) {
+                    try TOFile.standardError().write("sort: line \(i + 1) is out of order: \(lines.at(i).text)\n");
+                    return 1;
+                }
             }
-            return reverse ? -order : order;
+            return 0;
+        }
+        // Lines whose keys are the same go by their octets, so that the order is
+        // the same whatever that of the input; but -u keeps the first.
+        lines.sort(by: { (a: Line, b: Line) -> trit in
+            trit order = byKeys(a, b);
+            if (order == 0 && !unique && !plain) {
+                order = a.text.compare(b.text);
+                order = backwards ? -order : order;
+            }
+            return order;
         });
         TOFile out = TOFile.standardOutput();
-        for (int k = 0; k < lines.count(); k++) {
-            try out.write(lines.at(k).text);
+        if (target) {
+            out = try TOFile.writing(target ?? "");
         }
+        TOData made = TOData();
+        for (int i = 0; i < lines.count(); i++) {
+            if (unique && i > 0 && byKeys(lines.at(i - 1), lines.at(i)) == 0) {
+                continue;
+            }
+            made.append(string: lines.at(i).text);
+            made.append(string: "\n");
+            if (made.count() > 4000) {
+                try out.write(data: made);
+                made = TOData();
+            }
+        }
+        try out.write(data: made);
     } catch let e {
         e.report(program: "sort");
         return 2;

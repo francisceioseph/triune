@@ -1,0 +1,741 @@
+// tar: keeps files in one, in the format ustar of POSIX (ADR-0092):
+//
+//     tar -c [-v] [-f ARCHIVE] [-C DIRECTORY] FILE...
+//     tar -x [-kmpv] [-f ARCHIVE] [-C DIRECTORY] [FILE...]
+//     tar -t [-v] [-f ARCHIVE] [FILE...]
+//
+// The first word may be without its '-', as in tar cf. The archive is standard
+// input or output without -f. -v writes the names, -p keeps all of the modes, -m
+// does not keep the times, -k leaves files that are there alone, and -C goes to a
+// directory first. A name too long for the header goes in one of pax, and those
+// of pax and GNU are read.
+//
+// An archive cannot write outside the directory: a '/' that begins a name goes,
+// a name with ".." is refused, and symbolic links that lead out are made last.
+module Tar;
+
+import System;
+
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/stat.h";
+cimport "unistd.h";
+
+private bool verbose = false;
+private bool keepsModes = false;
+private bool keepsTimes = true;
+private bool keepsFiles = false;
+private int status = 0;
+
+func complain(_ text: TOString) {
+    try? TOFile.standardError().write("tar: ".appending(text).appending("\n"));
+    status = 1;
+}
+
+// ---- Writing ----
+
+// Puts n in octal at p, in size octets with a 0 at the end.
+func octal(_ p: char *, _ size: int, _ n: long) {
+    p[size - 1] = 0;
+    for (int i = size - 2; i >= 0; i--) {
+        p[i] = (char)('0' + n % 8);
+        n /= 8;
+    }
+}
+
+func put(_ p: char *, _ size: int, _ s: TOString) {
+    memcpy(p, s.cString(), s.length() < size ? s.length() : size);
+}
+
+class Writer {
+    private TOFile out;
+    private long blocks;
+    // The files of more than one link, by their numbers.
+    private TODictionary<TONumber, TOString> linked;
+
+    init(_ f: TOFile) {
+        super.init();
+        out = f;
+        linked = TODictionary();
+    }
+
+    // Writes n octets, and 0s up to the end of the block.
+    func block(_ p: const char *, _ n: int) throws {
+        try out.write(octets: p, count: n);
+        char zeros[512];
+        memset(zeros, 0, 512);
+        int rest = n % 512 == 0 ? 0 : 512 - n % 512;
+        try out.write(octets: zeros, count: rest);
+        blocks = blocks + (n + rest) / 512;
+    }
+
+    // Writes the header of a file, and before it one of pax for what does not
+    // fit there.
+    func header(_ name: TOString, _ st: TOFileStatus, _ size: long, _ type: int, _ target: TOString) throws {
+        char h[512];
+        memset(h, 0, 512);
+        TOString short_ = name;
+        TOString prefix = "";
+        if (name.length() > 100) {
+            // The part before a '/' may go in the prefix.
+            for (int i = name.length() - 101; i < name.length() - 1 && i <= 155; i++) {
+                if (i > 0 && name.octet(at: i) == '/') {
+                    prefix = name.substring(from: 0, to: i);
+                    short_ = name.substring(from: i + 1);
+                    break;
+                }
+            }
+        }
+        TOString records = "";
+        if (short_.length() > 100) {
+            records = records.appending(record("path", name));
+        }
+        if (target.length() > 100) {
+            records = records.appending(record("linkpath", target));
+        }
+        if (records.length() > 0) {
+            try self.header("PaxHeaders/x", st, records.length(), 'x', "");
+            try self.block(records.cString(), records.length());
+        }
+        put(h, 100, short_);
+        octal(h + 100, 8, st.mode);
+        octal(h + 108, 8, st.owner);
+        octal(h + 116, 8, st.group);
+        octal(h + 124, 12, size);
+        octal(h + 136, 12, st.modified < 0 ? 0 : st.modified);
+        h[156] = (char)type;
+        put(h + 157, 100, target);
+        memcpy(h + 257, c"ustar\00000", 8);
+        put(h + 265, 31, TOUser.name(ofUser: st.owner));
+        put(h + 297, 31, TOUser.name(ofGroup: st.group));
+        octal(h + 329, 8, 0);
+        octal(h + 337, 8, 0);
+        put(h + 345, 155, prefix);
+        memset(h + 148, ' ', 8);
+        long sum = 0;
+        for (int i = 0; i < 512; i++) {
+            sum += (unsigned char)h[i];
+        }
+        octal(h + 148, 7, sum);
+        try self.block(h, 512);
+    }
+
+    // Writes the file at path and, of a directory, what is in it.
+    func add(_ path: TOString) throws {
+        TOFileStatus? found = nil;
+        do {
+            found = try TOFileStatus.ofLink(path);
+        } catch let e {
+            e.report(program: "tar");
+            status = 1;
+            return;
+        }
+        guard let st = found else {
+            return;
+        }
+        // What leads out of the directory is not a part of the name.
+        TOArray<TOString> parts = path.components(separatedBy: "/");
+        TOArray<TOString> kept = TOArray();
+        for (int i = 0; i < parts.count(); i++) {
+            if (parts.at(i).isEqual("..")) {
+                kept = TOArray();
+            } else if (kept.count() > 0 || parts.at(i).length() > 0) {
+                kept.add(parts.at(i));
+            }
+        }
+        TOString name = kept.joined(separator: "/");
+        if (st.isDevice) {
+            complain(path.appending(" is a device, which is left out"));
+            return;
+        }
+        if (verbose) {
+            try TOFile.standardError().write(name.appending(st.isDirectory ? "/\n" : "\n"));
+        }
+        if (st.isLink) {
+            TOString target = try TOFile.target(of: path);
+            try self.header(name, st, 0, '2', target);
+            return;
+        }
+        if (st.isDirectory) {
+            bool slash = name.length() == 0 || name.octet(at: name.length() - 1) == '/';
+            if (name.length() > 0) {
+                try self.header(slash ? name : name.appending("/"), st, 0, '5', "");
+            }
+            TOArray<TOString> names = try TODirectory.names(at: path);
+            names = names.sorted();
+            for (int i = 0; i < names.count(); i++) {
+                if (!names.at(i).isEqual(".") && !names.at(i).isEqual("..")) {
+                    bool ends = path.octet(at: path.length() - 1) == '/';
+                    try self.add(ends ? path.appending(names.at(i)) : TOPath.joining(path, names.at(i)));
+                }
+            }
+            return;
+        }
+        if (st.links > 1) {
+            TOString? first = linked.object(forKey: #(st.identifier));
+            if (first) {
+                try self.header(name, st, 0, '1', first ?? "");
+                return;
+            }
+            linked.set(name, forKey: #(st.identifier));
+        }
+        TOFile? opened = nil;
+        do {
+            opened = try TOFile.reading(path);
+        } catch let e {
+            e.report(program: "tar");
+            status = 1;
+        }
+        guard let f = opened else {
+            return;
+        }
+        try self.header(name, st, st.size, '0', "");
+        // As many octets as the header says, whatever happens to the file.
+        long left = st.size;
+        while (left > 0) {
+            TOData d = try f.read(max: left < 4096 ? (int)left : 4096);
+            // Whole blocks, but for the last.
+            while (d.count() % 512 != 0 && d.count() < left) {
+                TOData more = try f.read(max: 512 - d.count() % 512);
+                if (more.count() == 0) {
+                    complain(path.appending(" became shorter; 0s take the place of the rest"));
+                    char *zeros = (char *)calloc(1, 512);
+                    while (d.count() < left) {
+                        long k = left - d.count();
+                        d.append(octets: zeros, count: k < 512 ? (int)k : 512);
+                    }
+                    free(zeros);
+                    break;
+                }
+                d.append(more);
+            }
+            if (d.count() == 0) {
+                throw TOError(message: path.appending(" became empty"));
+            }
+            try self.block((const char *)d.octets(), d.count());
+            left -= d.count();
+        }
+        f.close();
+    }
+
+    // Two blocks of 0 end an archive, whose length is of whole records of 20.
+    func finish() throws {
+        char zeros[512];
+        memset(zeros, 0, 512);
+        try self.block(zeros, 512);
+        try self.block(zeros, 512);
+        while (blocks % 20 != 0) {
+            try self.block(zeros, 512);
+        }
+    }
+}
+
+// A record of pax, which begins with its length.
+func record(_ key: TOString, _ value: TOString) -> TOString {
+    int n = key.length() + value.length() + 3;
+    int digits = 1;
+    while (#(n + digits).description().length() > digits) {
+        digits++;
+    }
+    return "\(n + digits) \(key)=\(value)\n";
+}
+
+// ---- Reading ----
+
+// What a header says.
+class Entry {
+    TOString name;
+    TOString target;
+    long size;
+    int mode;
+    int owner;
+    int group;
+    TOString user;
+    TOString team;
+    long time;
+    int type;
+}
+
+func number(_ p: const char *, _ size: int) -> long {
+    long n = 0;
+    int i = 0;
+    while (i < size && p[i] == ' ') {
+        i++;
+    }
+    for (; i < size && p[i] >= '0' && p[i] <= '7'; i++) {
+        n = n * 8 + p[i] - '0';
+    }
+    return n;
+}
+
+func text(_ p: const char *, _ size: int) -> TOString {
+    TOData d = TOData();
+    d.append(octets: p, count: (int)strnlen(p, size));
+    return d.string();
+}
+
+class Reader {
+    private TOFile input;
+    private long left;            // octets of the file that have not been read
+    private long pad;
+    private TOString name;        // of the next file, from pax or GNU, or ""
+    private TOString target;
+    private TOArray<Entry> later; // directories and links, to finish at the end
+
+    init(_ f: TOFile) {
+        super.init();
+        input = f;
+        name = "";
+        target = "";
+        later = TOArray();
+    }
+
+    // Exactly n octets, or none at the end of the archive.
+    func take(_ n: int) throws -> TOData {
+        TOData all = TOData();
+        while (all.count() < n) {
+            TOData d = try input.read(max: n - all.count());
+            if (d.count() == 0) {
+                if (all.count() == 0) {
+                    return all;
+                }
+                throw TOError(message: "the archive ends too soon");
+            }
+            all.append(d);
+        }
+        return all;
+    }
+
+    // The next part of the file, at most 4096 octets; empty at its end.
+    func part() throws -> TOData {
+        if (left == 0) {
+            if (pad > 0) {
+                TOData d = try self.take((int)pad);
+                pad = 0;
+            }
+            return TOData();
+        }
+        TOData d = try self.take(left < 4096 ? (int)left : 4096);
+        if (d.count() == 0) {
+            throw TOError(message: "the archive ends too soon");
+        }
+        left = left - d.count();
+        return d;
+    }
+
+    func skip() throws {
+        for (;;) {
+            TOData d = try self.part();
+            if (d.count() == 0) {
+                return;
+            }
+        }
+    }
+
+    // All of the file, for a header of pax or GNU.
+    func all() throws -> TOData {
+        TOData out = TOData();
+        if (left > 65536) {
+            throw TOError(message: "a header of the archive is too long");
+        }
+        for (;;) {
+            TOData d = try self.part();
+            if (d.count() == 0) {
+                return out;
+            }
+            out.append(d);
+        }
+    }
+
+    // The next header; nil at the end.
+    func next() throws -> Entry? {
+        for (;;) {
+            TOData d = try self.take(512);
+            if (d.count() == 0) {
+                return nil;
+            }
+            const char *h = (const char *)d.octets();
+            long sum = 0;
+            bool empty = true;
+            for (int i = 0; i < 512; i++) {
+                sum += i >= 148 && i < 156 ? ' ' : (unsigned char)h[i];
+                empty = empty && h[i] == 0;
+            }
+            if (empty) {
+                return nil;
+            }
+            if (sum != number(h + 148, 8)) {
+                throw TOError(message: "this is not an archive, or a header of it is wrong");
+            }
+            Entry e = Entry();
+            e.type = h[156] == 0 ? '0' : h[156];
+            e.name = text(h, 100);
+            if (memcmp(h + 257, c"ustar\0", 6) == 0 && h[345]) {
+                e.name = text(h + 345, 155).appending("/").appending(e.name);
+            }
+            e.mode = (int)(number(h + 100, 8) & 07777);
+            e.owner = (int)number(h + 108, 8);
+            e.group = (int)number(h + 116, 8);
+            e.size = number(h + 124, 12);
+            e.time = number(h + 136, 12);
+            e.target = text(h + 157, 100);
+            e.user = text(h + 265, 32);
+            e.team = text(h + 297, 32);
+            // Links and directories have no octets, whatever they say.
+            if (e.type >= '1' && e.type <= '6') {
+                e.size = 0;
+            }
+            left = e.size;
+            pad = (512 - e.size % 512) % 512;
+            if (e.type == 'x') {
+                TOData records = try self.all();
+                try self.records(records.string());
+                continue;
+            }
+            if (e.type == 'g') {
+                try self.skip();
+                continue;
+            }
+            if (e.type == 'L' || e.type == 'K') {
+                TOData long_ = try self.all();
+                TOString value = text((const char *)long_.octets(), long_.count());
+                if (e.type == 'L') {
+                    name = value;
+                } else {
+                    target = value;
+                }
+                continue;
+            }
+            if (name.length() > 0) {
+                e.name = name;
+            }
+            if (target.length() > 0) {
+                e.target = target;
+            }
+            name = "";
+            target = "";
+            if (e.type == '0' && e.name.length() > 0 && e.name.octet(at: e.name.length() - 1) == '/') {
+                e.type = '5';
+            }
+            return e;
+        }
+    }
+
+    // Takes the names that records of pax give.
+    func records(_ all: TOString) throws {
+        int i = 0;
+        while (i < all.length()) {
+            int length = (int)all.substring(from: i).longValue();
+            if (length < 5 || i + length > all.length()) {
+                throw TOError(message: "a header of pax is wrong");
+            }
+            TOString one = all.substring(from: i, to: i + length - 1);
+            one = one.substring(from: #(length).description().length() + 1);
+            if (one.hasPrefix("path=")) {
+                name = one.substring(from: 5);
+            } else if (one.hasPrefix("linkpath=")) {
+                target = one.substring(from: 9);
+            }
+            i += length;
+        }
+    }
+
+    // The name that e has here, or nil if it leads out.
+    func safe(_ path: TOString) -> TOString? {
+        TOString inside = path;
+        while (inside.hasPrefix("/")) {
+            inside = inside.substring(from: 1);
+        }
+        while (inside.length() > 1 && inside.octet(at: inside.length() - 1) == '/') {
+            inside = inside.substring(from: 0, to: inside.length() - 1);
+        }
+        TOArray<TOString> parts = inside.components(separatedBy: "/");
+        for (int i = 0; i < parts.count(); i++) {
+            if (parts.at(i).isEqual("..")) {
+                return nil;
+            }
+        }
+        return inside.length() == 0 ? "." : inside;
+    }
+
+    // Makes the directories above path.
+    func makeAbove(_ path: TOString) throws {
+        for (int i = 1; i < path.length(); i++) {
+            if (path.octet(at: i) == '/') {
+                TOString above = path.substring(from: 0, to: i);
+                if (!TOFile.exists(above)) {
+                    try TODirectory.make(above);
+                }
+            }
+        }
+    }
+
+    // Gives what is at path its owner, mode and times. A mode without -p loses
+    // what the umask holds, and who does not own a file cannot give it away.
+    func settle(_ e: Entry, _ path: TOString) throws {
+        int mode = keepsModes || geteuid() == 0 ? e.mode : e.mode & 0777;
+        if (!keepsModes) {
+            mode_t mask = umask(0);
+            umask(mask);
+            mode = mode & ~(int)mask;
+        }
+        if (geteuid() == 0) {
+            TOUser? user = e.user.length() > 0 ? TOUser.named(e.user) : nil;
+            int owner = user ? user?.identifier : e.owner;
+            int group = e.team.length() > 0 ? TOUser.group(named: e.team) : -1;
+            try TOFile.setOwner(owner, group: group < 0 ? e.group : group, of: path, link: false);
+        }
+        try TOFile.setMode(mode, of: path);
+        if (keepsTimes) {
+            try TOFile.setTimes(accessed: e.time, modified: e.time, of: path);
+        }
+    }
+
+    func extract(_ e: Entry) throws {
+        TOString? inside = self.safe(e.name);
+        guard let path = inside else {
+            complain(e.name.appending(" leads out of the directory, and is left out"));
+            return;
+        }
+        try self.makeAbove(path);
+        TOFileStatus? there = try? TOFileStatus.ofLink(path);
+        if (there && keepsFiles && e.type != '5') {
+            complain(path.appending(" is there already"));
+            return;
+        }
+        if (e.type == '5') {
+            if (!there?.isDirectory) {
+                if (there) {
+                    try TOFile.remove(path);
+                }
+                try TODirectory.make(path, mode: 0700);
+            }
+            // Its mode may be such that nothing can be put in it, and its time
+            // changes when something is.
+            later.add(e);
+            return;
+        }
+        if (there && !there?.isDirectory) {
+            // Not written over, for it may be a link.
+            try TOFile.remove(path);
+        }
+        if (e.type == '2') {
+            if (e.target.hasPrefix("/") || !self.safe(e.target)) {
+                later.add(e);
+            } else {
+                try TOFile.linkSymbolically(path, to: e.target);
+            }
+            return;
+        }
+        if (e.type == '1') {
+            TOString? first = self.safe(e.target);
+            guard let old = first else {
+                complain(e.name.appending(" is a link that leads out, and is left out"));
+                return;
+            }
+            try TOFile.link(old, to: path);
+            return;
+        }
+        if (e.type != '0' && e.type != '7') {
+            complain(e.name.appending(" is of a kind that is not here, and is left out"));
+            return;
+        }
+        TOFile f = try TOFile.creating(path);
+        for (;;) {
+            TOData d = try self.part();
+            if (d.count() == 0) {
+                break;
+            }
+            try f.write(data: d);
+        }
+        f.close();
+        try self.settle(e, path);
+    }
+
+    // Links that lead out, and then directories, the innermost first.
+    func finish() {
+        for (int i = later.count() - 1; i >= 0; i--) {
+            Entry e = later.at(i);
+            TOString path = self.safe(e.name) ?? ".";
+            do {
+                if (e.type == '2') {
+                    try TOFile.linkSymbolically(path, to: e.target);
+                }
+            } catch let error {
+                error.report(program: "tar");
+                status = 1;
+            }
+        }
+        for (int i = later.count() - 1; i >= 0; i--) {
+            Entry e = later.at(i);
+            do {
+                if (e.type == '5') {
+                    try self.settle(e, self.safe(e.name) ?? ".");
+                }
+            } catch let error {
+                error.report(program: "tar");
+                status = 1;
+            }
+        }
+    }
+
+    // The line of e for -t, as ls -l shows files.
+    func line(_ e: Entry) -> TOString {
+        if (!verbose) {
+            return e.name;
+        }
+        const char *all = c"rwxrwxrwx";
+        char mode[11];
+        mode[0] = e.type == '5' ? 'd' : e.type == '2' ? 'l' : e.type == '1' ? 'h' : '-';
+        for (int i = 0; i < 9; i++) {
+            mode[i + 1] = ((e.mode >> (8 - i)) & 1) != 0 ? all[i] : '-';
+        }
+        mode[10] = 0;
+        TOString owner = e.user.length() > 0 ? e.user : #(e.owner).description();
+        TOString group = e.team.length() > 0 ? e.team : #(e.group).description();
+        TOString to = e.type == '2' ? " -> " : e.type == '1' ? " link to " : "";
+        TOString size = #(e.size).description().padded(toWidth: 18 - owner.length() - group.length());
+        return TOString(cString: mode).appending(" \(owner)/\(group) \(size) ")
+            .appending(TODate(seconds: e.time).formatted("%Y-%m-%d %H:%M")).appending(" ").appending(e.name)
+            .appending(to).appending(to.length() > 0 ? e.target : "");
+    }
+
+    // Goes through the archive, for the files wanted or all of them.
+    func run(_ wanted: TOArray<TOString>, extracts: bool) throws {
+        TOArray<TONumber> seen = TOArray();
+        for (int i = 0; i < wanted.count(); i++) {
+            seen.add(#(0));
+        }
+        for (;;) {
+            Entry? found = try self.next();
+            guard let e = found else {
+                break;
+            }
+            bool chosen = wanted.count() == 0;
+            for (int i = 0; i < wanted.count(); i++) {
+                TOString w = self.safe(wanted.at(i)) ?? wanted.at(i);
+                TOString n = self.safe(e.name) ?? e.name;
+                if (n.isEqual(w) || n.hasPrefix(w.appending("/"))) {
+                    chosen = true;
+                    seen.remove(at: i);
+                    seen.insert(#(1), at: i);
+                }
+            }
+            if (chosen) {
+                if (!extracts) {
+                    try TOFile.standardOutput().write(self.line(e).appending("\n"));
+                } else {
+                    if (verbose) {
+                        try TOFile.standardError().write(e.name.appending("\n"));
+                    }
+                    do {
+                        try self.extract(e);
+                    } catch let error as TOSystemError {
+                        error.report(program: "tar");
+                        status = 1;
+                    }
+                }
+            }
+            try self.skip();
+        }
+        for (int i = 0; i < wanted.count(); i++) {
+            if (seen.at(i).longValue == 0) {
+                complain(wanted.at(i).appending(" is not in the archive"));
+            }
+        }
+        if (extracts) {
+            self.finish();
+        }
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "tar (-c | -x | -t) [-kmpv] [-f ARCHIVE] [-C DIRECTORY] [FILE...]";
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOArray<TOString> files = TOArray();
+    TOString archive = "-";
+    int what = 0;
+    TOString? directory = nil;
+    bool options = true;
+    for (int i = 1; i < args.count(); i++) {
+        TOString word = args.at(i);
+        if (word.isEqual("--") && options) {
+            options = false;
+            continue;
+        }
+        bool dash = word.hasPrefix("-") && word.length() > 1;
+        if (!options || (!dash && i > 1)) {
+            files.add(word);
+            continue;
+        }
+        for (int k = dash ? 1 : 0; k < word.length(); k++) {
+            int c = word.octet(at: k);
+            if (c == 'f' || c == 'C') {
+                TOString value = "";
+                if (dash && k + 1 < word.length()) {
+                    value = word.substring(from: k + 1);
+                    k = word.length();
+                } else {
+                    // Also in "tar fc a", the values come after the word.
+                    i++;
+                    if (i == args.count()) {
+                        return usage(form);
+                    }
+                    value = args.at(i);
+                }
+                if (c == 'f') {
+                    archive = value;
+                } else {
+                    directory = value;
+                }
+                continue;
+            }
+            switch (c) {
+            case 'c':
+            case 't':
+            case 'x':
+                if (what != 0) {
+                    return usage(form);
+                }
+                what = c;
+                break;
+            case 'k': keepsFiles = true; break;
+            case 'm': keepsTimes = false; break;
+            case 'p': keepsModes = true; break;
+            case 'v': verbose = true; break;
+            default: return usage(form);
+            }
+        }
+    }
+    if (what == 0 || (what == 'c' && files.count() == 0)) {
+        return usage(form);
+    }
+    do {
+        if (what == 'c') {
+            TOFile out = TOFile.standardOutput();
+            if (!archive.isEqual("-")) {
+                out = try TOFile.writing(archive);
+            }
+            try enter(directory);
+            Writer w = Writer(out);
+            for (int i = 0; i < files.count(); i++) {
+                try w.add(files.at(i));
+            }
+            try w.finish();
+        } else {
+            TOFile f = try TOFile.input(archive);
+            try enter(directory);
+            try Reader(f).run(files, extracts: what == 'x');
+        }
+    } catch let e {
+        e.report(program: "tar");
+        return 2;
+    }
+    return status;
+}
+
+func enter(_ directory: TOString?) throws {
+    if (directory) {
+        try TOPath.setCurrent(directory ?? ".");
+    }
+}

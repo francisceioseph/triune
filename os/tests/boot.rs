@@ -146,7 +146,7 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          /home/me $ ls /bin\n\
-         [\ncalc\ncat\nchmod\nchown\nclear\ncp\ndate\necho\nedit\nenv\nfalse\nfault\nfiles\ngallery\ngrep\nhead\nhello\nid\ninit\nkill\nkilo\nln\nls\nmkdir\nmore\nmv\npaint\nprintf\npwd\nreadlink\nrm\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntee\ntest\ntouch\ntrits\ntrue\nuname\nuniq\nwc\nworkspace\nyes\nzforth\nzoo\n\
+         [\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfiles\nfind\ngallery\ngrep\nhead\nhello\nid\ninit\nkill\nkilo\nln\nls\nmake\nman\nmkdir\nmore\nmv\npaint\nprintf\nps\npwd\nreadlink\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nworkspace\nxargs\nyes\nzforth\nzoo\n\
          /home/me $ mkdir w\n\
          /home/me $ cd w\n\
          /home/me/w $ echo 'ternary is balanced' > notes.txt\n\
@@ -262,18 +262,24 @@ fn the_utilities_in_tobjc_behave_as_in_c() {
          / $ wc -l /tmp/a /tmp/a\n      2 /tmp/a\n      2 /tmp/a\n      4 total\n\
          / $ wc -cw /tmp/a\n      5      27 /tmp/a\n\
          / $ echo six seven | wc\n      1       2      10\n\
-         / $ wc -x /tmp/a\nwc: unknown option -x\n\
+         / $ wc -x /tmp/a\nwc: invalid option -- 'x'\n\
+         usage: wc [-clw] [FILE...]\n\
          / $ echo hidden > /tmp/.b\n\
          / $ ls /tmp\na\n\
          / $ ls -a /tmp\n.\n..\n.b\na\n\
-         / $ ls -l /tmp /dev\n-rw-r--r--   1 0     0           27 1970-01-01 a\ncrw-rw-rw-   1 0     0            0 1970-01-01 console\n\
+         / $ ls -l /tmp /dev\n\
+         /dev:\n\
+         crw-rw-rw-   1 0     0            0 1970-01-01 console\n\
          crw-rw-rw-   1 0     0            0 1970-01-01 ptmx\n\
          drwxr-xr-x   2 0     0         2187 1970-01-01 pts\n\
-         crw-rw-rw-   1 0     0            0 1970-01-01 tty\n\
+         crw-rw-rw-   1 0     0            0 1970-01-01 tty\n\n\
+         /tmp:\n\
+         -rw-r--r--   1 0     0           27 1970-01-01 a\n\
          / $ ls -al /tmp/a\n-rw-r--r--   1 0     0           27 1970-01-01 /tmp/a\n\
          / $ ls /\nbin\ndev\nlib\ntmp\n\
-         / $ ls /nothing /tmp\nls: /nothing: No such file or directory\na\n\
-         / $ ls -z\nls: unknown option -z\n\
+         / $ ls /nothing /tmp\nls: /nothing: No such file or directory\n/tmp:\na\n\
+         / $ ls -z\nls: invalid option -- 'z'\n\
+         usage: ls [-1aAdFilrRSt] [FILE...]\n\
          / $ wc /tmp/nothing /tmp/a\n\
          wc: /tmp/nothing: No such file or directory\n      2       5      27 /tmp/a\n      2       5      27 total\n\
          / $ exit\n"
@@ -346,7 +352,7 @@ fn the_file_utilities_in_tobjc_behave_as_in_c() {
          / $ mkdir /tmp/d\n\
          mkdir: /tmp/d: File exists\n\
          / $ mkdir\n\
-         usage: mkdir DIR...\n\
+         usage: mkdir [-p] [-m MODE] DIRECTORY...\n\
          / $ cd /tmp/d\n\
          /tmp/d $ pwd\n\
          /tmp/d\n\
@@ -360,7 +366,7 @@ fn the_file_utilities_in_tobjc_behave_as_in_c() {
          / $ cp /tmp/a /nodir/x\n\
          cp: /nodir/x: No such file or directory\n\
          / $ cp /tmp/a\n\
-         usage: cp [-r] FROM TO\n\
+         usage: cp [-fipr] FROM TO, or cp [-fipr] FILE... DIRECTORY\n\
          / $ exit\n"
     );
 }
@@ -410,10 +416,11 @@ fn grep_and_rm_in_tobjc_behave_as_in_c() {
          / $ grep four /tmp/a\n\
          \x20 four  five\n\
          / $ grep -v four /tmp/a /tmp/d/c\n\
-         one two three\n\
-         one two three\n\
+         /tmp/a:one two three\n\
+         /tmp/d/c:one two three\n\
          / $ grep -c o /tmp/a /tmp/d/c\n\
-         4\n\
+         /tmp/a:2\n\
+         /tmp/d/c:2\n\
          / $ grep -c zzz /tmp/a\n\
          0\n\
          / $ grep -v -c '' /tmp/a\n\
@@ -423,7 +430,7 @@ fn grep_and_rm_in_tobjc_behave_as_in_c() {
          / $ grep x /nothing\n\
          grep: /nothing: No such file or directory\n\
          / $ grep\n\
-         usage: grep [-v] [-c] STRING [FILE...]\n\
+         usage: grep [-EF] [-chHilnqrsvwx] [-e EXPRESSION] [-f FILE] [EXPRESSION] [FILE...]\n\
          / $ rm /tmp/d\n\
          rm: /tmp/d: Is a directory\n\
          / $ rm -d /tmp/d\n\
@@ -433,7 +440,7 @@ fn grep_and_rm_in_tobjc_behave_as_in_c() {
          / $ rm /nothing\n\
          rm: /nothing: No such file or directory\n\
          / $ rm\n\
-         usage: rm [-d] [-r] FILE...\n\
+         usage: rm [-dfir] FILE...\n\
          / $ cat /tmp/a\n\
          cat: /tmp/a: No such file or directory\n\
          / $ exit\n"
@@ -693,20 +700,26 @@ fn links_and_trees() {
             "a link to a folder",
             "a link to nothing",
             "cp: /a: Is a directory",
+            "/c:",
             "b",
             "dir",
             "f",
             "none",
+            "",
+            "/c/b:",
             "g",
             "/a/b",
             "nothing",
             "cp: /a/f and /a/f are the same file",
             "one",
             "cp: /a/b/a cannot go into itself",
+            "/a/b/a:",
             "b",
             "dir",
             "f",
             "none",
+            "",
+            "/a/b/a/b:",
             "g",
             "rm: /c: Is a directory",
             "rm: /c: No such file or directory",

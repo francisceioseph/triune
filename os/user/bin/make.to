@@ -1,0 +1,1070 @@
+// make: brings files up to date with those that they are made from, as a
+// makefile says (ADR-0092).
+//
+//     make [-BeiknqrsSt] [-C DIRECTORY] [-f MAKEFILE] [NAME=VALUE...] [TARGET...]
+//
+// It is the make of POSIX: rules, macros, inference rules .a.b: and .a:, include
+// and the special targets .PHONY, .SUFFIXES, .DEFAULT, .IGNORE, .SILENT and
+// .PRECIOUS. Of what others have, there are pattern rules %.b: %.a, and the
+// assignments :=, ::=, ?=, += and !=. It knows no rule by itself.
+module Make;
+
+import System;
+
+cimport "string.h";
+
+// The value of a macro, and where it comes from: 1 the environment, 2 a
+// makefile, 3 the command line. One that stands above another is kept.
+class Macro {
+    TOString value;
+    int origin;
+    bool expanded;                // the value has no more macros in it
+
+    init(_ v: TOString, _ o: int, _ e: bool) {
+        super.init();
+        _value = v;
+        _origin = o;
+        _expanded = e;
+    }
+}
+
+// A target, or the pattern of one, and how it is made.
+class Rule {
+    readonly TOString target;
+    TOArray<TOString> needs;
+    int last;                     // how many of them the last line gave
+    TOArray<TOString>? recipe;
+    TOString place;               // the makefile and line of the recipe
+    // While it is made.
+    int state;                    // 0 not looked at, 1 at work, 2 done, 3 failed
+    bool updated;                 // its recipe has run
+    TOArray<TOString> newer;      // for $?
+    TOString stem;
+    TOString source;              // for $< in an inference rule
+
+    init(_ t: TOString) {
+        super.init();
+        _target = t;
+        _needs = TOArray();
+        _newer = TOArray();
+        _place = "";
+        _stem = "";
+        _source = "";
+    }
+
+    // The recipe comes with the needs of its own line, which go first.
+    func give(_ commands: TOArray<TOString>?) {
+        _recipe = commands;
+        TOArray<TOString> all = TOArray();
+        int others = _needs.count() - _last;
+        for (int i = 0; i < _needs.count(); i++) {
+            all.add(_needs.at(i < _last ? others + i : i - _last));
+        }
+        _needs = all;
+    }
+}
+
+func isBlank(_ c: int) -> bool {
+    return c == ' ' || c == '\t' || c == '\n';
+}
+
+func trimmed(_ s: TOString) -> TOString {
+    int i = 0;
+    int n = s.length();
+    while (i < n && isBlank(s.octet(at: i))) {
+        i++;
+    }
+    while (n > i && isBlank(s.octet(at: n - 1))) {
+        n--;
+    }
+    return s.substring(from: i, to: n);
+}
+
+func words(_ s: TOString) -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    int i = 0;
+    int n = s.length();
+    for (;;) {
+        while (i < n && isBlank(s.octet(at: i))) {
+            i++;
+        }
+        if (i == n) {
+            return out;
+        }
+        int from = i;
+        while (i < n && !isBlank(s.octet(at: i))) {
+            i++;
+        }
+        out.add(s.substring(from: from, to: i));
+    }
+}
+
+func hasSuffix(_ s: TOString, _ end: TOString) -> bool {
+    int n = s.length() - end.length();
+    return n >= 0 && s.substring(from: n).isEqual(end);
+}
+
+func directoryPart(_ path: TOString) -> TOString {
+    for (int i = path.length() - 1; i >= 0; i--) {
+        if (path.octet(at: i) == '/') {
+            return i == 0 ? "/" : path.substring(from: 0, to: i);
+        }
+    }
+    return ".";
+}
+
+func lastPart(_ path: TOString) -> TOString {
+    for (int i = path.length() - 1; i >= 0; i--) {
+        if (path.octet(at: i) == '/') {
+            return path.substring(from: i + 1);
+        }
+    }
+    return path;
+}
+
+// What % stands for in pattern when it matches s, or nil.
+func stem(_ pattern: TOString, _ s: TOString) -> TOString? {
+    TOArray<TOString> ends = pattern.components(separatedBy: "%");
+    if (ends.count() != 2 || s.length() < pattern.length() || !s.hasPrefix(ends.at(0)) || !hasSuffix(s, ends.at(1))) {
+        return nil;
+    }
+    return s.substring(from: ends.at(0).length(), to: s.length() - ends.at(1).length());
+}
+
+func filled(_ pattern: TOString, _ stem: TOString) -> TOString {
+    int i = 0;
+    while (i < pattern.length() && pattern.octet(at: i) != '%') {
+        i++;
+    }
+    if (i == pattern.length()) {
+        return pattern;
+    }
+    return pattern.substring(from: 0, to: i).appending(stem).appending(pattern.substring(from: i + 1));
+}
+
+class Maker {
+    private TODictionary<TOString, Macro> macros;
+    private TODictionary<TOString, Rule> rules;
+    private TOArray<Rule> patterns;
+    private TOArray<TOString> suffixes;
+    private TODictionary<TOString, TONumber> phony;
+    private TODictionary<TOString, TONumber> precious;
+    private TODictionary<TOString, TONumber> silent;
+    private TODictionary<TOString, TONumber> careless;
+    TOString first;               // the target to make if none is named
+    private int depth;
+    private TOArray<TOString>? begun; // the recipe that a rule has in its line
+    TOString flags;               // the letters of the options
+    bool always;
+    bool environment;
+    bool ignores;
+    bool goesOn;
+    bool only;                    // -n: writes the commands and runs none
+    bool asks;
+    bool quiet;
+    bool touches;
+
+    init() {
+        super.init();
+        macros = TODictionary();
+        rules = TODictionary();
+        patterns = TOArray();
+        suffixes = TOArray();
+        phony = TODictionary();
+        precious = TODictionary();
+        silent = TODictionary();
+        careless = TODictionary();
+        _first = "";
+        _flags = "";
+        running = "";
+    }
+
+    // ---- Macros ----
+
+    func set(_ name: TOString, _ value: TOString, _ origin: int, _ expanded: bool) {
+        Macro? old = macros.object(forKey: name);
+        int standing = old ? old?.origin : 0;
+        if (standing == 1 && _environment && origin == 2) {
+            return;
+        }
+        if (standing <= origin) {
+            macros.set(Macro(value, origin, expanded), forKey: name);
+        }
+    }
+
+    // The value of the macro called name, for the rule being made.
+    func value(_ name: TOString, _ rule: Rule?) throws -> TOString {
+        if (rule && name.length() > 0 && strchr(c"@<*?^", name.octet(at: 0))) {
+            guard let r = rule else {
+                return "";
+            }
+            if (name.length() == 1 || (name.length() == 2 && (name.octet(at: 1) == 'D' || name.octet(at: 1) == 'F'))) {
+                TOArray<TOString> all = TOArray();
+                switch (name.octet(at: 0)) {
+                case '@': all.add(r.target); break;
+                case '<':
+                    if (r.source.length() > 0) {
+                        all.add(r.source);
+                    } else if (r.needs.count() > 0) {
+                        all.add(r.needs.at(0));
+                    }
+                    break;
+                case '*': all.add(r.stem); break;
+                case '?': all = r.newer; break;
+                default:
+                    // Each once.
+                    for (int i = 0; i < r.needs.count(); i++) {
+                        bool known = false;
+                        for (int k = 0; k < all.count(); k++) {
+                            known = known || all.at(k).isEqual(r.needs.at(i));
+                        }
+                        if (!known) {
+                            all.add(r.needs.at(i));
+                        }
+                    }
+                }
+                if (name.length() == 1) {
+                    return all.joined(separator: " ");
+                }
+                TOArray<TOString> parts = TOArray();
+                for (int i = 0; i < all.count(); i++) {
+                    parts.add(name.octet(at: 1) == 'D' ? directoryPart(all.at(i)) : lastPart(all.at(i)));
+                }
+                return parts.joined(separator: " ");
+            }
+        }
+        Macro? found = macros.object(forKey: name);
+        guard let m = found else {
+            return "";
+        }
+        if (m.expanded) {
+            return m.value;
+        }
+        if (depth > 100) {
+            throw TOError(message: "the macro \(name) refers to itself");
+        }
+        depth = depth + 1;
+        TOString out = try self.expand(m.value, rule);
+        depth = depth - 1;
+        return out;
+    }
+
+    // s with the values of its macros.
+    func expand(_ s: TOString, _ rule: Rule?) throws -> TOString {
+        if (!s.contains("$")) {
+            return s;
+        }
+        TOData out = TOData();
+        int n = s.length();
+        for (int i = 0; i < n; i++) {
+            int c = s.octet(at: i);
+            if (c != '$' || i + 1 == n) {
+                out.append(string: s.substring(from: i, to: i + 1));
+                continue;
+            }
+            i++;
+            c = s.octet(at: i);
+            if (c == '$') {
+                out.append(string: "$");
+                continue;
+            }
+            if (c != '(' && c != '{') {
+                TOString text = try self.value(s.substring(from: i, to: i + 1), rule);
+                out.append(string: text);
+                continue;
+            }
+            int close = c == '(' ? ')' : '}';
+            int from = i + 1;
+            int nested = 1;
+            int colon = -1;
+            for (i = from; i < n; i++) {
+                int d = s.octet(at: i);
+                if (d == c) {
+                    nested++;
+                } else if (d == close) {
+                    nested--;
+                    if (nested == 0) {
+                        break;
+                    }
+                } else if (d == ':' && nested == 1 && colon < 0) {
+                    colon = i;
+                }
+            }
+            if (i == n) {
+                throw TOError(message: "a $( or ${ without its end: ".appending(s));
+            }
+            TOString called = try self.expand(s.substring(from: from, to: colon < 0 ? i : colon), rule);
+            TOString text = try self.value(called, rule);
+            if (colon >= 0) {
+                TOString change = try self.expand(s.substring(from: colon + 1, to: i), rule);
+                text = try self.changed(text, change);
+            }
+            out.append(string: text);
+        }
+        return out.string();
+    }
+
+    // The words of text with OLD=NEW at their ends, or with both around a %.
+    func changed(_ text: TOString, _ change: TOString) throws -> TOString {
+        int equal = 0;
+        while (equal < change.length() && change.octet(at: equal) != '=') {
+            equal++;
+        }
+        if (equal == change.length()) {
+            throw TOError(message: "after a macro's : there is no OLD=NEW: ".appending(change));
+        }
+        TOString old = change.substring(from: 0, to: equal);
+        TOString new = change.substring(from: equal + 1);
+        TOArray<TOString> all = words(text);
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            TOString w = all.at(i);
+            if (old.contains("%")) {
+                TOString? middle = stem(old, w);
+                out.add(middle ? filled(new, middle ?? "") : w);
+            } else if (hasSuffix(w, old)) {
+                out.add(w.substring(from: 0, to: w.length() - old.length()).appending(new));
+            } else {
+                out.add(w);
+            }
+        }
+        return out.joined(separator: " ");
+    }
+
+    // What the command writes, for NAME != COMMAND.
+    func output(_ command: TOString) throws -> TOString {
+        TOPipe pipe = try TOPipe.open();
+        int pid = try TOProcess.fork();
+        if (pid == 0) {
+            pipe.reading.close();
+            try? pipe.writing.move(to: 1);
+            TOArray<TOString> shell = TOArray();
+            shell.add("/bin/sh");
+            shell.add("-c");
+            shell.add(command);
+            try? TOProcess.execute(shell);
+            TOProcess.exit(127);
+        }
+        pipe.writing.close();
+        TOData all = TOData();
+        for (;;) {
+            TOData d = try pipe.reading.read(max: 512);
+            if (d.count() == 0) {
+                break;
+            }
+            all.append(d);
+        }
+        TOProcessStatus status = try TOProcess.wait(for: pid);
+        return words(all.string()).joined(separator: " ");
+    }
+
+    // ---- Makefiles ----
+
+    // The first octet of set in s outside $( ), or -1.
+    func place(_ s: TOString, of set: const char *) -> int {
+        int nested = 0;
+        for (int i = 0; i < s.length(); i++) {
+            int c = s.octet(at: i);
+            if (c == '$' && i + 1 < s.length()) {
+                int d = s.octet(at: i + 1);
+                nested += d == '(' || d == '{' ? 1 : 0;
+                i++;
+            } else if (nested > 0) {
+                nested += c == '(' || c == '{' ? 1 : c == ')' || c == '}' ? -1 : 0;
+            } else if (strchr(set, c)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // Reads the makefile at path. A missing one is an error if needed.
+    func read(_ path: TOString, needed: bool) throws {
+        TOArray<TOString> lines = TOArray();
+        if (!path.isEqual("-") && !needed && !TOFile.exists(path)) {
+            return;
+        }
+        TOFile f = try TOFile.input(path);
+        for (;;) {
+            guard let line = try f.readLine() else {
+                break;
+            }
+            lines.add(line.withoutNewLine());
+        }
+        f.close();
+        // The rules of the line before, and the recipe that they have together.
+        TOArray<Rule> open = TOArray();
+        TOArray<TOString>? commands = nil;
+        int i = 0;
+        while (i < lines.count()) {
+            int number = i + 1;
+            TOString line = lines.at(i);
+            i++;
+            bool recipe = line.hasPrefix("\t") && open.count() > 0;
+            // A \ at the end goes on in the next line: as it is in a recipe,
+            // and with one blank in its place elsewhere.
+            while (i < lines.count() && continues(line)) {
+                TOString next = lines.at(i);
+                i++;
+                if (recipe) {
+                    line = line.appending("\n").appending(next.hasPrefix("\t") ? next.substring(from: 1) : next);
+                } else {
+                    int end = line.length() - 1;
+                    while (end > 0 && isBlank(line.octet(at: end - 1))) {
+                        end--;
+                    }
+                    line = line.substring(from: 0, to: end).appending(" ").appending(trimmed(next))
+                               .appending(continues(next) && !continues(trimmed(next)) ? "\\" : "");
+                }
+            }
+            do {
+                if (recipe) {
+                    if (!commands) {
+                        commands = TOArray();
+                        for (int k = 0; k < open.count(); k++) {
+                            open.at(k).give(commands);
+                        }
+                    }
+                    commands?.add(line.substring(from: 1));
+                    continue;
+                }
+                line = uncommented(line);
+                if (trimmed(line).length() == 0) {
+                    continue;
+                }
+                bool taken = try self.assignment(line, 2);
+                line = trimmed(line);
+                if (taken) {
+                    open = TOArray();
+                    continue;
+                }
+                bool maybe = line.hasPrefix("-include ");
+                if (maybe || line.hasPrefix("include ") || line.hasPrefix("include\t")) {
+                    open = TOArray();
+                    TOString rest = try self.expand(line.substring(from: maybe ? 9 : 8), nil);
+                    TOArray<TOString> paths = words(rest);
+                    for (int k = 0; k < paths.count(); k++) {
+                        try self.read(paths.at(k), needed: !maybe);
+                    }
+                    continue;
+                }
+                open = try self.rule(line, "\(path):\(number)");
+                commands = begun;
+            } catch let e {
+                if (e.message().hasPrefix("in ")) {
+                    throw e;
+                }
+                throw TOError(message: "in \(path), line \(number): ".appending(e.description()));
+            }
+        }
+    }
+
+    // Takes line if it gives a macro a value.
+    func assignment(_ line: TOString, _ origin: int) throws -> bool {
+        int at = self.place(line, of: c":=");
+        if (at < 0) {
+            return false;
+        }
+        int end = at;             // of the name
+        int kind = '=';
+        if (line.octet(at: at) == ':') {
+            // := or ::=, and not a rule.
+            int k = at;
+            while (k < line.length() && line.octet(at: k) == ':') {
+                k++;
+            }
+            if (k == line.length() || line.octet(at: k) != '=' || k - at > 3) {
+                return false;
+            }
+            kind = ':';
+            at = k;
+        } else if (at > 0 && strchr(c"?+!", line.octet(at: at - 1))) {
+            kind = line.octet(at: at - 1);
+            end = at - 1;
+        }
+        TOString called = try self.expand(line.substring(from: 0, to: end), nil);
+        called = trimmed(called);
+        if (words(called).count() != 1) {
+            if (words(called).count() > 1) {
+                return false;
+            }
+            throw TOError(message: "a macro without a name");
+        }
+        // Blanks at the end are a part of the value.
+        int start = at + 1;
+        while (start < line.length() && isBlank(line.octet(at: start))) {
+            start++;
+        }
+        TOString value = line.substring(from: start);
+        Macro? old = macros.object(forKey: called);
+        switch (kind) {
+        case '=':
+            self.set(called, value, origin, false);
+            break;
+        case ':':
+            value = try self.expand(value, nil);
+            self.set(called, value, origin, true);
+            break;
+        case '?':
+            if (!old) {
+                self.set(called, value, origin, false);
+            }
+            break;
+        case '!':
+            value = try self.expand(value, nil);
+            value = try self.output(value);
+            self.set(called, value, origin, true);
+            break;
+        default:
+            if (old?.expanded) {
+                value = try self.expand(value, nil);
+            }
+            if (old) {
+                value = (old?.value ?? "").appending(" ").appending(value);
+            }
+            self.set(called, value, origin, old?.expanded);
+        }
+        return true;
+    }
+
+    // Takes a line TARGET...: [NEED...] [; COMMAND]; returns the rules whose
+    // recipe follows.
+    func rule(_ whole: TOString, _ where: TOString) throws -> TOArray<Rule> {
+        TOString line = whole;
+        TOString? command = nil;
+        int cut = self.place(line, of: c";");
+        if (cut >= 0) {
+            command = trimmed(line.substring(from: cut + 1));
+            line = line.substring(from: 0, to: cut);
+        }
+        line = try self.expand(line, nil);
+        int colon = self.place(line, of: c":");
+        if (colon < 0) {
+            throw TOError(message: "this is no rule and no macro: ".appending(whole));
+        }
+        if (colon + 1 < line.length() && line.octet(at: colon + 1) == ':') {
+            throw TOError(message: "there are no rules with :: here");
+        }
+        TOArray<TOString> targets = words(line.substring(from: 0, to: colon));
+        TOArray<TOString> needs = words(line.substring(from: colon + 1));
+        TOArray<Rule> open = TOArray();
+        for (int i = 0; i < targets.count(); i++) {
+            TOString t = targets.at(i);
+            if (self.special(t, needs)) {
+                continue;
+            }
+            Rule r = Rule(t);
+            if (t.contains("%")) {
+                r.needs = needs;
+                r.last = needs.count();
+                patterns.add(r);
+            } else {
+                Rule? known = rules.object(forKey: t);
+                if (known) {
+                    r = known ?? r;
+                } else {
+                    rules.set(r, forKey: t);
+                }
+                for (int k = 0; k < needs.count(); k++) {
+                    r.needs.add(needs.at(k));
+                }
+                r.last = needs.count();
+                if (_first.length() == 0 && (!t.hasPrefix(".") || t.contains("/"))) {
+                    _first = t;
+                }
+            }
+            r.place = where;
+            open.add(r);
+        }
+        begun = nil;
+        if (command) {
+            TOArray<TOString> recipe = TOArray();
+            recipe.add(command ?? "");
+            for (int i = 0; i < open.count(); i++) {
+                open.at(i).give(recipe);
+            }
+            begun = recipe;
+        }
+        return open;
+    }
+
+    // Does what a target that is no file asks for; false for others.
+    func special(_ t: TOString, _ needs: TOArray<TOString>) -> bool {
+        if (t.isEqual(".SUFFIXES")) {
+            if (needs.count() == 0) {
+                suffixes = TOArray();
+            }
+            for (int i = 0; i < needs.count(); i++) {
+                suffixes.add(needs.at(i));
+            }
+            return true;
+        }
+        if (t.isEqual(".POSIX")) {
+            return true;
+        }
+        TODictionary<TOString, TONumber>? set = t.isEqual(".PHONY") ? phony : t.isEqual(".PRECIOUS") ? precious
+            : t.isEqual(".SILENT") ? silent : t.isEqual(".IGNORE") ? careless : nil;
+        if (!set) {
+            return false;
+        }
+        if (needs.count() == 0) {
+            _quiet = _quiet || t.isEqual(".SILENT");
+            _ignores = _ignores || t.isEqual(".IGNORE");
+        }
+        for (int i = 0; i < needs.count(); i++) {
+            set?.set(#(1), forKey: needs.at(i));
+        }
+        return true;
+    }
+
+    // ---- Making ----
+
+    private bool outdated;        // for -q
+    private bool failed;
+    private TOString running;     // the target whose recipe runs, for a signal
+
+    func say(_ text: TOString) {
+        try? TOFile.standardError().write("make: ".appending(text).appending("\n"));
+    }
+
+    // When the file changed, or -1 if there is none.
+    func time(_ path: TOString) -> long {
+        TOFileStatus? st = try? TOFileStatus.of(path);
+        return st ? st?.modified : -1;
+    }
+
+    // Whether path is a file, or a rule says how to make it.
+    func canBe(_ path: TOString) -> bool {
+        return rules.object(forKey: path) != nil || TOFile.exists(path);
+    }
+
+    // Gives r the recipe of an inference rule or a pattern, if one fits.
+    func infer(_ r: Rule) {
+        TOString t = r.target;
+        for (int i = 0; i < patterns.count(); i++) {
+            Rule p = patterns.at(i);
+            TOString? middle = stem(p.target, t);
+            if (!middle || !p.recipe) {
+                continue;
+            }
+            TOArray<TOString> needs = TOArray();
+            bool fits = true;
+            for (int k = 0; k < p.needs.count() && fits; k++) {
+                needs.add(filled(p.needs.at(k), middle ?? ""));
+                fits = self.canBe(needs.at(k)) || self.isInferred(needs.at(k));
+            }
+            if (fits) {
+                self.take(r, p, needs, middle ?? "");
+                return;
+            }
+        }
+        // .a.b makes X.b from X.a, and .a makes X from X.a.
+        for (int k = -1; k < suffixes.count(); k++) {
+            TOString end = k < 0 ? "" : suffixes.at(k);
+            if (!hasSuffix(t, end) || t.length() == end.length()) {
+                continue;
+            }
+            TOString base = t.substring(from: 0, to: t.length() - end.length());
+            for (int i = 0; i < suffixes.count(); i++) {
+                Rule? found = rules.object(forKey: suffixes.at(i).appending(end));
+                TOString source = base.appending(suffixes.at(i));
+                if (found && found?.recipe && self.canBe(source)) {
+                    TOArray<TOString> needs = TOArray();
+                    needs.add(source);
+                    self.take(r, found ?? r, needs, base);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Whether a pattern makes path from what there is.
+    func isInferred(_ path: TOString) -> bool {
+        if (depth > 8) {
+            return false;
+        }
+        depth = depth + 1;
+        Rule r = Rule(path);
+        self.infer(r);
+        depth = depth - 1;
+        return r.recipe != nil;
+    }
+
+    // Gives r the recipe of the rule p, with needs before its own.
+    func take(_ r: Rule, _ p: Rule, _ needs: TOArray<TOString>, _ stem: TOString) {
+        r.recipe = p.recipe;
+        r.place = p.place;
+        r.stem = stem;
+        for (int k = 0; k < r.needs.count(); k++) {
+            needs.add(r.needs.at(k));
+        }
+        r.needs = needs;
+        r.source = needs.count() > 0 ? needs.at(0) : "";
+    }
+
+    // Brings target up to date, for the target above it; returns whether that
+    // went well.
+    func bring(_ target: TOString, _ above: TOString) throws -> bool {
+        Rule r = rules.object(forKey: target) ?? Rule(target);
+        bool known = rules.object(forKey: target) != nil;
+        if (r.state == 1) {
+            self.say("Circular \(above) <- \(target) dependency dropped.");
+            return true;
+        }
+        if (r.state >= 2) {
+            return r.state == 2;
+        }
+        r.state = 1;
+        bool isPhony = phony.object(forKey: target) != nil;
+        if (!r.recipe && !isPhony) {
+            self.infer(r);
+        }
+        if (r.stem.length() == 0) {
+            for (int i = 0; i < suffixes.count(); i++) {
+                if (hasSuffix(target, suffixes.at(i))) {
+                    r.stem = target.substring(from: 0, to: target.length() - suffixes.at(i).length());
+                    break;
+                }
+            }
+        }
+        long now = isPhony ? -1 : self.time(target);
+        if (!r.recipe && !known && now < 0) {
+            Rule? other = rules.object(forKey: ".DEFAULT");
+            if (!other) {
+                TOString what = "No rule to make target '\(target)'".appending(above.length() > 0 ? ", needed by '\(above)'" : "");
+                r.state = 3;
+                rules.set(r, forKey: target);
+                if (!_goesOn) {
+                    throw TOError(message: what.appending(".  Stop."));
+                }
+                self.say("*** ".appending(what).appending("."));
+                failed = true;
+                return false;
+            }
+            r.recipe = other?.recipe;
+            r.source = target;
+        }
+        rules.set(r, forKey: target);
+        bool well = true;
+        for (int i = 0; i < r.needs.count(); i++) {
+            bool good = try self.bring(r.needs.at(i), target);
+            well = well && good;
+        }
+        if (!well) {
+            r.state = 3;
+            self.say("Target '\(target)' not remade because of errors.");
+            return false;
+        }
+        bool old = isPhony || now < 0 || (_always && r.recipe != nil);
+        for (int i = 0; i < r.needs.count(); i++) {
+            TOString need = r.needs.at(i);
+            bool newer = rules.object(forKey: need)?.updated || self.time(need) > now;
+            if (newer || now < 0) {
+                r.newer.add(need);
+            }
+            old = old || newer;
+        }
+        r.state = 2;
+        if (!old) {
+            return true;
+        }
+        r.updated = true;
+        if (!r.recipe || r.recipe?.count() == 0) {
+            return true;
+        }
+        bool good = try self.run(r, isPhony);
+        if (!good) {
+            r.state = 3;
+            failed = true;
+        }
+        return good;
+    }
+
+    // Runs the recipe of r; returns whether that went well.
+    func run(_ r: Rule, _ isPhony: bool) throws -> bool {
+        TOArray<TOString> lines = r.recipe ?? TOArray();
+        bool hushed = _quiet || silent.object(forKey: r.target) != nil;
+        bool forgives = _ignores || careless.object(forKey: r.target) != nil;
+        long before = self.time(r.target);
+        bool touched = false;
+        for (int i = 0; i < lines.count(); i++) {
+            // One that calls make again runs also when nothing should.
+            bool runs = lines.at(i).contains("$(MAKE)") || lines.at(i).contains("${MAKE}");
+            TOString line = try self.expand(lines.at(i), r);
+            bool hidden = hushed;
+            bool ignored = forgives;
+            int k = 0;
+            for (; k < line.length(); k++) {
+                int c = line.octet(at: k);
+                if (c == '@') {
+                    hidden = true;
+                } else if (c == '-') {
+                    ignored = true;
+                } else if (c == '+') {
+                    runs = true;
+                } else if (!isBlank(c)) {
+                    break;
+                }
+            }
+            line = line.substring(from: k);
+            if (line.length() == 0) {
+                continue;
+            }
+            ran = true;
+            if (_asks && !runs) {
+                outdated = true;
+                return true;
+            }
+            if (_touches && !runs) {
+                if (!isPhony && !touched) {
+                    line = "touch ".appending(r.target);
+                    touched = true;
+                } else {
+                    continue;
+                }
+            }
+            if (!hidden || _only || _touches) {
+                try TOFile.standardOutput().write(line.appending("\n"));
+            }
+            if (_only && !runs) {
+                continue;
+            }
+            TOArray<TOString> shell = TOArray();
+            TOString interpreter = try self.value("SHELL", nil);
+            shell.add(interpreter);
+            shell.add("-c");
+            shell.add(line);
+            running = isPhony ? "" : r.target;
+            int pid = try TOProcess.spawn(shell, inGroup: -1);
+            TOProcessStatus status = try TOProcess.wait(for: pid);
+            if (TOProcess.hasCaught()) {
+                // Ctrl-C: what is half made must not pass for made.
+                if (!isPhony && !precious.object(forKey: r.target) && self.time(r.target) != before) {
+                    TOFileStatus? st = try? TOFileStatus.of(r.target);
+                    if (!st?.isDirectory) {
+                        self.say("*** Deleting file '\(r.target)'");
+                        try? TOFile.remove(r.target);
+                    }
+                }
+                return false;
+            }
+            if (status.exitStatus == 0 && status.signal == 0) {
+                continue;
+            }
+            TOString what = "[\(r.place): \(r.target)] ".appending(status.signal != 0 ? "signal \(status.signal)" : "Error \(status.exitStatus)");
+            if (ignored) {
+                self.say(what.appending(" (ignored)"));
+                continue;
+            }
+            self.say("*** ".appending(what));
+            if (!_goesOn) {
+                throw TOError(message: "");
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private bool ran;             // some recipe had something to do
+
+    // Makes the target that a command line names; returns the exit status.
+    func make(_ goal: TOString) throws -> int {
+        ran = false;
+        bool well = try self.bring(goal, "");
+        if (well && !ran && !_quiet && !_asks) {
+            Rule? r = rules.object(forKey: goal);
+            bool made = r && r?.recipe != nil;
+            try TOFile.standardOutput().write(made && !phony.object(forKey: goal) ? "make: '\(goal)' is up to date.\n"
+                                                                                 : "make: Nothing to be done for '\(goal)'.\n");
+        }
+        return !well || failed ? 2 : outdated ? 1 : 0;
+    }
+
+    // Gives the macros that are there before any makefile.
+    func begin() throws {
+        TOArray<TOString> all = TOProcess.variables();
+        for (int i = 0; i < all.count(); i++) {
+            TOString v = all.at(i);
+            TOString called = v.components(separatedBy: "=").at(0);
+            if (!called.isEqual("SHELL") && !called.isEqual("MAKEFLAGS")) {
+                self.set(called, v.substring(from: called.length() + 1), 1, true);
+            }
+        }
+        self.set("MAKE", "make", 2, true);
+        self.set("SHELL", "/bin/sh", 2, true);
+        TOString here = try TOPath.current();
+        self.set("CURDIR", here, 2, true);
+        TOArray<TOString> known = words(".o .c .s .a .to .sh");
+        for (int i = 0; i < known.count(); i++) {
+            suffixes.add(known.at(i));
+        }
+    }
+
+    // Puts the options and macros of the command line in the environment, for
+    // a make that a recipe runs.
+    func passOn(_ assignments: TOArray<TOString>) throws {
+        TOString all = _flags;
+        for (int i = 0; i < assignments.count(); i++) {
+            TOString a = assignments.at(i);
+            // A blank in a value has a \ before it.
+            a = a.components(separatedBy: "\\").joined(separator: "\\\\").components(separatedBy: " ").joined(separator: "\\ ");
+            all = all.appending(" ").appending(a);
+            TOString called = a.components(separatedBy: "=").at(0);
+            if (hasSuffix(called, ":")) {
+                called = called.substring(from: 0, to: called.length() - 1);
+            }
+            TOString value = try self.value(called, nil);
+            try TOProcess.setVariable(called, to: value);
+        }
+        try TOProcess.setVariable("MAKEFLAGS", to: all);
+        self.set("MAKEFLAGS", all, 2, true);
+    }
+
+    // Takes the letter of an option without a value; returns whether there is
+    // one.
+    func option(_ c: int) -> bool {
+        switch (c) {
+        case 'B': _always = true; break;
+        case 'e': _environment = true; break;
+        case 'i': _ignores = true; break;
+        case 'k': _goesOn = true; break;
+        case 'n': _only = true; break;
+        case 'q': _asks = true; break;
+        case 'r': break;
+        case 's': _quiet = true; break;
+        case 'S': _goesOn = false; break;
+        case 't': _touches = true; break;
+        default: return false;
+        }
+        char letter = (char)c;
+        TOData d = TOData();
+        d.append(octets: &letter, count: 1);
+        if (!_flags.contains(d.string())) {
+            _flags = _flags.appending(d.string());
+        }
+        return true;
+    }
+}
+
+// Whether a line ends with a \ that is not after another.
+func continues(_ line: TOString) -> bool {
+    int n = 0;
+    while (n < line.length() && line.octet(at: line.length() - 1 - n) == '\\') {
+        n++;
+    }
+    return n % 2 == 1;
+}
+
+// line without what follows a #, and \# as #.
+func uncommented(_ line: TOString) -> TOString {
+    if (!line.contains("#")) {
+        return line;
+    }
+    TOData out = TOData();
+    for (int i = 0; i < line.length(); i++) {
+        int c = line.octet(at: i);
+        if (c == '#') {
+            break;
+        }
+        if (c == '\\' && i + 1 < line.length() && line.octet(at: i + 1) == '#') {
+            i++;
+        }
+        out.append(string: line.substring(from: i, to: i + 1));
+    }
+    return out.string();
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "make [-BeiknqrsSt] [-C DIRECTORY] [-f MAKEFILE] [NAME=VALUE...] [TARGET...]";
+    Maker m = Maker();
+    TOArray<TOString> files = TOArray();
+    TOArray<TOString> assignments = TOArray();
+    TOArray<TOString> goals = TOArray();
+    do {
+        // What a make above this one passes on: letters, and macros.
+        TOString given = TOProcess.variable(named: "MAKEFLAGS") ?? "";
+        TOData one = TOData();
+        for (int i = 0; i <= given.length(); i++) {
+            int c = i < given.length() ? given.octet(at: i) : ' ';
+            if (c == '\\' && i + 1 < given.length()) {
+                i++;
+            } else if (c == ' ') {
+                TOString word = one.string();
+                one = TOData();
+                if (word.contains("=")) {
+                    assignments.add(word);
+                } else {
+                    for (int k = 0; k < word.length() && !word.hasPrefix("--"); k++) {
+                        bool taken = m.option(word.octet(at: k));
+                    }
+                }
+                continue;
+            }
+            one.append(string: given.substring(from: i, to: i + 1));
+        }
+        TOOptions options = TOOptions(argc: argc, argv: argv, letters: "BC:ef:ij:knqrsSt");
+        for (;;) {
+            int c = options.next();
+            if (c == 0) {
+                guard let word = options.argument() else {
+                    break;
+                }
+                if (word.contains("=")) {
+                    assignments.add(word);
+                } else {
+                    goals.add(word);
+                }
+            } else if (c == 'f') {
+                files.add(options.value());
+            } else if (c == 'C') {
+                try TOPath.setCurrent(options.value());
+            } else if (c != 'j' && !m.option(c)) {
+                return usage(form);
+            }
+        }
+        try m.begin();
+        for (int i = 0; i < assignments.count(); i++) {
+            bool taken = try m.assignment(assignments.at(i), 3);
+        }
+        try m.passOn(assignments);
+        if (files.count() == 0) {
+            files.add(TOFile.exists("makefile") ? "makefile" : "Makefile");
+            if (!TOFile.exists(files.at(0))) {
+                throw TOError(message: "there is no makefile");
+            }
+        }
+        for (int i = 0; i < files.count(); i++) {
+            try m.read(files.at(i), needed: true);
+        }
+        if (goals.count() == 0) {
+            if (m.first.length() == 0) {
+                throw TOError(message: "the makefile has no target");
+            }
+            goals.add(m.first);
+        }
+        TOProcess.catchSignal(TOProcess.signal(named: "INT"));
+        TOProcess.catchSignal(TOProcess.signal(named: "TERM"));
+        TOProcess.catchSignal(TOProcess.signal(named: "HUP"));
+        int status = 0;
+        for (int i = 0; i < goals.count() && !TOProcess.hasCaught(); i++) {
+            int s = try m.make(goals.at(i));
+            status = s > status ? s : status;
+        }
+        long caught = TOProcess.caughtSignals();
+        for (int n = 1; n < 32 && caught != 0; n++) {
+            if (((caught >> (n - 1)) & 1) != 0) {
+                // Whoever waits for this one sees the signal.
+                TOFile.standardOutput().flush();
+                TOProcess.setDefault(signal: n);
+                try TOProcess.kill(TOProcess.identifier(), signal: n);
+            }
+        }
+        return status;
+    } catch let e {
+        TOFile.standardOutput().flush();
+        if (e.message().length() > 0) {
+            try? TOFile.standardError().write("make: *** ".appending(e.description()).appending("\n"));
+        }
+        return 2;
+    }
+}

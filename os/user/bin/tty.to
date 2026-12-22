@@ -1,0 +1,30 @@
+// tty: writes the path of the terminal that is its standard input. The status is
+// 1 if it is no terminal; -s writes nothing (ADR-0092).
+module Tty;
+
+import System;
+
+cimport "unistd.h";
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "s");
+    bool silent = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 's') {
+            return usage("tty [-s]");
+        }
+        silent = true;
+    }
+    if (options.rest().count() > 0) {
+        return usage("tty [-s]");
+    }
+    const char *name = ttyname(0);
+    if (!silent) {
+        do {
+            try TOFile.standardOutput().write(name ? TOString(cString: name).appending("\n") : "not a tty\n");
+        } catch let e {
+            return 2;
+        }
+    }
+    return name ? 0 : 1;
+}

@@ -1,0 +1,68 @@
+the quick brown fox
+Jumps over the lazy dog
+the end
+0
+f:the quick brown fox
+f:Jumps over the lazy dog
+f:the end
+g:the other
+1:the quick brown fox
+3:the end
+the end
+a.b*c
+
+last
+f:3
+g:1
+g
+the quick brown fox
+Jumps over the lazy dog
+the end
+the other
+f:the end
+the quick brown fox
+Jumps over the lazy dog
+a.b*c
+last
+foo_bar foo
+a.b*c
+1
+a.b*c
+the end
+1
+the end
+foo_bar foo
+1
+1
+the quick brown fox
+Jumps over the lazy dog
+the quick brown fox
+Jumps over the lazy dog
+2
+0
+0
+2
+f:the quick brown fox
+f:Jumps over the lazy dog
+f:the end
+2
+2
+2:Jumps over the lazy dog
+(standard input):last
+nothing here
+the other
+1
+no new line
+foo_bar foo
+foo_bar foo
+d/e/two:the two
+d/e/three
+d/e/two
+d/one
+Jumps over the lazy dog
+a.b*c
+foo_bar foo
+4
+Jumps over the lazy dog
+f:1:the quick brown fox
+status 0

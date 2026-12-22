@@ -1,0 +1,137 @@
+t
+t/a
+t/a/b
+t/a/b/three.c
+t/a/two.c
+t/broken
+t/c
+t/c/four.h
+t/c/nothing
+t/dir
+t/empty
+t/link
+t/one
+t/a/b/three.c
+t/a/two.c
+t/a/b/three.c
+t/a/two.c
+t
+t/a
+t/a/b
+t/c
+t/empty
+t/broken
+t/dir
+t/link
+t/a/b/three.c
+t/c/four.h
+t/c/four.h
+t/one
+t/c/four.h
+t/c/four.h
+t/c/nothing
+t/one
+t
+t/a
+t/broken
+t/c
+t/dir
+t/empty
+t/link
+t/one
+t/a/b/three.c
+t/a/two.c
+t/c/four.h
+t/c/nothing
+t/a/b
+t/a/b/three.c
+t/broken
+t/c/four.h
+t/one
+t/c/nothing
+t/a/b/three.c
+t/a/two.c
+t/c/four.h
+t/one
+t/a/b/three.c
+t/a/two.c
+t/c/four.h
+t/one
+t/c/four.h
+t/c/nothing
+t/empty
+t/a/b/three.c
+t/a/two.c
+t/c/four.h
+t/c/nothing
+t/dir/b/three.c
+t/dir/two.c
+t/link
+t/one
+t/broken
+t/dir
+t/dir/b
+t/dir/b/three.c
+t/dir/two.c
+t/dir
+t/dir/
+t/dir/b
+t/dir/b/three.c
+t/dir/two.c
+t
+t/one
+1
+t/one
+found t/a/b/three.c
+found t/a/two.c
+[t/one]
+one
+t/one
+t/a/b/three.c
+t/a/two.c
+1
+t/one
+1
+1
+1
+1
+0
+t
+t/a
+t/a/b
+t/broken
+t/dir
+t/empty
+t/link
+t/new
+t/one
+a b c d e f g
+a
+b
+c
+d e
+f g
+x a b
+x c d
+x e
+a b c d
+e
+<a b> a b x
+<c d> c d x
+<e> e x
+a b
+c
+d
+none
+123
+124
+127
+wrong
+aaa bbb
+ccc ddd
+123
+echo x
+x
+a b
+1500
+status 0

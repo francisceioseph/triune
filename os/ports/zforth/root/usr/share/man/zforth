@@ -1,0 +1,7 @@
+zforth: a small Forth. It is a port of the one of Ico Doornekamp.
+
+    zforth [-h] [-q] [-t] [-l FILE] [FILE...]
+
+It reads the files, such as /lib/zforth/core.zf, which defines most of the words
+of Forth, and then what is typed. -q writes no greeting, -t traces the words and
+-l goes on from a file that the word save wrote.

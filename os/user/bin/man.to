@@ -1,0 +1,103 @@
+// man: shows the manual page of a program, a screen at a time on a terminal:
+//
+//     man NAME...
+//     man -k WORD...
+//
+// -k lists the pages that say one of the words where they tell what the program
+// is. The pages are the files of /usr/share/man. That of a program is the comment
+// at the head of its source (ADR-0092).
+module Man;
+
+import System;
+
+private const char *place = c"/usr/share/man";
+
+// The first sentence of the page called name, or its first line.
+func summary(_ name: TOString) throws -> TOString {
+    TOFile f = try TOFile.reading(TOPath.joining(TOString(cString: place), name));
+    TOString all = "";
+    for (;;) {
+        guard let line = try f.readLine() else {
+            break;
+        }
+        TOString one = line.withoutNewLine();
+        if (one.length() == 0) {
+            break;
+        }
+        all = all.length() == 0 ? one : all.appending(" ").appending(one);
+        int end = -1;
+        for (int i = 0; i < all.length() && end < 0; i++) {
+            if (all.octet(at: i) == '.' && (i + 1 == all.length() || all.octet(at: i + 1) == ' ')) {
+                end = i;
+            }
+        }
+        if (end >= 0) {
+            all = all.substring(from: 0, to: end);
+            break;
+        }
+    }
+    f.close();
+    return all;
+}
+
+func search(_ words: TOArray<TOString>) throws -> int {
+    int status = 1;
+    TOArray<TOString> names = try TODirectory.names(at: TOString(cString: place));
+    names = names.sorted();
+    for (int i = 0; i < names.count(); i++) {
+        if (names.at(i).hasPrefix(".")) {
+            continue;
+        }
+        TOString line = try summary(names.at(i));
+        TOString small = line.lowercased();
+        for (int k = 0; k < words.count(); k++) {
+            if (small.contains(words.at(k).lowercased())) {
+                try TOFile.standardOutput().write(line.appending("\n"));
+                status = 0;
+                break;
+            }
+        }
+    }
+    return status;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "k");
+    bool searches = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'k') {
+            return usage("man [-k] NAME...");
+        }
+        searches = true;
+    }
+    TOArray<TOString> names = options.rest();
+    if (names.count() == 0) {
+        return usage("man [-k] NAME...");
+    }
+    int status = 0;
+    do {
+        if (searches) {
+            return try search(names);
+        }
+        TOArray<TOString> command = TOArray();
+        command.add("more");
+        for (int i = 0; i < names.count(); i++) {
+            TOString path = TOPath.joining(TOString(cString: place), names.at(i));
+            if (names.at(i).contains("/") || !TOFile.exists(path)) {
+                try TOFile.standardError().write("man: there is no page of \(names.at(i))\n");
+                status = 1;
+            } else {
+                command.add(path);
+            }
+        }
+        if (command.count() > 1) {
+            int pid = try TOProcess.spawn(command, inGroup: -1);
+            TOProcessStatus s = try TOProcess.wait(for: pid);
+            status = s.exitStatus != 0 || s.signal != 0 ? 2 : status;
+        }
+    } catch let e {
+        e.report(program: "man");
+        return 2;
+    }
+    return status;
+}

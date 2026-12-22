@@ -1,4 +1,8 @@
-// cat: copies files, or standard input, to standard output.
+// cat: copies files, or standard input, to standard output:
+//
+//     cat [-u] [FILE...]
+//
+// The file - is standard input.
 module Cat;
 
 import System;
@@ -31,13 +35,24 @@ func copy(_ f: TOFile, _ name: TOString) -> int {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    if (args.count() < 2) {
-        return copy(TOFile.standardInput(), "standard input");
+    // -u asks for no buffer, and there is none.
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "u");
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'u') {
+            return usage("cat [-u] [FILE...]");
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        args.add("-");
     }
     int status = 0;
-    for (int i = 1; i < args.count(); i++) {
+    for (int i = 0; i < args.count(); i++) {
         TOString name = args.at(i);
+        if (name.isEqual("-")) {
+            status |= copy(TOFile.standardInput(), "standard input");
+            continue;
+        }
         do {
             TOFile f = try TOFile.reading(name);
             status |= copy(f, name);

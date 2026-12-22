@@ -710,6 +710,8 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_device("/dev/screen", 2).map_err(err)?;
     fs.add_device("/dev/pointer", 3).map_err(err)?;
     fs.add_device("/dev/null", 4).map_err(err)?;
+    let processes = fs.add_device("/dev/processes", 8).map_err(err)?;
+    fs.set_mode(processes, 0o444);
     add_terminals(&mut fs).map_err(err)?;
     let tmp = fs.mkdir("/tmp").map_err(err)?;
     fs.set_mode(tmp, 0o1777);
@@ -728,6 +730,10 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
         if name == "su" {
             fs.set_mode(file, 0o4755);
         }
+        if let Some(page) = manual_page(&name)? {
+            fs.add_file(&format!("/usr/share/man/{name}"), page.as_bytes())
+                .map_err(err)?;
+        }
     }
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
@@ -735,6 +741,69 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
     }
     fs.image().map_err(err)
+}
+
+/// The manual page of a program of `os/user/bin`: the comment at the head of its
+/// source, without the references to decisions (ADR-0092). The ports bring
+/// theirs in their `root/usr/share/man`, and give `None` here.
+///
+/// # Errors
+///
+/// Returns an error if the source cannot be read or has no such comment.
+pub fn manual_page(name: &str) -> Result<Option<String>, Vec<String>> {
+    let bin = os_dir().join("user/bin");
+    let Some(path) = ["to", "c"]
+        .into_iter()
+        .map(|ext| bin.join(format!("{name}.{ext}")))
+        .find(|p| p.exists())
+    else {
+        return Ok(None);
+    };
+    let source = fs::read_to_string(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    let page = head_comment(&source);
+    if page.is_empty() {
+        return Err(vec![format!("{}: no comment at its head", path.display())]);
+    }
+    Ok(Some(page))
+}
+
+/// The text of the comment that begins `source`, made of lines with `//` or of
+/// one `/* … */`.
+fn head_comment(source: &str) -> String {
+    let mut text = String::new();
+    if let Some((comment, _)) = source.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
+        for line in comment.lines() {
+            text.push_str(line.trim());
+            text.push('\n');
+        }
+    } else {
+        for line in source.lines().map_while(|l| l.strip_prefix("//")) {
+            text.push_str(line.strip_prefix(' ').unwrap_or(line).trim_end());
+            text.push('\n');
+        }
+    }
+    without_decisions(&text)
+}
+
+/// `text` without its references `(ADR-0092)`.
+fn without_decisions(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('(') {
+        let inside = &rest[at + 1..];
+        match inside.find(')') {
+            Some(end) if inside.starts_with("ADR-") => {
+                out.push_str(rest[..at].trim_end());
+                rest = &inside[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=at]);
+                rest = inside;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Adds `/dev/tty`, `/dev/ptmx` and the slaves in `/dev/pts` (ADR-0089).

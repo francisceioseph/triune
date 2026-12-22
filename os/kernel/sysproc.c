@@ -150,13 +150,19 @@ word sys_sysinfo(void) {
     return 0;
 }
 
-/* getrusage: the page faults of the process, or of its children. */
+/* getrusage: the time and the page faults of the process, or of its children.
+   The time is not divided between the program and the kernel (ADR-0092): all
+   of it is in ru_utime. */
 word sys_getrusage(void) {
     struct proc *p = myproc();
     if (arg(0) != 0 && arg(0) != -1)
         return -EINVAL;
     tryte r[144];
     memset_t(r, 0, 144);
+    word ticks = arg(0) == 0 ? proc_ticks(p) : p->ccpu;
+    word f = clock_frequency();
+    octets_of(r, ticks / f, 8);
+    octets_of(r + 8, ticks % f * 1000000 / f, 8);
     octets_of(r + 64, arg(0) == 0 ? p->minflt : p->cminflt, 8);
     octets_of(r + 72, arg(0) == 0 ? p->majflt : p->cmajflt, 8);
     if (copyout(p->space, arg(1), r, 144) < 0)

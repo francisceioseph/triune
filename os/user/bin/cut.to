@@ -1,0 +1,140 @@
+// cut: writes parts of each line of files, or of standard input: with -b or -c
+// the octets of a list, such as 1-3,7,10-, and with -f the fields, which -d
+// separates, a tab by default; -s leaves out lines without a separator
+// (ADR-0092).
+module Cut;
+
+import System;
+
+// The ends of the ranges of a list, in pairs, the end -1 for a range without
+// one.
+class List {
+    private TOArray<TONumber> ends;
+
+    init() {
+        super.init();
+        ends = TOArray();
+    }
+
+    func read(_ text: TOString) throws {
+        TOArray<TOString> parts = text.components(separatedBy: ",");
+        for (int i = 0; i < parts.count(); i++) {
+            TOArray<TOString> both = parts.at(i).components(separatedBy: "-");
+            bool wrong = both.count() > 2 || parts.at(i).length() < both.count();
+            for (int k = 0; k < both.count(); k++) {
+                for (int m = 0; m < both.at(k).length(); m++) {
+                    int c = both.at(k).octet(at: m);
+                    wrong = wrong || c < '0' || c > '9';
+                }
+            }
+            long low = both.at(0).length() == 0 ? 1 : both.at(0).longValue();
+            long high = both.count() == 1 ? low : both.at(1).length() == 0 ? -1 : both.at(1).longValue();
+            if (wrong || low == 0 || (high >= 0 && high < low)) {
+                throw TOError(message: text.appending(": not a list"));
+            }
+            ends.add(#(low));
+            ends.add(#(high));
+        }
+    }
+
+    func contains(_ n: long) -> bool {
+        for (int i = 0; i < ends.count(); i += 2) {
+            long high = ends.at(i + 1).longValue;
+            if (n >= ends.at(i).longValue && (high < 0 || n <= high)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "cut (-b LIST | -c LIST | -f LIST [-d SEPARATOR] [-s]) [FILE...]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "b:c:d:f:ns");
+    List list = List();
+    int kind = 0;
+    TOString separator = "\t";
+    bool separated = false;
+    int status = 0;
+    do {
+        for (int c = options.next(); c != 0; c = options.next()) {
+            switch (c) {
+            case 'b':
+            case 'c':
+            case 'f':
+                if (kind != 0) {
+                    return usage(form);
+                }
+                kind = c;
+                try list.read(options.value());
+                break;
+            case 'd':
+                separator = options.value();
+                break;
+            case 'n':
+                break;
+            case 's':
+                separated = true;
+                break;
+            default:
+                return usage(form);
+            }
+        }
+        if (kind == 0 || separator.length() != 1) {
+            return usage(form);
+        }
+        TOFile out = TOFile.standardOutput();
+        TOArray<TOString> args = options.rest();
+        if (args.count() == 0) {
+            args.add("-");
+        }
+        for (int i = 0; i < args.count(); i++) {
+            do {
+                TOFile f = try TOFile.input(args.at(i));
+                for (;;) {
+                    guard let whole = try f.readLine() else {
+                        break;
+                    }
+                    int n = whole.length();
+                    TOString line = whole.octet(at: n - 1) == '\n' ? whole.substring(from: 0, to: n - 1) : whole;
+                    TOData made = TOData();
+                    if (kind == 'f') {
+                        TOArray<TOString> fields = line.components(separatedBy: separator);
+                        if (fields.count() == 1) {
+                            if (separated) {
+                                continue;
+                            }
+                            made.append(string: line);
+                        }
+                        bool any = false;
+                        for (int k = 0; k < fields.count() && fields.count() > 1; k++) {
+                            if (list.contains(k + 1)) {
+                                if (any) {
+                                    made.append(string: separator);
+                                }
+                                any = true;
+                                made.append(string: fields.at(k));
+                            }
+                        }
+                    } else {
+                        for (int k = 0; k < line.length(); k++) {
+                            if (list.contains(k + 1)) {
+                                made.append(string: line.substring(from: k, to: k + 1));
+                            }
+                        }
+                    }
+                    made.append(string: "\n");
+                    try out.write(data: made);
+                }
+                f.close();
+            } catch let e {
+                e.report(program: "cut");
+                status = 1;
+            }
+        }
+    } catch let e {
+        e.report(program: "cut");
+        return 2;
+    }
+    return status;
+}

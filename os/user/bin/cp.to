@@ -1,6 +1,8 @@
 // cp: copies a file, or, with -r, a directory and all that is in it. With two
-// names it copies FROM as TO; if TO is a directory, into it. With -r a symbolic
-// link is copied as a link.
+// names it copies FROM as TO; if the last is a directory, each file into it.
+// With -r a symbolic link is copied as a link. -p keeps the modes, owners and
+// times; -f takes the place of a file that cannot be written, and -i asks
+// before it writes one.
 module Cp;
 
 import System;
@@ -9,16 +11,26 @@ private int status = 0;
 // The directory that the copy made first, which it must not copy into itself.
 private unsigned long top = 0;
 
-// The last element of path.
-func base(_ path: TOString) -> TOString {
-    TOArray<TOString> parts = path.components(separatedBy: "/");
-    return parts.at(parts.count() - 1);
-}
+private bool keeps = false;
+private bool forced = false;
+private bool asks = false;
 
 // A file that this makes has the mode of from, less the umask.
 func copyFile(_ from: TOString, _ to: TOString, _ mode: int) throws {
     TOFile input = try TOFile.reading(from);
-    TOFile output = try TOFile.writing(to, mode: mode & 0777);
+    TOFile? opened = nil;
+    do {
+        opened = try TOFile.writing(to, mode: mode & 0777);
+    } catch let e {
+        if (!forced) {
+            throw e;
+        }
+        try TOFile.remove(to);
+        opened = try TOFile.writing(to, mode: mode & 0777);
+    }
+    guard let output = opened else {
+        return;
+    }
     for (;;) {
         TOData d = try input.read(max: 4096);
         if (d.count() == 0) {
@@ -26,6 +38,26 @@ func copyFile(_ from: TOString, _ to: TOString, _ mode: int) throws {
         }
         try output.write(data: d);
     }
+}
+
+// Gives to what the file it was copied from has besides its octets.
+func keep(_ st: TOFileStatus, _ to: TOString) throws {
+    if (!keeps) {
+        return;
+    }
+    // Only the superuser gives files away; without the owner, set-user-ID would
+    // be of another.
+    int mode = st.mode;
+    TOFileStatus made = try TOFileStatus.of(to);
+    if (made.owner != st.owner || made.group != st.group) {
+        do {
+            try TOFile.setOwner(st.owner, group: st.group, of: to, link: false);
+        } catch let e {
+            mode &= 01777;
+        }
+    }
+    try TOFile.setMode(mode, of: to);
+    try TOFile.setTimes(accessed: st.accessed, modified: st.modified, of: to);
 }
 
 // Copies from as to, and what is in it with -r. Goes on after an error.
@@ -47,7 +79,15 @@ func copy(_ from: TOString, _ to: TOString, _ all: bool) {
                 status = 1;
                 return;
             }
+            if (asks && old != nil) {
+                try TOFile.standardError().write("cp: write over \(to)? ");
+                TOString? answer = try TOFile.standardInput().readShortLine();
+                if (!answer?.lowercased()?.hasPrefix("y")) {
+                    return;
+                }
+            }
             try copyFile(from, to, st.mode);
+            try keep(st, to);
             return;
         }
         if (st.identifier == top) {
@@ -70,6 +110,7 @@ func copy(_ from: TOString, _ to: TOString, _ all: bool) {
                 copy(TOPath.joining(from, name), TOPath.joining(to, name), true);
             }
         }
+        try keep(st, to);
     } catch let e {
         e.report(program: "cp");
         status = 1;
@@ -77,19 +118,37 @@ func copy(_ from: TOString, _ to: TOString, _ all: bool) {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    bool all = args.count() > 1 && args.at(1).isEqual("-r");
-    int first = all ? 2 : 1;
-    if (args.count() != first + 2) {
-        try? TOFile.standardError().write("usage: cp [-r] FROM TO\n");
-        return 2;
+    TOString form = "cp [-fipr] FROM TO, or cp [-fipr] FILE... DIRECTORY";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "afiprR");
+    bool all = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'a':
+            all = true;
+            keeps = true;
+            break;
+        case 'f': forced = true; break;
+        case 'i': asks = true; break;
+        case 'p': keeps = true; break;
+        case 'r':
+        case 'R': all = true; break;
+        default: return usage(form);
+        }
     }
-    TOString from = args.at(first);
-    TOString to = args.at(first + 1);
-    TOFileStatus? st = try? TOFileStatus.of(to);
-    if (st?.isDirectory) {
-        to = TOPath.joining(to, base(from));
+    TOArray<TOString> args = options.rest();
+    if (args.count() < 2) {
+        return usage(form);
     }
-    copy(from, to, all);
+    TOString last = args.at(args.count() - 1);
+    TOFileStatus? st = try? TOFileStatus.of(last);
+    bool into = st?.isDirectory;
+    if (!into && args.count() > 2) {
+        try? TOFile.standardError().write("cp: ".appending(last).appending(": Not a directory\n"));
+        return 1;
+    }
+    for (int i = 0; i < args.count() - 1; i++) {
+        top = 0;
+        copy(args.at(i), into ? TOPath.joining(last, TOPath.last(of: args.at(i))) : last, all);
+    }
     return status;
 }

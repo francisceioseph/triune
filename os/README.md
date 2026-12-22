@@ -19,6 +19,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [src/](src/) | `tos`, the Rust crate that builds all of it, and `mkfs` |
 | [tests/boot.rs](tests/boot.rs) | tests that boot the system and use it through the shell |
 | [tests/sh.rs](tests/sh.rs), [tests/ports.rs](tests/ports.rs) | tests that compare the shell with `dash`, and the programs of `ports/` with the same on Linux |
+| [tests/utilities.rs](tests/utilities.rs) | scripts that use the utilities, whose output is that of the same script on the host with those of GNU |
 | [tests/journal.rs](tests/journal.rs) | stops the machine after each write to the disk, and checks the file system each time |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
@@ -28,7 +29,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `cat`, `chmod`, `chown`, `clear`, `cp`, `date`, `echo`, `env`, `grep`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `mkdir`, `mv`, `printf`, `pwd`, `readlink`, `rm`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tee`, `test` (also `/bin/[`), `touch`, `uname`, `uniq`, `wc`, `yes` | TObjC | the utilities, which show the language |
+| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `printf`, `ps`, `pwd`, `readlink`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `paint` | TObjC, over `TUI` and `Canvas` | the window of Paint alone on the screen: it draws pictures with the mouse, and `workspace` shows the same window among its others (milestones M14 and M20, [ADR-0075](../docs/adr/0075-pictures-in-windows.md)) |
 | `workspace` | TObjC, over `TUI` and `Canvas` | the desktop on the screen: a Dock that opens `files`, `edit`, `calc`, `trits`, `gallery`, `paint` and Terminal, which runs `sh` in a window ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)), a menu for the window in front, and windows that move and overlap (milestones M15 to M25, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0062](../docs/adr/0062-the-workspace.md)) |
@@ -40,7 +41,9 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-The libraries `libc`, `libtobjc` and `libkit` take 68 380, 79 736 and 856 146 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 17 000 octets and `sh` 309 894; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+The libraries `libc`, `libtobjc` and `libkit` take 112 774, 89 798 and 856 134 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets and `sh` 309 986; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+
+The comment at the head of a program is its manual page: `tos` writes it to `/usr/share/man`, where `man NAME` finds it (ADR-0092).
 
 ## Running it
 

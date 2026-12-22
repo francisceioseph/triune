@@ -1,0 +1,113 @@
+sed 's/^/[/;s/$/]/' a.x > a.o   # a
+sed 's/^/[/;s/$/]/' b.x > b.o   # b
+sed 's/^/[/;s/$/]/' c.x > c.o   # c
+cat a.o b.o c.o > prog
+made prog of a.o b.o c.o first a.o
+0
+[a]
+[b]
+[c]
+make: Nothing to be done for 'all'.
+make: 'prog' is up to date.
+0
+sed 's/^/[/;s/$/]/' b.x > b.o   # b
+cat a.o b.o c.o > prog
+echo "made prog of b.o first a.o"
+1
+sed 's/^/[/;s/$/]/' b.x > b.o   # b
+cat a.o b.o c.o > prog
+made prog of b.o first a.o
+0
+made prog of a.o first a.o
+rm -f prog a.o b.o c.o
+Makefile
+a.x
+b.x
+c.x
+common
+script
+made prog of a.o b.o c.o first a.o
+sed 's/^/[/;s/$/]/' a.x > a.o   # a
+sed 's/^/[/;s/$/]/' b.x > b.o   # b
+sed 's/^/[/;s/$/]/' c.x > c.o   # c
+dog a.o b.o c.o > prog
+echo "made prog of a.o b.o c.o first a.o"
+one three
+one two more four
+x.o y.o z.h lib/x.o lib/y.o z.h from a shell nested a#b  $ []
+env makefile
+ env
+one other
+one other more four
+x.o y.o z.h lib/x.o lib/y.o z.h from a shell nested a#b  $ []
+ line
+ two words
+obj/a.out src/a.in src/a.in m obj a.out a.in src .
+pattern a src/a.in obj/a.y
+make: 'obj/a.y' is up to date.
+both x
+and more
+both y
+and more
+need two
+need one
+two one
+good
+before
+not alone
+false
+2
+good
+before
+not alone
+false
+after
+2
+before
+not alone
+false
+never
+0
+false
+still
+0
+one two
+three
+2
+2
+b
+a
+2
+2
+x
+sub none
+echo loud
+loud
+sub mine
+echo loud
+loud
+sub a b
+loud
+sub mine
+loud
+cd sub; make
+echo sub none
+echo loud
+cd sub && make V=mine
+echo sub mine
+echo loud
+sub none
+echo loud
+loud
+inside w
+make: 'prog' is up to date.
+touch obj/a.out
+a.out
+a.y
+default some some
+default thing thing
+g1
+f1 from g1 by 1
+g2
+f2 from g2 by 2
+status 0

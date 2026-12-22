@@ -1,14 +1,22 @@
 // head: writes the first lines of files, or of standard input; -n N
-// chooses how many, 10 by default. Each of several files gets a heading
-// "==> FILE <==" (ADR-0042).
+// chooses how many, 10 by default, and -c N so many octets. Each of several
+// files gets a heading "==> FILE <==" (ADR-0042).
 module Head;
 
 import System;
 
-// Writes the first n lines of f.
-func head(_ f: TOFile, _ n: long) throws {
+// Writes the first n lines of f, or octets.
+func head(_ f: TOFile, _ n: long, _ octets: bool) throws {
     TOFile out = TOFile.standardOutput();
-    for (int i = 0; i < n; i++) {
+    while (octets && n > 0) {
+        TOData d = try f.read(max: n < 512 ? (int)n : 512);
+        if (d.count() == 0) {
+            return;
+        }
+        try out.write(data: d);
+        n -= d.count();
+    }
+    for (long i = 0; i < n; i++) {
         guard let line = try f.readLine() else {
             return;
         }
@@ -17,36 +25,32 @@ func head(_ f: TOFile, _ n: long) throws {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "c:n:");
     long n = 10;
-    int i = 1;
-    if (i + 1 < args.count() && args.at(i).isEqual("-n")) {
-        n = args.at(i + 1).longValue();
-        i += 2;
+    bool octets = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == '?' || options.value().longValue() < 0) {
+            return usage("head [-n LINES | -c OCTETS] [FILE...]");
+        }
+        octets = c == 'c';
+        n = options.value().longValue();
     }
-    if (i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1) {
-        try? TOFile.standardError().write("usage: head [-n N] [FILE...]\n");
-        return 2;
+    TOArray<TOString> args = options.rest();
+    bool several = args.count() > 1;
+    if (args.count() == 0) {
+        args.add("-");
     }
     int status = 0;
-    if (i == args.count()) {
+    bool wrote = false;
+    for (int k = 0; k < args.count(); k++) {
         do {
-            try head(TOFile.standardInput(), n);
-        } catch let e {
-            e.report(program: "head");
-            status = 1;
-        }
-        return status;
-    }
-    bool several = args.count() - i > 1;
-    for (int k = i; k < args.count(); k++) {
-        do {
-            TOFile f = try TOFile.reading(args.at(k));
+            TOFile f = try TOFile.input(args.at(k));
             if (several) {
-                TOString gap = k > i ? "\n" : "";
+                TOString gap = wrote ? "\n" : "";
                 try TOFile.standardOutput().write(gap.appending("==> ").appending(args.at(k)).appending(" <==\n"));
             }
-            try head(f, n);
+            wrote = true;
+            try head(f, n, octets);
             f.close();
         } catch let e {
             e.report(program: "head");

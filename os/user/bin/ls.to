@@ -1,11 +1,37 @@
-// ls: lists directories, sorted by name. -a shows names that begin with
-// '.'; -l shows the type and mode, links, owner, group, size and day of the
-// last change of each, and where a symbolic link points.
+// ls: lists files, and what is in directories, sorted by name, a name in each
+// line. -a shows names that begin with '.', and -A those but "." and ".."; -l
+// shows the type and mode, links, owner, group, size and day of the last change
+// of each, and where a symbolic link points; -i the number of the file, and -F
+// a mark after its name: / for a directory, @ for a link, * for a program. -t
+// sorts by the time of the change, -S by size, and -r the other way round. -d
+// shows directories themselves, and -R what is in those inside them too.
 module Ls;
 
 import System;
 
 private bool all = false;
+private bool almost = false;
+private bool marks = false;
+private bool numbers = false;
+private bool itself = false;
+private bool recursive = false;
+private bool reversed = false;
+private int by = 0;               // 't' or 'S'
+private int status = 0;
+private bool wrote = false;
+
+// A file, as it is shown.
+class Entry {
+    readonly TOString path;
+    readonly TOString name;
+    TOFileStatus? status;
+
+    init(_ p: TOString, _ n: TOString) {
+        super.init();
+        _path = p;
+        _name = n;
+    }
+}
 private bool longForm = false;
 
 // The names of the last user and group shown, which most files share.
@@ -53,21 +79,34 @@ func column(_ text: TOString, _ width: int) -> TOString {
     return out;
 }
 
-// The line of path, shown as name.
-func show(_ path: TOString, _ name: TOString) throws {
+// The mark after the name of a file.
+func mark(_ st: TOFileStatus) -> TOString {
+    return !marks ? "" : st.isDirectory ? "/" : st.isLink ? "@" : (st.mode & 0111) != 0 ? "*" : "";
+}
+
+// Writes the line of e.
+func show(_ e: Entry) throws {
     TOFile out = TOFile.standardOutput();
-    if (!longForm) {
-        try out.write(name.appending("\n"));
+    wrote = true;
+    if (!e.status) {
+        try out.write(longForm ? "??????????   ? ?     ?            ? ?          " : numbers ? "     ? " : "");
+        try out.write(e.name.appending("\n"));
         return;
     }
-    guard let st = try? TOFileStatus.ofLink(path) else {
-        try out.write("??????????   ? ?     ?     ".appending("?".padded(toWidth: 8)).appending(" ?          ").appending(name).appending("\n"));
+    guard let st = e.status else {
+        return;
+    }
+    if (numbers) {
+        try out.write(#(st.identifier).description().padded(toWidth: 6).appending(" "));
+    }
+    if (!longForm) {
+        try out.write(e.name.appending(mark(st)).appending("\n"));
         return;
     }
     TOString type = st.isDirectory ? "d" : st.isDevice ? "c" : st.isLink ? "l" : "-";
     TOString to = "";
     if (st.isLink) {
-        TOString? target = try? TOFile.target(of: path);
+        TOString? target = try? TOFile.target(of: e.path);
         to = " -> ".appending(target ?? "?");
     }
     if (st.owner != lastUser) {
@@ -83,70 +122,124 @@ func show(_ path: TOString, _ name: TOString) throws {
                   .appending(userName).appending(" ").appending(groupName).appending(" ")
                   .appending(#(st.size).description().padded(toWidth: 8)).appending(" ")
                   .appending(TODate(seconds: st.modified).formatted("%Y-%m-%d")).appending(" ")
-                  .appending(name).appending(to).appending("\n"));
+                  .appending(e.name).appending(mark(st)).appending(to).appending("\n"));
 }
 
-// Lists path.
-func list(_ path: TOString) throws {
-    // With -l a symbolic link is shown, and without it gone through.
-    TOFileStatus? through = nil;
-    if (!longForm) {
-        through = try? TOFileStatus.of(path);
+// The entries in the order asked for.
+func sorted(_ entries: TOArray<Entry>) -> TOArray<Entry> {
+    return entries.sorted(by: { (a: Entry, b: Entry) -> trit in
+        trit order = 0;
+        if (by == 't') {
+            order = (b.status ? b.status?.modified : 0) <=> (a.status ? a.status?.modified : 0);
+        } else if (by == 'S') {
+            order = (b.status ? b.status?.size : 0) <=> (a.status ? a.status?.size : 0);
+        }
+        if (order == 0) {
+            order = a.name.compare(b.name);
+        }
+        return reversed ? -order : order;
+    });
+}
+
+// Lists what is in the directory at path, under its name if title.
+func list(_ path: TOString, title: bool) {
+    TOFile out = TOFile.standardOutput();
+    do {
+        TOArray<TOString> names = try TODirectory.names(at: path);
+        if (title) {
+            try out.write((wrote ? "\n" : "").appending(path).appending(":\n"));
+        }
+        wrote = true;
+        TOArray<Entry> entries = TOArray();
+        for (int i = 0; i < names.count(); i++) {
+            TOString name = names.at(i);
+            bool dots = name.isEqual(".") || name.isEqual("..");
+            if (!all && name.hasPrefix(".") && (!almost || dots)) {
+                continue;
+            }
+            Entry e = Entry(TOPath.joining(path, name), name);
+            if (longForm || marks || numbers || recursive || by != 0) {
+                TOFileStatus? st = try? TOFileStatus.ofLink(e.path);
+                e.status = st;
+            }
+            entries.add(e);
+        }
+        entries = sorted(entries);
+        for (int i = 0; i < entries.count(); i++) {
+            try show(entries.at(i));
+        }
+        for (int i = 0; i < entries.count() && recursive; i++) {
+            Entry e = entries.at(i);
+            if (e.status?.isDirectory && !e.name.isEqual(".") && !e.name.isEqual("..")) {
+                list(e.path, true);
+            }
+        }
+    } catch let e {
+        e.report(program: "ls");
+        status = 1;
     }
-    TOFileStatus st = try TOFileStatus.ofLink(path);
-    if (!st.isDirectory && !through?.isDirectory) {
-        try show(path, path);
-        return;
-    }
-    TOArray<TOString> names = try TODirectory.names(at: path);
-    TOArray<TOString> shown = TOArray();
-    for (int i = 0; i < names.count(); i++) {
-        TOString name = names.at(i);
-        if (all || !name.hasPrefix(".")) {
-            shown.add(name);
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "1aAdFilrRSt");
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case '1': break;
+        case 'a': all = true; break;
+        case 'A': almost = true; break;
+        case 'd': itself = true; break;
+        case 'F': marks = true; break;
+        case 'i': numbers = true; break;
+        case 'l': longForm = true; break;
+        case 'r': reversed = true; break;
+        case 'R': recursive = true; break;
+        case 'S':
+        case 't': by = c; break;
+        default: return usage("ls [-1aAdFilrRSt] [FILE...]");
         }
     }
-    TOArray<TOString> sorted = shown.sorted();
-    for (int i = 0; i < sorted.count(); i++) {
-        TOString name = sorted.at(i);
-        try show(longForm ? TOPath.joining(path, name) : name, name);
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        args.add(".");
     }
-}
-
-// Lists path, and reports an error; returns the exit status.
-func listing(_ path: TOString) -> int {
+    // First the files, and then the directories.
+    TOArray<Entry> files = TOArray();
+    TOArray<Entry> directories = TOArray();
+    for (int i = 0; i < args.count(); i++) {
+        Entry e = Entry(args.at(i), args.at(i));
+        do {
+            TOFileStatus st = try TOFileStatus.ofLink(e.path);
+            // With -l a symbolic link is shown, and without it gone through.
+            if (st.isLink && !longForm && !itself) {
+                TOFileStatus? through = try? TOFileStatus.of(e.path);
+                if (through?.isDirectory) {
+                    st = through ?? st;
+                }
+            }
+            e.status = st;
+        } catch let error {
+            error.report(program: "ls");
+            status = 1;
+            continue;
+        }
+        if (e.status?.isDirectory && !itself) {
+            directories.add(e);
+        } else {
+            files.add(e);
+        }
+    }
+    files = sorted(files);
+    directories = sorted(directories);
     do {
-        try list(path);
+        for (int i = 0; i < files.count(); i++) {
+            try show(files.at(i));
+        }
     } catch let e {
         e.report(program: "ls");
         return 1;
     }
-    return 0;
-}
-
-func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    int i = 1;
-    for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
-        TOString flags = args.at(i);
-        for (int k = 1; k < flags.length(); k++) {
-            int f = flags.octet(at: k);
-            if (f == 'a') {
-                all = true;
-            } else if (f == 'l') {
-                longForm = true;
-            } else {
-                try? TOFile.standardError().write("ls: unknown option -".appending(flags.substring(from: k, to: k + 1)).appending("\n"));
-                return 2;
-            }
-        }
-    }
-    if (i == args.count()) {
-        return listing(".");
-    }
-    int status = 0;
-    for (; i < args.count(); i++) {
-        status |= listing(args.at(i));
+    for (int i = 0; i < directories.count(); i++) {
+        list(directories.at(i).path, args.count() > 1 || recursive);
     }
     return status;
 }

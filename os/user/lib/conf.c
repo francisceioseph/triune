@@ -24,6 +24,7 @@ long sysconf(int name) {
     case _SC_MAPPED_FILES:
     case _SC_MEMORY_PROTECTION:
     case _SC_MONOTONIC_CLOCK:
+    case _SC_REGEXP:
     case _SC_SPAWN: return _POSIX_VERSION;
     case _SC_PAGESIZE: return getpagesize();
     case _SC_LINE_MAX: return LINE_MAX;
@@ -39,7 +40,6 @@ long sysconf(int name) {
     case _SC_AVPHYS_PAGES:
         sysinfo(&s);
         return (long)(name == _SC_PHYS_PAGES ? s.totalram : s.freeram + s.bufferram);
-    case _SC_REGEXP:
     case _SC_THREADS:
     case _SC_REALTIME_SIGNALS:
     case _SC_SEMAPHORES:

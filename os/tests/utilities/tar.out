@@ -1,0 +1,63 @@
+0
+t/
+t/a/
+t/a/a_directory_whose_name_is_quite_long/
+t/a/a_directory_whose_name_is_quite_long/and_another_one_inside_it_that_is_long_too/
+t/a/a_directory_whose_name_is_quite_long/and_another_one_inside_it_that_is_long_too/and_then_the_name_of_a_file
+t/a/b/
+t/a/b/deep
+t/a/long
+t/a/nothing
+t/and_then_the_name_of_a_fileand_then_the_name_of_a_fileand_then_the_name_of_a_fileand_then_the_name_of_a_fileand_then_the_name_of_a_file
+t/dir
+t/empty/
+t/hard
+t/link
+t/one
+-rw-r--r-- 0 t/a/nothing
+-rw-r--r-- 5 t/a/a_directory_whose_name_is_quite_long/and_another_one_inside_it_that_is_long_too/and_then_the_name_of_a_file
+-rw-r--r-- 7690 2020-01-02 00:00 t/a/long
+-rwxr-xr-x 5 t/a/b/deep
+drwx------ 0 2019-01-02 00:00 t/empty/
+drwxr-xr-x 0 t/a/
+drwxr-xr-x 0 t/a/a_directory_whose_name_is_quite_long/
+drwxr-xr-x 0 t/a/a_directory_whose_name_is_quite_long/and_another_one_inside_it_that_is_long_too/
+drwxr-xr-x 0 t/a/b/
+lrwxrwxrwx 0 t/link -> one
+0
+0
+6 
+2 -r--r--r--
+4 -rw-r--r--
+1 -rwxr-xr-x
+1 drwx------
+5 drwxr-xr-x
+2 lrwxrwxrwx
+2 out/t/a/a_
+1 out/t/a/b:
+1 out/t/a:
+1 out/t/empt
+1 out/t:
+1 out:
+0
+0
+1
+out/t/a/long
+t/a/b/
+t/a/b/deep
+t/link
+some
+some/t
+some/t/a
+some/t/a/b
+some/t/a/b/deep
+some/t/link
+no
+one
+0
+0
+mine
+0
+t/one
+0
+status 0

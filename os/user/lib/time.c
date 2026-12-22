@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <poll.h>
 #include <stddef.h>
+#include <sys/resource.h>
 #include <sys/time.h>
+#include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -60,6 +62,32 @@ time_t time(time_t *t) {
     if (t != NULL)
         *t = ts.tv_sec;
     return ts.tv_sec;
+}
+
+clock_t clock(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) < 0)
+        return -1;
+    return ts.tv_sec * CLOCKS_PER_SEC + ts.tv_nsec / 1000;
+}
+
+/* Hundredths of a second. */
+static clock_t hundredths(int who) {
+    struct rusage r;
+    getrusage(who, &r);
+    return r.ru_utime.tv_sec * 100 + r.ru_utime.tv_usec / 10000;
+}
+
+clock_t times(struct tms *t) {
+    if (t != NULL) {
+        t->tms_utime = hundredths(RUSAGE_SELF);
+        t->tms_cutime = hundredths(RUSAGE_CHILDREN);
+        t->tms_stime = 0;
+        t->tms_cstime = 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 100 + ts.tv_nsec / 10000000;
 }
 
 unsigned int sleep(unsigned int seconds) {
@@ -123,6 +151,13 @@ struct tm *gmtime(const time_t *t) {
 time_t timegm(struct tm *tm) {
     word days = days_from_civil((word)tm->tm_year + 1900, (word)tm->tm_mon + 1, (word)tm->tm_mday);
     return (time_t)(days * 86400 + (word)tm->tm_hour * 3600 + (word)tm->tm_min * 60 + (word)tm->tm_sec);
+}
+
+/* The time here is UTC. As POSIX says, tm gets the fields that belong together. */
+time_t mktime(struct tm *tm) {
+    time_t t = timegm(tm);
+    gmtime_r(&t, tm);
+    return t;
 }
 
 static const char *const days[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};

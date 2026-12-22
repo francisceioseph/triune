@@ -87,45 +87,40 @@ func count(_ file: TOFile, _ name: TOString?, _ total: Counter) -> int {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    TOFile err = TOFile.standardError();
-    int first = 1;
-    if (args.count() > 1 && args.at(1).hasPrefix("-")) {
-        TOString flags = args.at(1);
-        showLines = false;
-        showWords = false;
-        showOctets = false;
-        for (int i = 1; i < flags.length(); i++) {
-            int f = flags.octet(at: i);
-            if (f == 'l') {
-                showLines = true;
-            } else if (f == 'w') {
-                showWords = true;
-            } else if (f == 'c') {
-                showOctets = true;
-            } else {
-                try? err.write("wc: unknown option -".appending(flags.substring(from: i, to: i + 1)).appending("\n"));
-                return 2;
-            }
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "clmw");
+    bool chosen = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == '?') {
+            return usage("wc [-clw] [FILE...]");
         }
-        first = 2;
+        if (!chosen) {
+            chosen = true;
+            showLines = false;
+            showWords = false;
+            showOctets = false;
+        }
+        showLines = showLines || c == 'l';
+        showWords = showWords || c == 'w';
+        // A character is an octet here.
+        showOctets = showOctets || c == 'c' || c == 'm';
     }
+    TOArray<TOString> args = options.rest();
     Counter total = Counter();
-    if (args.count() <= first) {
+    if (args.count() == 0) {
         return count(TOFile.standardInput(), nil, total);
     }
     int status = 0;
-    for (int i = first; i < args.count(); i++) {
+    for (int i = 0; i < args.count(); i++) {
         TOString name = args.at(i);
         do {
-            TOFile file = try TOFile.reading(name);
+            TOFile file = try TOFile.input(name);
             status |= count(file, name, total);
         } catch let e {
             e.report(program: "wc");
             status = 1;
         }
     }
-    if (args.count() - first > 1) {
+    if (args.count() > 1) {
         try? TOFile.standardOutput().write(counts(total).appending(" total\n"));
     }
     return status;

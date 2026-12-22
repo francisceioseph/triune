@@ -7,12 +7,18 @@
 //   not        := "!" not | primary
 //   primary    := "(" expression ")" | UNARY word | word BINARY word | word
 //
-// UNARY is -e, -f, -d or -s, of a file, -h or -L, of a symbolic link, or -z or -n, of a string. BINARY
-// is = or != of strings, or -eq, -ne, -lt, -le, -gt or -ge of integers. A
-// word alone is true when it is not empty.
+// UNARY is -e, -f, -d, -c, -b, -p, -S, -s, -r, -w, -x, -u, -g or -k, of a file,
+// -h or -L, of a symbolic link, -t, of a descriptor, or -z or -n, of a string.
+// BINARY is =, !=, < or > of strings, -eq, -ne, -lt, -le, -gt or -ge of
+// integers, or -nt, -ot or -ef of files. A word alone is true when it is not
+// empty.
 module Test;
 
 import System;
+
+cimport "fcntl.h";
+cimport "string.h";
+cimport "unistd.h";
 
 class Parser {
     readonly TOArray<TOString> words;
@@ -111,8 +117,31 @@ class Parser {
             TOFileStatus? link = try? TOFileStatus.ofLink(arg);
             return link?.isLink;
         }
+        if (op.isEqual("-t")) {
+            return isatty((int)self.integer(arg)) != 0;
+        }
         guard let st = try? TOFileStatus.of(arg) else {
             return false;
+        }
+        int wanted = op.isEqual("-r") ? R_OK : op.isEqual("-w") ? W_OK : op.isEqual("-x") ? X_OK : 0;
+        if (wanted != 0) {
+            return faccessat(AT_FDCWD, arg.cString(), wanted, AT_EACCESS) == 0;
+        }
+        if (op.isEqual("-c")) {
+            return st.isDevice;
+        }
+        // There are no such files here.
+        if (op.isEqual("-b") || op.isEqual("-p") || op.isEqual("-S")) {
+            return false;
+        }
+        if (op.isEqual("-u")) {
+            return (st.mode & 04000) != 0;
+        }
+        if (op.isEqual("-g")) {
+            return (st.mode & 02000) != 0;
+        }
+        if (op.isEqual("-k")) {
+            return (st.mode & 01000) != 0;
         }
         if (op.isEqual("-f")) {
             return !st.isDirectory && !st.isDevice;
@@ -152,6 +181,23 @@ class Parser {
         if (op.isEqual("!=")) {
             return !a.isEqual(b);
         }
+        if (op.isEqual("<")) {
+            return a.compare(b) < 0;
+        }
+        if (op.isEqual(">")) {
+            return a.compare(b) > 0;
+        }
+        if (op.isEqual("-nt") || op.isEqual("-ot") || op.isEqual("-ef")) {
+            TOFileStatus? first = try? TOFileStatus.of(a);
+            TOFileStatus? second = try? TOFileStatus.of(b);
+            if (op.isEqual("-ef")) {
+                return first && second && first?.identifier == second?.identifier;
+            }
+            // A file is newer than one that is not there.
+            long x = first ? first?.modified : -1;
+            long y = second ? second?.modified : -1;
+            return op.isEqual("-nt") ? x > y : x < y;
+        }
         long x = self.integer(a);
         long y = self.integer(b);
         if (op.isEqual("-eq")) {
@@ -174,13 +220,14 @@ class Parser {
 }
 
 func isUnary(_ w: TOString) -> bool {
-    return w.isEqual("-e") || w.isEqual("-f") || w.isEqual("-d") || w.isEqual("-s")
-        || w.isEqual("-z") || w.isEqual("-n") || w.isEqual("-h") || w.isEqual("-L");
+    return w.length() == 2 && w.octet(at: 0) == '-' && strchr(c"bcdefghkLnprSstuwxz", w.octet(at: 1)) != NULL;
 }
 
 func isBinary(_ w: TOString) -> bool {
-    return w.isEqual("=") || w.isEqual("!=") || w.isEqual("-eq") || w.isEqual("-ne")
-        || w.isEqual("-lt") || w.isEqual("-le") || w.isEqual("-gt") || w.isEqual("-ge");
+    if (w.isEqual("=") || w.isEqual("!=") || w.isEqual("<") || w.isEqual(">")) {
+        return true;
+    }
+    return w.length() == 3 && " -eq -ne -lt -le -gt -ge -nt -ot -ef ".contains(" ".appending(w).appending(" "));
 }
 
 func main(argc: int, argv: char **) -> int {

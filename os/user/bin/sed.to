@@ -1,0 +1,984 @@
+// sed: edits the lines of files, or of standard input, as a script says:
+//
+//     sed [-nE] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]
+//
+// -n writes only what the script says, and -E takes extended regular
+// expressions. The commands are those of POSIX: { } a b c d D g G h H i l n N p
+// P q r s t w x y : = and # (ADR-0092).
+module Sed;
+
+import System;
+
+// Which lines a command is for.
+class Address {
+    int kind;              // 'n' a number, '$' the last line, '/' a match, '+' so many more
+    long number;
+    TOPattern? pattern;    // nil for the last one used
+}
+
+// A command of the script.
+class Command {
+    int name;
+    Address? from;
+    Address? to;
+    bool negated;
+    bool inside;           // the range has begun
+    long until;            // where it ends, if that is a number
+    TOString text;         // a, i, c; the label of b, t, :; the file of r, w; the source of y
+    TOString other;        // what y puts in the place of it
+    int target;            // where b, t and { go
+    TOPattern? pattern;
+    TOArray<TOString> parts; // of a replacement; between them are the groups
+    TOArray<TONumber> groups;
+    int which;             // the match that s replaces, from 1 on
+    bool all;
+    bool prints;
+    TOFile? file;
+
+    init() {
+        super.init();
+        _text = "";
+        _other = "";
+        _parts = TOArray();
+        _groups = TOArray();
+        _which = 1;
+    }
+}
+
+// What reads a script into commands.
+class Reader {
+    private TOString source;
+    private int at;
+    private bool extended;
+    TOArray<Command> commands;
+    private TODictionary<TOString, TOFile> files;
+
+    init(source s: TOString, extended e: bool) {
+        super.init();
+        source = s;
+        extended = e;
+        _commands = TOArray();
+        files = TODictionary();
+    }
+
+    func peek() -> int {
+        return at < source.length() ? source.octet(at: at) : -1;
+    }
+
+    func skipBlanks() {
+        while (self.peek() == ' ' || self.peek() == '\t') {
+            at = at + 1;
+        }
+    }
+
+    func fail(_ what: TOString) throws {
+        throw TOError(message: "octet \(at) of the script: ".appending(what));
+    }
+
+    func number() -> long {
+        long n = 0;
+        while (self.peek() >= '0' && self.peek() <= '9') {
+            n = n * 10 + self.peek() - '0';
+            at = at + 1;
+        }
+        return n;
+    }
+
+    // What is up to the next end, which is taken too. A \n is a new line, and
+    // \END is END; in an expression, END in [ ] is an octet like others.
+    func delimited(_ end: int, expression: bool) throws -> TOString {
+        TOData out = TOData();
+        int start = at;
+        bool brackets = false;
+        int opened = 0;
+        for (;;) {
+            int c = self.peek();
+            if (c < 0 || (c == '\n' && expression)) {
+                at = start;
+                try self.fail("there is no end of what begins here");
+            }
+            at = at + 1;
+            if (c == end && !brackets) {
+                return out.string();
+            }
+            if (expression && c == '[' && !brackets) {
+                brackets = true;
+                out.append(string: "[");
+                if (self.peek() == '^') {
+                    out.append(string: "^");
+                    at = at + 1;
+                }
+                opened = at;
+                continue;
+            }
+            if (brackets && c == ']' && at - 1 > opened) {
+                brackets = false;
+            }
+            if (brackets && c == '[' && (self.peek() == ':' || self.peek() == '.' || self.peek() == '=')) {
+                // A class, whose ] does not end the brackets.
+                int kind = self.peek();
+                int close = at + 1;
+                while (close + 1 < source.length()
+                       && !(source.octet(at: close) == kind && source.octet(at: close + 1) == ']')) {
+                    close++;
+                }
+                if (close + 1 < source.length()) {
+                    out.append(string: source.substring(from: at - 1, to: close + 2));
+                    at = close + 2;
+                    continue;
+                }
+            }
+            if (c == '\\' && self.peek() >= 0) {
+                int d = self.peek();
+                if (d == 'n' && end != 'n') {
+                    out.append(string: "\n");
+                    at = at + 1;
+                    continue;
+                }
+                if (d == 't' && end != 't') {
+                    out.append(string: "\t");
+                    at = at + 1;
+                    continue;
+                }
+                if (d == end && !brackets) {
+                    // Itself, and so with a \ if it is special without one.
+                    TOString special = extended ? "*.[]^$+?(){}|" : "*.[]^$";
+                    if (special.contains(source.substring(from: at, to: at + 1))) {
+                        out.append(string: "\\");
+                    }
+                    out.append(string: source.substring(from: at, to: at + 1));
+                    at = at + 1;
+                    continue;
+                }
+                if (!brackets) {
+                    out.append(string: source.substring(from: at - 1, to: at + 1));
+                    at = at + 1;
+                    continue;
+                }
+            }
+            out.append(string: source.substring(from: at - 1, to: at));
+        }
+    }
+
+    // The expression text, or nil for the last one used.
+    func pattern(_ text: TOString, ignoringCase: bool) throws -> TOPattern? {
+        if (text.length() == 0) {
+            return nil;
+        }
+        return try TOPattern.make(text, extended: extended, ignoringCase: ignoringCase);
+    }
+
+    // An address, or nil if there is none here.
+    func address() throws -> Address? {
+        int c = self.peek();
+        Address a = Address();
+        if (c >= '0' && c <= '9') {
+            a.kind = 'n';
+            a.number = self.number();
+            return a;
+        }
+        if (c == '$') {
+            at = at + 1;
+            a.kind = '$';
+            return a;
+        }
+        if (c == '/' || c == '\\') {
+            if (c == '\\') {
+                at = at + 1;
+            }
+            int end = self.peek();
+            if (end < 0 || end == '\n' || end == '\\') {
+                try self.fail("it does not say what ends the expression");
+            }
+            at = at + 1;
+            TOString text = try self.delimited(end, expression: true);
+            bool ignoring = self.peek() == 'I';
+            if (ignoring) {
+                at = at + 1;
+            }
+            a.kind = '/';
+            TOPattern? p = try self.pattern(text, ignoringCase: ignoring);
+            a.pattern = p;
+            return a;
+        }
+        return nil;
+    }
+
+    // The text of a, i and c: what follows a \ and a new line, or the rest of
+    // the line. A \ takes the meaning of the octet after it away.
+    func block() -> TOString {
+        self.skipBlanks();
+        if (self.peek() == '\\') {
+            int back = at;
+            at = at + 1;
+            self.skipBlanks();
+            if (self.peek() == '\n') {
+                at = at + 1;
+            } else {
+                at = back + 1;
+            }
+        }
+        TOData out = TOData();
+        while (self.peek() >= 0) {
+            int c = self.peek();
+            at = at + 1;
+            if (c == '\n') {
+                break;
+            }
+            if (c == '\\' && self.peek() >= 0) {
+                at = at + 1;
+            }
+            out.append(string: source.substring(from: at - 1, to: at));
+        }
+        out.append(string: "\n");
+        return out.string();
+    }
+
+    // A label, or the name of a file, which only a new line ends.
+    func word(file: bool) -> TOString {
+        self.skipBlanks();
+        int start = at;
+        while (self.peek() >= 0 && self.peek() != '\n'
+               && (file || (self.peek() != ';' && self.peek() != ' ' && self.peek() != '}'))) {
+            at = at + 1;
+        }
+        return source.substring(from: start, to: at);
+    }
+
+    // The file that w writes, opened once for all of the script.
+    func output() throws -> TOFile {
+        TOString path = self.word(file: true);
+        if (path.length() == 0) {
+            try self.fail("a file is missing");
+        }
+        if (path.isEqual("/dev/stdout")) {
+            return TOFile.standardOutput();
+        }
+        TOFile? known = files.object(forKey: path);
+        guard let f = known else {
+            TOFile made = try TOFile.writing(path);
+            files.set(made, forKey: path);
+            return made;
+        }
+        return f;
+    }
+
+    // What follows an s.
+    func substitution(_ c: Command) throws {
+        int end = self.peek();
+        if (end < 0 || end == '\n' || end == '\\') {
+            try self.fail("it does not say what ends the expression");
+        }
+        at = at + 1;
+        TOString text = try self.delimited(end, expression: true);
+        // The replacement, in parts between the groups.
+        TOData part = TOData();
+        for (;;) {
+            int d = self.peek();
+            if (d < 0) {
+                try self.fail("the replacement has no end");
+            }
+            at = at + 1;
+            if (d == end) {
+                break;
+            }
+            int group = d == '&' ? 0 : -1;
+            if (d == '\\' && self.peek() >= 0) {
+                int e = self.peek();
+                at = at + 1;
+                if (e >= '0' && e <= '9') {
+                    group = e - '0';
+                } else if ((e == 'n' || e == 't') && e != end) {
+                    part.append(string: e == 'n' ? "\n" : "\t");
+                    continue;
+                }
+            }
+            if (group < 0) {
+                part.append(string: source.substring(from: at - 1, to: at));
+                continue;
+            }
+            c.parts.add(part.string());
+            c.groups.add(#(group));
+            part = TOData();
+        }
+        c.parts.add(part.string());
+        bool ignoring = false;
+        for (;;) {
+            int f = self.peek();
+            if (f == 'g') {
+                c.all = true;
+            } else if (f == 'p') {
+                c.prints = true;
+            } else if (f == 'i' || f == 'I') {
+                ignoring = true;
+            } else if (f >= '1' && f <= '9') {
+                c.which = (int)self.number();
+                continue;
+            } else if (f == 'w') {
+                at = at + 1;
+                TOFile out = try self.output();
+                c.file = out;
+                break;
+            } else {
+                break;
+            }
+            at = at + 1;
+        }
+        TOPattern? p = try self.pattern(text, ignoringCase: ignoring);
+        c.pattern = p;
+        if (p) {
+            for (int i = 0; i < c.groups.count(); i++) {
+                guard let known = p else {
+                    break;
+                }
+                if (c.groups.at(i).longValue > known.groups()) {
+                    try self.fail("the expression has no part \(c.groups.at(i).longValue)");
+                }
+            }
+        }
+    }
+
+    // What follows a y: its two strings, without their \.
+    func transliteration(_ c: Command) throws {
+        int end = self.peek();
+        if (end < 0 || end == '\n' || end == '\\') {
+            try self.fail("it does not say what ends the string");
+        }
+        at = at + 1;
+        for (int k = 0; k < 2; k++) {
+            TOData out = TOData();
+            for (;;) {
+                int d = self.peek();
+                if (d < 0) {
+                    try self.fail("the string has no end");
+                }
+                at = at + 1;
+                if (d == end) {
+                    break;
+                }
+                if (d == '\\' && (self.peek() == '\\' || self.peek() == end)) {
+                    at = at + 1;
+                } else if (d == '\\' && self.peek() == 'n') {
+                    at = at + 1;
+                    out.append(string: "\n");
+                    continue;
+                }
+                out.append(string: source.substring(from: at - 1, to: at));
+            }
+            if (k == 0) {
+                c.text = out.string();
+            } else {
+                c.other = out.string();
+            }
+        }
+        if (c.text.length() != c.other.length()) {
+            try self.fail("the strings of y are not of one length");
+        }
+    }
+
+    // Reads the whole script.
+    func read() throws {
+        TOArray<TONumber> open = TOArray();
+        for (;;) {
+            while (self.peek() == ' ' || self.peek() == '\t' || self.peek() == '\n' || self.peek() == ';') {
+                at = at + 1;
+            }
+            if (self.peek() < 0) {
+                break;
+            }
+            if (self.peek() == '#') {
+                while (self.peek() >= 0 && self.peek() != '\n') {
+                    at = at + 1;
+                }
+                continue;
+            }
+            Command c = Command();
+            Address? first = try self.address();
+            c.from = first;
+            self.skipBlanks();
+            if (first && self.peek() == ',') {
+                at = at + 1;
+                self.skipBlanks();
+                Address? second = nil;
+                if (self.peek() == '+') {
+                    at = at + 1;
+                    Address more = Address();
+                    more.kind = '+';
+                    more.number = self.number();
+                    second = more;
+                } else {
+                    second = try self.address();
+                }
+                if (!second) {
+                    try self.fail("an address is missing");
+                }
+                c.to = second;
+                self.skipBlanks();
+            }
+            while (self.peek() == '!') {
+                c.negated = true;
+                at = at + 1;
+                self.skipBlanks();
+            }
+            c.name = self.peek();
+            if (c.name < 0) {
+                try self.fail("a command is missing");
+            }
+            at = at + 1;
+            bool closes = false;
+            switch (c.name) {
+            case '{':
+                open.add(#(_commands.count()));
+                closes = true;
+                break;
+            case '}':
+                if (open.count() == 0 || c.from) {
+                    at = at - 1;
+                    try self.fail("a } that closes nothing, or with an address");
+                }
+                _commands.at((int)open.at(open.count() - 1).longValue).target = _commands.count();
+                open.removeLast();
+                break;
+            case 'a':
+            case 'i':
+            case 'c':
+                c.text = self.block();
+                closes = true;
+                break;
+            case ':':
+                if (c.from) {
+                    try self.fail("a label has no address");
+                }
+                c.text = self.word(file: false);
+                if (c.text.length() == 0) {
+                    try self.fail("the label has no name");
+                }
+                break;
+            case 'b':
+            case 't':
+                c.text = self.word(file: false);
+                break;
+            case 'r':
+                c.text = self.word(file: true);
+                break;
+            case 'w':
+                c.file = try self.output();
+                break;
+            case 's':
+                try self.substitution(c);
+                break;
+            case 'y':
+                try self.transliteration(c);
+                break;
+            case 'q':
+                self.skipBlanks();
+                c.which = (int)self.number();
+                break;
+            case '=':
+            case 'd':
+            case 'D':
+            case 'g':
+            case 'G':
+            case 'h':
+            case 'H':
+            case 'l':
+            case 'n':
+            case 'N':
+            case 'p':
+            case 'P':
+            case 'x':
+                break;
+            default:
+                at = at - 1;
+                try self.fail("no command is called '".appending(source.substring(from: at, to: at + 1)).appending("'"));
+            }
+            _commands.add(c);
+            if (closes) {
+                continue;
+            }
+            self.skipBlanks();
+            int next = self.peek();
+            if (next >= 0 && next != '\n' && next != ';' && next != '}' && next != '#') {
+                try self.fail("more than one command, without a ; between them");
+            }
+        }
+        if (open.count() > 0) {
+            try self.fail("a { has no }");
+        }
+        for (int i = 0; i < _commands.count(); i++) {
+            Command c = _commands.at(i);
+            if (c.name != 'b' && c.name != 't') {
+                continue;
+            }
+            c.target = c.text.length() == 0 ? _commands.count() : -1;
+            for (int k = 0; k < _commands.count() && c.target < 0; k++) {
+                if (_commands.at(k).name == ':' && _commands.at(k).text.isEqual(c.text)) {
+                    c.target = k;
+                }
+            }
+            if (c.target < 0) {
+                throw TOError(message: "there is no label ".appending(c.text));
+            }
+        }
+    }
+}
+
+// The script at work.
+class Editor {
+    private TOArray<Command> script;
+    private bool quiet;
+    private TOArray<TOString> paths;
+    private int nextPath;
+    private TOFile? file;
+    private TOString? ahead;      // the line after the one at work
+    private bool looked;
+    private long line;
+    private TOString space;
+    private bool ends;            // the line had a new line at its end
+    private TOString hold;
+    private TOPattern? last;      // the expression used last
+    private TOArray<Command> later; // the a and r whose text comes after the line
+    private bool changed;         // for t
+    private TOFile out;
+    int status;
+
+    init(script s: TOArray<Command>, quiet q: bool, paths p: TOArray<TOString>) {
+        super.init();
+        script = s;
+        quiet = q;
+        paths = p;
+        space = "";
+        hold = "";
+        later = TOArray();
+        out = TOFile.standardOutput();
+    }
+
+    // Reads the line after the one at work, of whatever file.
+    func look() throws {
+        if (looked) {
+            return;
+        }
+        looked = true;
+        ahead = nil;
+        for (;;) {
+            if (!file) {
+                if (nextPath == paths.count()) {
+                    return;
+                }
+                nextPath = nextPath + 1;
+                do {
+                    file = try TOFile.input(paths.at(nextPath - 1));
+                } catch let e {
+                    e.report(program: "sed");
+                    _status = 2;
+                    continue;
+                }
+            }
+            TOString? read = nil;
+            do {
+                read = try file?.readLine();
+            } catch let e {
+                e.report(program: "sed");
+                _status = 2;
+            }
+            if (read) {
+                ahead = read;
+                return;
+            }
+            file = nil;
+        }
+    }
+
+    // Takes the next line; nil if there is none.
+    func take() throws -> TOString? {
+        try self.look();
+        looked = false;
+        guard let text = ahead else {
+            looked = true;
+            return nil;
+        }
+        line = line + 1;
+        int n = text.length();
+        ends = text.octet(at: n - 1) == '\n';
+        return ends ? text.substring(from: 0, to: n - 1) : text;
+    }
+
+    // Whether p, or without one the expression used last, matches the line.
+    func matches(_ p: TOPattern?) throws -> bool {
+        if (p) {
+            last = p;
+        }
+        guard let known = last else {
+            throw TOError(message: "there is no expression before the empty one");
+        }
+        return known.isFound(in: space);
+    }
+
+    func isAt(_ a: Address) throws -> bool {
+        if (a.kind == 'n') {
+            return line == a.number;
+        }
+        if (a.kind == '$') {
+            try self.look();
+            return !ahead;
+        }
+        return try self.matches(a.pattern);
+    }
+
+    // Whether c is for the line at work; one with two addresses remembers
+    // that it began.
+    func isFor(_ c: Command) throws -> bool {
+        guard let from = c.from else {
+            return true;
+        }
+        guard let to = c.to else {
+            return try self.isAt(from);
+        }
+        if (!c.inside) {
+            bool begins = try self.isAt(from);
+            if (!begins) {
+                return false;
+            }
+            c.until = to.kind == '+' ? line + to.number : to.number;
+            c.inside = (to.kind != 'n' && to.kind != '+') || c.until > line;
+            if (to.kind == '$') {
+                try self.look();
+                c.inside = ahead != nil;
+            }
+            return true;
+        }
+        if (to.kind == 'n' || to.kind == '+') {
+            c.inside = line < c.until;
+            // The end can be before a line that n or N took.
+            return line <= c.until;
+        }
+        bool over = try self.isAt(to);
+        c.inside = !over;
+        return true;
+    }
+
+    func write(_ text: TOString, to f: TOFile) throws {
+        try f.write(text);
+        // Only the last line of all can have no new line.
+        if (ends) {
+            try f.write("\n");
+        }
+    }
+
+    // Writes what a and r left for the end of the line.
+    func writeLater() throws {
+        for (int i = 0; i < later.count(); i++) {
+            Command c = later.at(i);
+            if (!ends) {
+                try out.write("\n");
+                ends = true;
+            }
+            if (c.name == 'a') {
+                try out.write(c.text);
+                continue;
+            }
+            // A file that cannot be read is as an empty one.
+            TOFile? opened = try? TOFile.reading(c.text);
+            guard let f = opened else {
+                continue;
+            }
+            for (;;) {
+                TOData data = try f.read(max: 512);
+                if (data.count() == 0) {
+                    break;
+                }
+                try out.write(data: data);
+            }
+        }
+        if (later.count() > 0) {
+            later = TOArray();
+        }
+    }
+
+    // Does the substitution c; returns whether it changed the line.
+    func substitute(_ c: Command) throws -> bool {
+        if (c.pattern) {
+            last = c.pattern;
+        }
+        guard let p = last else {
+            throw TOError(message: "there is no expression before the empty one");
+        }
+        if (!p.find(in: space, from: 0)) {
+            return false;
+        }
+        TOData made = TOData();
+        int at = 0;               // what is before it has been written
+        int ended = -1;           // where the last match ended
+        int count = 0;
+        bool did = false;
+        do {
+            int start = p.start(of: 0);
+            int end = p.end(of: 0);
+            // An empty match next to another is not one.
+            if (start != end || start != ended) {
+                count++;
+                if (count >= c.which) {
+                    did = true;
+                    made.append(octets: space.cString() + at, count: start - at);
+                    for (int i = 0; i < c.parts.count(); i++) {
+                        made.append(string: c.parts.at(i));
+                        if (i < c.groups.count()) {
+                            int g = (int)c.groups.at(i).longValue;
+                            if (p.start(of: g) >= 0) {
+                                made.append(octets: space.cString() + p.start(of: g), count: p.end(of: g) - p.start(of: g));
+                            }
+                        }
+                    }
+                    at = end;
+                    if (!c.all) {
+                        break;
+                    }
+                }
+            }
+            ended = end;
+            if (start == end) {
+                end++;
+            }
+            if (end > space.length()) {
+                break;
+            }
+            if (!p.find(in: space, from: end)) {
+                break;
+            }
+        } while (true);
+        if (did) {
+            made.append(octets: space.cString() + at, count: space.length() - at);
+            space = made.string();
+        }
+        return did;
+    }
+
+    // Writes the line so that every octet of it can be seen.
+    func list() throws {
+        TOString all = "";
+        int column = 0;
+        for (int i = 0; i < space.length(); i++) {
+            int c = space.octet(at: i);
+            TOString one = space.substring(from: i, to: i + 1);
+            switch (c) {
+            case '\\': one = "\\\\"; break;
+            case 7: one = "\\a"; break;
+            case 8: one = "\\b"; break;
+            case 12: one = "\\f"; break;
+            case '\n': one = "\\n"; break;
+            case '\r': one = "\\r"; break;
+            case '\t': one = "\\t"; break;
+            case 11: one = "\\v"; break;
+            default:
+                if (c < 32 || c > 126) {
+                    one = "\\\(c / 64)\(c / 8 % 8)\(c % 8)";
+                }
+            }
+            if (column + one.length() > 69) {
+                all = all.appending("\\\n");
+                column = 0;
+            }
+            all = all.appending(one);
+            column += one.length();
+        }
+        try out.write(all.appending("$\n"));
+    }
+
+    // Edits every line.
+    func run() throws {
+        bool again = false;       // D: the script runs again without a new line
+        bool quits = false;
+        while (!quits) {
+            if (!again) {
+                TOString? taken = try self.take();
+                guard let text = taken else {
+                    break;
+                }
+                space = text;
+                changed = false;
+            }
+            again = false;
+            bool prints = !quiet;
+            int i = 0;
+            while (i < script.count()) {
+                Command c = script.at(i);
+                i++;
+                bool isFor = try self.isFor(c);
+                if (isFor == c.negated) {
+                    if (c.name == '{') {
+                        i = c.target;
+                    }
+                    continue;
+                }
+                switch (c.name) {
+                case '=': try out.write(#(line).description().appending("\n")); break;
+                case 'a':
+                case 'r': later.add(c); break;
+                case 'i': try out.write(c.text); break;
+                case 'c':
+                    // Once for a range, at its end.
+                    if (!c.to || c.negated || !c.inside) {
+                        try out.write(c.text);
+                    }
+                    prints = false;
+                    i = script.count();
+                    break;
+                case 'b': i = c.target; break;
+                case 't':
+                    if (changed) {
+                        changed = false;
+                        i = c.target;
+                    }
+                    break;
+                case 'd':
+                    prints = false;
+                    i = script.count();
+                    break;
+                case 'D': {
+                    prints = false;
+                    i = script.count();
+                    int cut = space.components(separatedBy: "\n").at(0).length();
+                    if (cut < space.length()) {
+                        space = space.substring(from: cut + 1);
+                        again = true;
+                    }
+                    break;
+                }
+                case 'g': space = hold; break;
+                case 'G': space = space.appending("\n").appending(hold); break;
+                case 'h': hold = space; break;
+                case 'H': hold = hold.appending("\n").appending(space); break;
+                case 'x': {
+                    TOString kept = hold;
+                    hold = space;
+                    space = kept;
+                    break;
+                }
+                case 'l': try self.list(); break;
+                case 'n':
+                case 'N': {
+                    try self.look();
+                    if (!ahead) {
+                        // Without a next line n writes this one, and N does not.
+                        prints = prints && c.name == 'n';
+                        quits = true;
+                        i = script.count();
+                        break;
+                    }
+                    if (c.name == 'n' && !quiet) {
+                        try self.write(space, to: out);
+                    }
+                    try self.writeLater();
+                    TOString before = space;
+                    TOString? taken = try self.take();
+                    space = taken ?? "";
+                    if (c.name == 'N') {
+                        space = before.appending("\n").appending(space);
+                    }
+                    break;
+                }
+                case 'p': try self.write(space, to: out); break;
+                case 'P': try out.write(space.components(separatedBy: "\n").at(0).appending("\n")); break;
+                case 'q':
+                    quits = true;
+                    _status = c.which == 0 ? _status : c.which;
+                    i = script.count();
+                    break;
+                case 's': {
+                    bool did = try self.substitute(c);
+                    if (did) {
+                        changed = true;
+                        if (c.prints) {
+                            try self.write(space, to: out);
+                        }
+                        if (c.file) {
+                            try c.file?.write(space.appending("\n"));
+                        }
+                    }
+                    break;
+                }
+                case 'w': try c.file?.write(space.appending("\n")); break;
+                case 'y': {
+                    TOData made = TOData();
+                    for (int k = 0; k < space.length(); k++) {
+                        TOString one = space.substring(from: k, to: k + 1);
+                        for (int m = 0; m < c.text.length(); m++) {
+                            if (c.text.octet(at: m) == one.octet(at: 0)) {
+                                one = c.other.substring(from: m, to: m + 1);
+                                break;
+                            }
+                        }
+                        made.append(string: one);
+                    }
+                    space = made.string();
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+            if (prints) {
+                try self.write(space, to: out);
+            }
+            try self.writeLater();
+        }
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "sed [-nE] [-e SCRIPT] [-f FILE] [SCRIPT] [FILE...]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "nEre:f:");
+    TOArray<TOString> pieces = TOArray();
+    bool quiet = false;
+    bool extended = false;
+    do {
+        for (int c = options.next(); c != 0; c = options.next()) {
+            switch (c) {
+            case 'n': quiet = true; break;
+            case 'E':
+            case 'r': extended = true; break;
+            case 'e': pieces.add(options.value()); break;
+            case 'f': {
+                TOFile f = try TOFile.input(options.value());
+                TOData all = TOData();
+                for (;;) {
+                    TOData data = try f.read(max: 512);
+                    if (data.count() == 0) {
+                        break;
+                    }
+                    all.append(data);
+                }
+                TOString text = all.string();
+                bool ends = text.length() > 0 && text.octet(at: text.length() - 1) == '\n';
+                pieces.add(ends ? text.substring(from: 0, to: text.length() - 1) : text);
+                break;
+            }
+            default:
+                return usage(form);
+            }
+        }
+        TOArray<TOString> args = options.rest();
+        if (pieces.count() == 0) {
+            if (args.count() == 0) {
+                return usage(form);
+            }
+            pieces.add(args.at(0));
+            args.remove(at: 0);
+        }
+        TOString script = pieces.joined(separator: "\n");
+        if (script.isEqual("#n") || script.hasPrefix("#n\n")) {
+            quiet = true;
+        }
+        Reader reader = Reader(source: script, extended: extended);
+        try reader.read();
+        if (args.count() == 0) {
+            args.add("-");
+        }
+        Editor editor = Editor(script: reader.commands, quiet: quiet, paths: args);
+        try editor.run();
+        return editor.status;
+    } catch let e {
+        e.report(program: "sed");
+        return 1;
+    }
+}

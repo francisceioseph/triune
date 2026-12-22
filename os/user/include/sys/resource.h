@@ -1,5 +1,6 @@
-/* <sys/resource.h>: what a process used. The kernel counts page faults; the
-   other fields are 0 (ADR-0080). */
+/* <sys/resource.h>: what a process used. The kernel counts page faults
+   (ADR-0080) and the time, all of it in ru_utime (ADR-0092); the other fields
+   are 0. */
 #ifndef _SYS_RESOURCE_H
 #define _SYS_RESOURCE_H
 #include <sys/time.h>

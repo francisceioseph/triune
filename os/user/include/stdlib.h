@@ -15,6 +15,26 @@ int atoi(const char *s);
 long atol(const char *s);
 long strtol(const char *s, char **end, int base);
 unsigned long strtoul(const char *s, char **end, int base);
+long long atoll(const char *s);
+long long strtoll(const char *s, char **end, int base);
+unsigned long long strtoull(const char *s, char **end, int base);
+int abs(int n);
+long labs(long n);
+long long llabs(long long n);
+typedef struct { int quot, rem; } div_t;
+typedef struct { long quot, rem; } ldiv_t;
+div_t div(int a, int b);
+ldiv_t ldiv(long a, long b);
+#define RAND_MAX 2147483647
+int rand(void);
+void srand(unsigned int seed);
+void qsort(void *base, size_t n, size_t size, int (*order)(const void *a, const void *b));
+void *bsearch(const void *key, const void *base, size_t n, size_t size,
+              int (*order)(const void *a, const void *b));
+int mkstemp(char *template);
+char *mkdtemp(char *template);
+char *realpath(const char *path, char *real);
+int system(const char *command);
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);

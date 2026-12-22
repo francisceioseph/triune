@@ -1,0 +1,75 @@
+b
+no separator
+x
+a:c:d
+no separator
+::
+a:b
+:x
+a:c
+no separator
+:
+a:b
+no 
+:x:
+::c
+ose
+x:
+b:c:d
+ separator
+::
+2
+wrong
+wrong
+wrong
+wrong
+a
+no separator
+
+1
+no
+HELLO, WORLD
+hello, world
+He, Wrd
+HelloWorld
+abbcca
+xyccx
+xccx
+HelloWorld
+Hello__World
+Hello
+World
+xxxdef
+xxxyzz
+a_b/c
+12c
+a+b
+123
+-c
+b
+(x)
+wrong
+1
+a
+b
+libc
+lib
+/
+.a
+b
+wrong
+/usr
+/
+.
+a
+/
+0
+a b differ: char 12, line 3
+1
+1
+12 145 157
+13 145 167
+1
+1
+2
+status 0

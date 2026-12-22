@@ -1,0 +1,250 @@
+// tr: writes standard input with octets changed: each of the first set to the
+// one at its place in the second, whose last goes for the rest. -d leaves out
+// those of the first set, -s writes one for each run of the last set, and -c
+// takes all the octets that are not in the first (ADR-0092). A set has octets,
+// ranges a-z, classes [:upper:], repeats [x*N], and \n, \t, \\ and \NNN.
+module Tr;
+
+import System;
+
+cimport "ctype.h";
+cimport "string.h";
+
+// The octets of a set, in order.
+class Set {
+    private TOString source;
+    private int at;
+    TOArray<TONumber> members;
+    int fill;                     // where [x*] is, whose length the other set gives, or -1
+
+    init(_ s: TOString) {
+        super.init();
+        source = s;
+        _members = TOArray();
+        _fill = -1;
+    }
+
+    // One octet, which a \ can begin.
+    func octet() -> int {
+        int c = source.octet(at: at);
+        at = at + 1;
+        if (c != '\\' || at == source.length()) {
+            return c;
+        }
+        c = source.octet(at: at);
+        if (c >= '0' && c <= '7') {
+            int n = 0;
+            for (int k = 0; k < 3 && at < source.length(); k++) {
+                int d = source.octet(at: at);
+                if (d < '0' || d > '7' || n * 8 + d - '0' > 255) {
+                    break;
+                }
+                n = n * 8 + d - '0';
+                at = at + 1;
+            }
+            return n;
+        }
+        at = at + 1;
+        switch (c) {
+        case 'a': return 7;
+        case 'b': return 8;
+        case 'f': return 12;
+        case 'n': return 10;
+        case 'r': return 13;
+        case 't': return 9;
+        case 'v': return 11;
+        default: return c;
+        }
+    }
+
+    func isIn(_ c: int, _ name: TOString) throws -> bool {
+        if (name.isEqual("alnum")) { return isalnum(c) != 0; }
+        if (name.isEqual("alpha")) { return isalpha(c) != 0; }
+        if (name.isEqual("blank")) { return isblank(c) != 0; }
+        if (name.isEqual("cntrl")) { return iscntrl(c) != 0; }
+        if (name.isEqual("digit")) { return isdigit(c) != 0; }
+        if (name.isEqual("graph")) { return isgraph(c) != 0; }
+        if (name.isEqual("lower")) { return islower(c) != 0; }
+        if (name.isEqual("print")) { return isprint(c) != 0; }
+        if (name.isEqual("punct")) { return ispunct(c) != 0; }
+        if (name.isEqual("space")) { return isspace(c) != 0; }
+        if (name.isEqual("upper")) { return isupper(c) != 0; }
+        if (name.isEqual("xdigit")) { return isxdigit(c) != 0; }
+        throw TOError(message: "there is no class [:".appending(name).appending(":]"));
+    }
+
+    // Where end is after octet i, or -1.
+    func place(of end: TOString, after i: int) -> int {
+        for (int k = i; k + end.length() <= source.length(); k++) {
+            if (source.substring(from: k, to: k + end.length()).isEqual(end)) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    func read() throws {
+        while (at < source.length()) {
+            TOString rest = source.substring(from: at);
+            if (rest.hasPrefix("[:")) {
+                int end = self.place(of: ":]", after: at + 2);
+                if (end >= 0) {
+                    TOString name = source.substring(from: at + 2, to: end);
+                    for (int c = 0; c < 256; c++) {
+                        bool inside = try self.isIn(c, name);
+                        if (inside) {
+                            _members.add(#(c));
+                        }
+                    }
+                    at = end + 2;
+                    continue;
+                }
+            }
+            if (rest.hasPrefix("[=") && rest.length() >= 5 && rest.substring(from: 3, to: 5).isEqual("=]")) {
+                _members.add(#(rest.octet(at: 2)));
+                at = at + 5;
+                continue;
+            }
+            int start = at;
+            if (rest.hasPrefix("[") && rest.length() > 3) {
+                at = at + 1;
+                int c = self.octet();
+                int end = self.place(of: "]", after: at);
+                if (end >= 0 && at < source.length() && source.octet(at: at) == '*') {
+                    TOString digits = source.substring(from: at + 1, to: end);
+                    long n = 0;
+                    bool number = true;
+                    int base = digits.hasPrefix("0") ? 8 : 10;
+                    for (int k = 0; k < digits.length(); k++) {
+                        int d = digits.octet(at: k) - '0';
+                        number = number && d >= 0 && d < base;
+                        n = n * base + d;
+                    }
+                    if (number) {
+                        if (n == 0) {
+                            _fill = _members.count();
+                            n = 1;
+                        }
+                        for (; n > 0; n--) {
+                            _members.add(#(c));
+                        }
+                        at = end + 1;
+                        continue;
+                    }
+                }
+                at = start;
+            }
+            int low = self.octet();
+            int high = low;
+            if (at + 1 < source.length() && source.octet(at: at) == '-') {
+                at = at + 1;
+                high = self.octet();
+                if (high < low) {
+                    throw TOError(message: source.appending(": a range that ends before it begins"));
+                }
+            }
+            for (int c = low; c <= high; c++) {
+                _members.add(#(c));
+            }
+        }
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "tr [-cs] SET SET, tr -s [-c] SET, tr -d [-c] SET, or tr -ds [-c] SET SET";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cCds");
+    bool others = false;
+    bool deletes = false;
+    bool squeezes = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'c':
+        case 'C': others = true; break;
+        case 'd': deletes = true; break;
+        case 's': squeezes = true; break;
+        default: return usage(form);
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    int n = args.count();
+    if (n < 1 || n > 2 || (n == 1 && !deletes && !squeezes) || (deletes && (n == 2) != squeezes)) {
+        return usage(form);
+    }
+    char *to = (char *)malloc(256);
+    char *run = (char *)calloc(1, 256);
+    char *seen = (char *)calloc(1, 256);
+    if (!to || !run || !seen) {
+        abort();
+    }
+    do {
+        Set first = Set(args.at(0));
+        try first.read();
+        for (int i = 0; i < first.members.count(); i++) {
+            seen[first.members.at(i).longValue] = 1;
+        }
+        TOArray<TONumber> from = first.members;
+        if (others) {
+            from = TOArray();
+            for (int c = 0; c < 256; c++) {
+                seen[c] = !seen[c];
+                if (seen[c]) {
+                    from.add(#(c));
+                }
+            }
+        }
+        for (int c = 0; c < 256; c++) {
+            to[c] = (char)c;
+            run[c] = n == 1 && squeezes ? seen[c] : 0;
+        }
+        if (n == 2) {
+            Set second = Set(args.at(1));
+            try second.read();
+            TOArray<TONumber> places = second.members;
+            if (places.count() == 0) {
+                throw TOError(message: "the second set is empty");
+            }
+            if (second.fill >= 0 && !deletes) {
+                while (places.count() < from.count()) {
+                    places.insert(places.at(second.fill), at: second.fill);
+                }
+            }
+            for (int i = 0; i < places.count() && squeezes; i++) {
+                run[places.at(i).longValue] = 1;
+            }
+            for (int i = 0; i < from.count() && !deletes; i++) {
+                int k = i < places.count() ? i : places.count() - 1;
+                to[from.at(i).longValue] = (char)places.at(k).longValue;
+            }
+        }
+        TOFile in = TOFile.standardInput();
+        TOFile out = TOFile.standardOutput();
+        int before = -1;
+        for (;;) {
+            TOData data = try in.read(max: 512);
+            if (data.count() == 0) {
+                break;
+            }
+            char made[512];
+            int m = 0;
+            const unsigned char *p = data.octets();
+            for (int i = 0; i < data.count(); i++) {
+                int c = p[i];
+                if (deletes && seen[c]) {
+                    continue;
+                }
+                c = (unsigned char)to[c];
+                if (c == before && run[c]) {
+                    continue;
+                }
+                before = c;
+                made[m] = (char)c;
+                m++;
+            }
+            try out.write(octets: made, count: m);
+        }
+    } catch let e {
+        e.report(program: "tr");
+        return 1;
+    }
+    return 0;
+}

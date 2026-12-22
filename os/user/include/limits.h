@@ -18,6 +18,7 @@
 #define NAME_MAX 255
 #define PATH_MAX 1024
 #define SYMLOOP_MAX 8
+#define RE_DUP_MAX 255
 #define ARG_MAX 8192
 #define PIPE_BUF 512
 #define MAX_CANON 512

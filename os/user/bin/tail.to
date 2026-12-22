@@ -1,44 +1,109 @@
 // tail: writes the last lines of a file, or of standard input; -n N
-// chooses how many, 10 by default (ADR-0042).
+// chooses how many, 10 by default, and -c N so many octets; +N writes from line
+// or octet N on. -f goes on, and writes what is added to the file (ADR-0042).
 module Tail;
 
 import System;
 
-// Writes the last n lines of f.
-func tail(_ f: TOFile, _ n: long) throws {
+// Writes what is left of f.
+func rest(_ f: TOFile) throws {
+    TOFile out = TOFile.standardOutput();
+    for (;;) {
+        TOData d = try f.read(max: 512);
+        if (d.count() == 0) {
+            return;
+        }
+        try out.write(data: d);
+    }
+}
+
+// Writes the last n lines of f, or octets.
+func tail(_ f: TOFile, _ n: long, _ octets: bool) throws {
+    TOFile out = TOFile.standardOutput();
+    if (octets) {
+        TOData all = TOData();
+        for (;;) {
+            TOData d = try f.read(max: 512);
+            if (d.count() == 0) {
+                break;
+            }
+            all.append(d);
+        }
+        long from = all.count() > n ? all.count() - n : 0;
+        try out.write(octets: (const char *)all.octets() + from, count: (int)(all.count() - from));
+        return;
+    }
+    // The last n lines, in a ring.
     TOArray<TOString> lines = TOArray();
+    long count = 0;
     for (;;) {
         guard let line = try f.readLine() else {
             break;
         }
-        lines.add(line);
+        if (n > 0 && count >= n) {
+            lines.remove(at: (int)(count % n));
+            lines.insert(line, at: (int)(count % n));
+        } else if (n > 0) {
+            lines.add(line);
+        }
+        count++;
     }
-    TOFile out = TOFile.standardOutput();
-    int first = lines.count() > n ? lines.count() - n : 0;
-    for (int i = first; i < lines.count(); i++) {
-        try out.write(lines.at(i));
+    for (int i = 0; i < lines.count(); i++) {
+        try out.write(lines.at(count > n ? (int)((count + i) % n) : i));
     }
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOString form = "tail [-f] [-n LINES | -c OCTETS] [FILE]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "c:fn:");
     long n = 10;
-    int i = 1;
-    if (i + 1 < args.count() && args.at(i).isEqual("-n")) {
-        n = args.at(i + 1).longValue();
-        i += 2;
+    bool octets = false;
+    bool follows = false;
+    bool forward = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == '?') {
+            return usage(form);
+        }
+        if (c == 'f') {
+            follows = true;
+            continue;
+        }
+        octets = c == 'c';
+        TOString text = options.value();
+        forward = text.hasPrefix("+");
+        n = forward ? text.substring(from: 1).longValue() : text.longValue();
+        n = n < 0 ? -n : n;
     }
-    if (args.count() - i > 1 || (i < args.count() && args.at(i).hasPrefix("-") && args.at(i).length() > 1)) {
-        try? TOFile.standardError().write("usage: tail [-n N] [FILE]\n");
-        return 2;
+    TOArray<TOString> args = options.rest();
+    if (args.count() > 1) {
+        return usage(form);
     }
     do {
-        if (i == args.count()) {
-            try tail(TOFile.standardInput(), n);
+        TOFile f = try TOFile.input(args.count() == 0 ? "-" : args.at(0));
+        if (forward && octets) {
+            for (long left = n - 1; left > 0;) {
+                TOData d = try f.read(max: left < 512 ? (int)left : 512);
+                if (d.count() == 0) {
+                    break;
+                }
+                left -= d.count();
+            }
+        } else if (forward) {
+            for (long i = 1; i < n; i++) {
+                guard let line = try f.readLine() else {
+                    break;
+                }
+            }
+        }
+        if (forward) {
+            try rest(f);
         } else {
-            TOFile f = try TOFile.reading(args.at(i));
-            try tail(f, n);
-            f.close();
+            try tail(f, n, octets);
+        }
+        while (follows) {
+            TOFile.standardOutput().flush();
+            TODate.sleep(1);
+            try rest(f);
         }
     } catch let e {
         e.report(program: "tail");

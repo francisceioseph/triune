@@ -1,18 +1,66 @@
-// mkdir: makes directories.
+// mkdir: makes directories. -p makes those above them that are missing too,
+// and does not mind one that is there; -m gives them a mode, in octal.
 module Mkdir;
 
 import System;
 
+// Makes path and, before it, what is missing above it.
+func makeAll(_ path: TOString) throws {
+    TOFileStatus? there = try? TOFileStatus.of(path);
+    if (there?.isDirectory) {
+        return;
+    }
+    int end = path.length();
+    while (end > 0 && path.octet(at: end - 1) == '/') {
+        end--;
+    }
+    while (end > 0 && path.octet(at: end - 1) != '/') {
+        end--;
+    }
+    if (end > 1) {
+        try makeAll(path.substring(from: 0, to: end - 1));
+    }
+    try TODirectory.make(path);
+}
+
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
-    if (args.count() < 2) {
-        try? TOFile.standardError().write("usage: mkdir DIR...\n");
-        return 2;
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "m:p");
+    bool all = false;
+    int mode = -1;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'p') {
+            all = true;
+        } else if (c == 'm') {
+            TOString text = options.value();
+            mode = 0;
+            for (int i = 0; i < text.length(); i++) {
+                int d = text.octet(at: i) - '0';
+                if (d < 0 || d > 7 || mode > 0777) {
+                    try? TOFile.standardError().write("mkdir: not an octal mode: ".appending(text).appending("\n"));
+                    return 2;
+                }
+                mode = mode * 8 + d;
+            }
+        } else {
+            return usage("mkdir [-p] [-m MODE] DIRECTORY...");
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        return usage("mkdir [-p] [-m MODE] DIRECTORY...");
     }
     int status = 0;
-    for (int i = 1; i < args.count(); i++) {
+    for (int i = 0; i < args.count(); i++) {
+        TOString path = args.at(i);
         do {
-            try TODirectory.make(args.at(i));
+            if (all) {
+                try makeAll(path);
+            } else {
+                try TODirectory.make(path);
+            }
+            if (mode >= 0) {
+                try TOFile.setMode(mode, of: path);
+            }
         } catch let e {
             e.report(program: "mkdir");
             status = 1;

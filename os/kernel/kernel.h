@@ -205,6 +205,7 @@ word space_page(struct space *s, word va, word access);
 word space_brk(struct space *s, word want);
 word space_unmap(struct space *s, word start, word end);
 word space_room(struct space *s, word n);
+word space_size(struct space *s);
 word space_protect(struct space *s, word start, word end, word flags);
 word space_sync(struct space *s, word start, word end);
 void space_forget(struct object *o, word first);
@@ -247,6 +248,8 @@ struct proc {
     word borrows;                 /* it runs in its parent's memory, which waits */
     word minflt, majflt;          /* faults that gave a page, without and with the disk */
     word cminflt, cmajflt;        /* those of the children waited for, and theirs */
+    word cpu, ccpu;               /* the ticks that it ran, and its children's as above */
+    word born;                    /* when it began, in ticks */
     word kstack_top;
     struct trapframe tf;
     struct context ctx;
@@ -289,6 +292,8 @@ void give_back(struct proc *p);
 _Noreturn void kexit(word status);
 word kwait(word pid, word status_addr, word options);
 word proc_count(void);
+word proc_ticks(struct proc *p);
+word proc_table(word dst, word n, word *off);
 word kkill(word pid, word sig);
 struct proc *proc_at(word i);
 
@@ -322,6 +327,7 @@ word signal_fault(struct proc *p, word s, word address);
 #define TTY_MAJOR 5               /* the terminal of the session */
 #define PTMX_MAJOR 6              /* a new pseudo-terminal, from its master */
 #define PTS_MAJOR 7               /* the slave whose number is the minor one */
+#define PROCESSES_MAJOR 8         /* a line of text for each process (ADR-0092) */
 
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
@@ -365,6 +371,7 @@ struct tty;
 void ttyinit(void);
 struct tty *tty_console(void);
 struct tty *tty_mine(void);
+word tty_number(word sid);
 void tty_resize(struct tty *t, word rows, word columns);
 void tty_tick(void);
 void tty_hangup(word sid);

@@ -352,7 +352,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 - [x] Pseudo-terminals, and **Terminal**, `sh` in a window of the Workspace ([ADR-0089](../adr/0089-pseudo-terminals-and-terminal.md))
 - [x] `fcntl`, `select`, `poll` on every kind of file, calls relative to a directory descriptor, `sysconf` ([ADR-0090](../adr/0090-descriptors.md))
 - [x] The shell: `${NAME:-word}`, `IFS`, `trap`, `set -e`, `eval`, `local`, `getopts` ([ADR-0091](../adr/0091-the-shell-that-scripts-expect.md))
-- [ ] The utilities a Unix user misses first: `find`, `sed`, `cut`, `tr`, `xargs`, `ps`, `diff`, `tar`, `make`, `man`, and `grep` with regular expressions
+- [x] The utilities a Unix user misses first: `find`, `sed`, `cut`, `tr`, `xargs`, `ps`, `diff`, `tar`, `make`, `man`, and `grep` with regular expressions ([ADR-0092](../adr/0092-utilities-regex-and-processes.md))
 - [ ] `init` that starts services, takes in orphans and starts a session again, and a login
 
 *Open:* how a program gives up rights it does not need, and what takes the place of `setuid`.

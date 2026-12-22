@@ -1,0 +1,25 @@
+// basename: writes the last name of a path, without a suffix if one is given
+// and the name is not all of it (ADR-0092).
+module Basename;
+
+import System;
+
+cimport "libgen.h";
+cimport "string.h";
+
+func main(argc: int, argv: char **) -> int {
+    int i = argc > 1 && strcmp(argv[1], c"--") == 0 ? 2 : 1;
+    if (argc - i < 1 || argc - i > 2) {
+        return usage("basename PATH [SUFFIX]");
+    }
+    TOString name = argv[i][0] == 0 ? "" : TOString(cString: basename(argv[i]));
+    if (argc - i == 2) {
+        TOString suffix = TOString(cString: argv[i + 1]);
+        int n = name.length() - suffix.length();
+        if (n > 0 && name.substring(from: n).isEqual(suffix)) {
+            name = name.substring(from: 0, to: n);
+        }
+    }
+    try? TOFile.standardOutput().write(name.appending("\n"));
+    return 0;
+}

@@ -23,6 +23,7 @@ cimport "sys/wait.h";
 cimport "time.h";
 cimport "termios.h";
 cimport "sys/ioctl.h";
+cimport "regex.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -43,6 +44,25 @@ public class TOSystemError : TOError {
             return self.message();
         }
         return n.appending(": ").appending(self.message());
+    }
+}
+
+public extension TOString {
+    // The string with small letters in place of A to Z.
+    public func lowercased() -> TOString {
+        TOData out = TOData();
+        const char *p = self.cString();
+        for (int i = 0; i < self.length(); i++) {
+            char c = p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i];
+            out.append(octets: &c, count: 1);
+        }
+        return out.string();
+    }
+
+    // The string without the new line at its end, if it has one.
+    public func withoutNewLine() -> TOString {
+        int n = self.length();
+        return n > 0 && self.octet(at: n - 1) == '\n' ? self.substring(from: 0, to: n - 1) : self;
     }
 }
 
@@ -87,6 +107,11 @@ public class TOData {
     // each: count() of them, valid until the data changes or is freed.
     public func octets() -> const unsigned char * {
         return (const unsigned char *)store;
+    }
+
+    // Adds the octets of s.
+    public func append(string s: TOString) {
+        self.append(octets: s.cString(), count: s.length());
     }
 
     // Adds the n octets at p, of any value.
@@ -168,6 +193,14 @@ public class TOFile {
             throw TOSystemError(code: errno, name: path);
         }
         return TOFile(descriptor: fd, path: path, closes: true);
+    }
+
+    // Opens path for reading, where "-" is standard input.
+    public class func input(_ path: TOString) throws -> TOFile {
+        if (path.isEqual("-")) {
+            return TOFile.standardInput();
+        }
+        return try TOFile.reading(path);
     }
 
     public class func standardInput() -> TOFile {
@@ -456,6 +489,19 @@ public class TOFile {
     // Sets the time of the last change of the file at path to now.
     public class func touch(_ path: TOString) throws {
         if (utimensat(-100, path.cString(), (const struct timespec *)0, 0) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+    }
+
+    // Sets the times of what path names, in seconds since 1970, each unless it
+    // is negative.
+    public class func setTimes(accessed: long, modified: long, of path: TOString) throws {
+        struct timespec times[2];
+        times[0].tv_sec = accessed;
+        times[0].tv_nsec = accessed < 0 ? UTIME_OMIT : 0;
+        times[1].tv_sec = modified;
+        times[1].tv_nsec = modified < 0 ? UTIME_OMIT : 0;
+        if (utimensat(AT_FDCWD, path.cString(), times, 0) < 0) {
             throw TOSystemError(code: errno, name: path);
         }
     }
@@ -828,7 +874,12 @@ public class TODirectory {
 
     // Makes a directory at path.
     public class func make(_ path: TOString) throws {
-        if (mkdir(path.cString(), 0755) < 0) {
+        try TODirectory.make(path, mode: 0777);
+    }
+
+    // The same, with the mode, less the umask.
+    public class func make(_ path: TOString, mode: int) throws {
+        if (mkdir(path.cString(), (mode_t)mode) < 0) {
             throw TOSystemError(code: errno, name: path);
         }
     }
@@ -846,6 +897,17 @@ public class TOPath {
     // a and b with a slash between them, as "a/b".
     public class func joining(_ a: TOString, _ b: TOString) -> TOString {
         return a.appending("/").appending(b);
+    }
+
+    // The last name of path, whatever slashes there are after it.
+    public class func last(of path: TOString) -> TOString {
+        TOArray<TOString> parts = path.components(separatedBy: "/");
+        for (int i = parts.count() - 1; i > 0; i--) {
+            if (parts.at(i).length() > 0) {
+                return parts.at(i);
+            }
+        }
+        return parts.at(0).length() > 0 ? parts.at(0) : path.length() > 0 ? "/" : "";
     }
 
     // Makes path the working directory (ADR-0039).
@@ -872,6 +934,133 @@ private func onCaught(_ s: int) {
     caught = caught | (1l << (s - 1));
 }
 
+// The options of a command line, read by the rules of getopt: letters after a
+// '-', together or apart, up to a "--" or the first argument that is none.
+public class TOOptions {
+    private int n;
+    private char **words;
+    private TOString known;
+    private bool ended;
+
+    // letters are the options there are, each with a ':' after it if it has a
+    // value.
+    public init(argc: int, argv: char **, letters: TOString) {
+        super.init();
+        n = argc;
+        words = argv;
+        known = letters;
+    }
+
+    // The next option, 0 if there is none, or '?' for one that is wrong, which
+    // has been reported.
+    public func next() -> int {
+        int c = ended ? -1 : getopt(n, words, known.cString());
+        return c < 0 ? 0 : c;
+    }
+
+    // The value of the option that next gave.
+    public func value() -> TOString {
+        return TOString(cString: optarg);
+    }
+
+    // The argument that ended the options, or nil; next goes on after it, for
+    // a program that takes options among its arguments. After "--" there are
+    // none.
+    public func argument() -> TOString? {
+        if (optind >= n) {
+            return nil;
+        }
+        ended = ended || (optind > 1 && strcmp(words[optind - 1], c"--") == 0);
+        optind++;
+        return TOString(cString: words[optind - 1]);
+    }
+
+    // The arguments after the options.
+    public func rest() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = optind; i < n; i++) {
+            out.add(TOString(cString: words[i]));
+        }
+        return out;
+    }
+}
+
+// Writes "usage: " and text to standard error; returns 2, which utilities give
+// for a command line that is wrong.
+public func usage(_ text: TOString) -> int {
+    try? TOFile.standardError().write("usage: ".appending(text).appending("\n"));
+    return 2;
+}
+
+// A regular expression of POSIX, basic or extended (ADR-0092), and the last
+// place where it was found.
+public class TOPattern {
+    private regex_t expression;
+    private bool compiled;
+    private regmatch_t *matches;
+
+    // Throws a TOError that says what is wrong with text.
+    public class func make(_ text: TOString, extended: bool, ignoringCase: bool) throws -> TOPattern {
+        TOPattern p = TOPattern();
+        int code = p.compile(text, (extended ? REG_EXTENDED : 0) | (ignoringCase ? REG_ICASE : 0));
+        if (code != 0) {
+            char why[100];
+            regerror(code, NULL, why, sizeof why);
+            throw TOError(message: text.appending(": ").appending(TOString(cString: why)));
+        }
+        return p;
+    }
+
+    func compile(_ text: TOString, _ flags: int) -> int {
+        matches = (regmatch_t *)calloc(10, sizeof *matches);
+        if (!matches) {
+            abort();
+        }
+        int code = regcomp(&expression, text.cString(), flags);
+        compiled = code == 0;
+        return code;
+    }
+
+    // How many parts in ( ) there are.
+    public func groups() -> int {
+        return (int)expression.re_nsub;
+    }
+
+    // Whether it is anywhere in s.
+    public func isFound(in s: TOString) -> bool {
+        return regexec(&expression, s.cString(), 0, NULL, 0) == 0;
+    }
+
+    // Looks for it in s from octet i on, which begins s only if i is 0.
+    public func find(in s: TOString, from i: int) -> bool {
+        int code = regexec(&expression, s.cString() + i, 10, matches, i == 0 ? 0 : REG_NOTBOL);
+        for (int k = 0; k < 10; k++) {
+            if (code == 0 && matches[k].rm_so >= 0) {
+                matches[k].rm_so = matches[k].rm_so + i;
+                matches[k].rm_eo = matches[k].rm_eo + i;
+            }
+        }
+        return code == 0;
+    }
+
+    // Where the part k of what find found begins, or -1; 0 is all of it.
+    public func start(of k: int) -> int {
+        return (int)matches[k].rm_so;
+    }
+
+    // And the octet after it.
+    public func end(of k: int) -> int {
+        return (int)matches[k].rm_eo;
+    }
+
+    func dealloc() {
+        if (compiled) {
+            regfree(&expression);
+        }
+        free(matches);
+    }
+}
+
 // Only so that the end of a child ends a wait for signals.
 private func onChild(_ s: int) {
 }
@@ -886,6 +1075,16 @@ public class TOProcess {
             out.add(TOString(cString: argv[i]));
         }
         return out;
+    }
+
+    // How much a program that this one runs can take in its arguments: each
+    // counts its octets and 9 more (ADR-0074).
+    public class func argumentRoom() -> int {
+        int room = (int)sysconf(_SC_ARG_MAX);
+        for (int i = 0; environ[i]; i++) {
+            room -= (int)strlen(environ[i]) + 9;
+        }
+        return room;
     }
 
     // The process that started this one.

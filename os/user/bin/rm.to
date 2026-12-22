@@ -1,20 +1,33 @@
 // rm: removes files; with -d, empty directories too; with -r, directories and
-// all that is in them. A symbolic link goes, not what it points to.
+// all that is in them. A symbolic link goes, not what it points to. -f says
+// nothing of files that are not there; -i asks about each.
 module Rm;
 
 import System;
 
 private int status = 0;
+private bool forced = false;
+private bool asks = false;
 
 // Removes path, and before it, with -r, what is in it. Goes on after an error.
 func remove(_ path: TOString, _ dirs: bool, _ all: bool) {
     // A path that cannot be read is removed as a file, which says why.
     TOFileStatus? st = nil;
-    if (dirs) {
+    if (dirs || forced || asks) {
         st = try? TOFileStatus.ofLink(path);
     }
+    if (forced && !st) {
+        return;
+    }
     do {
-        if (!st?.isDirectory) {
+        if (asks) {
+            try TOFile.standardError().write("rm: remove \(path)? ");
+            TOString? answer = try TOFile.standardInput().readShortLine();
+            if (!answer?.lowercased()?.hasPrefix("y")) {
+                return;
+            }
+        }
+        if (!st?.isDirectory || !dirs) {
             try TOFile.remove(path);
             return;
         }
@@ -35,23 +48,42 @@ func remove(_ path: TOString, _ dirs: bool, _ all: bool) {
 }
 
 func main(argc: int, argv: char **) -> int {
-    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "dfirR");
     bool dirs = false;
     bool all = false;
-    int i = 1;
-    for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
-        if (args.at(i).isEqual("-r")) {
-            all = true;
-        } else if (!args.at(i).isEqual("-d")) {
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'd':
+            dirs = true;
             break;
+        case 'f':
+            forced = true;
+            asks = false;
+            break;
+        case 'i':
+            asks = true;
+            forced = false;
+            break;
+        case 'r':
+        case 'R':
+            dirs = true;
+            all = true;
+            break;
+        default:
+            return usage("rm [-dfir] FILE...");
         }
-        dirs = true;
     }
-    if (i == args.count()) {
-        try? TOFile.standardError().write("usage: rm [-d] [-r] FILE...\n");
-        return 2;
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        return forced ? 0 : usage("rm [-dfir] FILE...");
     }
-    for (; i < args.count(); i++) {
+    for (int i = 0; i < args.count(); i++) {
+        TOString name = TOPath.last(of: args.at(i));
+        if (all && (name.isEqual(".") || name.isEqual("..") || name.isEqual("/"))) {
+            try? TOFile.standardError().write("rm: \(args.at(i)) is where this goes on, and stays\n");
+            status = 1;
+            continue;
+        }
         remove(args.at(i), dirs, all);
     }
     return status;

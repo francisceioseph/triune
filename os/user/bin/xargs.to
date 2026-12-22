@@ -1,0 +1,267 @@
+// xargs: runs a command with arguments read from standard input, as many at a
+// time as fit. -n gives at most so many, -L those of so many lines and -s
+// commands of at most so many octets; -I runs the command once for a line,
+// which goes in place of each STRING. -0 separates by octets 0 and not by blanks, which
+// quotes and \ keep; -r runs nothing without arguments, and -t shows the
+// commands (ADR-0092).
+module Xargs;
+
+import System;
+
+// What reads the arguments and runs the commands.
+class Runner {
+    TOArray<TOString> command;
+    TOFile input;
+    TOData? data;
+    int at;
+    bool zeros;
+    bool shows;
+    TOString end;                 // of the input, with -E, or ""
+    int status;
+    bool over;
+
+    init(input f: TOFile) {
+        super.init();
+        _input = f;
+        _command = TOArray();
+        _end = "";
+    }
+
+    func octet() throws -> int {
+        if (_over) {
+            return -1;
+        }
+        if (!_data || _at == _data?.count()) {
+            TOData read = try _input.read(max: 512);
+            _data = read;
+            _at = 0;
+            if (read.count() == 0) {
+                _over = true;
+                return -1;
+            }
+        }
+        _at = _at + 1;
+        return _data?.octet(at: _at - 1);
+    }
+
+    // The next argument, or nil at the end; with lines, all of a line, without
+    // the blanks before it. ended tells whether a new line came after it.
+    func argument(lines: bool, ended: bool *) throws -> TOString? {
+        TOData out = TOData();
+        bool any = false;
+        *ended = false;
+        for (;;) {
+            int c = try self.octet();
+            if (c < 0) {
+                break;
+            }
+            if (_zeros) {
+                if (c == 0) {
+                    any = true;
+                    *ended = true;
+                    break;
+                }
+                any = true;
+            } else if (c == '\n' || ((c == ' ' || c == '\t') && !(lines && any))) {
+                if (any) {
+                    *ended = c == '\n';
+                    break;
+                }
+                continue;
+            } else if (c == '\'' || c == '"') {
+                any = true;
+                for (;;) {
+                    int d = try self.octet();
+                    if (d < 0 || d == '\n') {
+                        throw TOError(message: "a quote without the other");
+                    }
+                    if (d == c) {
+                        break;
+                    }
+                    char o = (char)d;
+                    out.append(octets: &o, count: 1);
+                }
+                continue;
+            } else if (c == '\\') {
+                any = true;
+                c = try self.octet();
+                if (c < 0) {
+                    break;
+                }
+            }
+            any = true;
+            char o = (char)c;
+            out.append(octets: &o, count: 1);
+        }
+        if (!any) {
+            return nil;
+        }
+        TOString text = out.string();
+        if (_end.length() > 0 && text.isEqual(_end)) {
+            _over = true;
+            return nil;
+        }
+        return text;
+    }
+
+    // Runs words; returns whether to go on.
+    func run(_ words: TOArray<TOString>) -> bool {
+        if (_shows) {
+            try? TOFile.standardError().write(words.joined(separator: " ").appending("\n"));
+        }
+        do {
+            int pid = try TOProcess.spawn(words, inGroup: -1);
+            TOProcessStatus s = try TOProcess.wait(for: pid);
+            if (s.signal != 0) {
+                try? TOFile.standardError().write("xargs: \(words.at(0)): ended by signal \(s.signal)\n");
+                _status = 125;
+                return false;
+            }
+            if (s.exitStatus == 255) {
+                try? TOFile.standardError().write("xargs: \(words.at(0)): status 255, so xargs stops\n");
+                _status = 124;
+                return false;
+            }
+            if (s.exitStatus != 0) {
+                _status = 123;
+            }
+        } catch let e as TOSystemError {
+            e.report(program: "xargs");
+            _status = e.code == ENOENT ? 127 : 126;
+            return false;
+        } catch let e {
+            e.report(program: "xargs");
+            _status = 126;
+            return false;
+        }
+        return true;
+    }
+}
+
+// The words of a, and then those of b.
+func together(_ a: TOArray<TOString>, _ b: TOArray<TOString>) -> TOArray<TOString> {
+    TOArray<TOString> all = TOArray();
+    for (int i = 0; i < a.count(); i++) {
+        all.add(a.at(i));
+    }
+    for (int i = 0; i < b.count(); i++) {
+        all.add(b.at(i));
+    }
+    return all;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "xargs [-0rtx] [-n COUNT | -L LINES | -I STRING] [-s SIZE] [-E END] [COMMAND [ARGUMENT...]]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "0E:I:L:n:rs:tx");
+    long most = 0;
+    long lines = 0;
+    long size = 0;
+    bool needs = false;
+    TOString place = "";
+    do {
+        // What the commands read is not the arguments.
+        TOFile input = try TOFile.duplicate(of: 0);
+        Runner runner = Runner(input: input);
+        TOFile? empty = try? TOFile.reading("/dev/null");
+        try empty?.move(to: 0);
+        for (int c = options.next(); c != 0; c = options.next()) {
+            switch (c) {
+            case '0': runner.zeros = true; break;
+            case 'E': runner.end = options.value(); break;
+            case 'I': place = options.value(); break;
+            case 'L': lines = options.value().longValue(); break;
+            case 'n': most = options.value().longValue(); break;
+            case 'r': needs = true; break;
+            case 's': size = options.value().longValue(); break;
+            case 't': runner.shows = true; break;
+            case 'x': break;
+            default: return usage(form);
+            }
+            if ((c == 'L' && lines < 1) || (c == 'n' && most < 1) || (c == 's' && size < 1)
+                || (c == 'I' && place.length() == 0)) {
+                return usage(form);
+            }
+        }
+        TOArray<TOString> command = options.rest();
+        if (command.count() == 0) {
+            command.add("echo");
+        }
+        bool ended = false;
+        if (place.length() > 0) {
+            for (;;) {
+                TOString? read = try runner.argument(lines: true, ended: &ended);
+                guard let line = read else {
+                    return runner.status;
+                }
+                TOArray<TOString> words = TOArray();
+                for (int i = 0; i < command.count(); i++) {
+                    words.add(command.at(i).components(separatedBy: place).joined(separator: line));
+                }
+                if (!runner.run(words)) {
+                    return runner.status;
+                }
+            }
+        }
+        // With -s only the octets of the words count, and what execve can take
+        // counts always.
+        long base = 0;
+        long room = TOProcess.argumentRoom();
+        for (int i = 0; i < command.count(); i++) {
+            base += command.at(i).length() + 1;
+            room -= command.at(i).length() + 9;
+        }
+        if (size == 0) {
+            size = room;
+        }
+        long left = room;
+        TOArray<TOString> words = TOArray();
+        long used = base;
+        long count = 0;
+        long taken = 0;
+        bool ran = false;
+        for (;;) {
+            TOString? read = try runner.argument(lines: false, ended: &ended);
+            bool full = !read;
+            if (read) {
+                long more = read?.length() + 1;
+                if (base + more > size || more + 8 > room) {
+                    throw TOError(message: "an argument is too long");
+                }
+                full = used + more > size || more + 8 > left;
+            }
+            if (full && (count > 0 || (!read && !ran && !needs))) {
+                ran = true;
+                if (!runner.run(together(command, words))) {
+                    return runner.status;
+                }
+                words = TOArray();
+                used = base;
+                left = room;
+                count = 0;
+                taken = 0;
+            }
+            guard let word = read else {
+                return runner.status;
+            }
+            words.add(word);
+            used += word.length() + 1;
+            left -= word.length() + 9;
+            count++;
+            taken += ended ? 1 : 0;
+            if ((most > 0 && count == most) || (lines > 0 && taken == lines)) {
+                ran = true;
+                if (!runner.run(together(command, words))) {
+                    return runner.status;
+                }
+                words = TOArray();
+                used = base;
+                left = room;
+                count = 0;
+                taken = 0;
+            }
+        }
+    } catch let e {
+        e.report(program: "xargs");
+        return 1;
+    }
+}

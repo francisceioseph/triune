@@ -101,3 +101,4 @@ Rules:
 | [0089](0089-pseudo-terminals-and-terminal.md) | Pseudo-terminals, and Terminal | Proposed |
 | [0090](0090-descriptors.md) | Descriptors: directories, calls that do not wait, and `select` | Proposed |
 | [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Proposed |
+| [0092](0092-utilities-regex-and-processes.md) | Utilities, regular expressions, and how ps learns of processes | Proposed |

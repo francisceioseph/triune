@@ -120,6 +120,7 @@ fn disk_of(program: &tisa::exec::Executable) -> Fs {
     fs.add_device("/dev/screen", 2).unwrap();
     fs.add_device("/dev/pointer", 3).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
+    fs.add_device("/dev/processes", 8).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
     if !program.uses.is_empty() {
@@ -976,6 +977,26 @@ fn signals_and_groups() {
          foreground: 1\n\
          set foreground: 0, now 1\n"
     );
+}
+
+/// Regular expressions, `fnmatch` and the rest of `<string.h>` (ADR-0092),
+/// compared with what a host's C library gives.
+#[test]
+fn regular_expressions_and_strings() {
+    let (stop, output) = run_with("regex", 0, |system| system.run(Some(3 * LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output.replace("\r\n", "\n"),
+        include_str!("posix/regex.out")
+    );
+}
+
+/// `/dev/processes`, and the time that processes run (ADR-0092).
+#[test]
+fn processes_and_their_time() {
+    let (stop, output) = run("processes");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/processes.out"));
 }
 
 /// Descriptors (ADR-0090): `fcntl`, calls relative to a directory, calls that
@@ -2518,7 +2539,7 @@ fn the_mouse_moves_files_between_folders() {
         keep("drag-3", &system.picture());
         let line = |s: &System<Typed, Vec<u8>>, y| (205..225).any(|x| at(s, x, y) != look::SUNKEN);
         assert!(
-            line(system, 382) && !line(system, 404),
+            line(system, 404) && !line(system, 426),
             "w is in the first window"
         );
         // Log Out.

@@ -1,0 +1,511 @@
+// diff: writes the least that makes one file into another, by the lines that
+// go and come (ADR-0092):
+//
+//     diff [-biNqrw] [-u | -U LINES] FROM TO
+//
+// Without an option it writes commands such as 3,4c3, and with -u hunks with
+// three lines around them, or with -U so many. -b takes any blanks for one, -w
+// leaves them out and -i takes capitals for small letters; -q only tells
+// whether files differ. -r goes through directories, and -N takes a file that is
+// not there for an empty one. The status is 0 if the files are the same, 1 if
+// not and 2 after an error.
+//
+// The search is that of Myers in linear space: from both ends at once to a
+// place in the middle that the shortest way goes through, and then in the two
+// halves.
+module Diff;
+
+import System;
+
+cimport "stdlib.h";
+
+private bool folds = false;
+private bool blanks = false;
+private bool noBlanks = false;
+private bool quiet = false;
+private bool recursive = false;
+private bool absent = false;
+private int around = -1;          // -1 for commands
+
+// The lines of a file, and a number for each that is the same for lines that
+// are.
+class Side {
+    readonly TOString path;
+    TOArray<TOString> lines;
+    int *numbers;
+    char *changed;                // for each line, whether it goes or comes
+    bool ends;                    // the last line has its new line
+    bool binary;
+    long time;
+
+    init(_ p: TOString) {
+        super.init();
+        _path = p;
+        _lines = TOArray();
+        _ends = true;
+    }
+
+    func dealloc() {
+        free(_numbers);
+        free(_changed);
+    }
+}
+
+// What is compared of a line.
+func compared(_ line: TOString) -> TOString {
+    TOString text = folds ? line.lowercased() : line;
+    if (!blanks && !noBlanks) {
+        return text;
+    }
+    TOData out = TOData();
+    bool blank = false;
+    for (int i = 0; i < text.length(); i++) {
+        int c = text.octet(at: i);
+        if (c == ' ' || c == '\t') {
+            blank = true;
+            continue;
+        }
+        if (blank && !noBlanks) {
+            out.append(string: " ");
+        }
+        blank = false;
+        out.append(string: text.substring(from: i, to: i + 1));
+    }
+    return out.string();
+}
+
+func read(_ path: TOString, _ known: TODictionary<TOString, TONumber>) throws -> Side {
+    Side s = Side(path);
+    if (absent && !TOFile.exists(path)) {
+        return s;
+    }
+    TOFile f = try TOFile.input(path);
+    if (!path.isEqual("-")) {
+        TOFileStatus st = try TOFileStatus.of(path);
+        s.time = st.modified;
+    }
+    for (;;) {
+        guard let line = try f.readLine() else {
+            break;
+        }
+        TOString text = line.withoutNewLine();
+        s.ends = text.length() < line.length();
+        const char *p = text.cString();
+        for (int i = 0; i < text.length(); i++) {
+            s.binary = s.binary || p[i] == 0;
+        }
+        s.lines.add(text);
+    }
+    f.close();
+    int n = s.lines.count();
+    s.numbers = (int *)calloc(n + 1, sizeof(int));
+    s.changed = (char *)calloc(n + 1, 1);
+    if (!s.numbers || !s.changed) {
+        abort();
+    }
+    for (int i = 0; i < n; i++) {
+        TOString key = compared(s.lines.at(i));
+        // A last line without its new line is another line.
+        if (i == n - 1 && !s.ends) {
+            key = key.appending("\n");
+        }
+        TONumber? number = known.object(forKey: key);
+        guard let old = number else {
+            s.numbers[i] = known.count();
+            known.set(#(known.count()), forKey: key);
+            continue;
+        }
+        s.numbers[i] = (int)old.longValue;
+    }
+    return s;
+}
+
+// For a way back that leaves the files.
+private const int nowhere = 2000000000;
+
+// Marks what changes between lines from … to of a, and those of b. ahead and
+// back are how far the ways of each diagonal have come, with room for all.
+func search(_ a: Side, _ from: int, _ to: int, _ b: Side, _ start: int, _ end: int, _ ahead: int *, _ back: int *) {
+    const int *x = a.numbers;
+    const int *y = b.numbers;
+    while (from < to && start < end && x[from] == y[start]) {
+        from++;
+        start++;
+    }
+    while (from < to && start < end && x[to - 1] == y[end - 1]) {
+        to--;
+        end--;
+    }
+    if (from == to || start == end) {
+        for (int i = from; i < to; i++) {
+            a.changed[i] = 1;
+        }
+        for (int i = start; i < end; i++) {
+            b.changed[i] = 1;
+        }
+        return;
+    }
+    // A diagonal is the line in a less the line in b.
+    int first = from - start;
+    int last = to - end;
+    bool odd = ((first - last) % 2) != 0;
+    ahead[first] = from;
+    back[last] = to;
+    int middle = -1;
+    int other = 0;
+    for (int d = 1; middle < 0; d++) {
+        for (int k = first - d; k <= first + d; k += 2) {
+            // From one diagonal by a line of b, or from the other by one of a;
+            // −1 if both ways leave the files.
+            int i = -1;
+            if (k < first + d && ahead[k + 1] - k <= end) {
+                i = ahead[k + 1];
+            }
+            if (k > first - d && ahead[k - 1] >= i && ahead[k - 1] >= 0 && ahead[k - 1] < to) {
+                i = ahead[k - 1] + 1;
+            }
+            int j = i - k;
+            while (i >= 0 && i < to && j < end && x[i] == y[j]) {
+                i++;
+                j++;
+            }
+            ahead[k] = i;
+            if (odd && k > last - d && k < last + d && i >= back[k]) {
+                middle = i;
+                other = j;
+                break;
+            }
+        }
+        if (middle >= 0) {
+            break;
+        }
+        for (int k = last - d; k <= last + d; k += 2) {
+            int i = nowhere;
+            if (k > last - d && back[k - 1] != nowhere && back[k - 1] - k >= start) {
+                i = back[k - 1];
+            }
+            if (k < last + d && back[k + 1] <= i && back[k + 1] != nowhere && back[k + 1] > from) {
+                i = back[k + 1] - 1;
+            }
+            int j = i - k;
+            while (i != nowhere && i > from && j > start && x[i - 1] == y[j - 1]) {
+                i--;
+                j--;
+            }
+            back[k] = i;
+            if (!odd && k >= first - d && k <= first + d && i <= ahead[k]) {
+                middle = i;
+                other = j;
+                break;
+            }
+        }
+    }
+    search(a, from, middle, b, start, other, ahead, back);
+    search(a, middle, to, b, other, end, ahead, back);
+}
+
+// The lines from … to, as commands name them: 3,4, or 3.
+func range(_ from: int, _ to: int) -> TOString {
+    return to - from <= 1 ? "\(to)" : "\(from + 1),\(to)";
+}
+
+func show(_ s: Side, _ from: int, _ to: int, _ mark: TOString) throws {
+    TOFile out = TOFile.standardOutput();
+    for (int i = from; i < to; i++) {
+        try out.write(mark);
+        try out.write(s.lines.at(i));
+        try out.write("\n");
+        if (i == s.lines.count() - 1 && !s.ends) {
+            try out.write("\\ No newline at end of file\n");
+        }
+    }
+}
+
+// Moves each run of changed lines of s as far down as it goes, so that a change
+// is where it ends rather than where it begins, and next to that of the other
+// side where it can be.
+func settle(_ s: Side, _ t: Side) {
+    int n = s.lines.count();
+    int i = 0;
+    int j = 0;
+    while (i < n) {
+        if (!s.changed[i]) {
+            while (t.changed[j]) {
+                j++;
+            }
+            i++;
+            j++;
+            continue;
+        }
+        int start = i;
+        while (i < n && s.changed[i]) {
+            i++;
+        }
+        if (t.changed[j]) {
+            continue;
+        }
+        while (i < n && !s.changed[i] && s.numbers[start] == s.numbers[i]) {
+            s.changed[start] = 0;
+            s.changed[i] = 1;
+            start++;
+            j++;
+            i++;
+            while (i < n && s.changed[i]) {
+                i++;
+            }
+            if (t.changed[j]) {
+                break;
+            }
+        }
+    }
+}
+
+// Writes the changes from a to b; returns whether there are any.
+func write(_ a: Side, _ b: Side) throws -> bool {
+    TOFile out = TOFile.standardOutput();
+    int n = a.lines.count();
+    int m = b.lines.count();
+    int i = 0;
+    int j = 0;
+    bool any = false;
+    while (i < n || j < m) {
+        if (i < n && j < m && !a.changed[i] && !b.changed[j]) {
+            i++;
+            j++;
+            continue;
+        }
+        if (around < 0) {
+            int from = i;
+            int start = j;
+            while (i < n && a.changed[i]) {
+                i++;
+            }
+            while (j < m && b.changed[j]) {
+                j++;
+            }
+            any = true;
+            TOString kind = from == i ? "a" : start == j ? "d" : "c";
+            // Of nothing, the line before it is named.
+            try out.write((from == i ? "\(i)" : range(from, i)).appending(kind)
+                              .appending(start == j ? "\(j)" : range(start, j)).appending("\n"));
+            try show(a, from, i, "< ");
+            if (kind.isEqual("c")) {
+                try out.write("---\n");
+            }
+            try show(b, start, j, "> ");
+            continue;
+        }
+        if (!any) {
+            TOString form = "%Y-%m-%d %H:%M:%S.000000000 +0000";
+            try out.write("--- \(a.path)\t".appending(TODate(seconds: a.time).formatted(form)).appending("\n"));
+            try out.write("+++ \(b.path)\t".appending(TODate(seconds: b.time).formatted(form)).appending("\n"));
+            any = true;
+        }
+        // A hunk goes on while no more lines are between two changes than are
+        // around both.
+        int from = i > around ? i - around : 0;
+        int start = j - (i - from);
+        int to = i;
+        int end = j;
+        int same = 0;
+        while (to < n || end < m) {
+            if (to < n && a.changed[to]) {
+                to++;
+                same = 0;
+            } else if (end < m && b.changed[end]) {
+                end++;
+                same = 0;
+            } else {
+                if (same == 2 * around) {
+                    break;
+                }
+                to++;
+                end++;
+                same++;
+            }
+        }
+        int extra = same > around ? same - around : 0;
+        to -= extra;
+        end -= extra;
+        TOString left = to - from == 0 ? "\(from)" : "\(from + 1)";
+        TOString right = end - start == 0 ? "\(start)" : "\(start + 1)";
+        try out.write("@@ -".appending(left).appending(to - from == 1 ? "" : ",\(to - from)").appending(" +")
+                          .appending(right).appending(end - start == 1 ? "" : ",\(end - start)").appending(" @@\n"));
+        i = from;
+        j = start;
+        while (i < to || j < end) {
+            if (i < to && a.changed[i]) {
+                try show(a, i, i + 1, "-");
+                i++;
+            } else if (j < end && b.changed[j]) {
+                try show(b, j, j + 1, "+");
+                j++;
+            } else {
+                try show(a, i, i + 1, " ");
+                i++;
+                j++;
+            }
+        }
+    }
+    return any;
+}
+
+// Compares two files; title is written before their changes.
+func compare(_ from: TOString, _ to: TOString, _ title: TOString) throws -> bool {
+    TODictionary<TOString, TONumber> known = TODictionary();
+    Side a = try read(from, known);
+    Side b = try read(to, known);
+    int n = a.lines.count();
+    int m = b.lines.count();
+    bool same = n == m;
+    for (int i = 0; i < n && same; i++) {
+        same = a.numbers[i] == b.numbers[i];
+    }
+    if (same) {
+        return false;
+    }
+    TOFile out = TOFile.standardOutput();
+    if (quiet) {
+        try out.write("Files \(from) and \(to) differ\n");
+        return true;
+    }
+    if (a.binary || b.binary) {
+        try out.write("Binary files \(from) and \(to) differ\n");
+        return true;
+    }
+    int *room = (int *)calloc(4 * (n + m) + 16, sizeof(int));
+    if (!room) {
+        throw TOSystemError(code: 12, name: from);
+    }
+    if (n > 0 && m > 0) {
+        // The ways of d changes reach the diagonals d away from those of the
+        // ends, which go from −m to n; and d is at most half of n + m, or so.
+        int middle = m + (n + m) / 2 + 3;
+        search(a, 0, n, b, 0, m, room + middle, room + 2 * (n + m) + 8 + middle);
+        settle(a, b);
+        settle(b, a);
+    } else {
+        for (int i = 0; i < n; i++) {
+            a.changed[i] = 1;
+        }
+        for (int i = 0; i < m; i++) {
+            b.changed[i] = 1;
+        }
+    }
+    free(room);
+    try out.write(title);
+    return try write(a, b);
+}
+
+// The names in a directory, or none if it is not there.
+func names(_ path: TOString) throws -> TOArray<TOString> {
+    TOArray<TOString> all = TOArray();
+    if (absent && !TOFile.exists(path)) {
+        return all;
+    }
+    TOArray<TOString> found = try TODirectory.names(at: path);
+    for (int i = 0; i < found.count(); i++) {
+        if (!found.at(i).isEqual(".") && !found.at(i).isEqual("..")) {
+            all.add(found.at(i));
+        }
+    }
+    return all.sorted();
+}
+
+// Compares what is in two directories.
+func compareAll(_ from: TOString, _ to: TOString, _ words: TOString) throws -> bool {
+    TOArray<TOString> a = try names(from);
+    TOArray<TOString> b = try names(to);
+    TOFile out = TOFile.standardOutput();
+    bool any = false;
+    int i = 0;
+    int j = 0;
+    while (i < a.count() || j < b.count()) {
+        trit order = i == a.count() ? 1 : j == b.count() ? -1 : a.at(i).compare(b.at(j));
+        TOString name = order <= 0 ? a.at(i) : b.at(j);
+        i += order <= 0 ? 1 : 0;
+        j += order >= 0 ? 1 : 0;
+        if (order != 0 && !absent) {
+            any = true;
+            try out.write("Only in ".appending(order < 0 ? from : to).appending(": \(name)\n"));
+            continue;
+        }
+        TOString left = TOPath.joining(from, name);
+        TOString right = TOPath.joining(to, name);
+        TOFileStatus? x = try? TOFileStatus.of(left);
+        TOFileStatus? y = try? TOFileStatus.of(right);
+        bool one = x?.isDirectory;
+        bool two = y?.isDirectory;
+        if ((one || !x) && (two || !y)) {
+            if (recursive) {
+                bool differ = try compareAll(left, right, words);
+                any = any || differ;
+            } else {
+                try out.write("Common subdirectories: \(left) and \(right)\n");
+            }
+            continue;
+        }
+        if (one || two) {
+            any = true;
+            TOString what = "File \(left) is a ".appending(one ? "directory" : "regular file");
+            try out.write(what.appending(" while file \(right) is a ").appending(two ? "directory\n" : "regular file\n"));
+            continue;
+        }
+        bool differ = try compare(left, right, "\(words) \(left) \(right)\n");
+        any = any || differ;
+    }
+    return any;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "diff [-biNqrw] [-u | -U LINES] FROM TO";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "biNqruU:w");
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'b': blanks = true; break;
+        case 'i': folds = true; break;
+        case 'N': absent = true; break;
+        case 'q': quiet = true; break;
+        case 'r': recursive = true; break;
+        case 'u': around = around < 0 ? 3 : around; break;
+        case 'U': around = (int)options.value().longValue(); break;
+        case 'w': noBlanks = true; break;
+        default: return usage(form);
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() != 2) {
+        return usage(form);
+    }
+    // The command, for the title of each pair of files.
+    TOString words = "diff";
+    for (int i = 1; i < argc - 2; i++) {
+        words = words.appending(" ").appending(TOString(cString: argv[i]));
+    }
+    TOString from = args.at(0);
+    TOString to = args.at(1);
+    do {
+        TOFileStatus? a = nil;
+        TOFileStatus? b = nil;
+        if (!from.isEqual("-") && !(absent && !TOFile.exists(from))) {
+            a = try TOFileStatus.of(from);
+        }
+        if (!to.isEqual("-") && !(absent && !TOFile.exists(to))) {
+            b = try TOFileStatus.of(to);
+        }
+        if (a?.isDirectory && b?.isDirectory) {
+            bool differ = try compareAll(from, to, words);
+            return differ ? 1 : 0;
+        }
+        if (a?.isDirectory) {
+            from = TOPath.joining(from, TOPath.last(of: to));
+        } else if (b?.isDirectory) {
+            to = TOPath.joining(to, TOPath.last(of: from));
+        }
+        bool differ = try compare(from, to, "");
+        return differ ? 1 : 0;
+    } catch let e {
+        e.report(program: "diff");
+        return 2;
+    }
+}

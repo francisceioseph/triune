@@ -484,3 +484,11 @@ void space_forget(struct object *o, word first) {
     }
     sfence();
 }
+
+/* The pages of s, whether they are there yet or not. */
+word space_size(struct space *s) {
+    word n = 0;
+    for (word i = 0; i < s->regions; i++)
+        n = n + (s->region[i].end - s->region[i].start) / PAGE;
+    return n;
+}

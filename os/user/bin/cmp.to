@@ -1,0 +1,82 @@
+// cmp: compares two files octet by octet, and says where they first differ:
+// -l tells every difference, and -s nothing. The status is 0 if they are the
+// same, 1 if not and 2 after an error (ADR-0092).
+module Cmp;
+
+import System;
+
+func compare(_ one: TOString, _ two: TOString, _ every: bool, _ silent: bool) throws -> int {
+    TOFile a = try TOFile.input(one);
+    TOFile b = try TOFile.input(two);
+    TOFile out = TOFile.standardOutput();
+    TOData x = TOData();
+    TOData y = TOData();
+    int i = 0;
+    int k = 0;
+    long at = 0;
+    long line = 1;
+    int status = 0;
+    for (;;) {
+        if (i == x.count()) {
+            x = try a.read(max: 512);
+            i = 0;
+        }
+        if (k == y.count()) {
+            y = try b.read(max: 512);
+            k = 0;
+        }
+        if (x.count() == 0 || y.count() == 0) {
+            break;
+        }
+        at++;
+        int c = x.octet(at: i);
+        int d = y.octet(at: k);
+        i++;
+        k++;
+        if (c != d) {
+            status = 1;
+            if (!every) {
+                if (!silent) {
+                    try out.write("\(one) \(two) differ: char \(at), line \(line)\n");
+                }
+                return 1;
+            }
+            try out.write("\(at) \(c / 64)\(c / 8 % 8)\(c % 8) \(d / 64)\(d / 8 % 8)\(d % 8)\n");
+        }
+        if (c == '\n') {
+            line++;
+        }
+    }
+    if (x.count() != y.count()) {
+        status = 1;
+        if (!silent) {
+            try TOFile.standardError().write("cmp: EOF on ".appending(x.count() == 0 ? one : two).appending("\n"));
+        }
+    }
+    return status;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "ls");
+    bool every = false;
+    bool silent = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'l') {
+            every = true;
+        } else if (c == 's') {
+            silent = true;
+        } else {
+            return usage("cmp [-l | -s] FILE FILE");
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() != 2) {
+        return usage("cmp [-l | -s] FILE FILE");
+    }
+    do {
+        return try compare(args.at(0), args.at(1), every, silent);
+    } catch let e {
+        e.report(program: "cmp");
+        return 2;
+    }
+}
