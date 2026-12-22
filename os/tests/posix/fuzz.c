@@ -27,6 +27,7 @@
 
 typedef __tword word;
 word __syscall(word n, word a, word b, word c, word d, word e);
+word __mmap(word a, word b, word c, word d, word e, word f);
 void __restore_rt(void);
 
 static word state;
@@ -54,7 +55,8 @@ static const char *const paths[] = {
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
     17, 23, 24, 29, 34, 35, 37, 38, 46, 48, 49, 56, 57, 59, 61, 62, 63, 64, 73, 80, 88, 101,
-    103, 113, 124, 129, 133, 134, 135, 139, 154, 155, 160, 172, 173, 214, 220, 221, 260,
+    103, 113, 124, 129, 132, 133, 134, 135, 139, 154, 155, 160, 165, 172, 173, 179, 214, 215,
+    220, 221, 222, 226, 227, 260,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
 
@@ -154,6 +156,15 @@ static long tally(long more) {
     }
     close(fd);
     return n;
+}
+
+/* An address where mmap puts things, mostly. */
+static word mapped(void) {
+    return pick(12) == 0 ? address() : 1262703816 + 2187 * pick(12);
+}
+
+static word length(void) {
+    return pick(9) == 0 ? odd_number() : 1 + pick(5 * 2187);
 }
 
 /* One call. Those that may wait for ever get an alarm first. */
@@ -281,6 +292,22 @@ static void call(word depth) {
         a = pick(2) == 0 ? 0 : getpid();
         b = pick(2) == 0 ? 0 : getpid();
         break;
+    case 132:
+        a = address();
+        b = pick(2) == 0 ? 0 : address();
+        break;
+    case 165:
+    case 179:
+        a = n == 179 ? address() : pick(4) - 2;
+        b = address();
+        break;
+    case 215:
+    case 226:
+    case 227:
+        a = mapped();
+        b = length();
+        c = pick(8);
+        break;
     case 214:
         a = pick(2) == 0 ? (word)sbrk(0) + pick(30000) - 10000 : odd_number();
         if (a < (word)sbrk(0) - 10000)
@@ -289,7 +316,7 @@ static void call(word depth) {
     case 220:
         if (depth > 0)
             return;
-        a = 17;
+        a = pick(3) == 0 ? 16657 : 17;
         b = pick(9) == 0;
         break;
     case 221:
@@ -311,6 +338,14 @@ static void call(word depth) {
         signal(SIGALRM, on_signal);
         sigprocmask(SIG_SETMASK, &no_signals, NULL);
         __syscall(103, 0, (word)soon, 0, 0, 0);
+    }
+    if (n == 222) {
+        word flags = 1 + pick(2) + (pick(2) == 0 ? 32 : 0) + (pick(5) == 0 ? 16 : 0);
+        word at = __mmap(mapped(), length(), pick(8), flags, descriptor(), 2187 * pick(3));
+        /* Use it: a page that is not there, or not for this, ends the child. */
+        if (at > 0 && pick(3) == 0)
+            *(volatile __tryte *)(at + pick(2187)) = (__tryte)pick(300);
+        return;
     }
     word r = __syscall(n, a, b, c, d, e);
     if (n == 220 && r == 0) {

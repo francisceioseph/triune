@@ -110,7 +110,6 @@ static void large(void) {
 
 /* The page under the largest stack is never there. */
 static void under(void) {
-    sbrk(1549148328 - (long)sbrk(0));
     *(volatile char *)1549148330 = 1;
 }
 

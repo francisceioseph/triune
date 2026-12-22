@@ -23,11 +23,17 @@ word sys_getppid(void) {
     return p->parent != NULL ? p->parent->pid : 0;
 }
 
-/* clone, with exactly the flags of fork: SIGCHLD and nothing else. */
+#define CLONE_VM 256
+#define CLONE_VFORK 16384
+
+/* clone(flags, stack), with the flags of fork, SIGCHLD and nothing else; or
+   with those of posix_spawn, whose child borrows the memory and may start on
+   another stack. */
 word sys_clone(void) {
-    if (arg(0) != SIGCHLD || arg(1) != 0)
+    word borrow = (word)(arg(0) == CLONE_VM + CLONE_VFORK + SIGCHLD);
+    if ((!borrow && (arg(0) != SIGCHLD || arg(1) != 0)) || arg(1) < 0)
         return -EINVAL;
-    return kfork();
+    return kfork(borrow, arg(1));
 }
 
 /* The pointer stored as 8 octets at user address addr (spec §11.2): user
@@ -99,17 +105,6 @@ word sys_kill(void) {
 word sys_yield(void) {
     yield();
     return 0;
-}
-
-/* brk(addr): moves the end of the heap to addr, and returns the end, which
-   stays where it was if addr is 0 or cannot be reached. */
-word sys_brk(void) {
-    struct space *s = myproc()->space;
-    word want = arg(0);
-    word limit = STACK_LOW - PAGE;
-    if (want >= s->heap_base && want <= limit)
-        space_brk(s, want);
-    return s->brk;
 }
 
 /* uname: struct utsname, six fields of 65 octets. */

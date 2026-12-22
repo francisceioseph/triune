@@ -1,49 +1,78 @@
-/* object.c: the pages of executables in memory (ADR-0080). A file holds each
-   tryte of a program in two octets (spec §12.6). A page is decoded when a
-   program first touches it, and every process that runs the file uses the
-   same one. The pages stay after the last process ends, until memory is
-   wanted or the file is opened to be written. */
+/* object.c: pages that several processes may use (ADR-0080, ADR-0082).
+
+   A program: a file holds each tryte of it in two octets (spec §12.6). A page
+   is decoded when a program first touches it. The pages stay after the last
+   process ends, until memory is wanted or the file is opened to be written.
+
+   A file that is mapped: a page holds the octets of one block, so nothing is
+   converted. While it is here, the page is what the file holds: readi and
+   writei use it. It goes back to the disk with msync, and when it is
+   unmapped.
+
+   Memory: pages of zeros that processes share. */
 #include "kernel.h"
 
+#define PER_TABLE 729
+#define NTABLES 9
+
 struct object {
-    word inum;                    /* the file, or 0 for a free object */
-    struct inode *ip;             /* held while a space holds the object */
-    word holds;                   /* the regions that use it */
-    word used;                    /* when it was last let go of */
-    word text, data;              /* the trytes of its segments */
+    word kind;                    /* 0 if free, or as below */
+    struct inode *ip;             /* the file, held while a space holds the object */
+    word inum;
+    word holds;                   /* the regions that use it, and the call that runs */
+    word used;                    /* a program: when it was last let go of */
+    word text, data;              /* a program: the trytes of its segments */
     word pages;
-    word index;                   /* a page: where each page is, or 0 */
+    word writable;                /* a file: some mapping may write to it */
+    word dirty;                   /* a file: some mapping did */
+    word promised;                /* pages promised for it, its tables included */
+    word tables;
+    word table[NTABLES];          /* pages of words: where each page is, or 0 */
 };
+#define PROGRAM 1
+#define MAPPED 2
+#define MEMORY 3
 
 static struct object objects[NOBJECT];
-static word now;                  /* counts the objects let go of */
+static word now;                  /* counts the programs let go of */
 static tryte octets[2 * PAGE + 2];
 
-static struct object *find(word inum) {
+static word *place(struct object *o, word k) {
+    return (word *)o->table[k / PER_TABLE] + k % PER_TABLE;
+}
+
+static struct object *program_of(word inum) {
     for (word i = 0; i < NOBJECT; i++) {
-        if (objects[i].inum == inum)
+        if (objects[i].kind == PROGRAM && objects[i].inum == inum)
             return &objects[i];
     }
     return NULL;
 }
 
-/* Frees the pages of an object that no space holds. */
-static void drop(struct object *o) {
-    word *index = (word *)o->index;
-    for (word k = 0; k < o->pages; k++) {
-        if (index[k] != 0)
-            kfree(index[k]);
+/* Frees the pages of an object from page first on. */
+static void free_pages(struct object *o, word first) {
+    for (word k = first; k < o->pages; k++) {
+        word *e = place(o, k);
+        if (*e != 0)
+            kfree(*e);
+        *e = 0;
     }
-    kfree(o->index);
-    o->inum = 0;
 }
 
-/* Frees the object let go of the longest ago. Returns 0 if there is none. */
+/* Frees an object that nothing holds. */
+static void drop(struct object *o) {
+    free_pages(o, 0);
+    for (word i = 0; i < o->tables; i++)
+        kfree(o->table[i]);
+    o->kind = 0;
+}
+
+/* Frees the program let go of the longest ago. Returns 0 if there is none. */
 word object_reclaim(void) {
     struct object *old = NULL;
     for (word i = 0; i < NOBJECT; i++) {
         struct object *o = &objects[i];
-        if (o->inum != 0 && o->holds == 0 && (old == NULL || o->used < old->used))
+        if (o->kind != 0 && o->holds == 0 && (old == NULL || o->used < old->used))
             old = o;
     }
     if (old == NULL)
@@ -57,12 +86,11 @@ word object_idle(void) {
     word n = 0;
     for (word i = 0; i < NOBJECT; i++) {
         struct object *o = &objects[i];
-        if (o->inum == 0 || o->holds > 0)
+        if (o->kind == 0 || o->holds > 0)
             continue;
-        word *index = (word *)o->index;
-        n++;
+        n = n + o->tables;
         for (word k = 0; k < o->pages; k++) {
-            if (index[k] != 0)
+            if (*place(o, k) != 0)
                 n++;
         }
     }
@@ -71,72 +99,131 @@ word object_idle(void) {
 
 /* Whether a process runs the file. */
 word object_busy(word inum) {
-    struct object *o = find(inum);
+    struct object *o = program_of(inum);
     return (word)(o != NULL && o->holds > 0);
 }
 
-/* The file is about to change: forgets its pages, which no process uses. */
+/* The file is about to change: forgets the program, which no process runs. */
 void object_forget(word inum) {
-    struct object *o = find(inum);
+    struct object *o = program_of(inum);
     if (o != NULL && o->holds == 0)
         drop(o);
 }
 
-/* The object of the executable ip, whose segments have these sizes, held for
-   the caller: memory that is wanted later must not take it. Returns NULL
-   without memory. */
-struct object *object_of(struct inode *ip, word text, word data) {
-    struct object *o = find(ip->inum);
-    if (o == NULL) {
-        o = find(0);
-        if (o == NULL) {
-            if (!object_reclaim())
-                return NULL;
-            o = find(0);
+/* Promises that the object may have n pages, its tables included. Returns 0,
+   or −ENOMEM. */
+static word promise(struct object *o, word n) {
+    if (n <= o->promised)
+        return 0;
+    if (kcommit(n - o->promised) < 0)
+        return -ENOMEM;
+    o->promised = n;
+    return 0;
+}
+
+/* A new object of up to pages pages, held once, which promises its tables; or
+   NULL without memory. */
+static struct object *object_new(word kind, word pages) {
+    struct object *o = NULL;
+    do {
+        for (word i = 0; i < NOBJECT && o == NULL; i++) {
+            if (objects[i].kind == 0)
+                o = &objects[i];
         }
-        /* For the moment the page belongs to no promise: there is one if
-           some page may still be promised. */
-        if (kcommit(1) < 0)
-            return NULL;
-        o->index = kalloc();
-        kuncommit(1);
-        o->inum = ip->inum;
-        o->holds = 0;
-        o->text = text;
-        o->data = data;
-        o->pages = (text + PAGE - 1) / PAGE + (data + PAGE - 1) / PAGE;
-    }
-    if (o->holds == 0)
-        o->ip = ip;
-    if (object_hold(o) < 0) {
-        o->ip = NULL;
+    } while (o == NULL && object_reclaim());
+    word tables = (pages + PER_TABLE - 1) / PER_TABLE;
+    if (o == NULL || tables > NTABLES)
         return NULL;
+    memset_t((tryte *)o, 0, (word)sizeof(struct object));
+    if (promise(o, tables) < 0)
+        return NULL;
+    o->kind = kind;
+    o->holds = 1;
+    o->pages = pages;
+    while (o->tables < tables) {
+        o->table[o->tables] = kalloc();
+        o->tables++;
     }
     return o;
 }
 
-/* One more region, or execve, uses the object. The first promises its pages. Returns 0,
-   or −ENOMEM. */
-word object_hold(struct object *o) {
-    if (o->holds == 0) {
-        if (kcommit(o->pages + 1) < 0)
-            return -ENOMEM;
-        idup(o->ip);
-    }
+/* One more region uses the object, which something holds. */
+void object_hold(struct object *o) {
     o->holds++;
-    return 0;
 }
 
 void object_put(struct object *o) {
     o->holds--;
     if (o->holds > 0)
         return;
-    kuncommit(o->pages + 1);
-    o->used = now;
-    now++;
     struct inode *ip = o->ip;
+    kuncommit(o->promised);
+    o->promised = 0;
     o->ip = NULL;
-    iput(ip);                     /* forgets the object if the file is gone */
+    if (o->kind == PROGRAM) {
+        o->used = now;
+        now++;
+    } else {
+        if (ip != NULL)
+            ip->mapped = NULL;
+        drop(o);
+    }
+    if (ip != NULL)
+        iput(ip);                 /* forgets the program if the file is gone */
+}
+
+/* The object of the executable ip, whose segments have these sizes, held for
+   the caller. Returns NULL without memory. */
+struct object *object_program(struct inode *ip, word text, word data) {
+    struct object *o = program_of(ip->inum);
+    if (o != NULL) {
+        o->holds++;
+    } else {
+        o = object_new(PROGRAM, (text + PAGE - 1) / PAGE + (data + PAGE - 1) / PAGE);
+        if (o == NULL)
+            return NULL;
+        o->inum = ip->inum;
+        o->text = text;
+        o->data = data;
+    }
+    if (o->ip == NULL)
+        o->ip = idup(ip);
+    if (promise(o, o->tables + o->pages) < 0) {
+        object_put(o);
+        return NULL;
+    }
+    return o;
+}
+
+/* The object of the file ip, of which end pages may be mapped now, held for
+   the caller. Returns NULL without memory. */
+struct object *object_file(struct inode *ip, word end) {
+    struct object *o = ip->mapped;
+    if (o != NULL) {
+        o->holds++;
+    } else {
+        o = object_new(MAPPED, MAXFILE);
+        if (o == NULL)
+            return NULL;
+        o->ip = idup(ip);
+        ip->mapped = o;
+    }
+    if (promise(o, o->tables + end) < 0) {
+        object_put(o);
+        return NULL;
+    }
+    return o;
+}
+
+/* An object of n pages of zeros, held for the caller. Returns NULL without
+   memory. */
+struct object *object_memory(word n) {
+    struct object *o = object_new(MEMORY, n);
+    if (o != NULL && promise(o, o->tables + n) < 0) {
+        object_put(o);
+        return NULL;
+    }
+    return o;
 }
 
 /* Reads the n trytes that the file holds from octet off on to the page at
@@ -169,12 +256,9 @@ static word load(struct inode *ip, tryte *dst, word off, word n) {
     return 0;
 }
 
-/* Page k of an object that is held: those of the text come first, then those
-   of the data. Returns its address; or 0, with −errno in *err. */
-word object_page(struct object *o, word k, word *err) {
-    word *index = (word *)o->index;
-    if (index[k] != 0)
-        return index[k];
+/* Page k of a program: those of the text come first, then those of the
+   data. */
+static word load_program(struct object *o, word k, word page) {
     word texts = (o->text + PAGE - 1) / PAGE;
     word at = k * PAGE;           /* in the segment */
     word size = o->text;
@@ -185,14 +269,97 @@ word object_page(struct object *o, word k, word *err) {
         off = EXEC_HEADER + 2 * (o->text + at);
     }
     word n = size - at < PAGE ? size - at : PAGE;
+    return load(o->ip, (tryte *)page, off, n);
+}
+
+/* The octets of the file in its page k: none past its end. */
+static word octets_in(struct inode *ip, word k) {
+    word n = ip->size - k * PAGE;
+    return n < 0 ? 0 : n > PAGE ? PAGE : n;
+}
+
+static word load_file(struct object *o, word k, word page) {
+    word n = octets_in(o->ip, k);
+    if (n == 0 || readi(o->ip, 0, page, k * PAGE, n) != n)
+        return -EIO;
+    memset_t((tryte *)(page + n), 0, PAGE - n);
+    return 0;
+}
+
+/* Page k of an object that is held. Returns its address; or 0, with −errno in
+   *err: −EIO if the disk cannot read it, or for a page past the end of a
+   file. */
+word object_page(struct object *o, word k, word *err) {
+    word *e = place(o, k);
+    if (*e != 0)
+        return *e;
+    if (o->kind == MEMORY) {
+        *e = kalloc();
+        return *e;
+    }
     word page = kalloc_raw();
-    word r = load(o->ip, (tryte *)page, off, n);
+    word r = o->kind == PROGRAM ? load_program(o, k, page) : load_file(o, k, page);
     if (r < 0) {
         kfree(page);
         *err = r;
         return 0;
     }
     myproc()->majflt++;
-    index[k] = page;
+    *e = page;
     return page;
+}
+
+/* A mapping is about to write to page k. A file gets the block that will hold
+   it, so that the page can be written back. Returns 0, or −errno. */
+word object_write(struct object *o, word k) {
+    if (o->kind != MAPPED)
+        return 0;
+    o->dirty = 1;
+    return iblock(o->ip, k);
+}
+
+/* A mapping may write to the object later. */
+void object_may_write(struct object *o) {
+    o->writable = 1;
+}
+
+/* Whether some mapping may write to the file ip. */
+word object_writing(struct inode *ip) {
+    return (word)(ip->mapped != NULL && ip->mapped->writable);
+}
+
+/* Writes n pages of a mapped file back to the disk, from page first on: those
+   that hold octets and differ from what is there. Returns 0; −EINVAL if some
+   page holds a tryte that is no octet; or −EIO. */
+word object_sync(struct object *o, word first, word n) {
+    if (o->kind != MAPPED || !o->dirty)
+        return 0;
+    word err = 0;
+    for (word k = first; k < first + n; k++) {
+        word page = *place(o, k);
+        if (page == 0)
+            continue;
+        word r = iwriteback(o->ip, k, (const tryte *)page, octets_in(o->ip, k));
+        if (r < 0)
+            err = r;
+    }
+    return err;
+}
+
+/* The page in memory that holds page k of the file ip, or 0. */
+word object_at(struct inode *ip, word k) {
+    return ip->mapped == NULL ? 0 : *place(ip->mapped, k);
+}
+
+/* The file ip is now size octets long, or will be: its pages past the end
+   leave every space, and the rest of the last one is zeros. */
+void object_truncate(struct inode *ip, word size) {
+    struct object *o = ip->mapped;
+    if (o == NULL)
+        return;
+    word first = (size + PAGE - 1) / PAGE;
+    space_forget(o, first);
+    free_pages(o, first);
+    if (size % PAGE != 0 && object_at(ip, first - 1) != 0)
+        memset_t((tryte *)(object_at(ip, first - 1) + size % PAGE), 0, PAGE - size % PAGE);
 }

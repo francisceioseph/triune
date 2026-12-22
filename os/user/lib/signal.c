@@ -28,6 +28,9 @@ int raise(int sig) {
     return kill(getpid(), sig);
 }
 
+/* The signals that got a handler, some time: signal s is bit s − 1. */
+unsigned int __handled;
+
 /* A handler runs with ra at __restore_rt (sys.s), which calls
    rt_sigreturn when it returns. */
 int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
@@ -38,6 +41,8 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
         k.sa_flags = k.sa_flags | SA_RESTORER;
         k.sa_restorer = __restore_rt;
         give = &k;
+        if (sig > 0 && sig < NSIG)
+            __handled = __handled | (1U << (sig - 1));
     }
     return ret(__syscall(134, sig, (word)give, (word)old, 8, 0));
 }

@@ -16,6 +16,7 @@ cimport "dirent.h";
 cimport "sys/stat.h";
 cimport "sys/utsname.h";
 cimport "signal.h";
+cimport "spawn.h";
 cimport "sys/wait.h";
 cimport "time.h";
 cimport "termios.h";
@@ -759,6 +760,44 @@ public class TOProcess {
         int code = errno;
         free(argv);
         throw TOSystemError(code: code, name: arguments.at(0));
+    }
+
+    // Starts the program arguments.at(0), found as execute finds it, with
+    // the arguments and the environment, and returns its process id. The
+    // process joins group, 0 for a group of its own, or stays in this one if
+    // it is negative, and Ctrl-C ends it. Copies nothing of this process, so
+    // it is what to use when the child only runs a program (ADR-0082). Throws
+    // about the program's name if it cannot run.
+    public class func spawn(_ arguments: TOArray<TOString>, inGroup group: int) throws -> int {
+        fflush(stdout);
+        int n = arguments.count();
+        char **argv = (char **)malloc((n + 1) * sizeof(char *));
+        if (!argv) {
+            abort();
+        }
+        for (int i = 0; i < n; i++) {
+            argv[i] = (char *)arguments.at(i).cString();
+        }
+        argv[n] = (char *)0;
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        sigset_t keys = 0;
+        sigaddset(&keys, SIGINT);
+        sigaddset(&keys, SIGQUIT);
+        posix_spawnattr_setsigdefault(&attr, &keys);
+        short flags = POSIX_SPAWN_SETSIGDEF;
+        if (group >= 0) {
+            flags = flags | POSIX_SPAWN_SETPGROUP;
+            posix_spawnattr_setpgroup(&attr, group);
+        }
+        posix_spawnattr_setflags(&attr, flags);
+        int pid = 0;
+        int code = posix_spawnp(&pid, argv[0], (posix_spawn_file_actions_t *)0, &attr, argv, environ);
+        free(argv);
+        if (code != 0) {
+            throw TOSystemError(code: code, name: arguments.at(0));
+        }
+        return pid;
     }
 
     // The environment, as its variables "NAME=value" in order (ADR-0041).

@@ -75,9 +75,9 @@ cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/d
 | `vm.c` | page tables; `copyin` and `copyout`, which walk a process's tables in software |
 | `proc.c` | processes, the round-robin scheduler, `sleep` and `wakeup`, `fork`, `exit`, `wait`, `kill` |
 | `trap.c` | traps from U and S, the timer, the interrupt controller |
-| `syscall.c`, `sysproc.c`, `sysfile.c` | the system calls |
+| `syscall.c`, `sysproc.c`, `sysfile.c`, `sysmem.c` | the system calls |
 | `space.c` | address spaces: regions, page faults, copying on write |
-| `object.c` | the pages of executables, read when they are touched and shared |
+| `object.c` | pages that processes share: of executables, of mapped files, and shared memory |
 | `exec.c` | starting an executable |
 | `signal.c` | signals: delivery, handlers, masks, alarms, process groups |
 | `time.c` | the clocks: `clock_gettime`, `nanosleep` and `utimensat` |

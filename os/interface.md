@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory) and [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack) and [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -12,7 +12,7 @@ A program is a TRIUNE executable ([spec §12.6](../spec/12-objects-and-linking.m
 tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 ```
 
-`execve` rejects an executable whose text starts below `0h3000000`, or whose data and bss reach the stack.
+`execve` rejects an executable whose text starts below `0h3000000`, or whose data and bss end above `0h3400000`.
 
 ### Address space
 
@@ -20,14 +20,15 @@ tld --exec --text 0h3000000 crt0.tob main.tob … -o prog
 |-----------|----------|-------------|
 | below `0h3000000` | the kernel, RAM and devices | none |
 | `0h3000000` (= 1162261467) … | the text segment | read, execute |
-| from the data base | the data segment, its bss, then the heap that `brk` grows | read, write |
+| from the data base, below `0h3400000` (= 1219657095) | the data segment, its bss, then the heap that `brk` grows | read, write |
+| `0h3700000` (= 1262703816) … 1 549 148 327 | what `mmap` gives | as asked |
 | 1 549 148 328 … 1 549 150 514 | a page that is never mapped | none |
 | 1 549 150 515 … 1 549 681 955 | the stack: at most 243 pages of 2187 trytes, from the top down | read, write |
 | `0h4000000` (= 1549681956) | the top of the stack | |
 
 Any other access is a fault, signal 11 (`SIGSEGV`, §2).
 
-A page is given when it is first touched, by the program or by a system call: zeros, or what the executable holds. After `fork` both processes see the memory as it was, and neither sees what the other writes. The kernel promises memory before it gives it: `fork`, `execve`, `brk` and `pipe2` fail with `ENOMEM` if what every process may write does not fit, and touching memory that was given never fails for lack of it.
+A page is given when it is first touched, by the program or by a system call: zeros, or what the executable holds. After `fork` both processes see the memory as it was, and neither sees what the other writes. The kernel promises memory before it gives it: `fork`, `execve`, `brk`, `mmap`, `mprotect` and `pipe2` fail with `ENOMEM` if what every process may write does not fit, and touching memory that was given never fails for lack of it.
 
 The stack grows when the program or a system call touches a page of its range below it, and never shrinks. If there is no memory for the new pages, the access is a fault, signal 11.
 
@@ -50,6 +51,7 @@ The argument strings, and above them the environment's, each in the order of its
 
 A program calls the kernel with `ECALL`, the call's number in `a5` and its arguments in `a0` … `a4`. The result comes back in `a0`; no other register changes.
 
+- `mmap` has a sixth argument, in `t0`.
 - Every argument and result is a word. A C `int`, `long`, `size_t` or pointer is passed as its value.
 - A call that fails returns −*errno*, where *errno* is one of §4.
 - The numbers are those of Linux's generic table. A call has Linux's meaning except where the table restricts it.
@@ -96,13 +98,33 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 173 | `getppid` | | its parent's id, or 0 |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
-| 220 | `clone` | flags, stack | `fork`: flags MUST be 17 (`SIGCHLD`) and the stack 0. The parent gets the child's id, the child 0 |
+| 215 | `munmap` | address, length | 0; takes away the pages from the address, a multiple of 2187, on; those that are not there are no error |
+| 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. Other flags are `EINVAL` |
 | 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6; `ETXTBSY` for a file that is open for writing |
+| 222 | `mmap` | address, length, protection, flags, fd, offset | the address of the mapping; see *Mapped memory* |
+| 226 | `mprotect` | address, length, protection | 0; `ENOMEM` if some page is not there, `EACCES` to write to a shared file that was not open for writing |
+| 227 | `msync` | address, length, flags | 0, once the shared files in the range are on the disk; `EINVAL` if a page of one holds a tryte outside 0 … 255; `MS_ASYNC` (1), `MS_INVALIDATE` (2) and `MS_SYNC` (4) do the same, and 1 and 4 together are `EINVAL` |
 | 260 | `wait4` | pid, address of an `int`, options, rusage | the child's id; pid −1 is any child, options 1 (`WNOHANG`) returns 0 if none has ended; rusage MUST be 0 |
 
 Any other number returns `ENOSYS`.
 
 > **Note.** `execve` returns `argc` in `a0` to the new program, so that the system call's result and the start state of §1 agree.
+
+### Mapped memory
+
+`mmap` puts whole pages of 2187 trytes in the memory of the process:
+
+- The protection is a sum of 1 (`PROT_READ`), 2 (`PROT_WRITE`) and 4 (`PROT_EXEC`), or 0 for no access. A page that can be written or executed can be read. A page is never both written and executed: 2 and 4 together are `ENOTSUP`.
+- The flags are `MAP_SHARED` (1) or `MAP_PRIVATE` (2), and may add `MAP_ANONYMOUS` (32), for zeros instead of a file, and `MAP_FIXED` (16), to use the address given, a multiple of 2187, in place of what is there. Without it the address is ignored, and the kernel takes the lowest that is free. Any other flag is `EINVAL`.
+- The file MUST be a file, else `ENODEV`, open for reading, and for writing too if it is shared and written, else `EACCES`. The offset is a multiple of 2187, and the mapping MUST end within the largest file, else `EINVAL`. The descriptor may be closed after the call.
+
+What a process writes to a **private** mapping is its own. Whether it sees what others write to the file later is not specified.
+
+What is written to a **shared** mapping is seen by every process that maps the same file, or that got the mapping from `fork`, and by `read`; and what `write` writes is seen in the mapping. It is on the disk after `msync`, `munmap`, `execve` or the end of the process. A tryte outside 0 … 255 MUST NOT be left in a file: its page is not written to the disk.
+
+Touching a page past the end of the file, or one that the disk cannot read or has no room for, is signal 7 (`SIGBUS`). The rest of the file's last page is zeros, and what is written there is lost. A file that some process maps shared and may write cannot be run: `ETXTBSY`.
+
+> **Note.** A page is as large as a block of the disk, and a block holds an octet in each tryte, as memory does. So a file is mapped as it is, with nothing converted.
 
 ### Signals
 
@@ -121,7 +143,7 @@ A **fault** is an exception that a process raises ([spec §7.4](../spec/07-privi
 | *breakpoint* | 5, `SIGTRAP` |
 | *instruction-address-misaligned*, *load-address-misaligned*, *store-address-misaligned*, *invalid-octet* | 7, `SIGBUS` |
 | *integer-divide-by-zero* | 8, `SIGFPE` |
-| every access fault and page fault | 11, `SIGSEGV`; 7, `SIGBUS`, for a page of the executable that the disk cannot read |
+| every access fault and page fault | 11, `SIGSEGV`; 7, `SIGBUS`, for a page of the executable that the disk cannot read, or of a mapped file that is not there |
 
 If the process has a handler for it and does not block it, the handler runs; when it returns, the instruction runs again. Otherwise, also if it ignores or blocks the signal, the kernel says why on the console and the signal ends the process. A process whose stack has no room for the handler ends too, with `SIGSEGV`: so a stack that overflows can be caught only with `SA_ONSTACK`.
 
@@ -242,6 +264,7 @@ A pipe holds 2100 octets. A read waits while it is empty and a writer is open, a
 | 11 | `EAGAIN` | | 32 | `EPIPE` |
 | 12 | `ENOMEM` | | 34 | `ERANGE` |
 | 13 | `EACCES` | | 36 | `ENAMETOOLONG` |
+| 19 | `ENODEV` | | 95 | `ENOTSUP` |
 | 14 | `EFAULT` | | 38 | `ENOSYS` |
 | 17 | `EEXIST` | | 39 | `ENOTEMPTY` |
 | 26 | `ETXTBSY` | | | |

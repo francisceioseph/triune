@@ -36,6 +36,10 @@ word sys_getrusage(void);
 word sys_sysinfo(void);
 word sys_getppid(void);
 word sys_brk(void);
+word sys_mmap(void);
+word sys_munmap(void);
+word sys_mprotect(void);
+word sys_msync(void);
 word sys_clone(void);
 word sys_execve(void);
 word sys_renameat(void);
@@ -116,8 +120,12 @@ void syscall(void) {
     case 173: r = sys_getppid(); break;
     case 179: r = sys_sysinfo(); break;
     case 214: r = sys_brk(); break;
+    case 215: r = sys_munmap(); break;
     case 220: r = sys_clone(); break;
     case 221: r = sys_execve(); break;
+    case 222: r = sys_mmap(); break;
+    case 226: r = sys_mprotect(); break;
+    case 227: r = sys_msync(); break;
     case 260: r = sys_wait4(); break;
     default: r = -ENOSYS; break;
     }

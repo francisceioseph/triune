@@ -84,35 +84,27 @@ int execv(const char *path, char *const argv[]) {
 }
 
 /* Runs the file at path. One that is no program is a script, which the
-   shell runs with the same arguments (ADR-0071). */
-static int run_file(const char *path, char *const argv[]) {
-    execv(path, argv);
-    if (errno != ENOEXEC)
-        return -1;
-    int n = 0;
-    while (argv[n] != NULL)
-        n++;
-    char **args = malloc((size_t)(n + 3) * sizeof(char *));
-    if (args == NULL)
+   shell runs with the same arguments (ADR-0071), put in args, which has room
+   for two more than argv. */
+static int run_file(const char *path, char *const argv[], char *const envp[], char **args) {
+    execve(path, argv, envp);
+    if (errno != ENOEXEC || args == NULL)
         return -1;
     args[0] = "sh";
     args[1] = (char *)path;
     int k = 2;
-    for (int i = 1; i < n; i++)
+    for (int i = 1; argv[0] != NULL && argv[i] != NULL; i++)
         args[k++] = argv[i];
     args[k] = NULL;
-    execv("/bin/sh", args);
-    int err = errno;
-    free(args);
-    errno = err;
-    return -1;
+    return execve("/bin/sh", args, envp);
 }
 
 /* Runs file from each directory of PATH in turn, /bin if PATH is not set,
-   unless its name holds a slash. */
-int execvp(const char *file, char *const argv[]) {
+   unless its name holds a slash. Needs no memory of its own, so that a child
+   that borrows its parent's memory may call it (spawn.c). */
+int __exec_search(const char *file, char *const argv[], char *const envp[], char **args) {
     if (strchr(file, '/') != NULL)
-        return run_file(file, argv);
+        return run_file(file, argv, envp, args);
     const char *dirs = getenv("PATH");
     if (dirs == NULL)
         dirs = "/bin";
@@ -130,7 +122,7 @@ int execvp(const char *file, char *const argv[]) {
                 path[len++] = '.';
             path[len] = '/';
             strcpy(path + len + 1, file);
-            run_file(path, argv);
+            run_file(path, argv, envp, args);
             if (errno != ENOENT && errno != ENOTDIR)
                 err = errno;
         }
@@ -138,6 +130,23 @@ int execvp(const char *file, char *const argv[]) {
             break;
         dirs = end + 1;
     }
+    errno = err;
+    return -1;
+}
+
+/* Room for the arguments of a script, for run_file. */
+char **__script_args(char *const argv[]) {
+    int n = 0;
+    while (argv[n] != NULL)
+        n++;
+    return malloc((size_t)(n + 3) * sizeof(char *));
+}
+
+int execvp(const char *file, char *const argv[]) {
+    char **args = __script_args(argv);
+    __exec_search(file, argv, environ, args);
+    int err = errno;
+    free(args);
     errno = err;
     return -1;
 }
@@ -248,6 +257,10 @@ int getrusage(int who, struct rusage *r) {
 
 long __getdents(int fd, void *buf, size_t n) {
     return ret(__syscall(61, fd, (word)buf, (word)n, 0, 0));
+}
+
+int getpagesize(void) {
+    return 2187;
 }
 
 static word current_brk;

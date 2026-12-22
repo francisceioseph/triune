@@ -11,7 +11,6 @@
 #define IPB 38                    /* inodes per block: 38 × 57 trytes */
 #define INODE_TRYTES 57           /* 19 words */
 #define DIRENT_TRYTES 27          /* an inode number and 24 octets of name */
-#define MAXFILE (NDIRECT + NINDIRECT)
 
 struct dirent_k {
     word inum;
@@ -111,6 +110,7 @@ struct inode *iget(word inum) {
     empty->inum = inum;
     empty->ref = 1;
     empty->valid = 0;
+    empty->mapped = NULL;
     return empty;
 }
 
@@ -286,6 +286,7 @@ static void ifree_from(struct inode *ip, word n) {
 
 void itrunc(struct inode *ip) {
     object_forget(ip->inum);
+    object_truncate(ip, 0);
     ifree_from(ip, 0);
     ip->size = 0;
     ip->mtime = now_seconds();
@@ -299,6 +300,9 @@ static word zero_tail(struct inode *ip) {
     word at = ip->size % PAGE;
     if (at == 0)
         return 0;
+    word held = object_at(ip, ip->size / PAGE);
+    if (held != 0)
+        memset_t((tryte *)(held + at), 0, PAGE - at);
     word bn = bmap(ip, ip->size / PAGE, 0);
     if (bn <= 0)
         return bn;
@@ -319,6 +323,7 @@ word itruncate(struct inode *ip, word size) {
     if (size > MAXFILE * PAGE)
         return -EFBIG;
     if (size <= ip->size) {
+        object_truncate(ip, size);
         ifree_from(ip, (size + PAGE - 1) / PAGE);
     } else {
         word r = zero_tail(ip);
@@ -343,14 +348,16 @@ word readi(struct inode *ip, word user, word dst, word off, word n) {
         n = ip->size - off;
     word done = 0;
     while (done < n) {
-        word bn = bmap(ip, off / PAGE, 0);
+        word held = object_at(ip, off / PAGE);
+        word bn = held != 0 ? 0 : bmap(ip, off / PAGE, 0);
         struct buf *b = bn > 0 ? bread(bn) : NULL;
         if (bn != 0 && b == NULL)
             return done > 0 ? done : -EIO;
         word m = PAGE - off % PAGE;
         if (m > n - done)
             m = n - done;
-        tryte *src = b != NULL ? (tryte *)(b->data + off % PAGE) : zeros;
+        tryte *src = b != NULL ? (tryte *)(b->data + off % PAGE)
+                     : held != 0 ? (tryte *)(held + off % PAGE) : zeros;
         if (user) {
             if (copyout(myproc()->space, dst, src, m) < 0) {
                 if (b != NULL)
@@ -416,6 +423,9 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
         } else {
             memmove_t(dst, (tryte *)src, m);
         }
+        word held = err == 0 ? object_at(ip, off / PAGE) : 0;
+        if (held != 0)
+            memmove_t((tryte *)(held + off % PAGE), dst, m);
         if (err == 0)
             err = bwrite(b);
         brelse(b);
@@ -436,6 +446,48 @@ word writei(struct inode *ip, word user, word src, word off, word n) {
     if (r < 0)
         return r;
     return done > 0 ? done : err;
+}
+
+/* Gives page k of the file a block, if it is a hole. Returns 0, or −errno. */
+word iblock(struct inode *ip, word k) {
+    word bn = bmap(ip, k, 0);
+    if (bn != 0)
+        return bn < 0 ? bn : 0;
+    bn = bmap(ip, k, 1);
+    if (bn <= 0)
+        return bn == 0 ? -ENOSPC : bn;
+    return iupdate(ip);
+}
+
+/* Writes the first n trytes of page, which must be octets, to the block of
+   page k, if they differ from what it holds. Returns 0, or −errno. */
+word iwriteback(struct inode *ip, word k, const tryte *page, word n) {
+    word bn = bmap(ip, k, 0);
+    if (bn <= 0)
+        return bn;                /* a hole: nothing wrote to the page */
+    struct buf *b = bread(bn);
+    if (b == NULL)
+        return -EIO;
+    const tryte *old = (const tryte *)b->data;
+    word i = 0;
+    while (i < n && page[i] == old[i])
+        i++;
+    word r = 0;
+    word differ = (word)(i < n);
+    for (; i < n && r == 0; i++) {
+        if (page[i] < 0 || page[i] > 255)
+            r = -EINVAL;
+    }
+    if (r == 0 && differ) {
+        memmove_t((tryte *)b->data, page, n);
+        r = bwrite(b);
+    }
+    brelse(b);
+    if (r == 0 && differ) {
+        ip->mtime = now_seconds();
+        r = iupdate(ip);
+    }
+    return r;
 }
 
 static word namecmp(const char *a, const char *b) {

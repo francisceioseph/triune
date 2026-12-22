@@ -44,6 +44,7 @@ struct proc *allocproc(void) {
     p->minflt = 0;
     p->majflt = 0;
     p->cminflt = 0;
+    p->borrows = 0;
     p->cmajflt = 0;
     p->pid = nextpid;
     nextpid++;
@@ -154,20 +155,38 @@ struct proc *proc_at(word i) {
     return &procs[i];
 }
 
+/* p no longer uses the memory of its parent, which waits for that. */
+void give_back(struct proc *p) {
+    if (p->borrows) {
+        p->borrows = 0;
+        wakeup(&p->borrows);
+    }
+}
+
 /* fork: a copy of the current process. Returns the child's pid to the
-   parent; the child returns 0 from the same call. */
-word kfork(void) {
+   parent; the child returns 0 from the same call.
+   If borrow is 1 the child uses the memory of its parent itself, which
+   sleeps until the child ends or runs a program, or until SIGKILL (ADR-0082). The child starts
+   with sp at stack, if that is not 0. */
+word kfork(word borrow, word stack) {
     struct proc *p = myproc();
     struct proc *np = allocproc();
     if (np == NULL)
         return -EAGAIN;
-    np->space = space_fork(p->space);
+    if (borrow) {
+        np->space = p->space;
+        np->space->ref++;
+    } else {
+        np->space = space_fork(p->space);
+    }
     if (np->space == NULL) {
         freeproc(np);
         return -ENOMEM;
     }
     np->tf = p->tf;
     np->tf.a0 = 0;
+    if (stack != 0)
+        np->tf.sp = stack;
     for (word i = 0; i < NOFILE; i++) {
         if (p->ofile[i] != NULL)
             np->ofile[i] = filedup(p->ofile[i]);
@@ -177,7 +196,11 @@ word kfork(void) {
     np->parent = p;
     signal_fork(p, np);
     np->state = RUNNABLE;
-    return np->pid;
+    word pid = np->pid;
+    np->borrows = borrow;
+    while (np->borrows && !signal_killed(p))
+        sleep(&np->borrows);
+    return pid;
 }
 
 /* Gives the children of p to init. */
@@ -212,6 +235,7 @@ _Noreturn void kexit(word status) {
     w_satp(kvm_satp());
     space_put(p->space);
     p->space = NULL;
+    give_back(p);
     reparent(p);
     wakeup(p->parent);
     p->xstate = status;

@@ -15,6 +15,33 @@ __syscall:
         ECALL
         RET
 
+; __mmap(a, b, c, d, e, f): the one call with six arguments, whose sixth goes
+; in t0.
+        .global __mmap
+__mmap:
+        MV      t0, a5
+        LI      a5, 222
+        ECALL
+        RET
+
+; __borrow(stack, f, x): starts a process that uses the memory of this one
+; and calls f(x) with sp at stack; f must not return. This process waits until
+; the other ends or runs a program (ADR-0082). Returns its id, or −errno. The
+; new process starts with the registers of this one, but for a0 and sp.
+        .global __borrow
+__borrow:
+        MV      t3, a1
+        MV      t4, a2
+        MV      a1, a0
+        LI      a0, 16657               ; CLONE_VM + CLONE_VFORK + SIGCHLD
+        LI      a5, 220
+        ECALL
+        BNE     a0, zero, borrow_parent
+        MV      a0, t4
+        JALR    ra, t3, 0
+borrow_parent:
+        RET
+
 ; __restore_rt: where a signal handler returns (ADR-0045). The kernel puts
 ; its address in ra before the handler runs; it asks the kernel, through
 ; rt_sigreturn, for the registers the handler interrupted.

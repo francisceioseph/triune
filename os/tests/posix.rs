@@ -343,23 +343,26 @@ fn writes_lose_nothing() {
     );
 }
 
+/// What programs wrote, without what the kernel says when it ends one, which
+/// may come in the middle of a line; and how often it did.
+fn without_kernel(output: &str) -> (String, usize) {
+    let mut parts = output.split("[kernel] ");
+    let mut told = parts.next().unwrap_or("").to_owned();
+    let mut said = 0;
+    for part in parts {
+        said += 1;
+        told += part.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    (told, said)
+}
+
 /// The faults of a program are signals, which it may catch, and `abort` sends
 /// one (ADR-0079).
 #[test]
 fn faults_are_signals() {
     let (stop, output) = run("faults");
     assert_eq!(stop, Stop::Exit(0), "{output}");
-    // The kernel says why it ends a process, in the middle of a line.
-    let mut told = String::new();
-    let mut said = 0;
-    for (i, part) in output.split("[kernel] ").enumerate() {
-        said = i;
-        told += if i == 0 {
-            part
-        } else {
-            part.split_once('\n').map_or("", |(_, rest)| rest)
-        };
-    }
+    let (told, said) = without_kernel(&output);
     assert_eq!(said, 6, "{output}");
     let told: Vec<&str> = told.lines().collect();
     assert_eq!(
@@ -417,10 +420,8 @@ fn memory_is_given_when_touched() {
     block[..2].copy_from_slice(&10_000_i16.to_le_bytes());
     let (stop, output) = run_on(image, 0, b"", |system, _| system.run(Some(4 * LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
-    let told: Vec<&str> = output
-        .lines()
-        .filter(|l| !l.starts_with("[kernel] "))
-        .collect();
+    let (told, _) = without_kernel(&output);
+    let told: Vec<&str> = told.lines().collect();
     assert_eq!(
         told,
         [
@@ -446,6 +447,60 @@ fn memory_is_given_when_touched() {
         ],
         "{output}"
     );
+}
+
+/// Files and memory that processes share, protection of pages, and programs
+/// started without a copy of the process (ADR-0082).
+#[test]
+fn memory_is_mapped() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/mmap.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_of(&program);
+    fs.add_file("/bin/echo", &tos::program("echo").unwrap().to_octets())
+        .unwrap();
+    let (stop, output, disk) = run_keeping(fs.image().unwrap(), 0, b"", |system, _| {
+        system.run(Some(LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let (told, _) = without_kernel(&output);
+    let told: Vec<&str> = told.lines().collect();
+    assert_eq!(
+        told,
+        [
+            "shared b c, own a",
+            "after unmapping the first page: c, the first: signal 11",
+            "read sees the mapping: mxx",
+            "the mapping sees write: 1 2",
+            "private: 2 p, shared: x",
+            "past the end, in its page: 0",
+            "a page that the file lost: signal 7",
+            "and has again: 0",
+            "msync of no octet: Invalid argument, of octets: ok",
+            "on the disk: myzx, to write a file open to read: Permission denied",
+            "in the hole: 0 h",
+            "read only: 0, written: signal 11",
+            "executed: signal 11, with PROT_EXEC: signal 4",
+            "no access: signal 11, by read: Bad address, again: 7",
+            "write and execute: Operation not supported",
+            "over a gap: Cannot allocate memory, filled: 1, ok",
+            "too much: Cannot allocate memory, more than there is: Cannot allocate memory, \
+             munmap of half a page: Invalid argument",
+            "hello there",
+            "spawned: 0, ended 0",
+            "to a file: 0, ended 0, hello there",
+            "no such program: No such file or directory, errno 0, pid 5, \
+             children: No child processes",
+            "no such file: No such file or directory",
+            "sh /script arg",
+            "a script: 0, ended 3",
+            "fork: Cannot allocate memory",
+            "hello there",
+            "spawned: 0, ended 0",
+            "handler 2",
+        ],
+        "{output}"
+    );
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
 }
 
 /// A write that fails leaves no block past the end of its file, which the

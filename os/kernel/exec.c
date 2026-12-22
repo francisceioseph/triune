@@ -8,7 +8,6 @@
 #include "kernel.h"
 
 #define HEADER_OCTETS EXEC_HEADER
-#define EACCES 13
 #define POINTERS 30               /* of argv and envp, written at a time */
 
 /* The tryte held by two octets, little-endian two's complement; or 10000,
@@ -97,39 +96,39 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
     if (hw[1] != 1 || tsize <= 0 || dsize < 0 || bss < 0
         || ip->size != HEADER_OCTETS + 2 * (tsize + dsize)
         || tbase % PAGE != 0 || dbase % PAGE != 0 || tbase < USER_BASE
-        || dbase < tbase + tsize || end > STACK_LOW - PAGE
+        || dbase < tbase + tsize || end > BRK_TOP
         || entry % 3 != 0 || entry < tbase || entry >= tbase + tsize) {
         iput(ip);
         return -ENOEXEC;
     }
-    if (file_writing(ip)) {
+    if (file_writing(ip) || object_writing(ip)) {
         iput(ip);
         return -ETXTBSY;
     }
-    word texts = (tsize + PAGE - 1) / PAGE;
-    word data_end = dbase + (dsize + PAGE - 1) / PAGE * PAGE;
-    word heap_end = (end + PAGE - 1) / PAGE * PAGE;
-    if (heap_end < data_end)
-        heap_end = data_end;
     word sp = 0;
     err = -ENOMEM;
     struct space *space = space_new();
-    struct object *object = space != NULL ? object_of(ip, tsize, dsize) : NULL;
-    if (object != NULL
-        && space_add(space, tbase, tbase + texts * PAGE, PTE_TEXT, object, 0) == 0
-        && (dsize == 0 || space_add(space, dbase, data_end, PTE_DATA, object, texts) == 0)
-        && space_add(space, data_end, heap_end, PTE_DATA, NULL, 0) == 0) {
-        space->heap = space->regions - 1;
+    struct object *object = space != NULL ? object_program(ip, tsize, dsize) : NULL;
+    if (object != NULL) {
+        word pages = (tsize + PAGE - 1) / PAGE;
+        struct region text = region_of_zeros(tbase, tbase + pages * PAGE);
+        text.flags = PTE_TEXT;
+        text.object = object;
+        struct region data = region_of_zeros(dbase, dbase + (dsize + PAGE - 1) / PAGE * PAGE);
+        data.object = object;
+        data.first = pages;
+        struct region rest = region_of_zeros(data.end, (end + PAGE - 1) / PAGE * PAGE);
+        struct region stack = region_of_zeros(STACK_TOP - PAGE, STACK_TOP);
         space->heap_base = end;
         space->brk = end;
-        if (space_add(space, STACK_TOP - PAGE, STACK_TOP, PTE_DATA, NULL, 0) == 0) {
-            space->stack = space->regions - 1;
+        if (space_add(space, &text) == 0 && space_add(space, &data) == 0
+            && (rest.end <= rest.start || space_add(space, &rest) == 0)
+            && space_add(space, &stack) == 0) {
             sp = push_args(space, strs, used, argc, envc);
             err = sp == 0 ? -E2BIG : 0;
         }
-    }
-    if (object != NULL)
         object_put(object);       /* its regions hold it */
+    }
     iput(ip);
     if (err != 0) {
         if (space != NULL)
@@ -142,6 +141,7 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
     w_satp(satp_of(space->root));
     if (old != NULL)
         space_put(old);
+    give_back(p);
     memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
     p->tf.epc = entry;
     p->tf.sp = sp;

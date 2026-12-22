@@ -151,6 +151,11 @@ word signal_fault(struct proc *p, word s) {
     return 1;
 }
 
+/* Whether SIGKILL waits to end p. */
+word signal_killed(struct proc *p) {
+    return has(p->sigpending, SIGKILL);
+}
+
 /* The state a new process starts with: no handlers, nothing pending or
    blocked. */
 void signal_reset(struct proc *p) {

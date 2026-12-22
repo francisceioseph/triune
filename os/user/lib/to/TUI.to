@@ -3124,17 +3124,9 @@ public class TOApplication : TOResponder {
         _screen.end();
         int pid = -1;
         do {
-            pid = try TOProcess.fork();
+            pid = try TOProcess.spawn(arguments, inGroup: -1);
         } catch let e {
-            pid = -1;
-        }
-        if (pid == 0) {
-            do {
-                try TOProcess.execute(arguments);
-            } catch let e {
-                e.report(program: arguments.at(0));
-            }
-            _exit(127);
+            e.report(program: arguments.at(0));
         }
         int status = 127;
         if (pid > 0) {

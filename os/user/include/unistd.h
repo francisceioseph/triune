@@ -37,6 +37,7 @@ int ftruncate(int fd, off_t length);
 int truncate(const char *path, off_t length);
 void *sbrk(long inc);
 int brk(void *addr);
+int getpagesize(void);
 int isatty(int fd);
 int sched_yield(void);
 unsigned int sleep(unsigned int seconds);

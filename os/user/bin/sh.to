@@ -1474,6 +1474,16 @@ class Simple : Node {
     // Runs a program in a child, and waits for it.
     private func start(_ sh: Shell, _ fields: TOArray<TOString>) -> int {
         int pid = 0;
+        // Most commands need no copy of the shell: the others change what the
+        // child has first.
+        if (_assignments.count() == 0 && _redirections.count() == 0 && sh.kept.count() == 0) {
+            do {
+                pid = try TOProcess.spawn(fields, inGroup: sh.jobControl ? 0 : -1);
+            } catch let e {
+                return cannotRun(sh, fields, e);
+            }
+            return self.finish(sh, pid);
+        }
         do {
             pid = try TOProcess.fork();
         } catch let e {
@@ -1484,6 +1494,11 @@ class Simple : Node {
             enter(sh, 0);
             self.execute(sh, fields);
         }
+        return self.finish(sh, pid);
+    }
+
+    // Waits for the child pid, which has the terminal.
+    private func finish(_ sh: Shell, _ pid: int) -> int {
         adopt(sh, pid, pid, true);
         TOProcessStatus? st = try? TOProcess.wait(for: pid);
         guard let ended = st else {
@@ -1522,21 +1537,29 @@ class Simple : Node {
         if (!redirect(sh, _redirections, nil)) {
             TOProcess.exit(2);
         }
-        int status = 126;
         do {
             try TOProcess.execute(fields);
-        } catch let e as TOSystemError {
-            if (e.code == ENOENT) {
-                say("\(sh.place()): \(fields.at(0)): command not found\n");
-                status = 127;
-            } else {
-                e.report(program: sh.place());
-            }
         } catch let e {
-            e.report(program: sh.place());
+            TOProcess.exit(cannotRun(sh, fields, e));
         }
-        TOProcess.exit(status);
     }
+}
+
+// Says why the program fields.at(0) cannot run, and returns the status that
+// tells it.
+func cannotRun(_ sh: Shell, _ fields: TOArray<TOString>, _ why: TOError) -> int {
+    do {
+        throw why;
+    } catch let e as TOSystemError {
+        if (e.code == ENOENT) {
+            say("\(sh.place()): \(fields.at(0)): command not found\n");
+            return 127;
+        }
+        e.report(program: sh.place());
+    } catch let e {
+        e.report(program: sh.place());
+    }
+    return 126;
 }
 
 // Whether name is a built-in that a function cannot take the place of.
