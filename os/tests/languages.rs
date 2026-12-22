@@ -1,10 +1,10 @@
-//! Programs are written in TObjC unless they are critical (ADR-0101).
+//! Programs are written in `TObjC` unless they are critical (ADR-0101).
 
 use std::fs;
 use std::path::Path;
 
 /// The programs that may be in C. The list is closed: another needs an ADR.
-/// `awk` is here until its version in TObjC replaces it (ADR-0097).
+/// `awk` is here until its version in `TObjC` replaces it (ADR-0097).
 const IN_C: [&str; 9] = [
     "awk", "false", "fault", "init", "login", "passwd", "spin", "su", "true",
 ];
