@@ -1,6 +1,6 @@
 # ADR-0094: Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked const
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [spec §11.3](../../spec/11-c-abi.md#113-structures-and-unions), [§11.5](../../spec/11-c-abi.md#115-calling-a-function), `tricc`
 
@@ -8,7 +8,7 @@
 
 [ADR-0018](0018-tricc-compiler.md) and [ADR-0022](0022-tricc-design.md) began with a subset of C and left the rest for later. Programs written elsewhere use the rest: Lua, for one, keeps its values in unions. The spec lays out unions, but says nothing about bit-fields, whose layout C leaves to each platform.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

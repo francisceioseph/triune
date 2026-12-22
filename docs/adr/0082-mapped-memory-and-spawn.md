@@ -1,6 +1,6 @@
 # ADR-0082: Map files and shared memory, and start programs without copying the process
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §1, §2 and §4, the kernel, the C library, `TOProcess` and the shell of Triune OS; changes the address space of [ADR-0028](0028-triune-os-kernel.md) and the way [ADR-0039](0039-tobjc-processes-and-the-shell.md) runs programs
 

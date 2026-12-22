@@ -1,6 +1,6 @@
 # ADR-0099: Give the screen to a window server, which joins the lists of its programs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `windows`, `workspace`, the programs of `/apps`, the kit ([os/tui.md](../../os/tui.md)), the tile of a program in the Dock ([ADR-0062](0062-the-workspace.md))
 
@@ -10,7 +10,7 @@
 
 The kit draws a window by writing records down (fill, text, round rectangle, mask, picture), and paints only where the list of now and the list of before differ ([ADR-0058](0058-kit-over-pixels.md)). A list of Files has some hundreds of records.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 
@@ -42,7 +42,7 @@ It would spare a copy. A program could then change a list after the server check
 
 ### Frames and menus drawn by the server
 
-A program that hangs could still be moved and closed. The server would need the kit's windows, and a menu would go through the socket item by item. What a hung program leaves on the screen is a fault of this decision; `kill` ends it from Terminal.
+A program that hangs could still be moved and closed. The server would need the kit's windows, and a menu would go through the socket item by item. What a hung program leaves on the screen is a fault of this decision; `kill` ends it from Terminal, and [M28](../architecture/roadmap.md#m28-the-kit-grows-up) lets the Dock do so.
 
 ### Display PostScript, or commands as in X11
 

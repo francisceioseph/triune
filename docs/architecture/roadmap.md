@@ -364,10 +364,11 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 - [x] The rest of C11 that programs use: unions, bit-fields, designated initializers, compound literals, checked `const` ([ADR-0094](../adr/0094-the-rest-of-c.md))
 - [x] Floating point: `float` and `double` in Tri-C, `<math.h>`, and `printf` and `scanf` with them ([ADR-0095](../adr/0095-floating-point-in-software.md))
 - [x] UTF-8 in the console, the kit, the editor and the shell, and a font with the Latin letters with accents; `<wchar.h>` and a locale ([ADR-0096](../adr/0096-text-is-utf-8.md))
-- [x] An `awk` ([ADR-0097](../adr/0097-awk-in-c.md))
+- [x] An `awk` ([ADR-0097](../adr/0097-awk.md))
+- [ ] The same `awk` in TObjC, in place of the one in C
 - [ ] Lua, from its own source
 
-*Open:* floating point. C programs expect the binary formats of IEEE 754, and the machine deserves a ternary one. The recommendation is both, apart: binary formats in software first, for POSIX, and a ternary format as an extension of TISA, with its own chapter and types.
+*Open:* floating point. C programs expect the binary formats of IEEE 754, and the machine deserves a ternary one. The recommendation is both, apart: binary formats in software first, for POSIX, and a ternary format as an extension of TISA, with its own chapter and types. The second is M32.
 
 **Demo:** Lua runs a script that computes with decimals, and Edit writes *ação*, *façade* and *Übung*.
 
@@ -383,8 +384,20 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 
 **Demo:** a program with a fault is ended while Paint draws beside it. Text copied in Edit is pasted in Terminal.
 
+### M32: Ternary floating point
+
+It comes before M28. The formats, the encoding and the instructions are open, and each needs an ADR.
+
+- [ ] A format of balanced ternary, as an extension of TISA with a chapter of its own. [Spec §1](../../spec/01-data-types.md) defers it: there is no sign trit, and cutting trits off rounds to nearest
+- [ ] The instructions in `tisa`, `tvm` and `tas`, and in `tref`, which computes them independently; tests in `conformance/`
+- [ ] Types of their own in Tri-C and TObjC, beside `float` and `double`, which stay binary ([ADR-0095](../adr/0095-floating-point-in-software.md)). A conversion between the two is a cast
+- [ ] Writing and reading them in decimal and in ternary
+
+**Demo:** the same sum in both formats, with the error and the instructions of each.
+
 ### M28: The kit grows up
 
+- [ ] The Dock can end a program that hangs ([ADR-0099](../adr/0099-window-server.md))
 - [ ] Windows that change size and are put away in the Dock
 - [ ] Programs as bundles, a folder with the program, its icon, its texts and what files it opens, so that Files needs no list built in
 - [ ] Services: a program offers what it does to the selection of any other
@@ -427,6 +440,19 @@ These steps need little from the others, and each can come earlier.
 
 **Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it.
 
+### M33: Users
+
+The session begins as `me` without a password, and `root` has none either ([ADR-0093](../adr/0093-init-sessions-and-passwords.md)).
+
+- [ ] A `root` that is apart: a password, without which nobody becomes `root`
+- [ ] Making, changing and removing users and groups, with commands and with a window
+- [ ] Supplementary groups, which [ADR-0086](../adr/0086-owners-and-modes.md) left out
+- [ ] A login screen, for a machine that several people use
+
+*Open:* how the password of `root` is first chosen, and whether the system disk still begins the session as `me`.
+
+**Demo:** two users share a machine. Neither reads the files of the other, and neither becomes `root` without its password.
+
 ### The order, and why
 
 | Milestone | Needs |
@@ -435,10 +461,12 @@ These steps need little from the others, and each can come earlier.
 | M23 Memory, M24 Files, M26 C and text | M22 |
 | M25 POSIX | M24, for permissions |
 | M27 Desktop of many programs | M23, M25 |
+| M32 Ternary floating point | M26 |
 | M28 The kit | M27 |
 | M29 More than one hart | M23, M24, whose locks it extends |
 | M30 Network | M27, whose sockets it extends |
 | M31 Seeing inside | |
+| M33 Users | M25, and M28 for its windows |
 
 - M22 is first: it repairs what is there.
 - M27 needs the shared memory of M23, and descriptors that all can be waited for, of M25.

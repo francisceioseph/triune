@@ -1,6 +1,6 @@
 # ADR-0081: Let the stack grow, and give signal handlers a stack of their own
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §1, §2 and §5, the kernel and the C library of Triune OS; replaces the rule about stacks of [ADR-0079](0079-faults-are-signals.md)
 

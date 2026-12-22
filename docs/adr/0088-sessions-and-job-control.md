@@ -1,6 +1,6 @@
 # ADR-0088: Sessions, job control, and calls that start again
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [os/interface.md](../../os/interface.md) §2, §3 and §5, the kernel, the C library, `System`, `init`, `sh`
 
@@ -8,7 +8,7 @@
 
 [ADR-0045](0045-signals-and-process-groups.md) gave Triune OS signals and process groups, and left three things out: signals that stop a process, sessions, and calls that start again after a handler. Milestone M25 asks for them: Ctrl-Z, `fg` and `bg` in the shell, and later a terminal in a window, which needs a session of its own. Programs of others expect them too. kilo, the first port, needed a change because a call that a signal interrupted did not start again.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

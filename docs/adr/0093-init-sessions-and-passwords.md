@@ -1,6 +1,6 @@
 # ADR-0093: init, sessions and passwords
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `init`, `/etc/inittab`, `login`, `passwd`, `halt`, `su`, `/etc/shadow`, `crypt` in the C library, [os/interface.md §7](../../os/interface.md#7-the-first-process)
 
@@ -10,7 +10,7 @@
 
 POSIX says nothing about any of this but `crypt`.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

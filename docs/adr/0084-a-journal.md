@@ -1,6 +1,6 @@
 # ADR-0084: Write every change of the disk through a journal, many calls at a time
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** `os/kernel/` (`log.c`, `bio.c`, `fs.c`), `os/src/mkfs.rs`, [os/interface.md](../../os/interface.md)
 
@@ -10,7 +10,7 @@ The file system of [ADR-0029](0029-triune-os-file-system.md) writes each changed
 
 The roadmap asks that each call happens whole or not at all, and leaves open how: a journal, as in xv6 and ext3, or copy-on-write, as in ZFS. It recommends the journal.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

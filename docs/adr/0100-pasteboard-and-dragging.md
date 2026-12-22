@@ -1,6 +1,6 @@
 # ADR-0100: Keep the pasteboard in a file, and pass what is dragged through the server
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `windows`, the kit ([os/tui.md](../../os/tui.md)), the programs of `/apps`, `TRIUNE_SCREEN` ([ADR-0099](0099-window-server.md))
 
@@ -8,7 +8,7 @@
 
 The programs of the desktop are processes since [ADR-0099](0099-window-server.md). What Cut and Copy took was a variable of the program, so Edit and Terminal no longer shared it. A drag stayed in the program that began it. The demo of [M27](../architecture/roadmap.md#m27-a-desktop-of-many-programs) copies a text in Edit and pastes it in Terminal.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

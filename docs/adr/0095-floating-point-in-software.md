@@ -1,6 +1,6 @@
 # ADR-0095: Give Tri-C the binary floating point of IEEE 754, in software
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [spec §11.1](../../spec/11-c-abi.md#111-data-types), [§11.5](../../spec/11-c-abi.md#115-calling-a-function), [§11.7](../../spec/11-c-abi.md#117-tri-c-extensions), `tricc`, `tobjc`, the C library
 
@@ -8,7 +8,7 @@
 
 Tri-C had no floating point ([ADR-0022](0022-tricc-design.md)), and most programs written elsewhere use it. The [roadmap](../architecture/roadmap.md#m26-c-and-text-for-the-world) asks two questions apart: how programs in C get the numbers they expect, and what numbers a ternary machine deserves. This ADR answers the first.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

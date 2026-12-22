@@ -172,6 +172,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - ADR-0098 (proposed): local sockets (M27a). `AF_UNIX` streams, made of two pipes, with descriptors that go through them, and a new type of file for their names; `<sys/socket.h>`, `<sys/un.h>` and `<sys/uio.h>`.
 - ADR-0099 (proposed): the window server (M27b, M27c). `windows` has the screen and joins the windows of many programs, which send it the lists that the kit draws; the programs of the Workspace are processes, in `/apps`. A class may name one that its module declares later in the types of its methods.
 - ADR-0100 (proposed): a pasteboard for all programs, in a file beside the socket of the window server, and dragging from one program to another (M27d).
+- ADR-0080 to ADR-0100 reviewed and accepted: the session still begins as `me` without a password, and managing users with a password for `root` is a milestone of its own (M33); a stop of the machine may lose the last 5 seconds; `passwd` keeps 1000 rounds; `float` and `double` stay binary, and a ternary format with types of its own comes next, before M28 (M32); the Dock will end a program that hangs (M28); `awk` is to be written again in TObjC, which changed ADR-0097.
+- ADR-0101 (accepted): programs are written in TObjC unless they are critical. The programs in C are a closed list, which a test compares with `os/user/bin/`.
 - ADR-0058 accepted as proposed.
 
 ### Changed

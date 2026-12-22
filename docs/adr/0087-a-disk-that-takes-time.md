@@ -1,6 +1,6 @@
 # ADR-0087: Let the disk take time, and one process hold the kernel meanwhile
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [spec §9.8](../../spec/09-platform.md#disk), `tvm/`, `os/kernel/`, conformance tests
 
@@ -10,7 +10,7 @@ A disk transfer may finish at any time after its command, and raises an interrup
 
 Sleeping in the middle of a call is the difficult part. The kernel counts on running without interruption from one `sleep` to the next: buffers, inodes, the open transaction, the static buffers for paths, and the tables of pages all change in several steps. Any copy to or from a program can also read the disk, as its page may not be there yet ([ADR-0080](0080-pages-when-touched.md)).
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

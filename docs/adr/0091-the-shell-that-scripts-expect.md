@@ -1,6 +1,6 @@
 # ADR-0091: The shell that scripts expect
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `/bin/sh`, [os/sh.md](../../os/sh.md), `TOProcess` and `TOFile` in `System`, `fnmatch` and `sig2str` in the C library
 
@@ -8,7 +8,7 @@
 
 [ADR-0071](0071-shell-scripts.md) left `${NAME:-word}` and its relatives, `IFS`, `trap`, `set -e`, `eval`, `local` and `getopts` out "until a script needs them". Scripts that come with other software use most of them, `configure` scripts all. [os/sh.md](../../os/sh.md#not-supported) also listed what the shell did in another way than POSIX says, and some of that was not on the list: `IFS= read -r line` changed `IFS` for good.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

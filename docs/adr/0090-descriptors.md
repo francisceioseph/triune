@@ -1,6 +1,6 @@
 # ADR-0090: Descriptors: directories, calls that do not wait, and `select`
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [os/interface.md](../../os/interface.md) §2, §3 and §6, the kernel, the C library, the fuzzer
 
@@ -10,7 +10,7 @@ A program that serves several others waits for all of them at once, and must nev
 
 Two limits were also below what POSIX asks: 16 descriptors for a process, where it says 20, and writes to a pipe that could mix with those of others.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

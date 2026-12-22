@@ -1,6 +1,6 @@
 # ADR-0096: Text is UTF-8, from the console to the kit
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [spec §11.1](../../spec/11-c-abi.md#111-data-types), [os/interface.md](../../os/interface.md) §3, `tricc`, the kernel's terminals, the C library, `System`, the `TUI` kit, the fonts, `sh`, the utilities, `tdisplay`
 
@@ -8,7 +8,7 @@
 
 Triune OS took an octet for a character. A file name or a text with other octets came through the kernel and the file system as it was, but no part above them knew what it was. Backspace took half a letter away, the kit showed `?`, `wc -m` counted octets, and the fonts had 95 characters ([ADR-0058](0058-kit-over-pixels.md), [ADR-0063](0063-smooth-letters-and-icons.md)).
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

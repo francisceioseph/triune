@@ -29,6 +29,8 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 
 Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), over the system layer `System` ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md)). They keep the output, exit status and error messages of their C versions, which git's history holds. Since milestone M7 the system layer throws a `TOSystemError`, and each utility catches it with `do`/`catch` and writes it with `report(program:)` ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#7-the-system-layer)).
 
+Only critical programs are in C ([ADR-0101](../docs/adr/0101-tobjc-unless-critical.md)); the list is closed.
+
 | Programs | Language | Why |
 |----------|----------|-----|
 | `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `printf`, `ps`, `pwd`, `readlink`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
@@ -42,7 +44,7 @@ Milestone M6 wrote the utilities in [Triune Objective-C](../tobjc/README.md), ov
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
 | `zforth`, `kilo` | C, by others | programs that were not written for Triune OS (milestone M21, [ADR-0072](../docs/adr/0072-programs-from-elsewhere.md), [ports/](ports/README.md)) |
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
-| `awk` | Tri-C | the language for texts in fields ([ADR-0097](../docs/adr/0097-awk-in-c.md)), written with unions, `double` and UTF-8 |
+| `awk` | Tri-C, until the version in TObjC replaces it | the language for texts in fields ([ADR-0097](../docs/adr/0097-awk.md)), written with unions, `double` and UTF-8 |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
 The libraries `libc`, `libtobjc` and `libkit` take 282 624, 93 106 and 919 304 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets and `sh` 310 926; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).

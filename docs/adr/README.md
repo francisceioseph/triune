@@ -89,24 +89,25 @@ Rules:
 | [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Accepted |
 | [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Accepted |
 | [0079](0079-faults-are-signals.md) | Make a fault a signal that a program may catch | Accepted |
-| [0080](0080-pages-when-touched.md) | Give memory when it is touched, copy it when it is written, and promise it before | Proposed |
-| [0081](0081-growing-stack.md) | Let the stack grow, and give signal handlers a stack of their own | Proposed |
-| [0082](0082-mapped-memory-and-spawn.md) | Map files and shared memory, and start programs without copying the process | Proposed |
-| [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Proposed |
-| [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Proposed |
-| [0085](0085-names-links-and-times.md) | Keep longer names, larger files, symbolic links and three times | Proposed |
-| [0086](0086-owners-and-modes.md) | Give files owners, groups and modes, and the session a user of its own | Proposed |
-| [0087](0087-a-disk-that-takes-time.md) | Let the disk take time, and one process hold the kernel meanwhile | Proposed |
-| [0088](0088-sessions-and-job-control.md) | Sessions, job control, and calls that start again | Proposed |
-| [0089](0089-pseudo-terminals-and-terminal.md) | Pseudo-terminals, and Terminal | Proposed |
-| [0090](0090-descriptors.md) | Descriptors: directories, calls that do not wait, and `select` | Proposed |
-| [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Proposed |
-| [0092](0092-utilities-regex-and-processes.md) | Utilities, regular expressions, and how ps learns of processes | Proposed |
-| [0093](0093-init-sessions-and-passwords.md) | init, sessions and passwords | Proposed |
-| [0094](0094-the-rest-of-c.md) | Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked `const` | Proposed |
-| [0095](0095-floating-point-in-software.md) | Give Tri-C the binary floating point of IEEE 754, in software | Proposed |
-| [0096](0096-text-is-utf-8.md) | Text is UTF-8, from the console to the kit | Proposed |
-| [0097](0097-awk-in-c.md) | Write `awk` in C, as a walk over the tree of the program | Proposed |
-| [0098](0098-local-sockets.md) | Join programs with local sockets, two pipes to a connection | Proposed |
-| [0099](0099-window-server.md) | Give the screen to a window server, which joins the lists of its programs | Proposed |
-| [0100](0100-pasteboard-and-dragging.md) | Keep the pasteboard in a file, and pass what is dragged through the server | Proposed |
+| [0080](0080-pages-when-touched.md) | Give memory when it is touched, copy it when it is written, and promise it before | Accepted |
+| [0081](0081-growing-stack.md) | Let the stack grow, and give signal handlers a stack of their own | Accepted |
+| [0082](0082-mapped-memory-and-spawn.md) | Map files and shared memory, and start programs without copying the process | Accepted |
+| [0083](0083-shared-libraries.md) | Share libraries at fixed addresses | Accepted |
+| [0084](0084-a-journal.md) | Write every change of the disk through a journal, many calls at a time | Accepted |
+| [0085](0085-names-links-and-times.md) | Keep longer names, larger files, symbolic links and three times | Accepted |
+| [0086](0086-owners-and-modes.md) | Give files owners, groups and modes, and the session a user of its own | Accepted |
+| [0087](0087-a-disk-that-takes-time.md) | Let the disk take time, and one process hold the kernel meanwhile | Accepted |
+| [0088](0088-sessions-and-job-control.md) | Sessions, job control, and calls that start again | Accepted |
+| [0089](0089-pseudo-terminals-and-terminal.md) | Pseudo-terminals, and Terminal | Accepted |
+| [0090](0090-descriptors.md) | Descriptors: directories, calls that do not wait, and `select` | Accepted |
+| [0091](0091-the-shell-that-scripts-expect.md) | The shell that scripts expect | Accepted |
+| [0092](0092-utilities-regex-and-processes.md) | Utilities, regular expressions, and how ps learns of processes | Accepted |
+| [0093](0093-init-sessions-and-passwords.md) | init, sessions and passwords | Accepted |
+| [0094](0094-the-rest-of-c.md) | Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked `const` | Accepted |
+| [0095](0095-floating-point-in-software.md) | Give Tri-C the binary floating point of IEEE 754, in software | Accepted |
+| [0096](0096-text-is-utf-8.md) | Text is UTF-8, from the console to the kit | Accepted |
+| [0097](0097-awk.md) | Write our own `awk`, in TObjC, as a walk over the tree of the program | Accepted |
+| [0098](0098-local-sockets.md) | Join programs with local sockets, two pipes to a connection | Accepted |
+| [0099](0099-window-server.md) | Give the screen to a window server, which joins the lists of its programs | Accepted |
+| [0100](0100-pasteboard-and-dragging.md) | Keep the pasteboard in a file, and pass what is dragged through the server | Accepted |
+| [0101](0101-tobjc-unless-critical.md) | Write programs in TObjC unless they are critical | Accepted |

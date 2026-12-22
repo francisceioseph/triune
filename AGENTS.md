@@ -18,7 +18,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 | `conformance/` | Self-checking assembly programs, one per group of instructions | Derived from `spec/`; every expected value is computed with code |
 | `firmware/` | The firmware of the full platform, in TAS | Implements [spec §9.10](spec/09-platform.md#910-firmware) |
 | `tobjc/` | Triune Objective-C: the language definition, the `tobjc` compiler to Tri-C and its runtime, `libtobjc` | [tobjc/language.md](tobjc/language.md) is normative for TObjC |
-| `os/` | Triune OS: kernel, C library, shell and utilities in Tri-C, and `tos`, the crate that builds them | [os/interface.md](os/interface.md) is normative for the OS; the kernel implements it |
+| `os/` | Triune OS: kernel and C library in Tri-C, shell, utilities and desktop in TObjC, and `tos`, the crate that builds them | [os/interface.md](os/interface.md) is normative for the OS; the kernel implements it |
 
 If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the conflict.
 
@@ -35,6 +35,8 @@ If `docs/` and `spec/` disagree, `spec/` wins: fix `docs/`, or report the confli
    ```
 
 6. **Do not fabricate sources.** Historical claims and citations in `docs/foundations/03-history.md` must be ones you can stand behind. If unsure, mark the claim for verification instead of guessing.
+
+7. **Write programs in TObjC.** Only what is critical is in C: what runs below TObjC, what the system needs to start, and what runs as `root` for others. Speed and convenience are not reasons. [ADR-0101](docs/adr/0101-tobjc-unless-critical.md) has the closed list; do not add to it without the user's yes. If TObjC cannot do something well, mend TObjC or say so.
 
 ## Notation (from spec/01-data-types.md)
 

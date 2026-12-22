@@ -1,6 +1,6 @@
 # ADR-0080: Give memory when it is touched, copy it when it is written, and promise it before
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §1, §2 and §4, the kernel of Triune OS
 

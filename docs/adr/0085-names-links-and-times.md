@@ -1,6 +1,6 @@
 # ADR-0085: Longer names, larger files, symbolic links and three times
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `os/kernel/` (`fs.c`, `sysfile.c`), `os/src/mkfs.rs`, the C library, the utilities, [os/interface.md](../../os/interface.md)
 
@@ -10,7 +10,7 @@ The file system of [ADR-0029](0029-triune-os-file-system.md) keeps names of at m
 
 The next step gives files owners and modes. Their fields are part of this format, so that it changes once.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

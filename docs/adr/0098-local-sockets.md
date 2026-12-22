@@ -1,6 +1,6 @@
 # ADR-0098: Join programs with local sockets, two pipes to a connection
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [os/interface.md](../../os/interface.md) §2, §3 and §4, the kernel, the C library, `ls`, `find`, `test`, `tar`
 
@@ -8,7 +8,7 @@
 
 A program can talk to its children and to those before and after it in a pipeline. It cannot find a program that runs already, and that is what a window server is to its clients. Milestone [M27](../architecture/roadmap.md#m27-a-desktop-of-many-programs) asks for local sockets, and for descriptors to go through them, so that two programs can share memory.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

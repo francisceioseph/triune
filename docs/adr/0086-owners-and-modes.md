@@ -1,6 +1,6 @@
 # ADR-0086: Owners, groups and modes, and a user called me
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `os/kernel/`, `os/src/mkfs.rs`, the C library, `init`, `sh`, the utilities, [os/interface.md](../../os/interface.md)
 
@@ -8,7 +8,7 @@
 
 Every process of Triune OS may read and change every file, and end every other process. One mistake in a shell removes `/bin`. Milestone M24 asks for owners, groups, modes and `umask`, with users in `/etc/passwd`. The format of [ADR-0085](0085-names-links-and-times.md) already has the fields.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

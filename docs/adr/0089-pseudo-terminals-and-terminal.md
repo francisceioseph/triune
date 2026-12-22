@@ -1,6 +1,6 @@
 # ADR-0089: Pseudo-terminals, and Terminal
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** [os/interface.md](../../os/interface.md) §2, §3, §4 and §6, the kernel, the C library, the `TUI` kit, the font, `workspace`
 
@@ -10,7 +10,7 @@ The console was the only terminal, and its line discipline a part of its driver.
 
 A desktop must also hear from the shell while it waits for keys and the mouse, and show letters that are all as wide.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

@@ -1,6 +1,6 @@
 # ADR-0092: Utilities, regular expressions, and how ps learns of processes
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `/bin`, the C library, `System`, [os/interface.md](../../os/interface.md) (`/dev/processes`, `getrusage`, `clock_gettime`), `/usr/share/man`
 
@@ -10,7 +10,7 @@ After [ADR-0091](0091-the-shell-that-scripts-expect.md) scripts find the shell t
 
 `ps` needs something new from the kernel: nothing tells a program which processes there are.
 
-The project owner delegated this phase and left this ADR *Proposed* for review.
+The project owner delegated this phase and reviewed it afterwards.
 
 ## Decision
 

@@ -1,6 +1,6 @@
 # ADR-0083: Share libraries at fixed addresses
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [spec §12.6](../../spec/12-objects-and-linking.md#126-executables), `tisa`, `tld`, `tobjc` and its runtime, `tos`, and the kernel, C library and disk of Triune OS; changes the format of [ADR-0027](0027-executable-format.md) and what [ADR-0040](0040-sections-collection-and-method-pruning.md) leaves out
 
