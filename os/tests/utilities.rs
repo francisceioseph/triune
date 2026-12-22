@@ -20,11 +20,11 @@ const LIMIT: u64 = 2_000_000_000;
 const RAM: usize = 14_348_907;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 38] = [
+const PROGRAMS: [&str; 40] = [
     "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "printf",
     "wc", "mkdir", "rm", "sed", "ln", "touch", "mv", "cp", "cut", "tr", "basename", "dirname",
     "cmp", "find", "xargs", "uniq", "head", "tail", "diff", "tar", "make", "ps", "tty", "sleep",
-    "man", "more",
+    "man", "more", "awk", "yes",
 ];
 
 /// The octets of each of `PROGRAMS`, built once for all the tests.
@@ -112,6 +112,14 @@ fn characters_of_more_than_one_octet() {
     assert_eq!(output, include_str!("utilities/characters.expected"));
 }
 
+/// What POSIX asks of `awk` where another one of the host differs, and what it
+/// leaves open (ADR-0097). What is expected was checked by hand.
+#[test]
+fn awk_where_others_differ() {
+    let output = run(include_str!("utilities/awk.script"), &[]);
+    assert_eq!(output, include_str!("utilities/awk.expected"));
+}
+
 /// Archives that GNU tar made, in its own format and in that of pax, with names
 /// of 120 octets. The first has links that lead out of the directory, and a file
 /// `../evil`, which stays out.
@@ -163,5 +171,5 @@ macro_rules! scripts {
 }
 
 scripts! {
-    cut diff files find grep make sed sort tar
+    awk cut diff files find grep make sed sort tar
 }

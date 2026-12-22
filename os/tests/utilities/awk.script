@@ -1,0 +1,28 @@
+# awk: what POSIX asks where another awk differs, and what it leaves open.
+printf 'a b c\n1 2 3\n  lead  trail  \n\nx:y z\n' > f
+printf '10 9\n1e2 100\nabc 1\n0x10 16\n+5 5\n .5 0.5\n' > n
+echo 'function f(x) { return x "!" }' > p1; echo '{ print f($0) }' > p2; echo l1 > x
+awk 'BEGIN{print 1+2, "x" "y", 0.1+0.2, 1e6, 2^10, 100000*100000, 1e30, -3%2, 2^0.5, 1/3}'
+awk 'BEGIN { x["a"]=1; for (k in x) print k, x[k]; print index("abc","c"), substr("hello",2,3), substr("hello",0,2), substr("hello",-1), substr("hello",2), toupper("abC"), ("a" in x), ("b" in x); delete x["a"]; print length(x) }'
+awk '{ print ($1 < $2), ($1 == $2), $1 + 0 }' n
+awk '{ if ($1) print "T"; else print "F" } $1 > 5 { print "big" } !$2' n
+awk 'BEGIN { while ((getline line < "f") > 0) n++; print n; close("f"); getline < "f"; print $1, NR; "echo hi there" | getline x; print x; "echo one two" | getline; print $2, NR; print (getline y < "/nonexistent") }'
+awk '{ if (NR%2) next; print } function n() { next }' f
+awk 'function n() { next } { n(); print "never" } END { print NR }' f
+awk 'BEGIN { print "a\tb\\c\"d\/e\101"; if ("a/b" ~ /a\/b/) print "slash"; if ("a.b" ~ "a\\.b") print "dot"; if ("a]b" ~ /[]]/) print "br"; if ("x+y" ~ /x\+y/) print "plus" }'
+awk 'BEGIN { CONVFMT="%.2g"; a=3.14159; b=a ""; print b; OFMT="%.3f"; print a, 17, 1e20; x[0.1+0.2]=1; for (k in x) print k }'
+awk 'BEGIN { print 1/0 }'; echo $?
+awk 'BEGIN { srand(1); a=rand(); srand(1); b=rand(); print a==b, srand(5), srand(), a>=0 && a<1 }'
+printf '\n\na:b\nc:d\n\n\n\ne\n\n\n' | awk 'BEGIN { RS=""; FS=":" } { for (i=1;i<=NF;i++) printf "<%s>", $i; print "" }'
+awk 'BEGIN { s = "ação日"; print length(s), substr(s, 2, 2), index(s, "o"), toupper(s), match(s, /日/), RLENGTH; printf "[%4s|%-4s|%.2s|%c]\n", "é", "é", "ção", "ção"; n = split("a é", q, ""); print n, q[3] }'
+awk 'BEGIN { printf "%z %d\n", 5; printf "100%\n"; printf "%5%|\n" }'
+printf '1 2 3\n' | awk '{ $(NF)--; print; $NF++; print; $(NF+2) = 7; print NF }'
+printf '0\n0.0\nabc\n\n-0\n+0\n' | awk '$1 == 0'
+awk 'BEGIN { i = 0; a[i++] = 7; for (k in a) print k, a[k]; $2 = "x"; print $1 "|" $2 }'
+awk 'BEGIN { print substr("hello", 1.5), substr("hello", 0.5, 1), substr("hello", 6) "|", substr("", 1, 1) "|" }'
+echo '{ n++ } END { print "deep:", d(990) } function d(i) { return i ? 1 + d(i - 1) : 0 }' > deep
+awk -f deep f; awk 'function d(i) { return d(i + 1) } BEGIN { d(1) }' 2>&1; echo $?
+awk 'BEGIN { x(' 2>&1; awk 'BEGIN { foo(1) }' 2>&1; awk '{ print }' none 2>&1; echo $?
+awk 'BEGIN { print toupper("ação é"), tolower("ÉÇ") }' | awk '{ print length, NF }'
+awk 'BEGIN { print "to a command" | "cat 1>&2; exit 3"; print close("cat 1>&2; exit 3") }'
+yes | awk 'NR == 3 { print NR; exit 4 }'; echo $?

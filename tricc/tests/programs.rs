@@ -1036,3 +1036,32 @@ fn what_structures_and_initializers_cannot_be() {
         assert!(said.contains(message), "{src}: {said}");
     }
 }
+
+/// The scope of a name begins before its initializer (C11 §6.2.1p7).
+#[test]
+fn a_name_in_its_own_initializer() {
+    let src = "
+struct list { struct list *next; int n; int more[3]; };
+static struct list ring = { &ring, 1 };
+long outer = sizeof outer;
+int x = 5;
+int main(void) {
+    static struct list self = { &self, 2 };
+    struct list a = { &a, sizeof a, { sizeof a.more } };
+    void *p = &p;
+    int c = sizeof c;
+    {
+        long x = sizeof x;          /* and not of the x outside */
+        if (x != 8) return 1;
+        int y = y;                  /* has no value, but may be written */
+        y = 3;
+        if (y != 3) return 2;
+    }
+    int list[] = { x, x + 1 };
+    if (ring.next->next->n != 1 || outer != 8 || self.next != &self || self.next->n != 2) return 3;
+    if (a.next != &a || a.next->n != sizeof a || a.more[0] != 12) return 4;
+    if (p != (void *)&p || c != 4 || list[1] != 6) return 5;
+    return 0;
+}";
+    assert_eq!(status(src), 0);
+}

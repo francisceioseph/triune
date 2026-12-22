@@ -106,3 +106,4 @@ Rules:
 | [0094](0094-the-rest-of-c.md) | Give Tri-C unions, bit-fields, designated initializers, compound literals and a checked `const` | Proposed |
 | [0095](0095-floating-point-in-software.md) | Give Tri-C the binary floating point of IEEE 754, in software | Proposed |
 | [0096](0096-text-is-utf-8.md) | Text is UTF-8, from the console to the kit | Proposed |
+| [0097](0097-awk-in-c.md) | Write `awk` in C, as a walk over the tree of the program | Proposed |

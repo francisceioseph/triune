@@ -13,6 +13,8 @@ extern FILE *stderr;
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *f);
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *f);
 int rename(const char *old, const char *new);
 int renameat(int olddir, const char *old, int newdir, const char *new);
 int remove(const char *path);

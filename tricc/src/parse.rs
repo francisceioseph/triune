@@ -785,6 +785,8 @@ impl Parser {
         let mut init = None;
         if has_init {
             self.at += 1;
+            // The name may be in its own initializer (C11 §6.2.1p7).
+            self.declare_global(name, pos, &ty, is_const)?;
             let (items, t) = self.initializer(&ty)?;
             ty = t;
             init = Some(self.static_init(&items)?);
@@ -1925,7 +1927,14 @@ impl Parser {
             } else {
                 let mut ty = d.ty;
                 let mut init = None;
+                // The name may be in its own initializer, as in
+                // `T *p = malloc(sizeof *p)` (C11 §6.2.1p7). Not that of an
+                // array which the initializer completes.
+                let mut early = None;
                 if self.eat("=") {
+                    if ty.is_complete() {
+                        early = Some(self.local(&name, &npos, ty.clone(), d.is_const)?);
+                    }
                     let (items, t) = self.initializer(&ty)?;
                     ty = t;
                     init = Some(Self::local_init(items, &ty));
@@ -1941,7 +1950,10 @@ impl Parser {
                 } else {
                     specs.is_volatile
                 };
-                let v = self.local(&name, &npos, ty, d.is_const)?;
+                let v = match early {
+                    Some(v) => v,
+                    None => self.local(&name, &npos, ty, d.is_const)?,
+                };
                 // In memory, where its value outlives a `longjmp`
                 // (C11 §7.13.2.1) and every access is one (§6.7.3).
                 if volatile {
@@ -1959,8 +1971,21 @@ impl Parser {
     fn static_local(&mut self, name: &str, pos: &Pos, ty: Ty, is_const: bool) -> Result<()> {
         self.statics += 1;
         let label = format!("__S{}_{name}", self.statics);
+        let var = |ty: &Ty| {
+            Ordinary::Var(Rc::new(Var {
+                name: name.to_string(),
+                ty: ty.clone(),
+                storage: Storage::Global(label.clone()),
+                is_const,
+                addr_taken: false.into(),
+            }))
+        };
         let mut ty = ty;
         let mut init = None;
+        let early = ty.is_complete();
+        if early {
+            self.declare(name, var(&ty), pos)?;
+        }
         if self.eat("=") {
             let (items, t) = self.initializer(&ty)?;
             ty = t;
@@ -1972,14 +1997,9 @@ impl Parser {
                 format!("{name} has incomplete type {ty}"),
             ));
         }
-        let v = Rc::new(Var {
-            name: name.to_string(),
-            ty: ty.clone(),
-            storage: Storage::Global(label.clone()),
-            is_const,
-            addr_taken: false.into(),
-        });
-        self.declare(name, Ordinary::Var(v), pos)?;
+        if !early {
+            self.declare(name, var(&ty), pos)?;
+        }
         self.unit.globals.push(GlobalDef {
             label,
             is_const: is_const || ty.is_const(),

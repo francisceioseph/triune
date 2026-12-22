@@ -1,0 +1,68 @@
+3 xy 0.3 1000000 1024 10000000000 1000000000000000019884624838656 -1 1.41421 0.333333
+a 1
+3 ell h hello ello ABC 1 0
+0
+0 0 10
+0 1 100
+0 0 0
+1 0 0
+0 1 5
+0 1 0.5
+T
+big
+T
+big
+T
+big
+T
+T
+T
+5
+a 0
+hi there
+two 2
+-1
+1 2 3
+
+5
+a	b\c"d/eA
+slash
+dot
+br
+plus
+3.1
+3.142 17 100000000000000000000
+0.3
+2
+1 1 5 1
+<a><b><c><d>
+<e>
+5 çã 4 AÇÃO日 5 1
+[   é|é   |çã|ç]
+3 é
+%z 5
+100%
+%5%|
+1 2 2
+1 2 3
+5
+0
+0.0
+
+-0
++0
+0 7
+|x
+ello  | |
+deep: 990
+awk: line 1: d calls itself too often
+2
+awk: line 1: the program ends too soon
+awk: line 1: there is no function foo
+awk: none: No such file or directory
+2
+9 3
+3
+3
+4
+status 0
