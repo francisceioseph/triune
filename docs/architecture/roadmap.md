@@ -386,7 +386,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 
 ### M32: Ternary floating point
 
-It comes before M28. The formats, the encoding and the instructions are open, and each needs an ADR.
+It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-real-numbers.md)), the instructions ([0103](../adr/0103-registers-and-instructions-for-real-numbers.md)) and the types ([0104](../adr/0104-ternary-real-types.md)).
 
 - [ ] A format of balanced ternary, as an extension of TISA with a chapter of its own. [Spec §1](../../spec/01-data-types.md) defers it: there is no sign trit, and cutting trits off rounds to nearest
 - [ ] The instructions in `tisa`, `tvm` and `tas`, and in `tref`, which computes them independently; tests in `conformance/`

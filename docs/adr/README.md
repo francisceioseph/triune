@@ -111,3 +111,6 @@ Rules:
 | [0099](0099-window-server.md) | Give the screen to a window server, which joins the lists of its programs | Accepted |
 | [0100](0100-pasteboard-and-dragging.md) | Keep the pasteboard in a file, and pass what is dragged through the server | Accepted |
 | [0101](0101-tobjc-unless-critical.md) | Write programs in TObjC unless they are critical | Accepted |
+| [0102](0102-ternary-real-numbers.md) | Write a real number as one balanced integer, with the exponent on top | Accepted |
+| [0103](0103-registers-and-instructions-for-real-numbers.md) | Give real numbers 27 registers of a doubleword, and thirteen instructions | Accepted |
+| [0104](0104-ternary-real-types.md) | Add `__tfloat` and `__tdouble` to Tri-C and TObjC | Accepted |
