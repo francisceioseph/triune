@@ -1,6 +1,6 @@
 # ADR-0077: Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §2 to §5, the kernel of Triune OS, the system disk, `tos run`
 

@@ -86,6 +86,6 @@ Rules:
 | [0074](0074-null-device-and-longer-arguments.md) | Add `/dev/null`, let `execve` take 8192 octets of arguments, and write `printf` | Accepted |
 | [0075](0075-pictures-in-windows.md) | Draw pictures of pixels in windows, and paint again only what changed in them | Accepted |
 | [0076](0076-pictures-in-ppm-files.md) | Keep pictures in PPM files, a channel to an octet | Accepted |
-| [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Proposed |
-| [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Proposed |
-| [0079](0079-faults-are-signals.md) | Make a fault a signal that a program may catch | Proposed |
+| [0077](0077-errors-instead-of-panics.md) | Answer with errors where the kernel stopped the machine or cut a name, and make the system disk larger | Accepted |
+| [0078](0078-writes-that-lose-nothing.md) | Append at the end, say what a write that stops has written, and give files holes | Accepted |
+| [0079](0079-faults-are-signals.md) | Make a fault a signal that a program may catch | Accepted |

@@ -1,6 +1,6 @@
 # ADR-0078: Append at the end, say what a write that stops has written, and give files holes
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §2 and §3, the kernel and the C library of Triune OS
 

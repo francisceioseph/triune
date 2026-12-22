@@ -1,6 +1,6 @@
 # ADR-0045: Deliver signals to handlers on the user's stack, group processes, and let Ctrl-C signal the foreground group
 
-- **Status:** Accepted; [ADR-0079](0079-faults-are-signals.md) (proposed) lets a handler take a fault
+- **Status:** Accepted; that a fault always ends the process is superseded by [ADR-0079](0079-faults-are-signals.md)
 - **Date:** 2026-12-12
 - **Affects:** [os/interface.md](../../os/interface.md) §2, §3 and §5, the kernel, the C library, `System`, `init`, `sh`, `kill`
 

@@ -1,6 +1,6 @@
 # ADR-0079: Make a fault a signal that a program may catch
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-21
 - **Affects:** [os/interface.md](../../os/interface.md) §1 and §2, the kernel and the C library of Triune OS; replaces the rule about faults of [ADR-0045](0045-signals-and-process-groups.md)
 
@@ -15,7 +15,7 @@ A division by zero ended with `SIGSEGV` too, so its parent could not tell what w
 - **Each exception has a signal**, as on Linux: *illegal-instruction* `SIGILL`, *breakpoint* `SIGTRAP`, a misaligned address or *invalid-octet* `SIGBUS`, *integer-divide-by-zero* `SIGFPE`, and access and page faults `SIGSEGV`.
 - **A handler takes it** if there is one and the signal is not blocked. When the handler returns, the instruction runs again: one that mended nothing faults again.
 - **Otherwise the process ends** with that signal, and the kernel says why on the console, as before. This includes a process that ignores or blocks the signal: it cannot go on.
-- **A stack that overflows ends the process.** The handler runs on the same stack, which has no room. `sigaltstack` can come with the memory work of M23.
+- **A stack that overflows ends the process.** The handler runs on the same stack, which has no room. `sigaltstack` comes with the memory work of M23.
 - **`abort`** unblocks `SIGABRT` and raises it. If it was ignored, or its handler returns, `abort` restores the default and raises it again. The status that a shell shows is 134 (= 128 + 6), as before.
 
 ## Alternatives considered
