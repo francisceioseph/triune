@@ -12,7 +12,8 @@
 
 extern const char TO_sel_alloc[], TO_sel_init[], TO_sel_retain[], TO_sel_release[];
 extern const char TO_sel_class[], TO_sel_respondsTo_[], TO_sel_description[];
-extern const char TO_sel_initWithCString_[], TO_sel_length[], TO_sel_cString[];
+extern const char TO_sel_initWithCString_[], TO_sel_initWithOctets_count_[], TO_sel_initWithJoining_with_[];
+extern const char TO_sel_length[], TO_sel_cString[];
 extern const char TO_sel_print[];
 
 /* ---- TOObject ---- */
@@ -107,6 +108,34 @@ static struct TOString *TO_imp_Foundation_TOString_initWithCString_(struct TOStr
     return self;
 }
 
+/* Keeps a copy of the n octets at p, any of them zero. */
+static struct TOString *TO_imp_Foundation_TOString_initWithOctets_count_(struct TOString *self, SEL _cmd,
+                                                                         const char *p, int n) {
+    self->length = (__tword)n;
+    char *chars = malloc((size_t)n + 1);
+    if (chars == NULL)
+        abort();
+    if (n > 0)
+        memcpy(chars, p, (size_t)n);
+    chars[n] = 0;
+    self->chars = chars;
+    return self;
+}
+
+/* The octets of a, and those of b after them. */
+static struct TOString *TO_imp_Foundation_TOString_initWithJoining_with_(struct TOString *self, SEL _cmd,
+                                                                         const struct TOString *a,
+                                                                         const struct TOString *b) {
+    self->length = a->length + b->length;
+    char *chars = malloc((size_t)self->length + 1);
+    if (chars == NULL)
+        abort();
+    memcpy(chars, a->chars, (size_t)a->length);
+    memcpy(chars + a->length, b->chars, (size_t)b->length + 1);
+    self->chars = chars;
+    return self;
+}
+
 static int TO_imp_Foundation_TOString_length(struct TOString *self, SEL _cmd) {
     return (int)self->length;
 }
@@ -130,6 +159,8 @@ static void TO_imp_Foundation_TOString_dealloc(struct TOString *self, SEL _cmd) 
 
 static const struct TOMethod TO_methods_Foundation_TOString[] = {
     {TO_sel_initWithCString_, (IMP)TO_imp_Foundation_TOString_initWithCString_},
+    {TO_sel_initWithOctets_count_, (IMP)TO_imp_Foundation_TOString_initWithOctets_count_},
+    {TO_sel_initWithJoining_with_, (IMP)TO_imp_Foundation_TOString_initWithJoining_with_},
     {TO_sel_length, (IMP)TO_imp_Foundation_TOString_length},
     {TO_sel_cString, (IMP)TO_imp_Foundation_TOString_cString},
     {TO_sel_print, (IMP)TO_imp_Foundation_TOString_print},
@@ -153,7 +184,7 @@ struct TOClass TO_cls_Foundation_TOString = {
     &TO_cls_Foundation_TOObject,
     "TOString",
     sizeof(struct TOString),
-    5,
+    7,
     TO_methods_Foundation_TOString,
     NULL,
 };

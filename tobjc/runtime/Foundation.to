@@ -15,15 +15,7 @@ cimport "unistd.h";
 
 // A copy of the n octets at p, as a string.
 private func piece(p: const char *, n: int) -> TOString {
-    char *buf = (char *)malloc(n + 1);
-    if (!buf) {
-        abort();
-    }
-    memcpy(buf, p, n);
-    buf[n] = 0;
-    TOString s = TOString(cString: buf);
-    free(buf);
-    return s;
+    return TOString(octets: p, count: n);
 }
 
 // Any object is equal only to itself, and hashes by its address.
@@ -50,11 +42,13 @@ public extension TOString {
 
     public func hash() -> long {
         const char *p = self.cString();
-        long h = 5381;
-        for (int i = 0; i < self.length(); i++) {
-            h = (h * 33 + p[i]) % 1000000007;
+        const char *end = p + self.length();
+        unsigned h = 5381;
+        while (p < end) {
+            h = h * 33 + (unsigned char)*p;
+            p++;
         }
-        return h;
+        return (long)h;
     }
 
     // A string describes itself.
@@ -63,17 +57,7 @@ public extension TOString {
     }
 
     public func appending(_ other: TOString) -> TOString {
-        int a = self.length();
-        int b = other.length();
-        char *buf = (char *)malloc(a + b + 1);
-        if (!buf) {
-            abort();
-        }
-        memcpy(buf, self.cString(), a);
-        memcpy(buf + a, other.cString(), b + 1);
-        TOString s = TOString(cString: buf);
-        free(buf);
-        return s;
+        return TOString(joining: self, with: other);
     }
 
     // The parts between the occurrences of sep.
@@ -392,6 +376,7 @@ public class TOArray<Element> {
 public class TODictionary<Key, Value> {
     private id *keyTable;
     private id *valueTable;
+    private unsigned *hashTable;    // of the keys
     private int used;
     private int capacity;
 
@@ -399,14 +384,14 @@ public class TODictionary<Key, Value> {
         return used;
     }
 
-    // Where key is, or the empty slot where it would go.
-    func slot(_ key: Key) -> int {
-        int i = (int)(key.hash() % capacity);
-        if (i < 0) {
-            i = i + capacity;
-        }
-        while (keyTable[i] && !((id)keyTable[i]).isEqual(key)) {
-            i = (i + 1) % capacity;
+    // Where key is, whose hash is h, or the empty slot where it would go.
+    func slot(_ key: Key, _ h: unsigned) -> int {
+        int i = (int)(h % (unsigned)capacity);
+        while (keyTable[i] && (hashTable[i] != h || !((id)keyTable[i]).isEqual(key))) {
+            i++;
+            if (i == capacity) {
+                i = 0;
+            }
         }
         return i;
     }
@@ -416,33 +401,46 @@ public class TODictionary<Key, Value> {
         int old = capacity;
         id *oldKeys = keyTable;
         id *oldValues = valueTable;
+        unsigned *oldHashes = hashTable;
         capacity = old == 0 ? 8 : 2 * old;
         keyTable = (id *)calloc(capacity, sizeof(id));
         valueTable = (id *)calloc(capacity, sizeof(id));
-        if (!keyTable || !valueTable) {
+        hashTable = (unsigned *)malloc(capacity * sizeof(unsigned));
+        if (!keyTable || !valueTable || !hashTable) {
             abort();
         }
         for (int i = 0; i < old; i++) {
             if (oldKeys[i]) {
-                int j = self.slot(oldKeys[i]);
+                // Every key is another one: the first empty slot is its own.
+                int j = (int)(oldHashes[i] % (unsigned)capacity);
+                while (keyTable[j]) {
+                    j++;
+                    if (j == capacity) {
+                        j = 0;
+                    }
+                }
                 keyTable[j] = oldKeys[i];
                 valueTable[j] = oldValues[i];
+                hashTable[j] = oldHashes[i];
             }
         }
         free(oldKeys);
         free(oldValues);
+        free(oldHashes);
     }
 
     public func set(_ value: Value, forKey key: Key) {
         if (2 * (used + 1) > capacity) {
             self.grow();
         }
-        int i = self.slot(key);
+        unsigned h = (unsigned)key.hash();
+        int i = self.slot(key, h);
         to_retain(value);
         if (keyTable[i]) {
             to_release(valueTable[i]);
         } else {
             keyTable[i] = to_retain(key);
+            hashTable[i] = h;
             used++;
         }
         valueTable[i] = value;
@@ -452,7 +450,44 @@ public class TODictionary<Key, Value> {
         if (capacity == 0) {
             return nil;
         }
-        return valueTable[self.slot(key)];
+        return valueTable[self.slot(key, (unsigned)key.hash())];
+    }
+
+    // Takes key and its value out; nothing if it is not there. The keys after it
+    // that it kept from their places move back.
+    public func remove(forKey key: Key) {
+        if (capacity == 0) {
+            return;
+        }
+        int hole = self.slot(key, (unsigned)key.hash());
+        if (!keyTable[hole]) {
+            return;
+        }
+        id goneKey = keyTable[hole];
+        id goneValue = valueTable[hole];
+        used--;
+        int i = hole;
+        for (;;) {
+            keyTable[hole] = nil;
+            valueTable[hole] = nil;
+            for (;;) {
+                i = (i + 1) % capacity;
+                if (!keyTable[i]) {
+                    to_release(goneKey);
+                    to_release(goneValue);
+                    return;
+                }
+                int home = (int)(hashTable[i] % (unsigned)capacity);
+                // Whether the hole is between its place and where it is.
+                if (hole <= i ? home <= hole || home > i : home <= hole && home > i) {
+                    break;
+                }
+            }
+            keyTable[hole] = keyTable[i];
+            valueTable[hole] = valueTable[i];
+            hashTable[hole] = hashTable[i];
+            hole = i;
+        }
     }
 
     // The keys, in the order of the table.
@@ -475,6 +510,7 @@ public class TODictionary<Key, Value> {
         }
         free(keyTable);
         free(valueTable);
+        free(hashTable);
     }
 }
 

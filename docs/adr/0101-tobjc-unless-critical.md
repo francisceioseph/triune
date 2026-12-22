@@ -31,6 +31,8 @@ A program is critical if at least one of these is true:
 
 `awk` is on the list until its version in TObjC replaces it.
 
+> **Note.** It did on 2026-12-22, and `awk` is off the list ([ADR-0097](0097-awk.md)).
+
 ## Alternatives considered
 
 ### Allow C where a measurement shows that TObjC is too slow

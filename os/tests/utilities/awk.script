@@ -26,3 +26,4 @@ awk 'BEGIN { x(' 2>&1; awk 'BEGIN { foo(1) }' 2>&1; awk '{ print }' none 2>&1; e
 awk 'BEGIN { print toupper("ação é"), tolower("ÉÇ") }' | awk '{ print length, NF }'
 awk 'BEGIN { print "to a command" | "cat 1>&2; exit 3"; print close("cat 1>&2; exit 3") }'
 yes | awk 'NR == 3 { print NR; exit 4 }'; echo $?
+awk 'function over(n) { if (n % 2) next; return n } { x = 5; x = over(NR); print NR, x }' f

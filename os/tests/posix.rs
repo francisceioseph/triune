@@ -835,7 +835,8 @@ fn the_system_disk_has_room() {
 /// The programs and the shared libraries stay small (ADR-0083). When each program
 /// had its own copy of the libraries, 47 programs took 4 567 930 octets, and with
 /// them less than half. There are more by now, among them awk and the window
-/// server, and the libraries have floating point, UTF-8 and more letters.
+/// server, and the libraries have floating point, UTF-8 and more letters. The awk
+/// in `TObjC` takes 164 150 octets more than the one in C did (ADR-0097).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -847,7 +848,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 2_600_000, "{total} octets");
+    assert!(total < 2_800_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only

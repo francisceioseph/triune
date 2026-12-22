@@ -1,0 +1,4465 @@
+// awk: finds lines that a pattern describes and does something with each, as
+// POSIX says:
+//
+//     awk [-F SEPARATOR] [-v NAME=VALUE]... (PROGRAM | -f FILE...) [FILE | NAME=VALUE]...
+//
+// The program is a list of PATTERN { ACTION }. Text is UTF-8: length, substr,
+// index and match count characters (ADR-0097).
+module Awk;
+
+import System;
+
+// Its files are those of the C library, which holds what is written until
+// there is much of it, and has popen.
+cimport "ctype.h";
+cimport "errno.h";
+cimport "math.h";
+cimport "stdio.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/wait.h";
+cimport "time.h";
+cimport "unistd.h";
+cimport "utf8.h";
+cimport "wctype.h";
+
+// The program is read into a tree of objects, and each of them knows how to
+// give its value or do its work. An expression gives a value as what is
+// wanted: a number, a string, or whether it holds. So a number becomes an
+// object only when it is stored.
+
+// The line of the program that runs or is read, for messages; 0 if there is
+// none.
+private int currentLine = 0;
+
+func fail(_ what: TOString) throws {
+    if (currentLine > 0) {
+        throw TOError(message: "line \(currentLine): \(what)");
+    }
+    throw TOError(message: what);
+}
+
+// ---- Numbers and strings ----
+
+// The decimal number at the start of s, which has no hexadecimal digits, no "inf"
+// and no "nan", as strtod would take; *end is after it, or s if there is none.
+func numberAt(_ s: const char *, _ end: const char **) -> double {
+    const char *p = s;
+    while (isspace((unsigned char)*p)) {
+        p++;
+    }
+    const char *first = p;
+    if (*p == '+' || *p == '-') {
+        p++;
+    }
+    int digits = 0;
+    int few = 0;                    // the first nine of them
+    while (digits < 9 && *p >= '0' && *p <= '9') {
+        few = few * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    long whole = few;
+    while (*p >= '0' && *p <= '9') {
+        whole = whole * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    if (digits > 0 && digits < 18 && *p != '.' && *p != 'e' && *p != 'E') {
+        *end = p;                   // as most are
+        double n = (double)whole;
+        return *first == '-' ? -n : n;
+    }
+    if (*p == '.') {
+        p++;
+        while (isdigit((unsigned char)*p)) {
+            p++;
+            digits++;
+        }
+    }
+    if (digits == 0) {
+        *end = s;
+        return 0.0;
+    }
+    if (*p == 'e' || *p == 'E') {
+        const char *q = p + 1;
+        if (*q == '+' || *q == '-') {
+            q++;
+        }
+        if (isdigit((unsigned char)*q)) {
+            while (isdigit((unsigned char)*q)) {
+                q++;
+            }
+            p = q;
+        }
+    }
+    *end = p;
+    return strtod(first, NULL);
+}
+
+// The string of n: that of an integer, or what format says.
+func numberText(_ n: double, _ format: Cell) -> TOString {
+    char buf[400];
+    if (n >= 0.0 && n < 1e9) {
+        int v = (int)n;
+        if ((double)v == n) {
+            // Digits from the last to the first: most numbers come this way.
+            int at = 400;
+            do {
+                at--;
+                buf[at] = (char)('0' + v % 10);
+                v = v / 10;
+            } while (v > 0);
+            return TOString(octets: buf + at, count: 400 - at);
+        }
+    } else if (n > -1e18 && n < 1e18) {
+        long v = (long)n;
+        if ((double)v == n) {
+            long left = v < 0 ? -v : v;
+            int at = 400;
+            do {
+                int part = (int)(left % 1000000000);
+                left = left / 1000000000;
+                for (int i = 0; i < 9 && (part > 0 || left > 0 || i == 0); i++) {
+                    at--;
+                    buf[at] = (char)('0' + part % 10);
+                    part = part / 10;
+                }
+            } while (left > 0);
+            if (v < 0) {
+                at--;
+                buf[at] = '-';
+            }
+            return TOString(octets: buf + at, count: 400 - at);
+        }
+    }
+    if (n != n) {
+        return signbit(n) ? "-nan" : "nan";
+    }
+    if (n - n != 0.0) {
+        return n < 0.0 ? "-inf" : "inf";
+    }
+    if (n == floor(n)) {
+        snprintf(buf, 400, c"%.0f", n);
+        return TOString(cString: buf);
+    }
+    guard let f = format.stored() else {
+        snprintf(buf, 400, c"%.6g", n);
+        return TOString(cString: buf);
+    }
+    snprintf(buf, 400, f.cString(), n);
+    return TOString(cString: buf);
+}
+
+// What a cell holds. A string from outside may look like a number, and
+// compares as one then; whether it does is found when somebody asks.
+private int unset = 0;              // "" and 0
+private int aNumber = 1;
+private int aString = 2;
+private int outside = 3;            // a string that nobody has asked about
+private int looksLikeNumber = 4;    // a string from outside that is a number
+
+// A place for a value: a number, a string, or both.
+class Cell {
+    private int kind;
+    private double number;
+    private TOString? string;
+    // Whether changed() wants to know of a new value.
+    private bool watched;
+
+    // Somebody needs to know: a new value was stored in it by the program.
+    func changed() throws {
+    }
+
+    func watch() {
+        watched = true;
+    }
+
+    // These store without telling.
+    func load(number n: double) {
+        kind = aNumber;
+        number = n;
+        string = nil;
+    }
+
+    func load(string s: TOString) {
+        kind = aString;
+        string = s;
+    }
+
+    func load(outside s: TOString) {
+        kind = outside;
+        string = s;
+    }
+
+    func load(_ k: int, _ n: double, _ s: TOString?) {
+        kind = k;
+        number = n;
+        string = s;
+    }
+
+    func give(to other: Cell) {
+        other.load(kind, number, string);
+    }
+
+    func set(number n: double) throws {
+        kind = aNumber;
+        number = n;
+        if (string) {
+            string = nil;
+        }
+        if (watched) {
+            try self.changed();
+        }
+    }
+
+    func set(string s: TOString) throws {
+        kind = aString;
+        string = s;
+        if (watched) {
+            try self.changed();
+        }
+    }
+
+    func set(outside s: TOString) throws {
+        kind = outside;
+        string = s;
+        if (watched) {
+            try self.changed();
+        }
+    }
+
+    func set(from other: Cell) throws {
+        other.give(to: self);
+        if (watched) {
+            try self.changed();
+        }
+    }
+
+    // Its string, if it holds one.
+    func stored() -> TOString? {
+        return string;
+    }
+
+    // Whether a string from outside is a number, with blanks around it or not.
+    private func look() {
+        guard let s = string else {
+            return;
+        }
+        kind = aString;
+        const char *p = s.cString();
+        const char *end = p;
+        double n = numberAt(p, &end);
+        if (end == p) {
+            return;
+        }
+        while (isspace((unsigned char)*end)) {
+            end++;
+        }
+        if (end == p + s.length()) {
+            kind = looksLikeNumber;
+            number = n;
+        }
+    }
+
+    func asNumber() -> double {
+        if (kind == outside) {
+            self.look();
+        }
+        if (kind != aString) {
+            return number;
+        }
+        guard let s = string else {
+            return 0.0;
+        }
+        const char *end = NULL;
+        return numberAt(s.cString(), &end);
+    }
+
+    // Its string; format says how a number that is no integer is written.
+    func text(_ format: Cell) -> TOString {
+        guard let s = string else {
+            return kind == aNumber ? numberText(number, format) : "";
+        }
+        return s;
+    }
+
+    func holds() -> bool {
+        if (kind == outside) {
+            self.look();
+        }
+        if (kind == aString) {
+            guard let s = string else {
+                return false;
+            }
+            return s.length() > 0;
+        }
+        return number != 0.0;
+    }
+
+    // Whether it compares as a number.
+    func isNumeric() -> bool {
+        if (kind == outside) {
+            self.look();
+        }
+        return kind != aString;
+    }
+
+    // -1, 0 or 1 as it comes before other, is like it, or comes after; 2 if
+    // one is no number at all, which is like nothing.
+    func compare(_ other: Cell, _ format: Cell) -> int {
+        if (self.isNumeric() && other.isNumeric()) {
+            double y = other.asNumber();
+            return number < y ? -1 : number > y ? 1 : number == y ? 0 : 2;
+        }
+        return (int)self.text(format).compare(other.text(format));
+    }
+}
+
+// ---- Variables ----
+
+// The elements of an array.
+class Table {
+    private TODictionary<TOString, Cell> cells;
+
+    init() {
+        super.init();
+        cells = TODictionary();
+    }
+
+    func count() -> int {
+        return cells.count();
+    }
+
+    // The element of key, which is made if there is none.
+    func cell(_ key: TOString) -> Cell {
+        guard let known = cells.object(forKey: key) else {
+            Cell made = Cell();
+            cells.set(made, forKey: key);
+            return made;
+        }
+        return known;
+    }
+
+    func has(_ key: TOString) -> bool {
+        return cells.object(forKey: key) != nil;
+    }
+
+    func remove(_ key: TOString) {
+        cells.remove(forKey: key);
+    }
+
+    func clear() {
+        cells = TODictionary();
+    }
+
+    func keys() -> TOArray<TOString> {
+        return cells.keys();
+    }
+}
+
+// A variable: a cell, or an array. One that nobody has used is neither yet.
+class Variable : Cell {
+    private TOString? name;         // nil for a parameter
+    private Table? table;
+    private bool isScalar;
+    // The variable that a parameter was given, which was not used either.
+    private Variable? given;
+
+    init(name n: TOString?) {
+        super.init();
+        name = n;
+    }
+
+    init(given v: Variable) {
+        super.init();
+        given = v;
+    }
+
+    init(table t: Table?) {
+        super.init();
+        table = t;
+    }
+
+    func described() -> TOString {
+        return name ?? "a parameter";
+    }
+
+    func isUsed() -> bool {
+        return isScalar || kind != unset || table != nil;
+    }
+
+    func array() -> Table? {
+        return table;
+    }
+
+    // Itself, for a value.
+    func scalar() throws -> Variable {
+        if (table) {
+            try fail(self.described().appending(" is an array"));
+        }
+        isScalar = true;
+        return self;
+    }
+
+    // The number it holds: what scalar().asNumber() gives, in one message.
+    func scalarNumber() throws -> double {
+        if (table) {
+            try fail(self.described().appending(" is an array"));
+        }
+        isScalar = true;
+        return self.asNumber();
+    }
+
+    // Its elements. If it was not used it becomes an array, for all that it was
+    // given through.
+    func elements() throws -> Table {
+        guard let known = table else {
+            if (isScalar) {
+                try fail(self.described().appending(" is not an array"));
+            }
+            guard let from = given else {
+                Table made = Table();
+                table = made;
+                return made;
+            }
+            Table its = try from.elements();
+            table = its;
+            return its;
+        }
+        return known;
+    }
+}
+
+// ---- The record ----
+
+// What takes the parts of a string that is divided.
+protocol Parts {
+    func add(part p: const char *, count n: int);
+}
+
+// A field, or one that there may be: a value makes it one.
+class Field : Cell {
+    private unowned Record record;
+    private int place;
+    private const char *waiting;
+    private int count;
+
+    init(_ r: Record, _ i: int) {
+        super.init();
+        record = r;
+        place = i;
+        self.watch();
+    }
+
+    // Its string is the n octets at p, which stay there until it is asked for:
+    // most programs look at few of the fields.
+    func wait(_ p: const char *, _ n: int) {
+        waiting = p;
+        count = n;
+    }
+
+    // Makes the string, if it waits.
+    func arrive() -> Field {
+        if (waiting) {
+            self.load(outside: TOString(octets: waiting, count: count));
+            waiting = NULL;
+        }
+        return self;
+    }
+
+    func changed() throws {
+        try record.changed(self, at: place);
+    }
+}
+
+// $0.
+class Whole : Cell {
+    private unowned Record record;
+
+    init(_ r: Record) {
+        super.init();
+        record = r;
+        self.watch();
+        self.load(outside: "");
+    }
+
+    func changed() throws {
+        record.begin(self.text(record.machine.numberFormat));
+    }
+}
+
+// NF.
+class FieldCount : Variable {
+    private unowned Record record;
+
+    init(_ r: Record) {
+        super.init(name: "NF");
+        record = r;
+        self.watch();
+        self.load(number: 0.0);
+    }
+
+    func changed() throws {
+        try record.setCount((int)self.asNumber());
+    }
+}
+
+// The record and its fields. Each is made from the other when it is needed.
+class Record : Parts {
+    readonly unowned Machine machine;
+    readonly FieldCount fieldCount;
+    private Whole whole;
+    private TOArray<Field> fields;  // $1 is the first; there may be more than count
+    private int count;
+    private bool isSplit;           // the fields are those of the record
+    private bool isJoined;          // the record is that of the fields
+    private TOString divided;       // where the fields wait
+    private TOString separator;     // FS as it was when the record was read
+    private bool byParagraph;       // and whether RS was empty
+
+    init(_ m: Machine) {
+        super.init();
+        _machine = m;
+        whole = Whole(self);
+        _fieldCount = FieldCount(self);
+        fields = TOArray();
+        isSplit = true;
+        isJoined = true;
+        separator = " ";
+        divided = "";
+    }
+
+    // A new record, whose fields wait.
+    func begin(_ s: TOString) {
+        whole.load(outside: s);
+        isSplit = false;
+        isJoined = true;
+        separator = _machine.fieldSeparator.text(_machine.numberFormat);
+        guard let rs = _machine.recordSeparator.stored() else {
+            byParagraph = false;
+            return;
+        }
+        byParagraph = rs.length() == 0;
+    }
+
+    func add(part p: const char *, count n: int) {
+        if (count == fields.count()) {
+            fields.add(Field(self, count + 1));
+        }
+        fields.at(count).wait(p, n);
+        count++;
+    }
+
+    func split() throws {
+        if (isSplit) {
+            return;
+        }
+        isSplit = true;
+        count = 0;
+        TOString s = self.text();
+        divided = s;
+        try divide(s.cString(), s.length(), separator, nil, byParagraph, self);
+        _fieldCount.load(number: (double)count);
+    }
+
+    // $0, made from the fields if one of them changed.
+    func all() -> Cell {
+        if (!isJoined) {
+            isJoined = true;
+            TOData t = TOData();
+            TOString between = _machine.outputSeparator.text(_machine.numberFormat);
+            for (int i = 0; i < count; i++) {
+                if (i > 0) {
+                    t.append(string: between);
+                }
+                t.append(string: fields.at(i).arrive().text(_machine.numberFormat));
+            }
+            whole.load(outside: TOString(octets: (const char *)t.octets(), count: t.count()));
+        }
+        return whole;
+    }
+
+    func text() -> TOString {
+        return self.all().text(_machine.numberFormat);
+    }
+
+    // $which, there or not.
+    func field(_ which: double) throws -> Cell {
+        if (!(which >= 0.0 && which < 1e6)) {
+            char buf[40];
+            snprintf(buf, 40, c"there is no field %g", which);
+            try fail(TOString(cString: buf));
+        }
+        int n = (int)which;
+        if (n == 0) {
+            return self.all();
+        }
+        try self.split();
+        if (n <= count) {
+            return fields.at(n - 1).arrive();
+        }
+        return Field(self, n);
+    }
+
+    func setCount(_ n: int) throws {
+        double wanted = (double)n;
+        try self.split();
+        if (n < 0) {
+            try fail("NF cannot be \(n)");
+        }
+        while (count < n) {
+            self.add(part: c"", count: 0);
+        }
+        count = n;
+        _fieldCount.load(number: wanted);
+        isJoined = false;
+    }
+
+    // Field f has a new value.
+    func changed(_ f: Field, at place: int) throws {
+        if (place > count) {
+            try self.setCount(place);
+            f.give(to: fields.at(place - 1).arrive());
+        }
+        isJoined = false;
+    }
+}
+
+// Gives each part of the n octets at s to parts, as separator says, or pattern
+// if there is one. With lines a new line separates too.
+func divide(_ s: const char *, _ n: int, _ separator: TOString, _ pattern: TOPattern?, _ lines: bool,
+            _ parts: Parts) throws {
+    int length = pattern ? 2 : separator.length();
+    int c = length == 1 ? separator.octet(at: 0) : 0;
+    int i = 0;
+    if (c == ' ') {
+        for (;;) {
+            while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')) {
+                i++;
+            }
+            if (i == n) {
+                return;
+            }
+            int start = i;
+            while (i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\n') {
+                i++;
+            }
+            parts.add(part: s + start, count: i - start);
+        }
+    }
+    if (n == 0) {
+        return;
+    }
+    if (length == 0) {
+        while (i < n) {             // POSIX leaves it open: each character
+            int end = utf8_after(s, n, i);
+            parts.add(part: s + i, count: end - i);
+            i = end;
+        }
+        return;
+    }
+    int from = 0;
+    if (length == 1) {
+        for (; i < n; i++) {
+            if ((unsigned char)s[i] == c || (lines && s[i] == '\n')) {
+                parts.add(part: s + from, count: i - from);
+                from = i + 1;
+            }
+        }
+        parts.add(part: s + from, count: n - from);
+        return;
+    }
+    TOPattern? found = pattern;
+    if (!found) {
+        found = try compiled(separator);
+    }
+    guard let p = found else {
+        return;
+    }
+    while (i < n && p.find(octets: s, from: i)) {
+        int start = p.start(of: 0);
+        int end = p.end(of: 0);
+        const char *newLine = lines ? (const char *)memchr(s + from, '\n', start - from) : NULL;
+        if (newLine) {
+            start = (int)(newLine - s);
+            end = start + 1;
+        }
+        if (end == start) {         // nothing separates nothing
+            i = utf8_after(s, n, start);
+            continue;
+        }
+        parts.add(part: s + from, count: start - from);
+        i = end;
+        from = end;
+    }
+    while (lines) {
+        const char *newLine = (const char *)memchr(s + from, '\n', n - from);
+        if (!newLine) {
+            break;
+        }
+        int at = (int)(newLine - s);
+        parts.add(part: s + from, count: at - from);
+        from = at + 1;
+    }
+    parts.add(part: s + from, count: n - from);
+}
+
+// The parts of split, as the elements 1, 2, … of an array.
+class Filler : Parts {
+    private Table table;
+    private Cell format;
+    readonly int count;
+
+    init(_ t: Table, _ f: Cell) {
+        super.init();
+        table = t;
+        format = f;
+    }
+
+    func add(part p: const char *, count n: int) {
+        _count++;
+        table.cell(numberText((double)_count, format)).load(outside: TOString(octets: p, count: n));
+    }
+}
+
+// ---- Regular expressions ----
+
+private TODictionary<TOString, TOPattern>? patterns = nil;
+
+private const char *escapes = c"n\nt\tr\ra\ab\bf\fv\v";
+
+func append(_ c: int, to out: TOData) {
+    char one = (char)c;
+    out.append(octets: &one, count: 1);
+}
+
+// The source of awk's expression as TOPattern takes it: awk has \n, \/, \" and
+// \101 in one, and a \ in brackets too.
+func translated(_ source: TOString) -> TOString {
+    const char *p = source.cString();
+    int n = source.length();
+    TOData out = TOData();
+    bool inside = false;            // in brackets
+    TOData set = TOData();          // what is in them
+    bool close = false;             // what must come first or last there
+    bool dash = false;
+    bool caret = false;
+    for (int i = 0; i < n; i++) {
+        int c = (unsigned char)p[i];
+        TOData to = inside ? set : out;
+        if (inside && c == '[' && i + 1 < n && (p[i + 1] == ':' || p[i + 1] == '.' || p[i + 1] == '=')) {
+            int e = i + 2;
+            while (e + 1 < n && !(p[e] == p[i + 1] && p[e + 1] == ']')) {
+                e++;
+            }
+            if (e + 1 < n) {
+                set.append(octets: p + i, count: e + 2 - i);
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c != '\\' || i + 1 == n) {
+            if (!inside && c == '[') {
+                inside = true;
+                close = false;
+                dash = false;
+                caret = false;
+                set.clear();
+                append(c, out);
+                if (i + 1 < n && p[i + 1] == '^') {
+                    append('^', out);
+                    i++;
+                }
+                if (i + 1 < n && p[i + 1] == ']') {
+                    close = true;
+                    i++;
+                }
+                continue;
+            }
+            if (inside && c == ']') {
+                if (close) {
+                    append(']', out);
+                }
+                out.append(set);
+                if (caret) {
+                    append('^', out);
+                }
+                if (dash) {
+                    append('-', out);
+                }
+                append(']', out);
+                inside = false;
+                continue;
+            }
+            append(c, to);
+            continue;
+        }
+        i++;
+        c = (unsigned char)p[i];
+        const char *known = c != 0 ? strchr(escapes, c) : NULL;
+        if (c >= '0' && c <= '7') {
+            int v = 0;
+            int k = 0;
+            while (k < 3 && i < n && p[i] >= '0' && p[i] <= '7') {
+                v = v * 8 + (p[i] - '0');
+                i++;
+                k++;
+            }
+            i--;
+            c = v & 255;
+        } else if (isalpha(c) && known) {
+            c = known[1];
+        } else if (!inside && isalpha(c)) {
+            append('\\', out);      // what it may mean to a TOPattern
+            append(c, out);
+            continue;
+        }
+        if (!inside) {
+            if (c != 0 && strchr(c"\\.[]()*+?{}|^$", c)) {
+                append('\\', out);
+            }
+            append(c, out);
+        } else if (c == ']') {
+            close = true;
+        } else if (c == '-') {
+            dash = true;
+        } else if (c == '^') {
+            caret = true;
+        } else {
+            append(c, set);
+        }
+    }
+    if (inside) {
+        if (close) {
+            append(']', out);
+        }
+        out.append(set);
+    }
+    return out.string();
+}
+
+// The pattern of an expression, made once.
+func compiled(_ source: TOString) throws -> TOPattern {
+    TODictionary<TOString, TOPattern>? known = patterns;
+    guard let all = known else {
+        patterns = TODictionary();
+        return try compiled(source);
+    }
+    guard let made = all.object(forKey: source) else {
+        TOString why = "";
+        do {
+            TOPattern p = try TOPattern.make(translated(source), extended: true, ignoringCase: false);
+            all.set(p, forKey: source);
+            return p;
+        } catch let e {
+            why = e.message();
+        }
+        try fail(why);
+        return TOPattern();
+    }
+    return made;
+}
+
+// ---- Streams ----
+
+func statusOf(_ status: int) -> int {
+    return status == -1 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 256 + WTERMSIG(status);
+}
+
+// A file or a command, by the name that the program gives it.
+class Stream {
+    readonly TOString name;
+    // '>', '|', or '<' and '-' to read a file and a command.
+    readonly int kind;
+    private FILE *file;
+    private char *buf;              // what was read and not taken: from start to end
+    private int start;
+    private int end;
+    private int size;
+    private bool ended;
+
+    init(name n: TOString, kind k: int, file f: FILE *) {
+        super.init();
+        _name = n;
+        _kind = k;
+        file = f;
+    }
+
+    func isWritten() -> bool {
+        return _kind == '>' || _kind == '|';
+    }
+
+    func flush() {
+        fflush(file);
+    }
+
+    func write(_ p: const char *, _ n: int) throws {
+        if (n > 0 && fwrite(p, 1, n, file) != n) {
+            try fail("cannot write: ".appending(TOString(cString: strerror(errno))));
+        }
+    }
+
+    // Closes it, and gives what close() of the program does.
+    func close() -> int {
+        if (_kind == '|' || _kind == '-') {
+            return statusOf(pclose(file));
+        }
+        if (file == stdout || file == stderr) {
+            return fflush(file);
+        }
+        return file == stdin ? 0 : fclose(file);
+    }
+
+    // Reads more octets into the buffer; false at the end.
+    private func fill() throws -> bool {
+        if (ended) {
+            return false;
+        }
+        if (start > 0) {
+            memmove(buf, buf + start, end - start);
+            end = end - start;
+            start = 0;
+        }
+        if (end + 1025 > size) {
+            size = size * 2 + 2100;
+            buf = (char *)realloc(buf, size);
+            if (!buf) {
+                abort();
+            }
+        }
+        long n = read(fileno(file), buf + end, 1024);
+        while (n < 0 && errno == EINTR) {
+            n = read(fileno(file), buf + end, 1024);
+        }
+        if (n < 0) {
+            currentLine = 0;
+            try fail(TOSystemError(code: errno, name: _name).description());
+        }
+        end = end + (int)n;
+        ended = n == 0;
+        return !ended;
+    }
+
+    private func take(_ n: int, _ after: int) -> TOString {
+        TOString s = TOString(octets: buf + start, count: n);
+        start = start + after;
+        return s;
+    }
+
+    // The next record, as the separator divides them, or nil at the end.
+    func record(separatedBy separator: TOString) throws -> TOString? {
+        if (separator.length() == 0) {
+            return try self.paragraph();
+        }
+        if (separator.length() > 1) {
+            TOPattern p = try compiled(separator);
+            return try self.record(before: p);
+        }
+        int c = separator.octet(at: 0);
+        int seen = 0;               // what was looked at already
+        for (;;) {
+            int n = end - start;
+            const char *p = buf + start;
+            const char *q = n > seen ? (const char *)memchr(p + seen, c, n - seen) : NULL;
+            if (q) {
+                int at = (int)(q - p);
+                return self.take(at, at + 1);
+            }
+            seen = n;
+            bool more = try self.fill();
+            if (!more) {
+                return seen == 0 ? nil : self.take(seen, seen);
+            }
+        }
+        return nil;
+    }
+
+    // Lines up to an empty one; those before it are passed over.
+    private func paragraph() throws -> TOString? {
+        for (;;) {
+            while (start < end && buf[start] == '\n') {
+                start++;
+            }
+            if (start < end) {
+                break;
+            }
+            bool more = try self.fill();
+            if (!more) {
+                return nil;
+            }
+        }
+        int seen = 0;
+        for (;;) {
+            int n = end - start;
+            const char *p = buf + start;
+            while (seen + 1 < n) {
+                if (p[seen] == '\n' && p[seen + 1] == '\n') {
+                    return self.take(seen, seen + 2);
+                }
+                seen++;
+            }
+            bool more = try self.fill();
+            if (!more) {
+                n = end - start;
+                return self.take(buf[end - 1] == '\n' ? n - 1 : n, n);
+            }
+        }
+        return nil;
+    }
+
+    private func record(before pattern: TOPattern) throws -> TOString? {
+        for (;;) {
+            int n = end - start;
+            if (n > 0) {
+                buf[end] = 0;
+                // One that goes to the end of what was read may go on.
+                if (pattern.find(octets: buf + start, from: 0) && pattern.end(of: 0) > pattern.start(of: 0)
+                    && (pattern.end(of: 0) < n || ended)) {
+                    return self.take(pattern.start(of: 0), pattern.end(of: 0));
+                }
+            }
+            if (ended) {
+                return n == 0 ? nil : self.take(n, n);
+            }
+            try self.fill();
+        }
+        return nil;
+    }
+
+    func dealloc() {
+        free(buf);
+    }
+}
+
+// ---- What runs ----
+
+// Why statements stop before their end.
+private int goesOn = 0;
+private int breaks = 1;
+private int continues = 2;
+private int returns = 3;
+private int nexts = 4;              // next, and nextfile after setting skipsFile
+private int exits = 5;
+
+// next and exit in a function leave the expression that calls it.
+class Leaving : TOError {
+    readonly int how;
+
+    init(_ h: int) {
+        super.init(message: "leaving");
+        _how = h;
+    }
+}
+
+// All that a program has while it runs.
+class Machine {
+    readonly TODictionary<TOString, Variable> globals;
+    readonly Record record;
+
+    // The variables with a meaning.
+    readonly Variable numberFormat;     // CONVFMT
+    readonly Variable outputFormat;     // OFMT
+    readonly Variable fieldSeparator;   // FS
+    readonly Variable recordSeparator;  // RS
+    readonly Variable outputSeparator;  // OFS
+    readonly Variable outputEnd;        // ORS
+    readonly Variable indexSeparator;   // SUBSEP
+    readonly Variable recordNumber;     // NR
+    readonly Variable fileRecordNumber; // FNR
+    readonly Variable fileName;         // FILENAME
+    readonly Variable matchStart;       // RSTART
+    readonly Variable matchLength;      // RLENGTH
+    readonly Variable argumentCount;    // ARGC
+    readonly Variable arguments;        // ARGV
+
+    // The variables of the function that runs, and how many run.
+    TOArray<Variable> frame;
+    int depth;
+    Cell? result;                       // where return puts its value
+
+    bool hasRecord;                     // next may be done
+    bool skipsFile;
+    int status;                         // of the program
+
+    private TOArray<Stream> streams;
+    private Stream standardOutput;
+    private Stream? input;
+    private int argument;               // the next one of ARGV
+    private bool hasRead;               // a file was named, or standard input read
+
+    private long chance;                // of rand
+    private double seed;
+
+    init() {
+        super.init();
+        _globals = TODictionary();
+        _numberFormat = self.special("CONVFMT", "%.6g");
+        _outputFormat = self.special("OFMT", "%.6g");
+        _fieldSeparator = self.special("FS", " ");
+        _recordSeparator = self.special("RS", "\n");
+        _outputSeparator = self.special("OFS", " ");
+        _outputEnd = self.special("ORS", "\n");
+        _indexSeparator = self.special("SUBSEP", "\x1c");
+        _fileName = self.special("FILENAME", "");
+        _recordNumber = self.special("NR", number: 0.0);
+        _fileRecordNumber = self.special("FNR", number: 0.0);
+        _matchStart = self.special("RSTART", number: 0.0);
+        _matchLength = self.special("RLENGTH", number: -1.0);
+        _argumentCount = self.special("ARGC", number: 0.0);
+        _arguments = self.global("ARGV");
+        _record = Record(self);
+        FieldCount count = _record.fieldCount;
+        _globals.set(count, forKey: "NF");
+        _frame = TOArray();
+        streams = TOArray();
+        standardOutput = Stream(name: "/dev/stdout", kind: '>', file: stdout);
+        argument = 1;
+        chance = 1;
+    }
+
+    func special(_ name: TOString, _ value: TOString) -> Variable {
+        Variable v = self.global(name);
+        v.load(string: value);
+        return v;
+    }
+
+    func special(_ name: TOString, number value: double) -> Variable {
+        Variable v = self.global(name);
+        v.load(number: value);
+        return v;
+    }
+
+    // The variable of a name, which is made if there is none.
+    func global(_ name: TOString) -> Variable {
+        guard let known = _globals.object(forKey: name) else {
+            Variable made = Variable(name: name);
+            _globals.set(made, forKey: name);
+            return made;
+        }
+        return known;
+    }
+
+    func local(_ i: int) -> Variable {
+        return _frame.at(i);
+    }
+
+    // Shows what was written, before another program writes or is asked.
+    func flush() {
+        fflush(stdout);
+        for (int i = 0; i < streams.count(); i++) {
+            if (streams.at(i).isWritten()) {
+                streams.at(i).flush();
+            }
+        }
+    }
+
+    func output() -> Stream {
+        return standardOutput;
+    }
+
+    // The stream of a name, which kind says how to open: '>', 'a' to append, '|',
+    // '<' or '-'. nil if a file to read cannot be opened.
+    func stream(_ name: TOString, _ kind: int) throws -> Stream? {
+        int as = kind == 'a' ? '>' : kind;
+        for (int i = 0; i < streams.count(); i++) {
+            Stream s = streams.at(i);
+            if (s.kind == as && s.name.isEqual(name)) {
+                return s;
+            }
+        }
+        self.flush();
+        const char *n = name.cString();
+        FILE *f = NULL;
+        if (kind == '|' || kind == '-') {
+            f = popen(n, kind == '|' ? c"w" : c"r");
+        } else if (kind == '<' && name.isEqual("-")) {
+            f = stdin;
+        } else if (kind != '<' && name.isEqual("/dev/stdout")) {
+            f = stdout;
+        } else if (kind != '<' && name.isEqual("/dev/stderr")) {
+            f = stderr;
+        } else {
+            f = fopen(n, kind == '<' ? c"r" : kind == 'a' ? c"a" : c"w");
+        }
+        if (!f) {
+            if (kind == '<') {
+                return nil;
+            }
+            try fail(TOSystemError(code: errno, name: name).description());
+        }
+        Stream s = Stream(name: name, kind: as, file: f);
+        streams.add(s);
+        return s;
+    }
+
+    // Closes the streams of a name, and gives the status of the last, or -1.
+    func close(_ name: TOString) -> int {
+        int result = -1;
+        for (int i = streams.count() - 1; i >= 0; i--) {
+            Stream s = streams.at(i);
+            if (s != input && s.name.isEqual(name)) {
+                streams.remove(at: i);
+                result = s.close();
+            }
+        }
+        return result;
+    }
+
+    func closeAll() throws {
+        if (fflush(stdout) != 0) {
+            try fail("cannot write: ".appending(TOString(cString: strerror(errno))));
+        }
+        while (streams.count() > 0) {
+            Stream last = streams.at(streams.count() - 1);
+            streams.removeLast();
+            last.close();
+        }
+    }
+
+    // Does NAME=VALUE; returns whether it is that.
+    func assign(operand: TOString) throws -> bool {
+        const char *text = operand.cString();
+        const char *p = text;
+        if (!isalpha((unsigned char)*p) && *p != '_') {
+            return false;
+        }
+        while (isalnum((unsigned char)*p) || *p == '_') {
+            p++;
+        }
+        if (*p != '=') {
+            return false;
+        }
+        int n = (int)(p - text);
+        guard let v = _globals.object(forKey: operand.substring(from: 0, to: n)) else {
+            return true;            // the program does not have it
+        }
+        Variable its = try v.scalar();
+        try its.set(outside: unescaped(operand.substring(from: n + 1)));
+        return true;
+    }
+
+    // Goes on to the next file that ARGV names; false if there is none.
+    func nextInput() throws -> bool {
+        if (input) {
+            guard let old = input else {
+                return false;
+            }
+            streams.remove(at: streams.index(of: old));
+            old.close();
+            input = nil;
+        }
+        Table names = try _arguments.elements();
+        while (argument < (int)_argumentCount.asNumber()) {
+            TOString key = "\(argument)";
+            argument++;
+            if (!names.has(key)) {
+                continue;
+            }
+            TOString name = names.cell(key).text(_numberFormat);
+            if (name.length() == 0) {
+                continue;
+            }
+            bool assigned = try self.assign(operand: name);
+            if (assigned) {
+                continue;
+            }
+            hasRead = true;
+            _fileName.load(string: name);
+            Stream? s = try self.stream(name, '<');
+            if (!s) {
+                int code = errno;
+                currentLine = 0;
+                try fail(TOSystemError(code: code, name: name).description());
+            }
+            input = s;
+            _fileRecordNumber.load(number: 0.0);
+            return true;
+        }
+        if (hasRead) {
+            return false;
+        }
+        hasRead = true;
+        Stream? s = try self.stream("-", '<');
+        input = s;
+        return true;
+    }
+
+    // The next record of the files, or nil after the last.
+    func nextRecord() throws -> TOString? {
+        for (;;) {
+            guard let from = input else {
+                bool more = try self.nextInput();
+                if (!more) {
+                    return nil;
+                }
+                continue;
+            }
+            TOString? s = try from.record(separatedBy: _recordSeparator.text(_numberFormat));
+            if (s) {
+                return s;
+            }
+            bool more = try self.nextInput();
+            if (!more) {
+                return nil;
+            }
+        }
+        return nil;
+    }
+
+    // Leaves what is left of the file; false if there is no other.
+    func skipFile() throws -> bool {
+        _skipsFile = false;
+        if (!input) {
+            return false;
+        }
+        return try self.nextInput();
+    }
+
+    func countRecord(ofFile yes: bool) {
+        _recordNumber.load(number: _recordNumber.asNumber() + 1.0);
+        if (yes) {
+            _fileRecordNumber.load(number: _fileRecordNumber.asNumber() + 1.0);
+        }
+    }
+
+    // rand() of C has too few values: two of these make one of awk's.
+    func nextChance() -> double {
+        long high = chance * 48271 % 2147483647;
+        chance = high * 48271 % 2147483647;
+        return ((double)(high - 1) + (double)(chance - 1) / 2147483646.0) / 2147483646.0;
+    }
+
+    // Begins the numbers of rand anew; gives the seed before.
+    func sow(_ next: double) -> double {
+        double old = seed;
+        seed = next;
+        chance = (long)fmod(fabs(next), 2147483646.0) + 1;
+        self.nextChance();
+        return old;
+    }
+}
+
+// ---- Expressions ----
+
+// An expression. A class of them defines evaluate, or number, or text, and gets
+// the others from it.
+class Expression {
+    // Puts its value in out, which is not a variable of the program: a value may
+    // depend on what is there until the end.
+    func evaluate(into out: Cell, _ m: Machine) throws {
+    }
+
+    func number(_ m: Machine) throws -> double {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+        return v.asNumber();
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+        return v.text(m.numberFormat);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+        return v.holds();
+    }
+
+    // As print writes it.
+    func printed(_ m: Machine) throws -> TOString {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+        return v.text(m.outputFormat);
+    }
+
+    // For what it does, and not for its value.
+    func perform(_ m: Machine) throws {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+    }
+
+    // A cell with its value, which may be that of a variable.
+    func value(_ m: Machine) throws -> Cell {
+        Cell v = Cell();
+        try self.evaluate(into: v, m);
+        return v;
+    }
+
+    // The regular expression that its string is.
+    func pattern(_ m: Machine) throws -> TOPattern {
+        TOString s = try self.text(m);
+        return try compiled(s);
+    }
+
+    // Whether it is always a number, or always a string.
+    func isNumber() -> bool {
+        return false;
+    }
+
+    func isText() -> bool {
+        return false;
+    }
+
+    // Whether finding its value changes no variable.
+    func isStill() -> bool {
+        return false;
+    }
+
+    // Itself, if it can be assigned to.
+    func asPlace() -> Place? {
+        return nil;
+    }
+
+    // The variable it is, if it is one and not a part of one, and whether it is.
+    func variable(_ m: Machine) -> Variable? {
+        return nil;
+    }
+
+    func isName() -> bool {
+        return false;
+    }
+
+    func isPattern() -> bool {
+        return false;
+    }
+
+    // The expressions of ( ) with more than one: before in, or after print.
+    func several() -> TOArray<Expression>? {
+        return nil;
+    }
+}
+
+// An expression that is a number.
+class Numeric : Expression {
+    func number(_ m: Machine) throws -> double {
+        return 0.0;
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        double n = try self.number(m);
+        out.load(number: n);
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        double n = try self.number(m);
+        return numberText(n, m.numberFormat);
+    }
+
+    func printed(_ m: Machine) throws -> TOString {
+        double n = try self.number(m);
+        return numberText(n, m.outputFormat);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        double n = try self.number(m);
+        return n != 0.0;
+    }
+
+    func perform(_ m: Machine) throws {
+        try self.number(m);
+    }
+
+    func isNumber() -> bool {
+        return true;
+    }
+}
+
+// An expression that is 1 or 0.
+class Condition : Numeric {
+    func holds(_ m: Machine) throws -> bool {
+        return false;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        bool yes = try self.holds(m);
+        return yes ? 1.0 : 0.0;
+    }
+}
+
+// An expression that is a string.
+class Textual : Expression {
+    func text(_ m: Machine) throws -> TOString {
+        return "";
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        TOString s = try self.text(m);
+        out.load(string: s);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try self.text(m);
+        const char *end = NULL;
+        return numberAt(s.cString(), &end);
+    }
+
+    func printed(_ m: Machine) throws -> TOString {
+        return try self.text(m);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        TOString s = try self.text(m);
+        return s.length() > 0;
+    }
+
+    func perform(_ m: Machine) throws {
+        try self.text(m);
+    }
+
+    func isText() -> bool {
+        return true;
+    }
+}
+
+class NumberLiteral : Numeric {
+    private double n;
+    private Cell cell;
+
+    init(_ x: double) {
+        super.init();
+        n = x;
+        cell = Cell();
+        cell.load(number: x);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        return n;
+    }
+
+    func value(_ m: Machine) throws -> Cell {
+        return cell;
+    }
+
+    func isStill() -> bool {
+        return true;
+    }
+}
+
+class StringLiteral : Textual {
+    private TOString s;
+    private Cell cell;
+
+    init(_ t: TOString) {
+        super.init();
+        s = t;
+        cell = Cell();
+        cell.load(string: t);
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        return s;
+    }
+
+    func value(_ m: Machine) throws -> Cell {
+        return cell;
+    }
+
+    func isStill() -> bool {
+        return true;
+    }
+}
+
+// /ERE/: whether the record has it, or the expression itself where one is wanted.
+class PatternLiteral : Condition {
+    private TOPattern p;
+
+    init(_ q: TOPattern) {
+        super.init();
+        p = q;
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        return p.isFound(in: m.record.text());
+    }
+
+    func pattern(_ m: Machine) throws -> TOPattern {
+        return p;
+    }
+
+    func isPattern() -> bool {
+        return true;
+    }
+}
+
+// ( ), whose value is no place for another.
+class Group : Expression {
+    private TOArray<Expression> parts;
+    private Expression first;
+
+    init(_ all: TOArray<Expression>) {
+        super.init();
+        parts = all;
+        first = all.at(0);
+    }
+
+    func several() -> TOArray<Expression>? {
+        return parts.count() > 1 ? parts : nil;
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        try first.evaluate(into: out, m);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        return try first.number(m);
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        return try first.text(m);
+    }
+
+    func printed(_ m: Machine) throws -> TOString {
+        return try first.printed(m);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        return try first.holds(m);
+    }
+
+    func value(_ m: Machine) throws -> Cell {
+        return try first.value(m);
+    }
+
+    func isNumber() -> bool {
+        return first.isNumber();
+    }
+
+    func isText() -> bool {
+        return first.isText();
+    }
+
+    func isStill() -> bool {
+        return first.isStill();
+    }
+}
+
+// ---- Places ----
+
+// What can be assigned to.
+class Place : Expression {
+    // Where its value is.
+    func cell(_ m: Machine) throws -> Cell {
+        return Cell();
+    }
+
+    func asPlace() -> Place? {
+        return self;
+    }
+
+    // The statement that deletes it.
+    func deletion() -> Statement {
+        return Delete(self, nil);
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        Cell c = try self.cell(m);
+        c.give(to: out);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        Cell c = try self.cell(m);
+        return c.asNumber();
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        Cell c = try self.cell(m);
+        return c.text(m.numberFormat);
+    }
+
+    func printed(_ m: Machine) throws -> TOString {
+        Cell c = try self.cell(m);
+        return c.text(m.outputFormat);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        Cell c = try self.cell(m);
+        return c.holds();
+    }
+
+    func perform(_ m: Machine) throws {
+        try self.cell(m);
+    }
+
+    func value(_ m: Machine) throws -> Cell {
+        return try self.cell(m);
+    }
+}
+
+class Global : Place {
+    private Variable v;
+
+    init(_ x: Variable) {
+        super.init();
+        v = x;
+    }
+
+    func cell(_ m: Machine) throws -> Cell {
+        return try v.scalar();
+    }
+
+    func number(_ m: Machine) throws -> double {
+        return try v.scalarNumber();
+    }
+
+    func variable(_ m: Machine) -> Variable? {
+        return v;
+    }
+
+    func isName() -> bool {
+        return true;
+    }
+
+    func isStill() -> bool {
+        return true;
+    }
+}
+
+// NF, which the record may not know yet.
+class CountOfFields : Place {
+    func cell(_ m: Machine) throws -> Cell {
+        try m.record.split();
+        return m.record.fieldCount;
+    }
+
+    func isStill() -> bool {
+        return true;
+    }
+}
+
+// A parameter of the function that runs.
+class Local : Place {
+    private int which;
+
+    init(_ i: int) {
+        super.init();
+        which = i;
+    }
+
+    func cell(_ m: Machine) throws -> Cell {
+        return try m.local(which).scalar();
+    }
+
+    func number(_ m: Machine) throws -> double {
+        return try m.local(which).scalarNumber();
+    }
+
+    func variable(_ m: Machine) -> Variable? {
+        return m.local(which);
+    }
+
+    func isName() -> bool {
+        return true;
+    }
+
+    func isStill() -> bool {
+        return true;
+    }
+}
+
+// $ and an expression.
+class FieldOf : Place {
+    private Expression which;
+
+    init(_ e: Expression) {
+        super.init();
+        which = e;
+    }
+
+    func cell(_ m: Machine) throws -> Cell {
+        double n = try which.number(m);
+        return try m.record.field(n);
+    }
+
+    func isStill() -> bool {
+        return which.isStill();
+    }
+}
+
+// What is in [ ]: a string, or more with SUBSEP between them.
+class Index {
+    private TOArray<Expression> parts;
+    private Expression first;
+
+    init(_ all: TOArray<Expression>) {
+        super.init();
+        parts = all;
+        first = all.at(0);
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        if (parts.count() == 1) {
+            return try first.text(m);
+        }
+        TOData t = TOData();
+        for (int i = 0; i < parts.count(); i++) {
+            if (i > 0) {
+                t.append(string: m.indexSeparator.text(m.numberFormat));
+            }
+            TOString s = try parts.at(i).text(m);
+            t.append(string: s);
+        }
+        return TOString(octets: (const char *)t.octets(), count: t.count());
+    }
+
+    func isStill() -> bool {
+        for (int i = 0; i < parts.count(); i++) {
+            if (!parts.at(i).isStill()) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+func elements(_ p: Place, _ m: Machine) throws -> Table {
+    guard let v = p.variable(m) else {
+        try fail("this is not an array");
+        return Table();
+    }
+    return try v.elements();
+}
+
+// NAME[INDEX].
+class Element : Place {
+    private Place array;
+    private Index index;
+
+    init(_ a: Place, _ i: Index) {
+        super.init();
+        array = a;
+        index = i;
+    }
+
+    func deletion() -> Statement {
+        return Delete(array, index);
+    }
+
+    func cell(_ m: Machine) throws -> Cell {
+        TOString key = try index.text(m);
+        Table t = try elements(array, m);
+        return t.cell(key);
+    }
+
+    func isStill() -> bool {
+        return index.isStill();
+    }
+}
+
+// ---- Operators ----
+
+// PLACE = EXPRESSION.
+class Assignment : Expression {
+    private Place place;
+    private Expression right;
+    private bool ofNumber;
+    private bool ofText;
+
+    init(_ p: Place, _ e: Expression) {
+        super.init();
+        place = p;
+        right = e;
+        ofNumber = e.isNumber();
+        ofText = e.isText();
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        try right.evaluate(into: out, m);
+        Cell c = try place.cell(m);
+        try c.set(from: out);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        if (!ofNumber) {
+            return try super.number(m);
+        }
+        double n = try right.number(m);
+        Cell c = try place.cell(m);
+        try c.set(number: n);
+        return n;
+    }
+
+    func perform(_ m: Machine) throws {
+        if (ofNumber) {
+            try self.number(m);
+        } else if (ofText) {
+            TOString s = try right.text(m);
+            Cell c = try place.cell(m);
+            try c.set(string: s);
+        } else {
+            try super.perform(m);
+        }
+    }
+
+    func isNumber() -> bool {
+        return ofNumber;
+    }
+
+    func isText() -> bool {
+        return ofText;
+    }
+}
+
+func compute(_ operator: int, _ x: double, _ y: double) throws -> double {
+    if (operator == '+') {
+        return x + y;
+    }
+    if (operator == '-') {
+        return x - y;
+    }
+    if (operator == '*') {
+        return x * y;
+    }
+    if (operator != '^') {
+        if (y == 0.0) {
+            try fail("division by zero");
+        }
+        if (operator == '/') {
+            return x / y;
+        }
+        if (x >= 0.0 && x < 1e9 && y >= 1.0 && y < 1e9) {
+            int a = (int)x;
+            int b = (int)y;
+            if ((double)a == x && (double)b == y) {
+                return (double)(a % b);
+            }
+        }
+        return fmod(x, y);
+    }
+    if (y >= 0.0 && y <= 1024.0 && y == (double)(int)y) {
+        double p = 1.0;             // exact while it fits
+        double square = x;
+        for (int k = (int)y; k > 0; k = k / 2) {
+            if (k % 2 == 1) {
+                p = p * square;
+            }
+            if (k > 1) {
+                square = square * square;
+            }
+        }
+        return p;
+    }
+    return pow(x, y);
+}
+
+// PLACE += EXPRESSION, and the like.
+class Update : Numeric {
+    private int operator;
+    private Place place;
+    private Expression right;
+
+    init(_ o: int, _ p: Place, _ e: Expression) {
+        super.init();
+        operator = o;
+        place = p;
+        right = e;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        double y = try right.number(m);
+        Cell c = try place.cell(m);
+        double n = try compute(operator, c.asNumber(), y);
+        try c.set(number: n);
+        return n;
+    }
+}
+
+// ++ and --, before a place or after it.
+class Step : Numeric {
+    private Place place;
+    private double by;
+    private bool after;
+
+    init(_ p: Place, by d: double, after a: bool) {
+        super.init();
+        place = p;
+        by = d;
+        after = a;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        Cell c = try place.cell(m);
+        double old = c.asNumber();
+        double now = old + by;
+        try c.set(number: now);
+        return after ? old : now;
+    }
+
+    func perform(_ m: Machine) throws {
+        Cell c = try place.cell(m);
+        try c.set(number: c.asNumber() + by);
+    }
+}
+
+class Arithmetic : Numeric {
+    private int operator;
+    private Expression left;
+    private Expression right;
+
+    init(_ o: int, _ a: Expression, _ b: Expression) {
+        super.init();
+        operator = o;
+        left = a;
+        right = b;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        double x = try left.number(m);
+        double y = try right.number(m);
+        return try compute(operator, x, y);
+    }
+}
+
+// - and + before an expression.
+class Signed : Numeric {
+    private bool negative;
+    private Expression e;
+
+    init(_ x: Expression, negative n: bool) {
+        super.init();
+        e = x;
+        negative = n;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        double n = try e.number(m);
+        return negative ? -n : n;
+    }
+}
+
+class Not : Condition {
+    private Expression e;
+
+    init(_ x: Expression) {
+        super.init();
+        e = x;
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        bool yes = try e.holds(m);
+        return !yes;
+    }
+}
+
+// && and ||: the right side is asked only if the left does not settle it.
+class Both : Condition {
+    private Expression left;
+    private Expression right;
+    private bool settles;           // the value of the left side that does
+
+    init(_ a: Expression, _ b: Expression, or o: bool) {
+        super.init();
+        left = a;
+        right = b;
+        settles = o;
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        bool yes = try left.holds(m);
+        if (yes == settles) {
+            return yes;
+        }
+        return try right.holds(m);
+    }
+}
+
+// The orders of two values for which a comparison holds.
+class Comparison : Condition {
+    private Expression left;
+    private Expression right;
+    private bool less;
+    private bool equal;
+    private bool greater;
+    private bool unlike;            // one is no number at all
+    private bool keepsLeft;         // finding the right side does not change the left
+
+    init(_ a: Expression, _ b: Expression, less l: bool, equal e: bool, greater g: bool) {
+        super.init();
+        left = a;
+        right = b;
+        less = l;
+        equal = e;
+        greater = g;
+        unlike = l && g;
+        keepsLeft = b.isStill();
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        if (keepsLeft) {
+            Cell x = try left.value(m);
+            return try self.holds(x, m);
+        }
+        Cell copy = Cell();
+        try left.evaluate(into: copy, m);
+        return try self.holds(copy, m);
+    }
+
+    private func holds(_ x: Cell, _ m: Machine) throws -> bool {
+        Cell y = try right.value(m);
+        int order = x.compare(y, m.numberFormat);
+        return order == -1 ? less : order == 0 ? equal : order == 1 ? greater : unlike;
+    }
+}
+
+class Matching : Condition {
+    private Expression e;
+    private Expression p;
+
+    init(_ x: Expression, _ y: Expression) {
+        super.init();
+        e = x;
+        p = y;
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        TOString s = try e.text(m);
+        TOPattern q = try p.pattern(m);
+        return q.isFound(in: s);
+    }
+}
+
+// INDEX in NAME.
+class Membership : Condition {
+    private Index index;
+    private Place array;
+
+    init(_ i: Index, _ a: Place) {
+        super.init();
+        index = i;
+        array = a;
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        TOString key = try index.text(m);
+        Table t = try elements(array, m);
+        return t.has(key);
+    }
+}
+
+class Joining : Textual {
+    private Expression left;
+    private Expression right;
+
+    init(_ a: Expression, _ b: Expression) {
+        super.init();
+        left = a;
+        right = b;
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        TOString x = try left.text(m);
+        TOString y = try right.text(m);
+        return x.appending(y);
+    }
+}
+
+// CONDITION ? EXPRESSION : EXPRESSION.
+class Choice : Expression {
+    private Expression condition;
+    private Expression yes;
+    private Expression no;
+
+    init(_ c: Expression, _ a: Expression, _ b: Expression) {
+        super.init();
+        condition = c;
+        yes = a;
+        no = b;
+    }
+
+    private func chosen(_ m: Machine) throws -> Expression {
+        bool holds = try condition.holds(m);
+        return holds ? yes : no;
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        Expression e = try self.chosen(m);
+        try e.evaluate(into: out, m);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        Expression e = try self.chosen(m);
+        return try e.number(m);
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        Expression e = try self.chosen(m);
+        return try e.text(m);
+    }
+
+    func printed(_ m: Machine) throws -> TOString {
+        Expression e = try self.chosen(m);
+        return try e.printed(m);
+    }
+
+    func holds(_ m: Machine) throws -> bool {
+        Expression e = try self.chosen(m);
+        return try e.holds(m);
+    }
+
+    func perform(_ m: Machine) throws {
+        Expression e = try self.chosen(m);
+        try e.perform(m);
+    }
+
+    func isNumber() -> bool {
+        return yes.isNumber() && no.isNumber();
+    }
+
+    func isText() -> bool {
+        return yes.isText() && no.isText();
+    }
+}
+
+// getline, with < FILE or after COMMAND |, and the place for the record.
+class GetLine : Numeric {
+    private Place? place;
+    private Expression? source;
+    private int kind;               // '<' or '-', or 0 for the files of ARGV
+
+    init(into p: Place?, from e: Expression?, _ k: int) {
+        super.init();
+        place = p;
+        source = e;
+        kind = k;
+    }
+
+    // The stream to read from, or nil if it cannot be opened.
+    private func stream(_ e: Expression, _ m: Machine) throws -> Stream? {
+        TOString name = try e.text(m);
+        return try m.stream(name, kind);
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString? line = nil;
+        guard let e = source else {
+            line = try m.nextRecord();
+            return try self.take(line, m);
+        }
+        guard let from = try self.stream(e, m) else {
+            return -1.0;
+        }
+        line = try from.record(separatedBy: m.recordSeparator.text(m.numberFormat));
+        return try self.take(line, m);
+    }
+
+    // Puts the line where it goes; 0 if there is none.
+    private func take(_ line: TOString?, _ m: Machine) throws -> double {
+        guard let s = line else {
+            return 0.0;
+        }
+        if (kind != '<') {
+            m.countRecord(ofFile: kind == 0);
+        }
+        guard let p = place else {
+            m.record.begin(s);
+            return 1.0;
+        }
+        Cell c = try p.cell(m);
+        try c.set(outside: s);
+        return 1.0;
+    }
+}
+
+// ---- Functions ----
+
+class Function {
+    readonly TOString name;
+    readonly int line;              // of the first call
+    int parameters;
+    Statement? body;
+
+    init(name n: TOString, line l: int) {
+        super.init();
+        _name = n;
+        _line = l;
+    }
+}
+
+class Call : Expression {
+    private Function function;
+    private TOArray<Expression> arguments;
+
+    init(_ f: Function, _ a: TOArray<Expression>) {
+        super.init();
+        function = f;
+        arguments = a;
+    }
+
+    func evaluate(into out: Cell, _ m: Machine) throws {
+        int given = arguments.count();
+        if (given > function.parameters) {
+            try fail("\(function.name) gets \(given) arguments");
+        }
+        if (m.depth >= 1000) {
+            try fail("\(function.name) calls itself too often");
+        }
+        TOArray<Variable> frame = TOArray();
+        for (int i = 0; i < function.parameters; i++) {
+            if (i >= given) {
+                frame.add(Variable(name: nil));
+                continue;
+            }
+            Variable v = try self.argument(i, m);
+            frame.add(v);
+        }
+        guard let body = function.body else {
+            return;
+        }
+        // An error on the way out ends the program, or the rules of the record,
+        // which set these anew.
+        TOArray<Variable> before = m.frame;
+        Cell? place = m.result;
+        int at = currentLine;
+        m.depth = m.depth + 1;
+        m.frame = frame;
+        m.result = out;
+        int how = try body.run(m);
+        m.result = place;
+        m.frame = before;
+        m.depth = m.depth - 1;
+        currentLine = at;
+        if (how == nexts || how == exits) {
+            throw Leaving(how);
+        }
+    }
+
+    // The parameter for argument i: an array, or a variable that nobody has
+    // used, is given itself, and may become an array there.
+    private func argument(_ i: int, _ m: Machine) throws -> Variable {
+        Expression e = arguments.at(i);
+        guard let v = e.variable(m) else {
+            Variable made = Variable(name: nil);
+            try e.evaluate(into: made, m);
+            return try made.scalar();
+        }
+        if (v.array()) {
+            return Variable(table: v.array());
+        }
+        if (!v.isUsed()) {
+            return Variable(given: v);
+        }
+        Variable copy = Variable(name: nil);
+        v.give(to: copy);
+        return try copy.scalar();
+    }
+}
+
+// The functions of one number.
+class MathFunction : Numeric {
+    private (double) -> double f;
+    private Expression e;
+
+    init(_ g: (double) -> double, _ x: Expression) {
+        super.init();
+        f = g;
+        e = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        double x = try e.number(m);
+        return f(x);
+    }
+}
+
+class ArcTangent : Numeric {
+    private Expression y;
+    private Expression x;
+
+    init(_ a: Expression, _ b: Expression) {
+        super.init();
+        y = a;
+        x = b;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        double a = try y.number(m);
+        double b = try x.number(m);
+        return atan2(a, b);
+    }
+}
+
+class Random : Numeric {
+    func number(_ m: Machine) throws -> double {
+        return m.nextChance();
+    }
+}
+
+class Seed : Numeric {
+    private Expression? e;
+
+    init(_ x: Expression?) {
+        super.init();
+        e = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        guard let given = e else {
+            return m.sow((double)time(NULL));
+        }
+        double n = try given.number(m);
+        return m.sow(n);
+    }
+}
+
+class Close : Numeric {
+    private Expression name;
+
+    init(_ x: Expression) {
+        super.init();
+        name = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try name.text(m);
+        return (double)m.close(s);
+    }
+}
+
+class Flush : Numeric {
+    private Expression? name;
+
+    init(_ x: Expression?) {
+        super.init();
+        name = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        guard let e = name else {
+            m.flush();
+            return 0.0;
+        }
+        try e.perform(m);
+        m.flush();
+        return 0.0;
+    }
+}
+
+class Command : Numeric {
+    private Expression e;
+
+    init(_ x: Expression) {
+        super.init();
+        e = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try e.text(m);
+        m.flush();
+        return (double)statusOf(system(s.cString()));
+    }
+}
+
+// index: the character where one string begins in another, or 0.
+class Search : Numeric {
+    private Expression e;
+    private Expression part;
+
+    init(_ x: Expression, _ y: Expression) {
+        super.init();
+        e = x;
+        part = y;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try e.text(m);
+        TOString t = try part.text(m);
+        const char *p = s.cString();
+        const char *found = (const char *)memmem(p, s.length(), t.cString(), t.length());
+        return found ? (double)(utf8_count(p, (int)(found - p)) + 1) : 0.0;
+    }
+}
+
+class Length : Numeric {
+    private Expression? e;
+
+    init(_ x: Expression?) {
+        super.init();
+        e = x;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        guard let given = e else {
+            return (double)m.record.text().characters();
+        }
+        guard let v = given.variable(m) else {
+            TOString s = try given.text(m);
+            return (double)s.characters();
+        }
+        guard let t = v.array() else {
+            Variable its = try v.scalar();
+            return (double)its.text(m.numberFormat).characters();
+        }
+        return (double)t.count();
+    }
+}
+
+class Substring : Textual {
+    private Expression e;
+    private Expression start;
+    private Expression? count;
+
+    init(_ x: Expression, _ a: Expression, _ n: Expression?) {
+        super.init();
+        e = x;
+        start = a;
+        count = n;
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        TOString s = try e.text(m);
+        const char *p = s.cString();
+        int length = s.length();
+        // The characters from round(start) up to round(start) + round(count),
+        // not included.
+        double from = try start.number(m);
+        from = rint(from);
+        double to = (double)length + 1.0;
+        guard let given = count else {
+            return self.piece(s, from, to);
+        }
+        double n = try given.number(m);
+        return self.piece(s, from, from + rint(n));
+    }
+
+    private func piece(_ s: TOString, _ first: double, _ to: double) -> TOString {
+        double from = first >= 1.0 ? first : 1.0;
+        const char *p = s.cString();
+        int length = s.length();
+        if (to != to || to <= from || from > (double)length) {
+            return "";
+        }
+        int start = utf8_offset(p, length, (int)from - 1);
+        int rest = length - start;
+        int n = to - from < (double)rest ? utf8_offset(p + start, rest, (int)(to - from)) : rest;
+        return TOString(octets: p + start, count: n);
+    }
+}
+
+// match, which sets RSTART and RLENGTH.
+class Finding : Numeric {
+    private Expression e;
+    private Expression p;
+
+    init(_ x: Expression, _ y: Expression) {
+        super.init();
+        e = x;
+        p = y;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try e.text(m);
+        TOPattern q = try p.pattern(m);
+        int start = 0;
+        int length = -1;
+        if (q.find(in: s, from: 0)) {
+            const char *t = s.cString();
+            start = utf8_count(t, q.start(of: 0)) + 1;
+            length = utf8_count(t + q.start(of: 0), q.end(of: 0) - q.start(of: 0));
+        }
+        m.matchStart.load(number: (double)start);
+        m.matchLength.load(number: (double)length);
+        return (double)start;
+    }
+}
+
+class Split : Numeric {
+    private Expression e;
+    private Place array;
+    private Expression? separator;
+
+    init(_ x: Expression, _ a: Place, _ s: Expression?) {
+        super.init();
+        e = x;
+        array = a;
+        separator = s;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOString s = try e.text(m);
+        TOPattern? p = nil;
+        TOString between = "";
+        guard let by = separator else {
+            between = m.fieldSeparator.text(m.numberFormat);
+            return try self.fill(s, between, nil, m);
+        }
+        if (by.isPattern()) {
+            p = try by.pattern(m);
+        } else {
+            between = try by.text(m);
+        }
+        return try self.fill(s, between, p, m);
+    }
+
+    private func fill(_ s: TOString, _ between: TOString, _ p: TOPattern?, _ m: Machine) throws -> double {
+        Table t = try elements(array, m);
+        t.clear();
+        Filler f = Filler(t, m.numberFormat);
+        try divide(s.cString(), s.length(), between, p, false, f);
+        return (double)f.count;
+    }
+}
+
+// sub, and gsub, which changes all: how many changes were made.
+class Substitution : Numeric {
+    private Expression p;
+    private Expression replacement;
+    private Place target;
+    private bool all;
+
+    init(_ x: Expression, _ r: Expression, _ t: Place, all a: bool) {
+        super.init();
+        p = x;
+        replacement = r;
+        target = t;
+        all = a;
+    }
+
+    func number(_ m: Machine) throws -> double {
+        TOPattern q = try p.pattern(m);
+        TOString with = try replacement.text(m);
+        Cell place = try target.cell(m);
+        TOString text = place.text(m.numberFormat);
+        const char *s = text.cString();
+        int length = text.length();
+        const char *w = with.cString();
+        int n = with.length();
+        TOData t = TOData();
+        int count = 0;
+        int at = 0;                 // what is before it has been written
+        int from = 0;
+        int ended = -1;             // where the last match did
+        while (from <= length && q.find(in: text, from: from)) {
+            int start = q.start(of: 0);
+            int end = q.end(of: 0);
+            if (start != end || start != ended) {
+                count++;
+                t.append(octets: s + at, count: start - at);
+                int done = 0;       // of the replacement
+                for (int i = 0; i < n; i++) {
+                    if (w[i] == '\\' && i + 1 < n && (w[i + 1] == '&' || w[i + 1] == '\\')) {
+                        t.append(octets: w + done, count: i - done);
+                        i++;
+                        done = i;
+                    } else if (w[i] == '&') {
+                        t.append(octets: w + done, count: i - done);
+                        t.append(octets: s + start, count: end - start);
+                        done = i + 1;
+                    }
+                }
+                t.append(octets: w + done, count: n - done);
+                at = end;
+                if (!all) {
+                    break;
+                }
+            }
+            ended = end;
+            from = end;
+            if (start == end) {
+                from = end < length ? utf8_after(s, length, end) : end + 1;
+            }
+        }
+        if (count > 0) {
+            t.append(octets: s + at, count: length - at);
+            try place.set(string: TOString(octets: (const char *)t.octets(), count: t.count()));
+        }
+        return (double)count;
+    }
+}
+
+// tolower and toupper.
+class Recased : Textual {
+    private Expression e;
+    private bool upper;
+
+    init(_ x: Expression, upper u: bool) {
+        super.init();
+        e = x;
+        upper = u;
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        TOString s = try e.text(m);
+        const char *p = s.cString();
+        int n = s.length();
+        TOData t = TOData();
+        int i = 0;
+        while (i < n) {
+            int c = (unsigned char)p[i];
+            char one[4];
+            i = i + (c < 128 ? 1 : utf8_get(p + i, n - i, &c));
+            c = upper ? (int)towupper(c) : (int)towlower(c);
+            t.append(octets: one, count: utf8_put(one, c));
+        }
+        return TOString(octets: (const char *)t.octets(), count: t.count());
+    }
+}
+
+// The arguments of printf and sprintf, the first of which is the format.
+class Format {
+    private TOArray<Expression> parts;
+
+    init(_ all: TOArray<Expression>) {
+        super.init();
+        parts = all;
+    }
+
+    func text(_ m: Machine) throws -> TOData {
+        TOData t = TOData();
+        TOString f = try parts.at(0).text(m);
+        int next = 1;
+        const char *p = f.cString();
+        const char *end = p + f.length();
+        while (p < end) {
+            const char *from = p;
+            while (p < end && *p != '%') {
+                p++;
+            }
+            if (p > from) {
+                t.append(octets: from, count: (int)(p - from));
+                continue;
+            }
+            if (p + 1 < end && p[1] == '%') {
+                t.append(octets: p, count: 1);
+                p = p + 2;
+                continue;
+            }
+            p++;
+            char flags[8];
+            int flagCount = 0;
+            bool left = false;
+            while (p < end && *p && strchr(c"-+ #0", *p)) {
+                left = left || *p == '-';
+                if (flagCount < 6) {
+                    flags[flagCount] = *p;
+                    flagCount++;
+                }
+                p++;
+            }
+            int size[2];            // the width and the precision
+            size[0] = 0;
+            size[1] = -1;
+            for (int k = 0; k < 2; k++) {
+                if (k == 1) {
+                    if (p == end || *p != '.') {
+                        break;
+                    }
+                    p++;
+                    size[1] = 0;
+                }
+                if (p < end && *p == '*') {
+                    p++;
+                    double n = 0.0;
+                    if (next < parts.count()) {
+                        n = try parts.at(next).number(m);
+                        next++;
+                    }
+                    size[k] = (int)n;
+                    if (k == 0 && size[0] < 0) {
+                        left = true;
+                        flags[flagCount] = '-';
+                        flagCount++;
+                        size[0] = -size[0];
+                    }
+                } else {
+                    while (p < end && isdigit((unsigned char)*p)) {
+                        size[k] = size[k] * 10 + (*p - '0');
+                        p++;
+                    }
+                }
+            }
+            while (p < end && *p && strchr(c"hlLqjzt", *p)) {
+                p++;
+            }
+            int c = p < end ? *p : 0;
+            if (p < end) {
+                p++;
+            }
+            if (c == 0 || !strchr(c"diouxXcseEfFgGaA", c)) {
+                t.append(octets: from, count: (int)(p - from));
+                continue;
+            }
+            if (next >= parts.count()) {
+                try fail("printf has too few arguments for its format");
+            }
+            Expression e = parts.at(next);
+            next++;
+            if (c == 's') {
+                TOString s = try e.text(m);
+                self.add(s, size[0], size[1], left, t);
+            } else if (c == 'c') {
+                Cell v = try e.value(m);
+                self.add(v.isNumeric() && !v.stored() ? self.character(v) : self.first(v, m), size[0], -1, left, t);
+            } else {
+                double d = try e.number(m);
+                flags[flagCount] = 0;
+                self.add(d, c, flags, size[0], size[1], t);
+            }
+        }
+        return t;
+    }
+
+    // The character whose number is in v.
+    private func character(_ v: Cell) -> TOString {
+        double n = v.asNumber();
+        char one[4];
+        return TOString(octets: one, count: n >= 0.0 && n < 1114112.0 ? utf8_put(one, (int)n) : 0);
+    }
+
+    // The first character of v, or the one of its number if it looks like one.
+    private func first(_ v: Cell, _ m: Machine) -> TOString {
+        if (v.isNumeric() && v.text(m.numberFormat).length() > 0) {
+            return self.character(v);
+        }
+        TOString s = v.text(m.numberFormat);
+        return s.substring(from: 0, to: s.length() > 0 ? s.index(after: 0) : 0);
+    }
+
+    // At most most characters of s, in so many columns.
+    private func add(_ s: TOString, _ width: int, _ most: int, _ left: bool, _ t: TOData) {
+        const char *p = s.cString();
+        int n = s.length();
+        if (most >= 0) {
+            n = utf8_offset(p, n, most);
+        }
+        int blanks = width - (width > 0 ? utf8_count(p, n) : 0);
+        for (int k = 0; !left && k < blanks; k++) {
+            t.append(octets: c" ", count: 1);
+        }
+        t.append(octets: p, count: n);
+        for (int k = 0; left && k < blanks; k++) {
+            t.append(octets: c" ", count: 1);
+        }
+    }
+
+    // d, as printf of C writes it with the letter kind.
+    private func add(_ number: double, _ kind: int, _ flags: const char *, _ width: int, _ precision: int,
+                     _ t: TOData) {
+        double d = number;
+        int c = kind;
+        int digits = precision;
+        bool whole = strchr(c"diouxX", c) != NULL;
+        bool fits = d - d == 0.0 && d < 9.2e18 && d > -9.2e18;
+        if (whole && (!fits || (c != 'd' && c != 'i' && d < 0.0))) {
+            c = 'f';                // more than a long holds, or no number
+            whole = false;
+            digits = 0;
+            d = trunc(d);
+        }
+        char spec[24];
+        snprintf(spec, 24, c"%%%s*%s%s%c", flags, digits >= 0 ? c".*" : c"", whole ? c"l" : c"", c);
+        char room[128];
+        char *buf = room;
+        int size = 128;
+        for (;;) {
+            int n = 0;
+            if (whole && digits >= 0) {
+                n = snprintf(buf, size, spec, width, digits, (long)d);
+            } else if (whole) {
+                n = snprintf(buf, size, spec, width, (long)d);
+            } else if (digits >= 0) {
+                n = snprintf(buf, size, spec, width, digits, d);
+            } else {
+                n = snprintf(buf, size, spec, width, d);
+            }
+            if (n < size) {
+                t.append(octets: buf, count: n > 0 ? n : 0);
+                break;
+            }
+            size = n + 1;           // once more, with enough
+            buf = (char *)malloc(size);
+            if (!buf) {
+                abort();
+            }
+        }
+        if (buf != room) {
+            free(buf);
+        }
+    }
+}
+
+class FormattedString : Textual {
+    private Format format;
+
+    init(_ f: Format) {
+        super.init();
+        format = f;
+    }
+
+    func text(_ m: Machine) throws -> TOString {
+        TOData t = try format.text(m);
+        return TOString(octets: (const char *)t.octets(), count: t.count());
+    }
+}
+
+// ---- Statements ----
+
+class Statement {
+    readonly int line;
+
+    init() {
+        super.init();
+        _line = currentLine;
+    }
+
+    // Does it; what it gives says how the statements around it go on.
+    func run(_ m: Machine) throws -> int {
+        return goesOn;
+    }
+}
+
+class Block : Statement {
+    private TOArray<Statement> all;
+    private int count;
+
+    init(_ s: TOArray<Statement>) {
+        super.init();
+        all = s;
+        count = s.count();
+    }
+
+    func run(_ m: Machine) throws -> int {
+        for (int i = 0; i < count; i++) {
+            int how = try all.at(i).run(m);
+            if (how != goesOn) {
+                return how;
+            }
+        }
+        return goesOn;
+    }
+}
+
+class ExpressionStatement : Statement {
+    private Expression e;
+
+    init(_ x: Expression) {
+        super.init();
+        e = x;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        try e.perform(m);
+        return goesOn;
+    }
+}
+
+// print and printf: a list or a format, and where it goes.
+class Print : Statement {
+    private TOArray<Expression> list;
+    private Format? format;
+    private Expression? target;
+    private int kind;               // '>', 'a' or '|'
+
+    init(_ l: TOArray<Expression>, _ f: Format?, to t: Expression?, _ k: int) {
+        super.init();
+        list = l;
+        format = f;
+        target = t;
+        kind = k;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        guard let f = format else {
+            if (list.count() > 1) {
+                TOData t = TOData();
+                for (int i = 0; i < list.count(); i++) {
+                    TOString s = try list.at(i).printed(m);
+                    if (i > 0) {
+                        t.append(string: m.outputSeparator.text(m.numberFormat));
+                    }
+                    t.append(string: s);
+                }
+                t.append(string: m.outputEnd.text(m.numberFormat));
+                Stream many = try self.stream(m);
+                try many.write((const char *)t.octets(), t.count());
+                return goesOn;
+            }
+            TOString s = m.outputEnd.text(m.numberFormat);
+            if (list.count() == 0) {
+                s = m.record.text();
+            } else {
+                s = try list.at(0).printed(m);
+            }
+            Stream one = try self.stream(m);
+            try one.write(s.cString(), s.length());
+            TOString end = m.outputEnd.text(m.numberFormat);
+            try one.write(end.cString(), end.length());
+            return goesOn;
+        }
+        TOData t = try f.text(m);
+        Stream out = try self.stream(m);
+        try out.write((const char *)t.octets(), t.count());
+        return goesOn;
+    }
+
+    private func stream(_ m: Machine) throws -> Stream {
+        guard let e = target else {
+            return m.output();
+        }
+        TOString name = try e.text(m);
+        guard let s = try m.stream(name, kind) else {
+            return m.output();
+        }
+        return s;
+    }
+}
+
+class If : Statement {
+    private Expression condition;
+    private Statement yes;
+    private Statement? no;
+
+    init(_ c: Expression, _ a: Statement, _ b: Statement?) {
+        super.init();
+        condition = c;
+        yes = a;
+        no = b;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        bool holds = try condition.holds(m);
+        if (holds) {
+            return try yes.run(m);
+        }
+        guard let other = no else {
+            return goesOn;
+        }
+        return try other.run(m);
+    }
+}
+
+// while, do and for: what comes before, whether to go on, and what comes after
+// each turn.
+class Loop : Statement {
+    private Statement? first;
+    private Expression? condition;
+    private Statement? step;
+    private Statement body;
+    private bool atEnd;             // do asks after the first turn
+
+    init(_ f: Statement?, _ c: Expression?, _ s: Statement?, _ b: Statement, atEnd e: bool) {
+        super.init();
+        first = f;
+        condition = c;
+        step = s;
+        body = b;
+        atEnd = e;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        if (first) {
+            guard let f = first else {
+                return goesOn;
+            }
+            try f.run(m);
+        }
+        bool asks = !atEnd;
+        for (;;) {
+            if (asks && condition) {
+                guard let c = condition else {
+                    return goesOn;
+                }
+                bool holds = try c.holds(m);
+                if (!holds) {
+                    return goesOn;
+                }
+            }
+            asks = true;
+            int how = try body.run(m);
+            if (how == breaks) {
+                return goesOn;
+            }
+            if (how > continues) {
+                return how;
+            }
+            if (step) {
+                guard let s = step else {
+                    return goesOn;
+                }
+                try s.run(m);
+            }
+        }
+        return goesOn;
+    }
+}
+
+// for (PLACE in NAME). The elements may change meanwhile: the names are taken
+// before, and those that are gone by then are left out.
+class ForEach : Statement {
+    private Place place;
+    private Place array;
+    private Statement body;
+
+    init(_ p: Place, _ a: Place, _ b: Statement) {
+        super.init();
+        place = p;
+        array = a;
+        body = b;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        Table t = try elements(array, m);
+        TOArray<TOString> keys = t.keys();
+        for (int i = 0; i < keys.count(); i++) {
+            TOString key = keys.at(i);
+            if (!t.has(key)) {
+                continue;
+            }
+            Cell c = try place.cell(m);
+            try c.set(outside: key);
+            int how = try body.run(m);
+            if (how == breaks) {
+                return goesOn;
+            }
+            if (how > continues) {
+                return how;
+            }
+        }
+        return goesOn;
+    }
+}
+
+// break, continue, next and nextfile.
+class Jump : Statement {
+    private int how;
+    private bool file;
+
+    init(_ h: int, file f: bool) {
+        super.init();
+        how = h;
+        file = f;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        if (how == nexts) {
+            currentLine = _line;
+            if (!m.hasRecord) {
+                try fail("next is for records, and not for BEGIN or END");
+            }
+            m.skipsFile = file;
+        }
+        return how;
+    }
+}
+
+class Exit : Statement {
+    private Expression? status;
+
+    init(_ e: Expression?) {
+        super.init();
+        status = e;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        guard let e = status else {
+            return exits;
+        }
+        double n = try e.number(m);
+        m.status = (int)n;
+        return exits;
+    }
+}
+
+class Return : Statement {
+    private Expression? value;
+
+    init(_ e: Expression?) {
+        super.init();
+        value = e;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        guard let e = value else {
+            return returns;
+        }
+        guard let out = m.result else {
+            return returns;
+        }
+        try e.evaluate(into: out, m);
+        return returns;
+    }
+}
+
+// delete NAME[INDEX], or delete NAME.
+class Delete : Statement {
+    private Place array;
+    private Index? index;
+
+    init(_ a: Place, _ i: Index?) {
+        super.init();
+        array = a;
+        index = i;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        currentLine = _line;
+        guard let i = index else {
+            Table all = try elements(array, m);
+            all.clear();
+            return goesOn;
+        }
+        TOString key = try i.text(m);
+        Table t = try elements(array, m);
+        t.remove(key);
+        return goesOn;
+    }
+}
+
+// PATTERN { ACTION }, or PATTERN, PATTERN { ACTION }.
+class Rule {
+    private Expression? first;
+    private Expression? last;       // the end of a range
+    private Statement action;
+    private bool inside;
+    private int line;
+
+    init(_ p: Expression?, _ e: Expression?, _ s: Statement, line l: int) {
+        super.init();
+        first = p;
+        last = e;
+        action = s;
+        line = l;
+    }
+
+    func run(_ m: Machine) throws -> int {
+        guard let begins = first else {
+            return try action.run(m);
+        }
+        if (!inside) {
+            currentLine = line;
+            bool holds = try begins.holds(m);
+            if (!holds) {
+                return goesOn;
+            }
+        }
+        if (last) {
+            guard let ends = last else {
+                return goesOn;
+            }
+            bool over = try ends.holds(m);
+            inside = !over;
+        }
+        return try action.run(m);
+    }
+}
+
+// ---- Reading the program ----
+
+// The kinds of token; a sign of one character is its own.
+private int endToken = 300;
+private int newLine = 301;
+private int numberToken = 302;
+private int stringToken = 303;
+private int nameToken = 304;
+private int functionName = 305;     // a name with a ( just after it
+private int builtinToken = 306;
+private int orToken = 307;
+private int andToken = 308;
+private int noMatch = 309;
+private int isEqualTo = 310;
+private int isAtMost = 311;
+private int isAtLeast = 312;
+private int isNot = 313;
+private int increment = 314;
+private int decrement = 315;
+private int appendToken = 316;
+private int updateToken = 400;      // and the operator: += is 400 + '+'
+
+private int beginWord = 320;
+private int breakWord = 321;
+private int continueWord = 322;
+private int deleteWord = 323;
+private int doWord = 324;
+private int elseWord = 325;
+private int endWord = 326;
+private int exitWord = 327;
+private int forWord = 328;
+private int functionWord = 329;
+private int getlineWord = 330;
+private int ifWord = 331;
+private int inWord = 332;
+private int nextWord = 333;
+private int nextFileWord = 334;
+private int printWord = 335;
+private int printfWord = 336;
+private int returnWord = 337;
+private int whileWord = 338;
+
+// The words, in the order of their tokens but for func.
+private int wordCount = 20;
+private const char *words[20] = {c"BEGIN", c"break", c"continue", c"delete", c"do", c"else", c"END",
+    c"exit", c"for", c"function", c"getline", c"if", c"in", c"next", c"nextfile", c"print", c"printf",
+    c"return", c"while", c"func"};
+
+// The functions, and the least and most arguments of each.
+private int builtinCount = 22;
+private const char *builtins[22] = {c"length", c"substr", c"index", c"split", c"sub", c"gsub", c"match",
+    c"sprintf", c"tolower", c"toupper", c"int", c"sqrt", c"exp", c"log", c"sin", c"cos", c"atan2",
+    c"rand", c"srand", c"close", c"system", c"fflush"};
+private int least[22] = {0, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 0, 1, 1, 0};
+private int most[22] = {1, 3, 2, 3, 3, 3, 2, 127, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 1, 1, 1, 1};
+
+private int signCount = 18;
+private const char *signs[18] = {c"+=", c"-=", c"*=", c"/=", c"%=", c"^=", c"**=", c"**", c"||", c"&&",
+    c"!~", c"==", c"<=", c">=", c"!=", c"++", c"--", c">>"};
+private int signTokens[18] = {443, 445, 442, 447, 437, 494, 494, 94, 307, 308, 309, 310, 311, 312, 313,
+    314, 315, 316};
+
+// Adds what the letters after a \ at p stand for; returns what is after them.
+// What means nothing stands for itself, with its \.
+func escape(_ start: const char *, _ end: const char *, to t: TOData) -> const char * {
+    const char *p = start;
+    int c = *p;
+    if (c >= '0' && c <= '7') {
+        int v = 0;
+        for (int k = 0; k < 3 && p < end && *p >= '0' && *p <= '7'; k++) {
+            v = v * 8 + (*p - '0');
+            p++;
+        }
+        append(v & 255, t);
+        return p;
+    }
+    if (c == '\\' || c == '"' || c == '/') {
+        append(c, t);
+        return p + 1;
+    }
+    for (int i = 0; escapes[i]; i += 2) {
+        if (escapes[i] == c) {
+            append(escapes[i + 1], t);
+            return p + 1;
+        }
+    }
+    append('\\', t);
+    append(c, t);
+    return p + 1;
+}
+
+func unescaped(_ s: TOString) -> TOString {
+    TOData t = TOData();
+    const char *p = s.cString();
+    const char *end = p + s.length();
+    while (p < end) {
+        if (*p == '\\' && p + 1 < end) {
+            p = escape(p + 1, end, t);
+        } else {
+            t.append(octets: p, count: 1);
+            p++;
+        }
+    }
+    return TOString(octets: (const char *)t.octets(), count: t.count());
+}
+
+// What reads the program into rules. currentLine is the line it is at.
+class Parser {
+    readonly TOArray<Rule> begins;
+    readonly TOArray<Rule> rules;
+    readonly TOArray<Rule> ends;
+
+    private Machine machine;
+    private TOString program;
+    private const char *source;     // where the next token begins
+    private int token;
+    private TOString word;          // the letters of a name, or a string
+    private double number;
+    private int builtin;            // which function
+
+    private TODictionary<TOString, Function> functions;
+    private TOArray<TOString> parameters;   // of the function that is read
+    private bool inFunction;
+    private int loops;
+    private bool noIn;              // these do not go on an expression here
+    private bool noGreater;
+    private const char *printList;  // what follows print (, where a list may be
+
+    init(_ text: TOString, _ m: Machine) {
+        super.init();
+        program = text;
+        source = text.cString();
+        machine = m;
+        word = "";
+        _begins = TOArray();
+        _rules = TOArray();
+        _ends = TOArray();
+        functions = TODictionary();
+        parameters = TOArray();
+    }
+
+    private func readToken() throws -> int {
+        const char *p = source;
+        for (;;) {
+            while (*p == ' ' || *p == '\t' || *p == '\r') {
+                p++;
+            }
+            if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
+                p = p + (p[1] == '\n' ? 2 : 3);
+                currentLine++;
+            } else if (*p == '#') {
+                while (*p && *p != '\n') {
+                    p++;
+                }
+            } else {
+                break;
+            }
+        }
+        int c = (unsigned char)*p;
+        if (c == 0) {
+            source = p;
+            return endToken;
+        }
+        if (c == '\n') {
+            currentLine++;
+            source = p + 1;
+            return newLine;
+        }
+        if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
+            const char *end = p;
+            number = numberAt(p, &end);
+            source = end;
+            return numberToken;
+        }
+        if (isalpha(c) || c == '_') {
+            const char *from = p;
+            while (isalnum((unsigned char)*p) || *p == '_') {
+                p++;
+            }
+            source = p;
+            word = TOString(octets: from, count: (int)(p - from));
+            const char *w = word.cString();
+            for (int i = 0; i < wordCount; i++) {
+                if (strcmp(words[i], w) == 0) {
+                    return i == wordCount - 1 ? functionWord : beginWord + i;
+                }
+            }
+            for (int i = 0; i < builtinCount; i++) {
+                if (strcmp(builtins[i], w) == 0) {
+                    builtin = i;
+                    return builtinToken;
+                }
+            }
+            return *p == '(' ? functionName : nameToken;
+        }
+        if (c == '"') {
+            source = p + 1;
+            try self.readString();
+            return stringToken;
+        }
+        for (int i = 0; i < signCount; i++) {
+            int n = (int)strlen(signs[i]);
+            if (strncmp(p, signs[i], n) == 0) {
+                source = p + n;
+                return signTokens[i];
+            }
+        }
+        source = p + 1;
+        if (!strchr(c"{}()[];,+-*/%^!><|?:~$=", c)) {
+            try fail("what is '".appending(TOString(octets: p, count: 1)).appending("'?"));
+        }
+        return c;
+    }
+
+    private func readString() throws {
+        const char *p = source;
+        const char *end = p + strlen(p);
+        TOData t = TOData();
+        while (*p != '"') {
+            if (*p == 0 || *p == '\n') {
+                try fail("a string has no end");
+            }
+            if (*p == '\\' && p[1] == '\n') {
+                p = p + 2;
+                currentLine++;
+            } else if (*p == '\\' && p[1]) {
+                p = escape(p + 1, end, t);
+            } else {
+                t.append(octets: p, count: 1);
+                p++;
+            }
+        }
+        source = p + 1;
+        word = TOString(octets: (const char *)t.octets(), count: t.count());
+    }
+
+    private func advance() throws {
+        token = try self.readToken();
+    }
+
+    // After a /, which may begin an expression: takes it whole.
+    private func readPattern() throws -> TOPattern {
+        const char *p = source;
+        bool inside = false;
+        TOData t = TOData();
+        if (token == updateToken + '/') {
+            append('=', t);
+        }
+        for (;; p++) {
+            if (*p == 0 || *p == '\n') {
+                try fail("an expression has no end");
+            }
+            if (*p == '/' && !inside) {
+                break;
+            }
+            if (*p == '\\' && p[1] && p[1] != '\n') {
+                if (p[1] != '/') {
+                    append('\\', t);
+                }
+                p++;
+            } else if (*p == '[' && !inside) {
+                // A ] just after it is one of the set.
+                const char *q = p[1] == '^' ? p + 2 : p + 1;
+                const char *close = *q ? strchr(q + 1, ']') : NULL;
+                const char *end = strchr(p, '\n');
+                inside = close && (!end || close < end);
+                if (inside && *q == ']') {
+                    t.append(octets: p, count: (int)(q - p));
+                    p = q;
+                }
+            } else if (*p == ']') {
+                inside = false;
+            }
+            t.append(octets: p, count: 1);
+        }
+        source = p + 1;
+        return try compiled(TOString(octets: (const char *)t.octets(), count: t.count()));
+    }
+
+    private func unexpected() throws {
+        if (token == newLine) {
+            currentLine--;
+        }
+        const char *p = source;
+        while (*p && *p != '\n' && p < source + 20) {
+            p++;
+        }
+        TOString rest = TOString(octets: source, count: (int)(p - source));
+        try fail(token == endToken ? "the program ends too soon"
+                 : token == newLine ? "the line ends too soon"
+                 : "this does not belong here, before '\(rest)'");
+    }
+
+    private func expect(_ t: int) throws {
+        if (token != t) {
+            try self.unexpected();
+        }
+        try self.advance();
+    }
+
+    private func skipLines() throws {
+        while (token == newLine) {
+            try self.advance();
+        }
+    }
+
+    private func skipEnds() throws {
+        while (token == newLine || token == ';') {
+            try self.advance();
+        }
+    }
+
+    // Whether a simple statement ends here.
+    private func isAtEnd() -> bool {
+        return token == ';' || token == newLine || token == '}' || token == endToken;
+    }
+
+    private func function(named name: TOString) -> Function {
+        guard let known = functions.object(forKey: name) else {
+            Function made = Function(name: name, line: currentLine);
+            functions.set(made, forKey: name);
+            return made;
+        }
+        return known;
+    }
+
+    private func variable(_ name: TOString) -> Place {
+        for (int i = 0; i < parameters.count(); i++) {
+            if (parameters.at(i).isEqual(name)) {
+                return Local(i);
+            }
+        }
+        if (name.isEqual("NF")) {
+            return CountOfFields();
+        }
+        return Global(machine.global(name));
+    }
+
+    // Expressions with a comma between them.
+    private func list() throws -> TOArray<Expression> {
+        TOArray<Expression> all = TOArray();
+        for (;;) {
+            Expression e = try self.expression();
+            all.add(e);
+            if (token != ',') {
+                break;
+            }
+            try self.advance();
+            try self.skipLines();
+        }
+        return all;
+    }
+
+    // In ( ) or [ ], everything goes on an expression again.
+    private func listInside() throws -> TOArray<Expression> {
+        bool in = noIn;
+        bool greater = noGreater;
+        noIn = false;
+        noGreater = false;
+        TOArray<Expression> all = try self.list();
+        noIn = in;
+        noGreater = greater;
+        return all;
+    }
+
+    // What a call has in its ( ), which token is.
+    private func callArguments() throws -> TOArray<Expression> {
+        TOArray<Expression> all = TOArray();
+        try self.advance();
+        try self.skipLines();
+        if (token != ')') {
+            all = try self.listInside();
+        }
+        try self.skipLines();
+        try self.expect(')');
+        return all;
+    }
+
+    // Whether a place begins here.
+    private func isAtPlace() -> bool {
+        return token == nameToken || token == '$';
+    }
+
+    // A variable, an element of one, or a field.
+    private func place() throws -> Place {
+        if (token == nameToken) {
+            Place v = self.variable(word);
+            try self.advance();
+            if (token != '[') {
+                return v;
+            }
+            try self.advance();
+            TOArray<Expression> index = try self.listInside();
+            try self.expect(']');
+            return Element(v, Index(index));
+        }
+        if (token != '$') {
+            try self.unexpected();
+        }
+        try self.advance();
+        if (token == increment || token == decrement) {
+            Expression step = try self.stepBefore();
+            return FieldOf(step);
+        }
+        if (token == '-' || token == '+' || token == '!') {
+            Expression e = try self.unary();
+            return FieldOf(e);
+        }
+        if (self.isAtPlace()) {
+            Place p = try self.place();
+            return FieldOf(p);
+        }
+        Expression e = try self.primary();
+        return FieldOf(e);
+    }
+
+    // ++ or --, and a place.
+    private func stepBefore() throws -> Expression {
+        double by = token == increment ? 1.0 : -1.0;
+        try self.advance();
+        Place p = try self.place();
+        return Step(p, by: by, after: false);
+    }
+
+    private func call(builtin which: int) throws -> Expression {
+        int line = currentLine;
+        TOArray<Expression> a = TOArray();
+        try self.advance();
+        if (token == '(') {
+            a = try self.callArguments();
+        } else if (which != 0) {
+            try self.unexpected();
+        }
+        int n = a.count();
+        if (n < least[which] || n > most[which]) {
+            currentLine = line;
+            try fail("a function gets \(n) arguments");
+        }
+        if (which == 7) {
+            return FormattedString(Format(a));
+        }
+        if (which == 17) {
+            return Random();
+        }
+        if (n == 0) {
+            return which == 0 ? (Expression)Length(nil) : which == 18 ? (Expression)Seed(nil) : (Expression)Flush(nil);
+        }
+        Expression x = a.at(0);
+        if (which == 0) {
+            return Length(x);
+        }
+        if (which == 1) {
+            return Substring(x, a.at(1), n == 3 ? a.at(2) : nil);
+        }
+        if (which == 2) {
+            return Search(x, a.at(1));
+        }
+        if (which == 3) {
+            if (!a.at(1).isName()) {
+                try fail("split puts its parts in an array");
+            }
+            return Split(x, (Place)a.at(1), n == 3 ? a.at(2) : nil);
+        }
+        if (which == 4 || which == 5) {
+            Place target = FieldOf(NumberLiteral(0.0));
+            if (n == 3) {
+                guard let p = a.at(2).asPlace() else {
+                    try fail("sub changes a variable, a field or an element");
+                    return x;
+                }
+                target = p;
+            }
+            return Substitution(x, a.at(1), target, all: which == 5);
+        }
+        if (which == 6) {
+            return Finding(x, a.at(1));
+        }
+        if (which == 8 || which == 9) {
+            return Recased(x, upper: which == 9);
+        }
+        if (which == 16) {
+            return ArcTangent(x, a.at(1));
+        }
+        if (which == 18) {
+            return Seed(x);
+        }
+        if (which == 19) {
+            return Close(x);
+        }
+        if (which == 20) {
+            return Command(x);
+        }
+        if (which == 21) {
+            return Flush(x);
+        }
+        return mathFunction(which, x);
+    }
+
+    private func primary() throws -> Expression {
+        if (token == '/' || token == updateToken + '/') {
+            TOPattern p = try self.readPattern();
+            try self.advance();
+            return PatternLiteral(p);
+        }
+        if (token == numberToken) {
+            Expression e = NumberLiteral(number);
+            try self.advance();
+            return e;
+        }
+        if (token == stringToken) {
+            Expression e = StringLiteral(word);
+            try self.advance();
+            return e;
+        }
+        if (token == '(') {
+            bool mayBeList = source == printList;
+            try self.advance();
+            try self.skipLines();
+            TOArray<Expression> all = try self.listInside();
+            try self.skipLines();
+            try self.expect(')');
+            if (all.count() > 1 && token != inWord
+                && !(mayBeList && (self.isAtEnd() || token == '>' || token == appendToken || token == '|'))) {
+                try self.unexpected();
+            }
+            return Group(all);
+        }
+        if (token == builtinToken) {
+            return try self.call(builtin: builtin);
+        }
+        if (token == functionName) {
+            Function f = self.function(named: word);
+            try self.advance();
+            TOArray<Expression> a = try self.callArguments();
+            return Call(f, a);
+        }
+        if (token == getlineWord) {
+            try self.advance();
+            Place? into = nil;
+            if (self.isAtPlace()) {
+                into = try self.place();
+            }
+            if (token != '<') {
+                return GetLine(into: into, from: nil, 0);
+            }
+            try self.advance();
+            if (self.isAtPlace()) {
+                Place name = try self.place();
+                return GetLine(into: into, from: name, '<');
+            }
+            Expression name = try self.primary();
+            return GetLine(into: into, from: name, '<');
+        }
+        if (token == increment || token == decrement) {
+            return try self.stepBefore();
+        }
+        Place p = try self.place();
+        if (token == increment || token == decrement) {
+            double by = token == increment ? 1.0 : -1.0;
+            try self.advance();
+            return Step(p, by: by, after: true);
+        }
+        return p;
+    }
+
+    // -, + or !, which token is, before e.
+    private func signed(_ sign: int, _ e: Expression) -> Expression {
+        return sign == '!' ? (Expression)Not(e) : (Expression)Signed(e, negative: sign == '-');
+    }
+
+    private func power() throws -> Expression {
+        Expression e = try self.primary();
+        if (token != '^') {
+            return e;
+        }
+        try self.advance();
+        if (token == '-' || token == '+' || token == '!') {
+            int sign = token;
+            try self.advance();
+            Expression right = try self.power();
+            return Arithmetic('^', e, self.signed(sign, right));
+        }
+        Expression right = try self.power();
+        return Arithmetic('^', e, right);
+    }
+
+    private func unary() throws -> Expression {
+        if (token != '-' && token != '+' && token != '!') {
+            return try self.power();
+        }
+        int sign = token;
+        try self.advance();
+        Expression e = try self.unary();
+        if (sign == '!') {
+            e = try self.assignment(e);
+        }
+        return self.signed(sign, e);
+    }
+
+    private func product() throws -> Expression {
+        Expression e = try self.unary();
+        while (token == '*' || token == '/' || token == '%') {
+            int operator = token;
+            try self.advance();
+            Expression right = try self.unary();
+            e = Arithmetic(operator, e, right);
+        }
+        return e;
+    }
+
+    private func sum() throws -> Expression {
+        Expression e = try self.product();
+        while (token == '+' || token == '-') {
+            int operator = token;
+            try self.advance();
+            Expression right = try self.product();
+            e = Arithmetic(operator, e, right);
+        }
+        return e;
+    }
+
+    private func concatenation() throws -> Expression {
+        Expression e = try self.sum();
+        while (token == numberToken || token == stringToken || token == functionName || token == nameToken
+               || token == builtinToken || token == '$' || token == '!' || token == '(' || token == increment
+               || token == decrement || token == '-' || token == '+') {
+            Expression right = try self.sum();
+            e = Joining(e, right);
+        }
+        return e;
+    }
+
+    private func piped() throws -> Expression {
+        Expression e = try self.concatenation();
+        while (token == '|') {
+            const char *p = source;
+            while (*p == ' ' || *p == '\t') {
+                p++;
+            }
+            if (strncmp(p, c"getline", 7) != 0 || isalnum((unsigned char)p[7]) || p[7] == '_') {
+                break;
+            }
+            try self.advance();
+            try self.advance();
+            Place? into = nil;
+            if (self.isAtPlace()) {
+                into = try self.place();
+            }
+            e = GetLine(into: into, from: e, '-');
+        }
+        return e;
+    }
+
+    private func comparison() throws -> Expression {
+        Expression e = try self.piped();
+        int t = token;
+        bool less = t == '<' || t == isAtMost || t == isNot;
+        bool equal = t == isEqualTo || t == isAtMost || t == isAtLeast;
+        bool greater = (t == '>' && !noGreater) || t == isAtLeast || t == isNot;
+        if (!less && !equal && !greater) {
+            return e;
+        }
+        try self.advance();
+        Expression right = try self.piped();
+        right = try self.assignment(right);     // 1 == x = 2
+        return Comparison(e, right, less: less, equal: equal, greater: greater);
+    }
+
+    private func matching() throws -> Expression {
+        Expression e = try self.comparison();
+        while (token == '~' || token == noMatch) {
+            bool not = token == noMatch;
+            try self.advance();
+            Expression right = try self.comparison();
+            right = try self.assignment(right);
+            e = Matching(e, right);
+            if (not) {
+                e = Not(e);
+            }
+        }
+        return e;
+    }
+
+    private func membership() throws -> Expression {
+        Expression e = try self.matching();
+        while (token == inWord && !noIn) {
+            try self.advance();
+            if (token != nameToken) {
+                try self.unexpected();
+            }
+            Place array = self.variable(word);
+            try self.advance();
+            TOArray<Expression> one = [e];
+            e = Membership(Index(e.several() ?? one), array);
+        }
+        return e;
+    }
+
+    private func conjunction() throws -> Expression {
+        Expression e = try self.membership();
+        while (token == andToken) {
+            try self.advance();
+            try self.skipLines();
+            Expression right = try self.membership();
+            right = try self.assignment(right);
+            e = Both(e, right, or: false);
+        }
+        return e;
+    }
+
+    private func disjunction() throws -> Expression {
+        Expression e = try self.conjunction();
+        while (token == orToken) {
+            try self.advance();
+            try self.skipLines();
+            Expression right = try self.conjunction();
+            right = try self.assignment(right);
+            e = Both(e, right, or: true);
+        }
+        return e;
+    }
+
+    // left, or what is assigned to it if it is a place and that follows.
+    private func assignment(_ left: Expression) throws -> Expression {
+        if (token != '=' && token < updateToken) {
+            return left;
+        }
+        guard let p = left.asPlace() else {
+            return left;
+        }
+        int operator = token - updateToken;
+        try self.advance();
+        try self.skipLines();
+        Expression right = try self.expression();
+        return operator < 0 ? (Expression)Assignment(p, right) : (Expression)Update(operator, p, right);
+    }
+
+    func expression() throws -> Expression {
+        Expression e = try self.disjunction();
+        e = try self.assignment(e);
+        if (token != '?') {
+            return e;
+        }
+        try self.advance();
+        try self.skipLines();
+        Expression yes = try self.expression();
+        try self.skipLines();
+        try self.expect(':');
+        try self.skipLines();
+        Expression no = try self.expression();
+        return Choice(e, yes, no);
+    }
+
+    // What a statement ends with: ; or a new line, or a } that comes.
+    private func endStatement() throws {
+        if (token == ';' || token == newLine) {
+            try self.skipEnds();
+        } else if (token != '}' && token != endToken) {
+            try self.unexpected();
+        }
+    }
+
+    // The statement of a branch, on this line or the next.
+    private func body() throws -> Statement {
+        try self.skipLines();
+        if (token == ';') {
+            try self.advance();
+            try self.skipLines();
+            return Statement();
+        }
+        return try self.statement();
+    }
+
+    private func loopBody() throws -> Statement {
+        loops++;
+        Statement s = try self.body();
+        loops--;
+        return s;
+    }
+
+    private func condition() throws -> Expression {
+        try self.expect('(');
+        Expression e = try self.expression();
+        try self.expect(')');
+        return e;
+    }
+
+    private func print() throws -> Statement {
+        bool formats = token == printfWord;
+        TOArray<Expression> all = TOArray();
+        try self.advance();
+        if (!self.isAtEnd() && token != '>' && token != appendToken && token != '|') {
+            noGreater = true;
+            printList = token == '(' ? source : NULL;
+            all = try self.list();
+            noGreater = false;
+            // print (a, b): the list is what is in the parentheses.
+            if (all.count() == 1) {
+                all = all.at(0).several() ?? all;
+            }
+        }
+        if (formats && all.count() == 0) {
+            try self.unexpected();
+        }
+        Format? format = nil;
+        if (formats) {
+            format = Format(all);
+        }
+        if (token != '>' && token != appendToken && token != '|') {
+            return Print(all, format, to: nil, 0);
+        }
+        int kind = token == appendToken ? 'a' : token;
+        try self.advance();
+        noGreater = true;
+        Expression target = try self.concatenation();
+        noGreater = false;
+        return Print(all, format, to: target, kind);
+    }
+
+    // The ( ) of for (NAME in NAME), whose tokens are looked at before they are
+    // taken: the variable and the array, or nil.
+    private func each() throws -> TOArray<Place>? {
+        if (token != nameToken) {
+            return nil;
+        }
+        const char *at = source;
+        int line = currentLine;
+        TOString name = word;
+        try self.advance();
+        if (token == inWord) {
+            try self.advance();
+            if (token == nameToken) {
+                TOString array = word;
+                try self.advance();
+                if (token == ')') {
+                    try self.advance();
+                    TOArray<Place> both = TOArray();
+                    both.add(self.variable(name));
+                    both.add(self.variable(array));
+                    return both;
+                }
+            }
+        }
+        source = at;
+        currentLine = line;
+        token = nameToken;
+        word = name;
+        return nil;
+    }
+
+    private func forLoop() throws -> Statement {
+        try self.expect('(');
+        TOArray<Place>? each = try self.each();
+        if (each) {
+            Statement body = try self.loopBody();
+            guard let both = each else {
+                return body;
+            }
+            return ForEach(both.at(0), both.at(1), body);
+        }
+        Statement? first = nil;
+        Expression? condition = nil;
+        Statement? step = nil;
+        if (token != ';') {
+            first = try self.simple();
+        }
+        try self.expect(';');
+        try self.skipLines();
+        if (token != ';') {
+            condition = try self.expression();
+        }
+        try self.expect(';');
+        try self.skipLines();
+        if (token != ')') {
+            step = try self.simple();
+        }
+        try self.expect(')');
+        Statement body = try self.loopBody();
+        return Loop(first, condition, step, body, atEnd: false);
+    }
+
+    private func simple() throws -> Statement {
+        if (token == printWord || token == printfWord) {
+            return try self.print();
+        }
+        if (token == deleteWord) {
+            try self.advance();
+            if (token != nameToken) {
+                try self.unexpected();
+            }
+            Place p = try self.place();
+            return p.deletion();
+        }
+        Expression e = try self.expression();
+        return ExpressionStatement(e);
+    }
+
+    func statement() throws -> Statement {
+        int kind = token;
+        if (kind == '{') {
+            Statement s = try self.block();
+            try self.skipEnds();
+            return s;
+        }
+        if (kind == ifWord) {
+            try self.advance();
+            Expression c = try self.condition();
+            Statement yes = try self.body();
+            if (token != elseWord) {
+                return If(c, yes, nil);
+            }
+            try self.advance();
+            Statement no = try self.body();
+            return If(c, yes, no);
+        }
+        if (kind == whileWord) {
+            try self.advance();
+            Expression c = try self.condition();
+            Statement s = try self.loopBody();
+            try self.skipEnds();
+            return Loop(nil, c, nil, s, atEnd: false);
+        }
+        if (kind == forWord) {
+            try self.advance();
+            Statement s = try self.forLoop();
+            try self.skipEnds();
+            return s;
+        }
+        if (kind == doWord) {
+            try self.advance();
+            Statement s = try self.loopBody();
+            if (token != whileWord) {
+                try self.unexpected();
+            }
+            try self.advance();
+            Expression c = try self.condition();
+            try self.endStatement();
+            return Loop(nil, c, nil, s, atEnd: true);
+        }
+        Statement s = Statement();
+        if (kind == breakWord || kind == continueWord || kind == nextWord || kind == nextFileWord) {
+            if (kind <= continueWord && loops == 0) {
+                try fail("break and continue are for loops");
+            }
+            s = Jump(kind == breakWord ? breaks : kind == continueWord ? continues : nexts,
+                     file: kind == nextFileWord);
+            try self.advance();
+        } else if (kind == exitWord || kind == returnWord) {
+            if (kind == returnWord && !inFunction) {
+                try fail("return is for functions");
+            }
+            try self.advance();
+            Expression? e = nil;
+            if (!self.isAtEnd()) {
+                e = try self.expression();
+            }
+            s = kind == exitWord ? (Statement)Exit(e) : (Statement)Return(e);
+        } else {
+            s = try self.simple();
+        }
+        try self.endStatement();
+        return s;
+    }
+
+    private func block() throws -> Statement {
+        TOArray<Statement> all = TOArray();
+        bool in = noIn;
+        bool greater = noGreater;
+        noIn = false;
+        noGreater = false;
+        try self.expect('{');
+        try self.skipEnds();
+        while (token != '}') {
+            Statement s = try self.statement();
+            all.add(s);
+            try self.skipEnds();
+        }
+        try self.advance();
+        noIn = in;
+        noGreater = greater;
+        return all.count() == 1 ? all.at(0) : (Statement)Block(all);
+    }
+
+    private func readFunction() throws {
+        try self.advance();
+        if (token != nameToken && token != functionName) {
+            try self.unexpected();
+        }
+        Function f = self.function(named: word);
+        if (f.body) {
+            try fail("a function has two bodies");
+        }
+        try self.advance();
+        try self.expect('(');
+        while (token == nameToken) {
+            parameters.add(word);
+            try self.advance();
+            if (token != ',') {
+                break;
+            }
+            try self.advance();
+            try self.skipLines();
+        }
+        try self.expect(')');
+        try self.skipLines();
+        f.parameters = parameters.count();
+        inFunction = true;
+        Statement body = try self.block();
+        f.body = body;
+        inFunction = false;
+        parameters = TOArray();
+    }
+
+    func read() throws {
+        currentLine = 1;
+        try self.advance();
+        try self.skipEnds();
+        while (token != endToken) {
+            if (token == functionWord) {
+                try self.readFunction();
+                try self.skipEnds();
+                continue;
+            }
+            int line = currentLine;
+            TOArray<Rule> where = _rules;
+            Expression? first = nil;
+            Expression? last = nil;
+            if (token == beginWord || token == endWord) {
+                where = token == beginWord ? _begins : _ends;
+                try self.advance();
+                if (token != '{') {
+                    try self.unexpected();
+                }
+            } else if (token != '{') {
+                first = try self.expression();
+                if (token == ',') {
+                    try self.advance();
+                    try self.skipLines();
+                    last = try self.expression();
+                }
+            }
+            Statement action = Print(TOArray(), nil, to: nil, 0);
+            if (token == '{') {
+                action = try self.block();
+            } else if (!self.isAtEnd() || token == '}') {
+                try self.unexpected();
+            }
+            where.add(Rule(first, last, action, line: line));
+            try self.skipEnds();
+        }
+        TOArray<TOString> names = functions.keys();
+        for (int i = 0; i < names.count(); i++) {
+            Function f = self.function(named: names.at(i));
+            if (!f.body) {
+                currentLine = f.line;
+                try fail("there is no function ".appending(f.name));
+            }
+        }
+        currentLine = 0;
+    }
+}
+
+func mathFunction(_ which: int, _ e: Expression) -> Expression {
+    if (which == 10) {
+        return MathFunction({ (x: double) -> double in return trunc(x); }, e);
+    }
+    if (which == 11) {
+        return MathFunction({ (x: double) -> double in return sqrt(x); }, e);
+    }
+    if (which == 12) {
+        return MathFunction({ (x: double) -> double in return exp(x); }, e);
+    }
+    if (which == 13) {
+        return MathFunction({ (x: double) -> double in return log(x); }, e);
+    }
+    if (which == 14) {
+        return MathFunction({ (x: double) -> double in return sin(x); }, e);
+    }
+    return MathFunction({ (x: double) -> double in return cos(x); }, e);
+}
+
+// ---- Running it ----
+
+// Runs rules one after another; returns nexts, exits or goesOn.
+func runAll(_ rules: TOArray<Rule>, _ m: Machine) throws -> int {
+    do {
+        for (int i = 0; i < rules.count(); i++) {
+            int how = try rules.at(i).run(m);
+            if (how != goesOn) {
+                return how;
+            }
+        }
+    } catch let l as Leaving {
+        // The functions that were left behind.
+        m.frame = TOArray();
+        m.depth = 0;
+        m.result = nil;
+        return l.how;
+    }
+    return goesOn;
+}
+
+func runProgram(_ p: Parser, _ m: Machine) throws {
+    int how = try runAll(p.begins, m);
+    if (how != exits && p.rules.count() + p.ends.count() > 0) {
+        for (;;) {
+            guard let s = try m.nextRecord() else {
+                break;
+            }
+            m.hasRecord = true;
+            m.countRecord(ofFile: true);
+            m.record.begin(s);
+            how = try runAll(p.rules, m);
+            m.hasRecord = false;
+            if (how == exits) {
+                break;
+            }
+            if (m.skipsFile) {
+                bool more = try m.skipFile();
+                if (!more) {
+                    break;
+                }
+            }
+        }
+    }
+    // exit in BEGIN or in a rule goes on with END.
+    try runAll(p.ends, m);
+}
+
+// Adds what the file at path holds, or standard input if it is "-", to all.
+func readSource(_ path: TOString, _ all: TOData) throws {
+    TOFile f = try TOFile.input(path);
+    for (;;) {
+        TOData data = try f.read(max: 512);
+        if (data.count() == 0) {
+            break;
+        }
+        all.append(data);
+    }
+    all.append(string: "\n");
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "awk [-F SEPARATOR] [-v NAME=VALUE]... (PROGRAM | -f FILE...) [FILE | NAME=VALUE]...";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "+F:f:v:");
+    TOData program = TOData();
+    TOString? separator = nil;
+    TOArray<TOString> values = TOArray();
+    do {
+        for (int c = options.next(); c != 0; c = options.next()) {
+            if (c == 'F') {
+                separator = options.value();
+            } else if (c == 'f') {
+                try readSource(options.value(), program);
+            } else if (c == 'v') {
+                values.add(options.value());
+            } else {
+                return usage(form);
+            }
+        }
+        TOArray<TOString> args = options.rest();
+        if (program.count() == 0) {
+            if (args.count() == 0) {
+                return usage(form);
+            }
+            program.append(string: args.at(0));
+            args.remove(at: 0);
+        }
+        Machine m = Machine();
+        // Those that a program finds full.
+        Table environment = try m.global("ENVIRON").elements();
+        TOArray<TOString> variables = TOProcess.variables();
+        for (int i = 0; i < variables.count(); i++) {
+            TOString v = variables.at(i);
+            const char *equals = strchr(v.cString(), '=');
+            if (equals) {
+                int n = (int)(equals - v.cString());
+                environment.cell(v.substring(from: 0, to: n)).load(outside: v.substring(from: n + 1));
+            }
+        }
+        Table arguments = try m.arguments.elements();
+        arguments.cell("0").load(outside: "awk");
+        for (int i = 0; i < args.count(); i++) {
+            arguments.cell("\(i + 1)").load(outside: args.at(i));
+        }
+        m.argumentCount.load(number: (double)(args.count() + 1));
+
+        Parser p = Parser(program.string(), m);
+        try p.read();
+        guard let given = separator else {
+            return try finish(p, m, values);
+        }
+        m.fieldSeparator.load(string: unescaped(given));
+        return try finish(p, m, values);
+    } catch let e {
+        e.report(program: "awk");
+        return 2;
+    }
+}
+
+// Does the -v, and runs the program; returns its status.
+func finish(_ p: Parser, _ m: Machine, _ values: TOArray<TOString>) throws -> int {
+    for (int i = 0; i < values.count(); i++) {
+        bool done = try m.assign(operand: values.at(i));
+        if (!done) {
+            try fail("not NAME=VALUE: ".appending(values.at(i)));
+        }
+    }
+    try runProgram(p, m);
+    try m.closeAll();
+    return m.status & 255;
+}

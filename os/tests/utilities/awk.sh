@@ -119,3 +119,12 @@ awk 'BEGIN { while (i++ < 5) { if (i % 2) continue; if (i > 4) break; print i };
 awk 'function f() { for (;;) for (k in a) return k; } BEGIN { a["z"]; print f() }'
 awk 'function f(a) { a["x"]; return length(a) } BEGIN { print f(q) + 0, length(q) }'
 awk "BEGIN { printf \"it's %s\\n\", \"ok\" }"
+awk 'BEGIN { a[i++] += 2; a[i++]++; sub(/^/, "z", a[i++]); print i, a[0], a[1], a[2] }'
+awk 'BEGIN { x = 1; print (x == (x = 3)), (x + (x = 5)), (x < x++), x }'
+awk 'function stop(n) { if (n > 2) exit 7; return n } { print 1 + stop(NR) "." } END { print "end", NR }' f; echo $?
+awk 'function g(n) { n = n + 1; return n } NR == 3 { print g(NR), NR, g($1), $1, g(NF), NF }' n
+awk 'BEGIN { for (i = 0; i < 300; i++) a[i % 7, i] = i; for (i = 0; i < 300; i += 3) delete a[i % 7, i]; for (i = 0; i < 300; i++) if ((i % 7, i) in a) { n++; s += a[i % 7, i] } print n, s, length(a) }'
+awk '{ $3 = $1; $1 = "n"; print $2 "," $3; print } END { $2 = "e"; print; print NF }' f
+awk '{ $0 = $2 " " $1; print $1; $2 = ""; print $0 "|" NF }' f
+awk 'BEGIN { print 17 % 5, -17 % 5, 17 % -5, 5.5 % 2, 1e12 % 7, 4 % 2 }'
+awk 'BEGIN { print 999999999, 1000000000, 123456789 + 0, "1234567890" + 1, "12345678901234567890" + 0, -7 "", 0.0 "" }'

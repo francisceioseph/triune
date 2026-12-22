@@ -126,6 +126,17 @@ void *memset(void *dst, int c, size_t n) {
     if ((__tword)d % 3 == 0) {
         /* Three trytes at a time: t in each of them. */
         __tword w = (__tword)t * (1 + 19683 + 387420489);
+        for (; end - d >= 24; d += 24) {
+            __tword *e = (__tword *)d;
+            e[0] = w;
+            e[1] = w;
+            e[2] = w;
+            e[3] = w;
+            e[4] = w;
+            e[5] = w;
+            e[6] = w;
+            e[7] = w;
+        }
         for (; end - d >= 3; d += 3)
             *(__tword *)d = w;
     }

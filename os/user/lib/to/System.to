@@ -1111,6 +1111,10 @@ public class TOPattern {
         if (!matches) {
             abort();
         }
+        for (int k = 0; k < 10; k++) {
+            matches[k].rm_so = -1;
+            matches[k].rm_eo = -1;
+        }
         int code = regcomp(&expression, text.cString(), flags);
         compiled = code == 0;
         return code;
@@ -1128,8 +1132,14 @@ public class TOPattern {
 
     // Looks for it in s from octet i on, which begins s only if i is 0.
     public func find(in s: TOString, from i: int) -> bool {
-        int code = regexec(&expression, s.cString() + i, 10, matches, i == 0 ? 0 : REG_NOTBOL);
-        for (int k = 0; k < 10; k++) {
+        return self.find(octets: s.cString(), from: i);
+    }
+
+    // The same in the octets at s, which a zero ends.
+    public func find(octets s: const char *, from i: int) -> bool {
+        int parts = expression.re_nsub < 9 ? (int)expression.re_nsub + 1 : 10;
+        int code = regexec(&expression, s + i, parts, matches, i == 0 ? 0 : REG_NOTBOL);
+        for (int k = 0; k < parts; k++) {
             if (code == 0 && matches[k].rm_so >= 0) {
                 matches[k].rm_so = matches[k].rm_so + i;
                 matches[k].rm_eo = matches[k].rm_eo + i;

@@ -136,13 +136,14 @@ fn sizes() {
 }
 
 /// Samples `pc` every 97 instructions of a session, and prints where the
-/// samples fall: kernel functions, and user functions by program.
+/// samples fall: kernel functions, and user functions by program. The variable
+/// `TOS_PROFILE` gives another session, without its `exit`.
 #[test]
 #[ignore = "a tool: prints a profile"]
 fn profile() {
     let disk = tos::system_disk().unwrap();
     let (kernel, kernel_symbols) = tos::kernel_with_symbols().unwrap();
-    let programs: Vec<_> = ["sh", "ls", "wc", "sort", "echo"]
+    let programs: Vec<_> = ["sh", "ls", "wc", "sort", "echo", "awk"]
         .into_iter()
         .map(|n| {
             (
@@ -153,12 +154,15 @@ fn profile() {
         })
         .collect();
     let libraries = tos::libraries().unwrap();
-    let input = "ls -l /bin > /tmp/l\nsort /tmp/l > /tmp/s\nls /bin | wc -l\n\n\n\nexit\n";
+    let typed = std::env::var("TOS_PROFILE").unwrap_or_else(|_| {
+        "ls -l /bin > /tmp/l\nsort /tmp/l > /tmp/s\nls /bin | wc -l\n\n\n".to_owned()
+    });
+    let input = format!("{typed}\nexit\n");
     let mut system = System::boot(
         Config { ram_size: RAM },
         &tos::firmware().unwrap(),
         Some(&kernel),
-        Cursor::new(input.as_bytes().to_vec()),
+        Cursor::new(input.into_bytes()),
         Vec::new(),
     )
     .unwrap();
@@ -330,5 +334,49 @@ fn desktop() {
     );
     for (name, c) in v.iter().take(60) {
         eprintln!("{:8} {name}", c * 97 / MOVES.unsigned_abs());
+    }
+}
+
+/// What `awk` costs in different kinds of work (ADR-0097).
+#[test]
+#[ignore = "a tool: prints instruction counts"]
+fn awk() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let made =
+        "awk 'BEGIN { for (i = 0; i < 300; i++) print i, \"word\" i % 17, i * 3 }' > /tmp/n\n";
+    let base = steps(&disk, made);
+    let cases = [
+        ("starting", "BEGIN { }", 1),
+        ("s += i", "BEGIN { while (i < 3000) { s += i; i++ } }", 3000),
+        (
+            "s = s \"ab\"",
+            "BEGIN { for (i = 0; i < 1000; i++) s = s \"ab\" }",
+            1000,
+        ),
+        (
+            "a[i] = i",
+            "BEGIN { for (i = 0; i < 1000; i++) a[i] = i }",
+            1000,
+        ),
+        (
+            "f(n)",
+            "function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2) } BEGIN { f(14) }",
+            1219,
+        ),
+        ("print a line", "{ print }", 300),
+        ("sum a field", "{ s += $3 } END { print s }", 300),
+        (
+            "count words",
+            "{ c[$2]++ } END { for (w in c) print w, c[w] }",
+            300,
+        ),
+        ("match a line", "/9$/ { n++ } END { print n }", 300),
+        ("gsub", "{ gsub(/[0-9]/, \"#\"); print }", 300),
+        ("printf", "{ printf \"%5d %s\\n\", $1, $2 }", 300),
+    ];
+    for (name, program, n) in cases {
+        let work = format!("{made}awk '{program}' /tmp/n > /tmp/o\n");
+        let took = steps(&disk, &work) - base;
+        println!("{name:<14} {took:>11} instructions, {:>7} each", took / n);
     }
 }

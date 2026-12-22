@@ -44,10 +44,10 @@ Only critical programs are in C ([ADR-0101](../docs/adr/0101-tobjc-unless-critic
 | `sh` | TObjC | the shell, over the processes, pipes and redirection of the system layer (milestone M8, [ADR-0039](../docs/adr/0039-tobjc-processes-and-the-shell.md)); its language, with control flow, functions and scripts, is in [sh.md](sh.md) ([ADR-0043](../docs/adr/0043-shell-language.md), [ADR-0071](../docs/adr/0071-shell-scripts.md)) |
 | `zforth`, `kilo` | C, by others | programs that were not written for Triune OS (milestone M21, [ADR-0072](../docs/adr/0072-programs-from-elsewhere.md), [ports/](ports/README.md)) |
 | `fault`, `spin` | Tri-C | they test the kernel with C on purpose: a store through a null pointer, a loop that never yields |
-| `awk` | Tri-C, until the version in TObjC replaces it | the language for texts in fields ([ADR-0097](../docs/adr/0097-awk.md)), written with unions, `double` and UTF-8 |
+| `awk` | TObjC | the language for texts in fields ([ADR-0097](../docs/adr/0097-awk.md)), a tree of objects that is walked |
 | `true`, `false` | Tri-C | the smallest programs, against which the others are measured |
 
-The libraries `libc`, `libtobjc` and `libkit` take 282 624, 93 106 and 919 304 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets and `sh` 310 926; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
+The libraries `libc`, `libtobjc` and `libkit` take 292 844, 96 332 and 980 792 octets, once for all programs ([ADR-0083](../docs/adr/0083-shared-libraries.md)). Over them a TObjC utility takes 1 000 to 77 000 octets, `awk` 250 154 and `sh` 310 902; `true`, which uses no library, takes 1 964. Programs are linked with collection, and their classes keep only the methods whose selectors the program names ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)).
 
 The comment at the head of a program is its manual page: `tos` writes it to `/usr/share/man`, where `man NAME` finds it (ADR-0092).
 

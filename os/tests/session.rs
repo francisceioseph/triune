@@ -239,6 +239,8 @@ fn everybody_ends() {
             ("$ ", "halt\n"),
         ],
     );
+    // Both shells start a `sleep` at about the same time, and either may be first.
+    let output = output.replace("process 6:", "process 5:");
     assert_eq!(output, include_str!("session/everybody_ends.out"));
     assert_eq!(status, 0);
 }

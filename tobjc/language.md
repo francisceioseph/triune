@@ -448,10 +448,11 @@ A program MUST NOT:
 | Class | Methods |
 |-------|---------|
 | `TOObject` | `class func alloc() -> id?`, `init() -> id`, `retain() -> id`, `release()`, `dealloc()`, `class() -> Class`, `respondsTo(_ sel: SEL) -> bool`, `description() -> TOString` |
-| `TOString` | `init(cString: const char *)`, `length() -> int`, `cString() -> const char *`, `print()` |
+| `TOString` | `init(cString: const char *)`, `init(octets: const char *, count: int)`, `init(joining: TOString, with: TOString)`, `length() -> int`, `cString() -> const char *`, `print()` |
 
 - `respondsTo(_:)` has the selector `respondsTo:`.
 - `init(cString:)` has the selector `initWithCString:`.
+- `init(octets:count:)` copies as many octets as it is told, and any of them may be zero. `init(joining:with:)` makes the octets of one string and then those of the other.
 - `print` writes the string and a newline to standard output.
 
 **F5.** The module `Foundation`, written in TObjC in [runtime/Foundation.to](runtime/Foundation.to), adds these. Every module except `Foundation` imports it without writing `import`.
@@ -462,7 +463,7 @@ A program MUST NOT:
 | `TOString` | `isEqual(_:)` and `hash()`, by the octets; `description()`, the string itself; `appending(_ other: TOString) -> TOString`; `components(separatedBy sep: TOString) -> TOArray<TOString>`; **M6** ([ADR-0036](../docs/adr/0036-tobjc-system-layer.md#5-formatting-in-the-foundation)): `compare(_ other: TOString) -> trit`, by the octets; `hasPrefix(_:) -> bool`; `contains(_:) -> bool`; `octet(at i: int) -> int`, which aborts outside the string; `substring(from:)`; `substring(from:to:)`; `longValue() -> long`, as `atol`; `padded(toWidth width: int) -> TOString`, with spaces before it |
 | `TONumber` | `init(long value: long)`; `readonly long longValue`; `compare(_ other: TONumber) -> trit`; `isEqual(_:)`; `hash()`; `description()` |
 | `TOArray<Element>` | `count() -> int`; `at(_ i: int) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:`; **M12** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)): `sort(by order: (Element, Element) -> trit)`, which sorts the array, and `sorted(by:)`, a copy. Equal elements keep their order; **M13** ([ADR-0054](../docs/adr/0054-tui-kit.md)): `insert(_ x: Element, at i: int)`, `remove(at i: int)` and `index(of x: Element) -> int`, the index of `x` itself or −1 |
-| `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `count() -> int`; `keys() -> TOArray<Key>` |
+| `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `remove(forKey key: Key)`, which does nothing if the key is not there; `count() -> int`; `keys() -> TOArray<Key>` |
 | `TOError` | **M7** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)): `init(message: TOString)`; `message() -> TOString`; `description()`, the message, which subclasses extend; `report(program: TOString)`, which flushes standard output and writes `program: description` and a newline to standard error |
 
 - Lengths, counts and indices are `int` ([ADR-0053](../docs/adr/0053-faster-tobjc-runtime.md)).

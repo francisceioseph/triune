@@ -1,0 +1,73 @@
+// Keys that go into a dictionary and out of it, beside an array of C that says
+// which are there (tobjc/language.md §8).
+module Main;
+
+cimport "stdio.h";
+cimport "tobjc.h";
+
+// Keys that all hash to a few places, so that they stand in each other's way.
+class Crowded {
+    readonly int number;
+
+    init(_ n: int) {
+        super.init();
+        _number = n;
+    }
+
+    func hash() -> long {
+        return (long)(_number % 3 - 1);
+    }
+
+    func isEqual(_ other: id) -> bool {
+        return ((Crowded)other).number == _number;
+    }
+}
+
+func work() {
+    int there[60];                  // the value of each key, or -1
+    for (int k = 0; k < 60; k++) {
+        there[k] = -1;
+    }
+    TODictionary<Crowded, TONumber> crowd = TODictionary();
+    TODictionary<TOString, TONumber> names = TODictionary();
+    crowd.remove(forKey: Crowded(1));   // nothing is there
+    int chance = 1;
+    int count = 0;
+    int wrong = 0;
+    for (int turn = 0; turn < 600; turn++) {
+        chance = chance * 75 % 65537;
+        int k = chance % 60;
+        if (chance / 60 % 5 < 2) {
+            crowd.set(TONumber(long: turn), forKey: Crowded(k));
+            names.set(TONumber(long: turn), forKey: "key \(k)");
+            count += there[k] < 0 ? 1 : 0;
+            there[k] = turn;
+        } else {
+            crowd.remove(forKey: Crowded(k));
+            names.remove(forKey: "key \(k)");
+            count -= there[k] < 0 ? 0 : 1;
+            there[k] = -1;
+        }
+        wrong += crowd.count() == count && names.count() == count ? 0 : 1;
+        if (turn % 20 == 0) {
+            for (int i = 0; i < 60; i++) {
+                long a = (crowd.object(forKey: Crowded(i)) ?? #(-1)).longValue;
+                long b = (names.object(forKey: "key \(i)") ?? #(-1)).longValue;
+                wrong += a == there[i] && b == there[i] ? 0 : 1;
+            }
+        }
+    }
+    printf(c"%d keys, %d of them listed, %d wrong\n", count, crowd.keys().count(), wrong);
+
+    // Strings from octets, which may be zero, and from two others.
+    TOString some = TOString(octets: c"a\0bcd", count: 4);
+    TOString both = TOString(joining: some, with: "!");
+    printf(c"%d %d %d\n", some.length(), both.length(), both.octet(at: 4));
+    printf(c"%d\n", TOString(octets: c"", count: 0).length());
+}
+
+func main() -> int {
+    work();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

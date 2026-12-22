@@ -271,6 +271,20 @@ fn closures_capture_and_let_go() {
     );
 }
 
+/// Keys that leave a dictionary, among others that hash alike (tobjc/language.md §8).
+#[test]
+fn dictionaries_give_up_their_keys() {
+    let (stop, output) = run_to("dictionary");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(
+        output,
+        "22 keys, 22 of them listed, 0 wrong\n\
+         4 5 33\n\
+         0\n\
+         0 objects alive\n"
+    );
+}
+
 /// References counted in `dealloc`, weak ones, and a cache of methods that
 /// grows (ADR-0053).
 #[test]

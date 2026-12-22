@@ -365,7 +365,7 @@ A journal, as in xv6 and ext3, was chosen over copy-on-write, as in ZFS ([ADR-00
 - [x] Floating point: `float` and `double` in Tri-C, `<math.h>`, and `printf` and `scanf` with them ([ADR-0095](../adr/0095-floating-point-in-software.md))
 - [x] UTF-8 in the console, the kit, the editor and the shell, and a font with the Latin letters with accents; `<wchar.h>` and a locale ([ADR-0096](../adr/0096-text-is-utf-8.md))
 - [x] An `awk` ([ADR-0097](../adr/0097-awk.md))
-- [ ] The same `awk` in TObjC, in place of the one in C
+- [x] The same `awk` in TObjC, in place of the one in C
 - [ ] Lua, from its own source
 
 *Open:* floating point. C programs expect the binary formats of IEEE 754, and the machine deserves a ternary one. The recommendation is both, apart: binary formats in software first, for POSIX, and a ternary format as an extension of TISA, with its own chapter and types. The second is M32.

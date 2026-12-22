@@ -331,6 +331,17 @@ impl Classes {
                     "initWithCString:".into(),
                     sig(vec![c("const char *")], obj(Some("TOString"))),
                 ),
+                (
+                    "initWithOctets:count:".into(),
+                    sig(vec![c("const char *"), c("int")], obj(Some("TOString"))),
+                ),
+                (
+                    "initWithJoining:with:".into(),
+                    sig(
+                        vec![obj(Some("TOString")), obj(Some("TOString"))],
+                        obj(Some("TOString")),
+                    ),
+                ),
                 ("length".into(), sig(vec![], c("int"))),
                 ("cString".into(), sig(vec![], c("const char *"))),
                 ("print".into(), sig(vec![], Type::Void)),
