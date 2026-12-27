@@ -67,6 +67,8 @@ pub struct Csrs {
     satp: Word,
     cycle: Word,
     instret: Word,
+    /// The hart's number, `mhartid`.
+    number: Word,
     /// Whether the platform holds S external pending (spec §7.6), on top
     /// of the trit software wrote in `mip`.
     external: bool,
@@ -109,6 +111,15 @@ impl Csrs {
         Self::default()
     }
 
+    /// All registers 0, in hart `number`.
+    #[must_use]
+    pub fn of_hart(number: u8) -> Self {
+        Self {
+            number: Word::from(i32::from(number)),
+            ..Self::default()
+        }
+    }
+
     /// The trits of `mideleg` that are 1: the interrupts delegated to S.
     fn delegated(&self) -> impl Iterator<Item = u32> + '_ {
         INTERRUPTS
@@ -139,7 +150,7 @@ impl Csrs {
             Csr::Mtval => self.mtval,
             Csr::Stval => self.stval,
             Csr::Satp => self.satp,
-            Csr::Mhartid => Word::ZERO,
+            Csr::Mhartid => self.number,
             Csr::Cycle => self.cycle,
             Csr::Instret => self.instret,
         }

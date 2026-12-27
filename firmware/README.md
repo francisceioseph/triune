@@ -17,13 +17,14 @@ At reset ([§9.9](../spec/09-platform.md#99-reset-and-loading)) the firmware:
 
 1. points `mtvec` at its trap handler and `mscratch` at a small save area;
 2. delegates to S every exception except an `ECALL` from S, and the S interrupts;
-3. enables the M timer interrupt;
-4. starts the kernel in S at its entry, with `a1` = `0h2000` (= 39366) and `a2` = the end of RAM. Without a kernel it prints a message and stops with status 70.
+3. enables the M timer and software interrupts;
+4. on hart 0, starts the kernel in S at its entry, with `a1` = `0h2000` (= 39366) and `a2` = the end of RAM. Without a kernel it prints a message and stops with status 70. The other harts wait until the kernel starts them.
 
-After that it runs only for two reasons:
+After that it runs only for three reasons:
 
-- an **`ECALL` from S**: it performs the service in `a5` (`exit`, `putchar`, `getchar`, `set_timer`, `time`) and returns past the `ECALL`, changing only `a0`;
-- the **M timer interrupt**: it sets the S timer interrupt pending and disables its own until the next `set_timer`.
+- an **`ECALL` from S**: it performs the service in `a5` (`exit`, `putchar`, `getchar`, `set_timer`, `time`, `harts`, `start_hart`, `call_hart`, `fence`) and returns past the `ECALL`, changing only `a0`;
+- the **M timer interrupt**: it sets the S timer interrupt pending and disables its own until the next `set_timer`;
+- the **M software interrupt**, with which another hart calls: it sets the S software interrupt pending if that was asked, and executes `SFENCE.VMA`.
 
 Any other trap is an error: it prints a message and stops the machine with status 70.
 

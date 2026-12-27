@@ -413,7 +413,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 ### M29: More than one hart
 
 - [ ] Threads: `pthread`, with the thread pointer `tp`, which [spec §11.8](../../spec/11-c-abi.md#118-open-questions) leaves open, and a call to wait on a word of memory
-- [ ] TVM with several harts, taking turns in a fixed order, so that runs still repeat exactly
+- [x] TVM with several harts, taking turns in a fixed order, so that runs still repeat exactly ([ADR-0112](../adr/0112-harts-that-take-turns.md))
 - [ ] A kernel with locks, and a scheduler that is fair and has priorities
 - [ ] TObjC: `async`/`await`, tasks that end with the scope that started them, and actors
 

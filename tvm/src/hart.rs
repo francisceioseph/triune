@@ -196,6 +196,19 @@ impl Hart {
         }
     }
 
+    /// The same, and its `mhartid` is `number`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Hart::new`].
+    #[must_use]
+    pub fn numbered(pc: Word, number: u8) -> Self {
+        Self {
+            csrs: Csrs::of_hart(number),
+            ..Self::new(pc)
+        }
+    }
+
     /// The current privilege mode. A new hart is in M (spec §7.1).
     #[must_use]
     pub const fn mode(&self) -> Mode {

@@ -396,16 +396,31 @@ impl<R: Input, W: Write> Console<R, W> {
     }
 }
 
-/// The timer: `TIME` at offset 0, `TIMECMP` at offset 3 (spec §9.8).
+/// The most harts that the platform may have (spec §9.6).
+pub const MAX_HARTS: usize = 9;
+
+/// The hart whose register is at `offset`, if the registers of the harts,
+/// a word each, start at `first`.
+const fn hart_at(offset: Offset, first: Offset) -> Option<usize> {
+    let i = offset - first;
+    if i >= 0 && i % 3 == 0 && i / 3 < MAX_HARTS as Offset {
+        Some((i / 3) as usize)
+    } else {
+        None
+    }
+}
+
+/// The timer: `TIME` at offset 0, and `TIMECMP` of each hart from offset 3
+/// on (spec §9.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timer {
     time: Word,
-    timecmp: Word,
+    timecmp: [Word; MAX_HARTS],
 }
 
 /// The offset of `TIME`.
 pub const TIME: Offset = 0;
-/// The offset of `TIMECMP`.
+/// The offset of `TIMECMP` of hart 0.
 pub const TIMECMP: Offset = 3;
 
 impl Timer {
@@ -414,30 +429,30 @@ impl Timer {
     pub const fn new() -> Self {
         Self {
             time: Word::ZERO,
-            timecmp: TIMECMP_RESET,
+            timecmp: [TIMECMP_RESET; MAX_HARTS],
         }
     }
 
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {
-        matches!(offset, TIME | TIMECMP)
+        offset == TIME || hart_at(offset, TIMECMP).is_some()
     }
 
     /// Reads a register.
     #[must_use]
     pub const fn read(&self, offset: Offset) -> Word {
-        match offset {
-            TIME => self.time,
-            TIMECMP => self.timecmp,
-            _ => Word::ZERO,
+        match hart_at(offset, TIMECMP) {
+            Some(hart) => self.timecmp[hart],
+            None if offset == TIME => self.time,
+            None => Word::ZERO,
         }
     }
 
     /// Writes a register. `TIME` ignores writes.
     pub const fn write(&mut self, offset: Offset, value: Word) {
-        if offset == TIMECMP {
-            self.timecmp = value;
+        if let Some(hart) = hart_at(offset, TIMECMP) {
+            self.timecmp[hart] = value;
         }
     }
 
@@ -451,10 +466,10 @@ impl Timer {
         self.time = self.time.wrapping_add(n as i64);
     }
 
-    /// The ticks until `TIME` reaches `TIMECMP`, or 0 if it has.
+    /// The ticks until `TIME` reaches `TIMECMP` of `hart`, or 0 if it has.
     #[must_use]
-    pub const fn ticks_left(&self) -> u64 {
-        let left = self.timecmp.value() - self.time.value();
+    pub const fn ticks_left(&self, hart: usize) -> u64 {
+        let left = self.timecmp[hart].value() - self.time.value();
         if left > 0 { left as u64 } else { 0 }
     }
 
@@ -466,10 +481,11 @@ impl Timer {
         }
     }
 
-    /// Whether the M timer interrupt is pending: `TIME` ≥ `TIMECMP`.
+    /// Whether the M timer interrupt of `hart` is pending: `TIME` ≥ its
+    /// `TIMECMP`.
     #[must_use]
-    pub fn pending(&self) -> bool {
-        self.time >= self.timecmp
+    pub fn pending(&self, hart: usize) -> bool {
+        self.time >= self.timecmp[hart]
     }
 }
 
@@ -574,19 +590,26 @@ impl Source {
     }
 }
 
-/// The interrupt controller: `PENDING` at offset 0, `ENABLE` at offset 3
+/// The interrupt controller: `PENDING` at offset 0, `ENABLE` at offset 3,
+/// `HARTS` at offset 6 and `CALL` of each hart from offset 9 on
 /// (spec §9.8). `PENDING` comes from the devices, so the platform reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InterruptController {
     enable: Word,
     /// `ENABLE` as a bit mask, bit *n* for source *n*.
     bits: u8,
+    /// Which harts are called: their `CALL` is 1.
+    calls: [bool; MAX_HARTS],
 }
 
 /// The offset of `PENDING`.
 pub const PENDING: Offset = 0;
 /// The offset of `ENABLE`.
 pub const ENABLE: Offset = 3;
+/// The offset of `HARTS`.
+pub const HARTS: Offset = 6;
+/// The offset of `CALL` of hart 0.
+pub const CALL: Offset = 9;
 
 /// The word whose trit *n* is 1 for each source *n* in `sources`.
 #[must_use]
@@ -602,7 +625,7 @@ impl InterruptController {
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {
-        matches!(offset, PENDING | ENABLE)
+        matches!(offset, PENDING | ENABLE | HARTS) || hart_at(offset, CALL).is_some()
     }
 
     /// `ENABLE`.
@@ -611,14 +634,31 @@ impl InterruptController {
         self.enable
     }
 
+    /// Whether `hart` is called: its M software interrupt is pending.
+    #[must_use]
+    pub const fn called(&self, hart: usize) -> bool {
+        self.calls[hart]
+    }
+
+    /// Reads `CALL` of a hart at `offset`.
+    #[must_use]
+    pub fn read_call(&self, offset: Offset) -> Word {
+        let called = hart_at(offset, CALL).is_some_and(|hart| self.calls[hart]);
+        Word::from(i32::from(called))
+    }
+
     /// Whether `source` is enabled.
     #[must_use]
     pub const fn enabled(&self, source: Source) -> bool {
         self.bits & (1 << source.number()) != 0
     }
 
-    /// Writes a register: `ENABLE` keeps the sources whose trit is 1.
+    /// Writes a register: `ENABLE` keeps the sources whose trit is 1, and
+    /// `CALL` is 1 after 1, and 0 after any other value.
     pub fn write(&mut self, offset: Offset, value: Word) {
+        if let Some(hart) = hart_at(offset, CALL) {
+            self.calls[hart] = value.value() == 1;
+        }
         if offset == ENABLE {
             let on: Vec<Source> = Source::ALL
                 .into_iter()
@@ -922,13 +962,13 @@ mod tests {
     #[test]
     fn timer_compares() {
         let mut t = Timer::new();
-        assert!(!t.pending());
+        assert!(!t.pending(0));
         t.write(TIMECMP, w(2));
         t.write(TIME, w(100));
         t.tick();
-        assert!(!t.pending());
+        assert!(!t.pending(0));
         t.tick();
-        assert!(t.pending());
+        assert!(t.pending(0));
         assert_eq!(t.read(TIME), w(2));
     }
 

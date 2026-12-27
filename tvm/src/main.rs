@@ -7,7 +7,7 @@ use std::{env, fs};
 
 use tisa::notation::{Hept, parse_int};
 use tvm::bus::Bus;
-use tvm::device::{Disk, HostInput, Input};
+use tvm::device::{Disk, HostInput, Input, MAX_HARTS};
 use tvm::env::{Environment, MinimalEnv};
 use tvm::hart::Hart;
 use tvm::image::Image;
@@ -43,6 +43,7 @@ Options:
                      1970 [default: the host's time]
   --realtime         TIME follows the host's clock, and WFI waits for real
                      [default: TIME counts instructions]
+  --harts <N>        how many harts the full platform has, 1 to 9 [default: 1]
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]
   --max-steps <N>    stop after N instructions
   --trace            print each instruction to standard error before it runs
@@ -61,6 +62,7 @@ struct Options {
     disk_latency: u32,
     epoch: Option<i64>,
     realtime: bool,
+    harts: usize,
     config: Config,
     max_steps: Option<u64>,
     trace: bool,
@@ -87,6 +89,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut disk_latency = 0;
     let mut epoch = None;
     let mut realtime = false;
+    let mut harts = 1;
     let mut config = Config::default();
     let mut max_steps = None;
     let mut trace = false;
@@ -102,6 +105,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--disk-latency" => disk_latency = number("--disk-latency", args.next())?,
             "--epoch" => epoch = Some(number("--epoch", args.next())?),
             "--realtime" => realtime = true,
+            "--harts" => harts = number("--harts", args.next())?,
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(format!("unknown option {flag}"));
             }
@@ -118,6 +122,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     if epoch.is_some() && firmware.is_none() {
         return Err("--epoch needs --firmware".into());
     }
+    if !(1..=MAX_HARTS).contains(&harts) {
+        return Err(format!("--harts: a machine has 1 to {MAX_HARTS} harts"));
+    }
+    if harts > 1 && firmware.is_none() {
+        return Err("--harts needs --firmware".into());
+    }
     if realtime && firmware.is_none() {
         return Err("--realtime needs --firmware".into());
     }
@@ -128,6 +138,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         disk_latency,
         epoch,
         realtime,
+        harts,
         config,
         max_steps,
         trace,
@@ -205,6 +216,7 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
         let epoch = tisa::Word::new(epoch.into())
             .ok_or((status::USAGE, format!("--epoch: {epoch} is not a word")))?;
         system.set_epoch(epoch);
+        system.set_harts(options.harts);
         system.set_realtime(options.realtime);
         tvm::device::follow_terminal_size(&system.window_size());
         if let Some(path) = &options.disk {

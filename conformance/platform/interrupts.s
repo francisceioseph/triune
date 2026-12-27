@@ -115,8 +115,9 @@ _start:
         MV      a0, s1
         LI      a1, 6
         CALL    check                   ; 20: load-access-fault
-        ; An address of the page that holds no register faults too.
-        LW      t0, 6(a3)
+        ; An address of the page that holds no register faults too: the first
+        ; after CALL of hart 8.
+        LW      t0, 36(a3)
         MV      a0, s1
         LI      a1, 6
         CALL    check                   ; 21: load-access-fault

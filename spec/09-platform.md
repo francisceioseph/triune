@@ -119,7 +119,7 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 The full platform
 
-The **full platform** is a machine with one hart, RAM and eight devices: a console, a timer, a power controller, an interrupt controller, a disk, a real-time clock, a screen and a pointer. At reset the hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S, and then serves it (§9.10).
+The **full platform** is a machine with 1 to 9 **harts**, numbered from 0, RAM and eight devices: a console, a timer, a power controller, an interrupt controller, a disk, a real-time clock, a screen and a pointer. At reset every hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S on hart 0, and then serves it (§9.10). The harts share all physical addresses: each device register, and each word of RAM, is the same for all of them ([§3.4](03-memory-model.md#34-ordering)).
 
 > **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
 
@@ -172,11 +172,12 @@ The console is interrupt source 1: it is pending while `RX` shows an octet or th
 | Offset | Register | Read | Write |
 |-------:|----------|------|-------|
 | 0 | `TIME` | the number of ticks since reset | ignored |
-| 3 | `TIMECMP` | the compare value | sets it |
+| 3 + 3*n*, for *n* = 0 … 8 | `TIMECMP` of hart *n* | the compare value | sets it |
 
-- The M timer interrupt is pending (`mip` trit 4, [§7.6](07-privileged.md#76-interrupts)) exactly when `TIME` ≥ `TIMECMP`. It stays pending until software writes a larger `TIMECMP`.
-- At reset `TIME` is 0 and `TIMECMP` is 3 812 798 742 493, the largest word.
-- On TVM, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes, unless the real-time mode below is on.
+- The M timer interrupt of hart *n* is pending (`mip` trit 4, [§7.6](07-privileged.md#76-interrupts)) exactly when `TIME` ≥ its `TIMECMP`. It stays pending until software writes a larger `TIMECMP`.
+- At reset `TIME` is 0 and every `TIMECMP` is 3 812 798 742 493, the largest word. The registers of harts that the machine does not have keep what is written, and do nothing.
+- On TVM with one hart, `TIME` advances by 1 for each instruction the hart starts and for each interrupt it takes, unless the real-time mode below is on.
+- On TVM with several harts, they take turns in the order of their numbers, over and over. In its turn a hart executes up to 3⁵ = 243 instructions, or up to its `WFI`; one that waits in a `WFI` has no turn until an interrupt is ready. `TIME` advances after each round, by as many ticks as the hart that executed most did, or by 243 if all waited.
 
 > **Note.** Counting instructions instead of host time makes every run repeat exactly, which tests need. `TIME` would take millions of years of instructions to wrap.
 
@@ -223,14 +224,17 @@ Sources are **level-triggered**: a source is pending exactly while its condition
 |-------:|----------|------|-------|
 | 0 | `PENDING` | trit *n* is 1 when source *n* is pending, else 0 | ignored |
 | 3 | `ENABLE` | trit *n* is 1 when source *n* is enabled, else 0 | trit *n* becomes 1 if the written trit *n* is 1 and *n* is a source, else 0 |
+| 6 | `HARTS` | how many harts the machine has | ignored |
+| 9 + 3*n*, for *n* = 0 … 8 | `CALL` of hart *n* | 1 while the hart is called, else 0 | 1 calls it; any other value ends the call |
 
-- The controller holds the S external interrupt (`mip` trit 5, [§7.6](07-privileged.md#76-interrupts)) at 1 while some source is both pending and enabled.
+- The controller holds the S external interrupt (`mip` trit 5, [§7.6](07-privileged.md#76-interrupts)) of hart 0 at 1 while some source is both pending and enabled. The sources do not interrupt the other harts.
+- The M software interrupt (`mip` trit 2) of hart *n* is pending exactly while its `CALL` is 1.
 - The platform never sets the M external interrupt (`mip` trit 6).
-- At reset `ENABLE` is 0.
+- At reset `ENABLE` and every `CALL` are 0.
 
 For example, writing 12 = `0t110` to `ENABLE` enables sources 1 and 2.
 
-> **Rationale.** With one hart and level-triggered sources, a kernel learns what to service with one `LW` of `PENDING`. A RISC-V PLIC adds priorities and a claim register, and claiming is a read with a side effect, which this section forbids.
+> **Rationale.** With level-triggered sources that go to one hart, a kernel learns what to service with one `LW` of `PENDING`. A RISC-V PLIC adds priorities and a claim register, and claiming is a read with a side effect, which this section forbids. [ADR-0112](../docs/adr/0112-harts-that-take-turns.md) explains the harts.
 
 ### Disk
 
@@ -361,9 +365,9 @@ TVM loads two images ([§9.5](#95-program-images)) and MAY attach a disk image (
 At reset:
 
 - Every tryte of RAM is 0, except those the images set.
-- The hart is in mode M, and every CSR holds 0.
+- Every hart is in mode M, and every CSR holds 0, except `mhartid`, which holds the hart's number.
 - `pc` holds the firmware's entry.
-- `a0` holds the hart's number, 0; `a1` the kernel's entry, or 0 without a kernel; `a2` the first address above RAM, 19 683 + *S*. Every other register holds 0.
+- `a0` holds the hart's number; `a1` the kernel's entry, or 0 without a kernel; `a2` the first address above RAM, 19 683 + *S*. Every other register holds 0.
 - The devices are as §9.8 describes.
 
 Nothing services an `ECALL` on the full platform: it is an ordinary trap. As in §9.4, if a trap would go to an `xtvec` that holds 0, TVM stops and reports it.
@@ -374,13 +378,13 @@ The firmware is the software that runs in mode M. The repository holds one, writ
 
 ### Starting the kernel
 
-The firmware MUST start the kernel at its entry address, in mode S, with:
+The firmware MUST start the kernel at its entry address, in mode S, on hart 0. The other harts wait until the kernel starts them with `start_hart`. Each hart starts with:
 
 | State | Value |
 |-------|-------|
 | `satp`, `sstatus`, `sie` | 0 |
 | `a0` | the hart's number |
-| `a1` | 39 366, the first address of the kernel region |
+| `a1` | on hart 0, 39 366, the first address of the kernel region; on another, the value given to `start_hart` |
 | `a2` | the first address above RAM |
 | `medeleg` | trits 1 to 9 and 12 to 16: every exception except an `ECALL` from S, so the value `0h4D1DDC` (= 64333884) |
 | `mideleg` | trits 1, 3 and 5, the S interrupts: 273 |
@@ -398,11 +402,20 @@ The kernel calls the firmware with an `ECALL` from S. The service number is in `
 | 5 | `getchar` | | the next input octet, which it consumes, or −1 when input has ended |
 | 6 | `set_timer` | `a0` = a value of `TIME` | 0 |
 | 7 | `time` | | the value of `TIME` |
+| 8 | `harts` | | how many harts the machine has |
+| 9 | `start_hart` | `a0` = hart, `a1` = address, `a2` = value | 0, and the hart starts at the address in mode S; or `EINVAL` if there is no such hart, it has started, or the address is 0 |
+| 10 | `call_hart` | `a0` = hart | 0, and the S software interrupt of the hart (`mip` trit 1) becomes pending; or `EINVAL` if there is no such hart or it has not started |
+| 11 | `fence` | | 0, after every hart that has started has executed `SFENCE.VMA zero` since the call |
 
 Any other number returns `ENOSYS` (−38).
 
 - `exit` has the number and meaning of the minimal environment's `exit` (§9.4), so a kernel's exit code works in both.
-- `set_timer` clears the S timer interrupt (`mip` trit 3). When `TIME` reaches `a0`, the S timer interrupt becomes pending; the kernel takes it if it has enabled it in `sie` ([§7.6](07-privileged.md#76-interrupts)).
+- `set_timer` is for the hart that calls it, as every other service is. It clears the S timer interrupt (`mip` trit 3). When `TIME` reaches `a0`, the S timer interrupt becomes pending; the kernel takes it if it has enabled it in `sie` ([§7.6](07-privileged.md#76-interrupts)).
+
+- The hart that is called clears its S software interrupt itself: S may write `sip` trit 1.
+- `fence` returns even if other harts have their S interrupts off, or call `fence` at the same time.
+
+> **Note.** The firmware implements `call_hart` and `fence` with `CALL`: an M interrupt is always taken in a less privileged mode. A kernel uses `fence` after it changes page tables that another hart may use ([§8.10](08-virtual-memory.md#810-sfencevma)).
 
 > **Note.** S cannot write `mip` trit 3, so it cannot clear a timer interrupt itself: it calls `set_timer` again, with the next deadline or with the largest word. The firmware implements the service with the M timer: it writes `TIMECMP` and enables the M timer interrupt; when that interrupt arrives, it sets `mip` trit 3 and disables the M timer interrupt until the next `set_timer`.
 

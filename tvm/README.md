@@ -16,6 +16,7 @@ prints `Hello, world!`. The program is a `TRIUNE-IMAGE 1` text file ([§9.5](../
 | `--disk <FILE>` | attach this disk image to the full platform ([§9.8](../spec/09-platform.md#disk-images)); its writes reach the file at once |
 | `--disk-latency <N>` | let each transfer of the disk take *N* ticks of the timer ([ADR-0087](../docs/adr/0087-a-disk-that-takes-time.md)); 0 by default |
 | `--epoch <SECONDS>` | the real-time clock's time at reset, in seconds since 1970 ([§9.8](../spec/09-platform.md#real-time-clock)); the host's time by default |
+| `--harts <N>` | how many harts the full platform has, 1 to 9, which take turns ([§9.8](../spec/09-platform.md#timer)); 1 by default |
 | `--realtime` | `TIME` follows the host's clock and `WFI` waits for real ([§9.8](../spec/09-platform.md#timer), ADR-0046); by default `TIME` counts instructions, so that runs repeat |
 | `--ram <TRYTES>` | RAM size, a multiple of 19 683; default 14 348 907 |
 | `--max-steps <N>` | stop after *N* instructions |

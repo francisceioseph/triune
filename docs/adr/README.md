@@ -121,3 +121,4 @@ Rules:
 | [0109](0109-keys-and-names.md) | Reach every control by keyboard, and say in text what the screen shows | Proposed |
 | [0110](0110-names-that-hide-what-is-released.md) | Refuse a variable that hides one still to be released | Proposed |
 | [0111](0111-windows-as-texts.md) | Keep a window of Interface Builder as a text that is a program, with actions for the shell | Proposed |
+| [0112](0112-harts-that-take-turns.md) | Give the platform up to nine harts, which TVM runs in turns | Proposed |

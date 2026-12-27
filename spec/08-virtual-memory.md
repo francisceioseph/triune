@@ -199,6 +199,7 @@ SFENCE.VMA rs1
 An implementation MAY keep copies of translations (a TLB). A change to `satp` or to an entry is guaranteed to affect translation only after an `SFENCE.VMA` that covers it: with `rs1` = `r0`, every address; otherwise, the page that holds x[rs1].
 
 - `rd` and `rs2` MUST be 0, as MUST `fn` ([§5.1](05-base-instructions.md#strict-decoding)). `rs2` is kept for an address-space identifier.
+- It concerns only the hart that executes it. For the others the firmware has the service `fence` ([§9.10](09-platform.md#services)).
 - `SFENCE.VMA` raises *illegal-instruction* in U.
 
 > **Note.** TVM keeps a TLB of 512 leaf entries, keyed by the root table and the virtual page, and `SFENCE.VMA` empties it whatever `rs1` names. A program that changes an entry without `SFENCE.VMA` can see the old translation on TVM.
@@ -230,6 +231,7 @@ SC.W  rd, rs2, (rs1)    a ← x[rs1]
   - the hart executes `SC.W`;
   - the hart takes a trap, or the environment services an `ECALL` ([§9.4](09-platform.md#94-environment-calls));
   - any store, from any hart or device, writes a tryte of the reserved word.
+- An implementation MAY end a reservation at other moments, if a loop such as the example below still succeeds after finitely many turns. TVM with several harts ends it when the hart's turn begins ([§9.8](09-platform.md#timer)).
 - Both instructions belong to the base instruction set and may run in every mode.
 
 > **Rationale.** Class 8 mirrors class 3: the load is in class 8 and the store in class −8, and both have operation digit 3, the size of a word in trytes. `SC.W` needs three registers, which leaves no room for an offset, so neither instruction has one.

@@ -4,7 +4,8 @@
 //!
 //! A program states its expected exit status with `; expect: exit N` and
 //! its console output with `; output: TEXT`, where `\n` stands for a new
-//! line. `; disk: N` attaches a disk of N blocks whose trytes are all 0. A
+//! line. `; disk: N` attaches a disk of N blocks whose trytes are all 0, and
+//! `; harts: N` gives the machine N harts instead of one. A
 //! program whose name is `devices.s` runs as firmware with no kernel; every
 //! other one runs as a kernel on `firmware/firmware.s`.
 
@@ -113,6 +114,35 @@ fn check_with(name: &str, input: &[u8], latency: u32) {
     assert_eq!(got, output, "{name}");
 }
 
+/// Several harts run at once, and each run is as the one before.
+#[test]
+fn harts_take_turns() {
+    let path = root().join("conformance/platform/harts.s");
+    let source = fs::read_to_string(&path).expect("readable");
+    let kernel = assemble(&path, KERNEL_BASE.into());
+    let output = header(&source, "output").unwrap().replace("\\n", "\n");
+    let harts = header(&source, "harts").unwrap().parse().unwrap();
+    let run = || {
+        let config = Config {
+            ram_size: MIN_RAM_SIZE,
+        };
+        let input: &[u8] = b"";
+        let mut system =
+            System::boot(config, &firmware(), Some(&kernel), input, Vec::new()).expect("boots");
+        system.set_harts(harts);
+        let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+        let steps = system.steps();
+        let output = String::from_utf8(system.into_output()).expect("ASCII output");
+        (stop, output, steps)
+    };
+    let first = run();
+    assert_eq!(
+        (first.0, first.1.as_str()),
+        (Stop::Exit(0), output.as_str())
+    );
+    assert_eq!(first, run());
+}
+
 #[test]
 fn the_devices_behave_as_specified() {
     check("devices.s", b"AB");
@@ -159,7 +189,14 @@ fn every_platform_program_is_run() {
     names.sort();
     assert_eq!(
         names,
-        ["code.s", "devices.s", "disk.s", "interrupts.s", "sbi.s"]
+        [
+            "code.s",
+            "devices.s",
+            "disk.s",
+            "harts.s",
+            "interrupts.s",
+            "sbi.s"
+        ]
     );
 }
 

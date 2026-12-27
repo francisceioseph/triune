@@ -1,12 +1,12 @@
-//! The full platform (spec §9.6 to §9.9): one hart, RAM, a console, a
+//! The full platform (spec §9.6 to §9.9): one to nine harts, RAM, a console, a
 //! timer, a power controller, an interrupt controller, a disk, a real-time
 //! clock, a screen and a pointer, started from firmware and an optional
 //! kernel.
 //!
 //! [`Board`] is the bus: it sends each physical address to RAM or to a
-//! device. [`System`] wires the hart to it, keeps the M timer interrupt and
-//! S external in step with the devices, and stops when software writes the
-//! power controller's `EXIT`.
+//! device. [`System`] wires the harts to it, keeps their interrupts in step
+//! with the devices, and stops when software writes the power controller's
+//! `EXIT`. Several harts take turns in a fixed order (ADR-0112).
 
 use std::cell::Cell;
 use std::io::{self, Write};
@@ -20,8 +20,8 @@ use tisa::{Reg, Tryte, Word};
 
 use crate::bus::{Bus, Ram, Unbacked};
 use crate::device::{
-    Console, Disk, Input, InterruptController, Offset, PENDING, Power, Rtc, Source, TIME,
-    TVM_FREQUENCY, Timer, WindowSize, source_mask,
+    Console, Disk, ENABLE, HARTS, Input, InterruptController, MAX_HARTS, Offset, PENDING, Power,
+    Rtc, Source, TIME, TVM_FREQUENCY, Timer, WindowSize, source_mask,
 };
 use crate::hart::Hart;
 use crate::image::{self, Image};
@@ -112,6 +112,8 @@ pub struct Board<R, W> {
     pub screen: Screen,
     /// The pointer.
     pub pointer: Pointer,
+    /// How many harts there are.
+    harts: u8,
     /// Whether the disk wrote RAM since the last instruction.
     dma: bool,
     /// Whether a device may have changed since the platform last looked:
@@ -216,7 +218,9 @@ impl<R: Input, W: Write> Board<R, W> {
             Some(Register::Timer(o)) => Ok(self.timer.read(o)),
             Some(Register::Power(_)) => Ok(Word::ZERO),
             Some(Register::Interrupt(PENDING)) => Ok(self.pending()),
-            Some(Register::Interrupt(_)) => Ok(self.interrupts.enable()),
+            Some(Register::Interrupt(ENABLE)) => Ok(self.interrupts.enable()),
+            Some(Register::Interrupt(HARTS)) => Ok(Word::from(i32::from(self.harts))),
+            Some(Register::Interrupt(o)) => Ok(self.interrupts.read_call(o)),
             Some(Register::Disk(o)) => Ok(self.disk.read(o)),
             Some(Register::Rtc(o)) => Ok(self.rtc.read(o)),
             Some(Register::Screen(o)) => Ok(self.screen.read(o)),
@@ -249,10 +253,31 @@ impl<R: Input, W: Write> Board<R, W> {
     }
 }
 
-/// The full platform: a hart and its board.
+/// Lets `hart` take a ready interrupt or execute one instruction. Returns
+/// why the machine stops, if it does, and whether it was an instruction.
+#[inline]
+fn one<R: Input, W: Write>(hart: &mut Hart, board: &mut Board<R, W>) -> (Option<Stop>, bool) {
+    if let Some(interrupt) = hart.pending_interrupt() {
+        let trap = Trap {
+            cause: crate::trap::Cause::Interrupt(interrupt),
+            pc: hart.pc(),
+            word: None,
+        };
+        (deliver(hart, trap), false)
+    } else {
+        let result = hart.step(board);
+        (result.err().and_then(|trap| deliver(hart, trap)), true)
+    }
+}
+
+/// The full platform: its harts and its board.
 #[derive(Debug)]
 pub struct System<R, W> {
-    hart: Hart,
+    /// Hart 0 is there from [`System::boot`] on, the others from
+    /// [`System::set_harts`].
+    harts: Vec<Hart>,
+    /// Of several harts, which wait in a `WFI`.
+    parked: [bool; MAX_HARTS],
     board: Board<R, W>,
     steps: u64,
     /// In real-time mode, when the machine started.
@@ -264,6 +289,10 @@ pub struct System<R, W> {
     /// Whether the last step waited in a `WFI`.
     waited: bool,
 }
+
+/// How many instructions a hart may execute in its turn, when there are
+/// several (ADR-0112): 3⁵.
+pub const TURN: u32 = 243;
 
 /// How many steps run between two looks at the host's clock in real-time
 /// mode.
@@ -305,7 +334,8 @@ impl<R: Input, W: Write> System<R, W> {
             .set(Reg::A1, kernel.map_or(Word::ZERO, |k| k.entry));
         hart.regs.set(Reg::A2, end);
         Ok(Self {
-            hart,
+            harts: vec![hart],
+            parked: [false; MAX_HARTS],
             board: Board {
                 ram,
                 console: Console::new(input, output),
@@ -316,6 +346,7 @@ impl<R: Input, W: Write> System<R, W> {
                 rtc: Rtc::default(),
                 screen: Screen::default(),
                 pointer: Pointer::default(),
+                harts: 1,
                 dma: false,
                 touched: Cell::new(true),
             },
@@ -325,6 +356,25 @@ impl<R: Input, W: Write> System<R, W> {
             since_poll: 0,
             waited: false,
         })
+    }
+
+    /// Gives the machine `n` harts, all in the reset state (spec §9.9). Only
+    /// before it runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is not in 1 … [`MAX_HARTS`], or the machine has run.
+    pub fn set_harts(&mut self, n: usize) {
+        assert!((1..=MAX_HARTS).contains(&n), "a machine has 1 to 9 harts");
+        assert_eq!(self.steps, 0, "the machine has run");
+        self.harts.truncate(1);
+        for i in 1..n as u8 {
+            let mut hart = Hart::numbered(self.harts[0].pc(), i);
+            hart.regs = self.harts[0].regs.clone();
+            hart.regs.set(Reg::A0, Word::from(i32::from(i)));
+            self.harts.push(hart);
+        }
+        self.board.harts = n as u8;
     }
 
     /// Turns real-time mode on or off. In it, `TIME` follows the host's
@@ -354,7 +404,7 @@ impl<R: Input, W: Write> System<R, W> {
     /// or for [`LONGEST_WAIT`].
     fn wait(&mut self, start: Instant) {
         self.board.touched.set(true);
-        if self.hart.interrupt_ready() {
+        if self.harts.iter().any(Hart::interrupt_ready) {
             return; // since before the `WFI`
         }
         let limit = Instant::now() + LONGEST_WAIT;
@@ -362,7 +412,7 @@ impl<R: Input, W: Write> System<R, W> {
             self.board.pointer.poll();
             self.board.timer.advance_to(Self::host_ticks(start));
             self.board.advance_disk();
-            if self.board.timer.pending() || self.board.external() {
+            if self.timer_due() || self.board.external() {
                 return;
             }
             let now = Instant::now();
@@ -376,6 +426,11 @@ impl<R: Input, W: Write> System<R, W> {
             }
             thread::sleep(nap);
         }
+    }
+
+    /// Whether the timer interrupt of some hart is pending.
+    fn timer_due(&self) -> bool {
+        (0..self.harts.len()).any(|i| self.board.timer.pending(i))
     }
 
     /// What the screen shows now: the framebuffer and the cursor
@@ -411,9 +466,14 @@ impl<R: Input, W: Write> System<R, W> {
         self.board.rtc = Rtc::new(seconds);
     }
 
-    /// The hart.
-    pub const fn hart(&self) -> &Hart {
-        &self.hart
+    /// Hart 0.
+    pub fn hart(&self) -> &Hart {
+        &self.harts[0]
+    }
+
+    /// The harts, in the order of their numbers and of their turns.
+    pub fn harts(&self) -> &[Hart] {
+        &self.harts
     }
 
     /// The board: RAM and devices.
@@ -426,58 +486,47 @@ impl<R: Input, W: Write> System<R, W> {
         self.board.console.into_output()
     }
 
-    /// The number of instructions executed so far.
+    /// The number of instructions executed so far; with several harts, those of
+    /// the one that executed most in each round, so that it goes as `TIME` does.
     pub const fn steps(&self) -> u64 {
         self.steps
     }
 
     /// Takes a ready interrupt or executes one instruction, then advances
-    /// the timer by one tick (spec §9.8).
+    /// the timer by one tick (spec §9.8). With several harts, does a round.
     ///
     /// # Errors
     ///
     /// Returns a host I/O error from the console.
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
-        self.board.advance_disk();
-        if core::mem::take(&mut self.board.dma) {
-            self.hart.clear_reservation();
+        if self.harts.len() > 1 {
+            return self.round(TURN);
         }
-        let timer = self.board.timer.pending();
-        self.hart.csrs.set_pending(Interrupt::MachineTimer, timer);
+        self.board.advance_disk();
+        let hart = &mut self.harts[0];
+        if core::mem::take(&mut self.board.dma) {
+            hart.clear_reservation();
+        }
+        let timer = self.board.timer.pending(0);
+        hart.csrs.set_pending(Interrupt::MachineTimer, timer);
         let looked = self.board.touched.replace(false);
         if looked {
             let external = self.board.external();
-            self.hart.csrs.set_external(external);
+            hart.csrs.set_external(external);
+            let called = self.board.interrupts.called(0);
+            hart.csrs.set_pending(Interrupt::MachineSoftware, called);
             if self.board.interrupts.enabled(Source::Console) && self.board.console.must_poll() {
                 self.board.touched.set(true); // look again at the next step
             }
         }
-        let stop = if let Some(interrupt) = self.hart.pending_interrupt() {
-            let trap = Trap {
-                cause: crate::trap::Cause::Interrupt(interrupt),
-                pc: self.hart.pc(),
-                word: None,
-            };
-            deliver(&mut self.hart, trap)
-        } else {
-            let result = self.hart.step(&mut self.board);
-            self.steps += 1;
-            result.err().and_then(|trap| deliver(&mut self.hart, trap))
-        };
+        let (stop, executed) = one(hart, &mut self.board);
+        self.steps += u64::from(executed);
         if core::mem::take(&mut self.board.dma) {
-            self.hart.clear_reservation();
+            hart.clear_reservation();
         }
-        let waited = self.hart.take_wfi();
+        let waited = hart.take_wfi();
         self.waited = waited;
-        self.since_poll += 1;
-        if self.since_poll >= SYNC_STEPS {
-            self.since_poll = 0;
-            let before = self.board.pointer.pending();
-            self.board.pointer.poll();
-            if self.board.pointer.pending() != before || self.board.console.is_asynchronous() {
-                self.board.touched.set(true);
-            }
-        }
+        self.poll_host(1);
         match self.realtime {
             None => self.board.timer.tick(),
             Some(start) => {
@@ -497,6 +546,26 @@ impl<R: Input, W: Write> System<R, W> {
             }
             return Ok(stop);
         }
+        self.outcome(stop)
+    }
+
+    /// Takes in what the host gave the pointer and the console, if `steps`
+    /// more make it time to.
+    fn poll_host(&mut self, steps: u32) {
+        self.since_poll += steps;
+        if self.since_poll >= SYNC_STEPS {
+            self.since_poll = 0;
+            let before = self.board.pointer.pending();
+            self.board.pointer.poll();
+            if self.board.pointer.pending() != before || self.board.console.is_asynchronous() {
+                self.board.touched.set(true);
+            }
+        }
+    }
+
+    /// What stops the machine, after a device may have changed: an error of
+    /// the host, `EXIT`, or else `stop`.
+    fn outcome(&mut self, stop: Option<Stop>) -> io::Result<Option<Stop>> {
         if let Some(e) = self.board.console.take_error() {
             return Err(e);
         }
@@ -514,26 +583,101 @@ impl<R: Input, W: Write> System<R, W> {
         Ok(stop)
     }
 
+    /// Shows the harts what the devices say now: their interrupts.
+    fn look(&mut self) {
+        self.board.touched.set(false);
+        for (i, hart) in self.harts.iter_mut().enumerate() {
+            let timer = self.board.timer.pending(i);
+            hart.csrs.set_pending(Interrupt::MachineTimer, timer);
+            let called = self.board.interrupts.called(i);
+            hart.csrs.set_pending(Interrupt::MachineSoftware, called);
+        }
+        // The sources are for hart 0 (spec §9.8).
+        let external = self.board.external();
+        self.harts[0].csrs.set_external(external);
+    }
+
+    /// One round of several harts (ADR-0112): each in turn executes up to
+    /// `turn` instructions, or up to its `WFI`. `TIME` stands still meanwhile,
+    /// and then moves by as many as the hart that executed most did.
+    fn round(&mut self, turn: u32) -> io::Result<Option<Stop>> {
+        self.board.advance_disk();
+        self.look();
+        let mut most = 0;
+        for i in 0..self.harts.len() {
+            // What the others stored since its last turn may have been to the
+            // word that it reserved (spec §8.11).
+            self.harts[i].clear_reservation();
+            let mut done = 0;
+            while done < turn {
+                if self.board.touched.get() {
+                    self.look();
+                }
+                let hart = &mut self.harts[i];
+                if self.parked[i] && !hart.interrupt_ready() {
+                    break;
+                }
+                self.parked[i] = false;
+                if hart.pending_interrupt().is_none() {
+                    done += hart.run_blocks(&mut self.board, turn - done);
+                    if done >= turn {
+                        break;
+                    }
+                }
+                let (stop, _) = one(hart, &mut self.board);
+                done += 1;
+                if core::mem::take(&mut self.board.dma) {
+                    hart.clear_reservation();
+                }
+                self.parked[i] = hart.take_wfi();
+                if stop.is_some() || self.board.touched.get() {
+                    let stop = self.outcome(stop)?;
+                    if stop.is_some() {
+                        self.steps += u64::from(most.max(done));
+                        return Ok(stop);
+                    }
+                }
+            }
+            most = most.max(done);
+        }
+        // While all wait, the time goes on as if one did not.
+        let waited = most == 0;
+        let ticks = if waited { turn } else { most };
+        self.steps += u64::from(ticks);
+        self.waited = waited;
+        self.poll_host(ticks);
+        match self.realtime {
+            None => self.board.timer.advance(ticks),
+            Some(start) if waited => self.wait(start),
+            Some(start) => self.board.timer.advance_to(Self::host_ticks(start)),
+        }
+        Ok(None)
+    }
+
     /// Executes instructions in blocks (ADR-0056), as many as are certain
     /// to need nothing of [`System::step`]: no interrupt to take, no device
     /// to look at, no look at the host due. At most `limit`.
     fn run_blocks(&mut self, limit: u64) {
-        if self.board.touched.get() || self.hart.pending_interrupt().is_some() {
+        if self.harts.len() > 1 {
+            return; // a round does it
+        }
+        let hart = &mut self.harts[0];
+        if self.board.touched.get() || hart.pending_interrupt().is_some() {
             return;
         }
         // The step after these polls the host.
         let mut budget = limit.min(u64::from(SYNC_STEPS - 1 - self.since_poll));
         // Once `mip` shows the timer's interrupt, only a write to `TIMECMP`
         // changes it. Until then, the step after these looks at the timer.
-        let seen = self.hart.csrs.shows_pending(Interrupt::MachineTimer);
-        if !seen && self.board.timer.pending() {
+        let seen = hart.csrs.shows_pending(Interrupt::MachineTimer);
+        if !seen && self.board.timer.pending(0) {
             return;
         }
         if self.realtime.is_some() {
             budget = budget.min(u64::from(SYNC_STEPS - 1 - self.since_sync));
         } else {
             if !seen {
-                budget = budget.min(self.board.timer.ticks_left());
+                budget = budget.min(self.board.timer.ticks_left(0));
             }
             let now = self.board.timer.read(TIME);
             if let Some(ticks) = self.board.disk.ticks_left(now) {
@@ -543,7 +687,7 @@ impl<R: Input, W: Write> System<R, W> {
         if budget == 0 {
             return;
         }
-        let done = self.hart.run_blocks(&mut self.board, budget as u32);
+        let done = hart.run_blocks(&mut self.board, budget as u32);
         self.steps += u64::from(done);
         self.since_poll += done;
         match self.realtime {
@@ -590,6 +734,13 @@ impl<R: Input, W: Write> System<R, W> {
                 self.board.console.flush()?;
                 return Ok(Stop::StepLimit);
             }
+            if self.harts.len() > 1 {
+                let left = limit.map_or(u64::MAX, |limit| limit - self.steps);
+                if let Some(stop) = self.round(left.min(u64::from(TURN)) as u32)? {
+                    return Ok(stop);
+                }
+                continue;
+            }
             // One instruction of the limit is left for `step`.
             self.run_blocks(limit.map_or(u64::MAX, |limit| limit - self.steps - 1));
             if let Some(stop) = self.step()? {
@@ -618,7 +769,12 @@ mod tests {
         assert_eq!(register(w(-6561)), Some(Register::Power(0)));
         assert_eq!(register(w(-6558)), None);
         assert_eq!(register(w(-8745)), Some(Register::Interrupt(3)));
-        assert_eq!(register(w(-8742)), None);
+        assert_eq!(register(w(-8742)), Some(Register::Interrupt(6)));
+        // CALL of hart 8, and nothing after it.
+        assert_eq!(register(w(-8715)), Some(Register::Interrupt(33)));
+        assert_eq!(register(w(-8712)), None);
+        assert_eq!(register(w(-4347)), Some(Register::Timer(27)));
+        assert_eq!(register(w(-4344)), None);
         assert_eq!(register(w(-10923)), Some(Register::Disk(12)));
         assert_eq!(register(w(-10920)), None);
         assert_eq!(register(w(-13122)), Some(Register::Rtc(0)));
