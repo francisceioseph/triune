@@ -750,6 +750,8 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_device("/dev/null", 4).map_err(err)?;
     let processes = fs.add_device("/dev/processes", 8).map_err(err)?;
     fs.set_mode(processes, 0o444);
+    let network = fs.add_device("/dev/network", 9).map_err(err)?;
+    fs.set_mode(network, 0o644);
     add_terminals(&mut fs).map_err(err)?;
     let tmp = fs.mkdir("/tmp").map_err(err)?;
     fs.set_mode(tmp, 0o1777);

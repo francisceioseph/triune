@@ -1,6 +1,6 @@
 /* file.c: open files. A file is a pipe, an inode, a socket, or a device; several
    descriptors, in one process or several, may share it. */
-#include "kernel.h"
+#include "net.h"
 
 static struct file files[NFILE];
 
@@ -73,6 +73,8 @@ word fileread(struct file *f, word dst, word n) {
             return pointerread(dst, n, f->nonblock);
         if (f->ip->major == PROCESSES_MAJOR)
             return proc_table(dst, n, &f->off);
+        if (f->ip->major == NETWORK_MAJOR)
+            return net_table(dst, n, &f->off);
         if (f->ip->major == NULL_MAJOR)
             return 0;
         return -EINVAL;
@@ -106,6 +108,8 @@ word filewrite(struct file *f, word src, word n) {
             return screenwrite(src, n);
         if (f->ip->major == NULL_MAJOR)
             return n;             /* takes everything, and does not look at it */
+        if (f->ip->major == NETWORK_MAJOR)
+            return net_change(src, n);
         return -EINVAL;
     }
     if (f->type == FD_INODE) {

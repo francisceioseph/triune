@@ -1,0 +1,100 @@
+- names
+two http: 1/6 10.0.0.2:80 1/6 10.0.0.3:80
+DEUX www: 1/6 10.0.0.2:80 named
+dos 80: Name or service not known
+three 80: Name or service not known
+two 80: Name or service not known
+10.0.0.9 domain: 2/17 10.0.0.9:53
+10.0.0.9 domain: Servname not supported for ai_socktype
+10.0.0.9 65536: Servname not supported for ai_socktype
+- 81: 1/6 0.0.0.0:81 2/17 0.0.0.0:81
+- 81: 2/17 127.0.0.1:81
+- -: Name or service not known
+0 two http
+0 10.0.0.4 81
+-12
+-2
+4030201 201 fedcba98
+1 0 0 0
+10.0.0.255
+no room
+1 7f000001
+0 0 0
+- udp
+bind(a, NAME(to)): ok
+bind(b, NAME(to)): Address already in use
+send(b, "x", 1, 0): Destination address required
+sendto(b, "hello", 5, 0, NAME(to)): ok
+sendto(b, "", 0, 0, NAME(to)): ok
+sendto(b, "a longer one", 12, 0, NAME(to)): ok
+5 hello 16
+from 127.0.0.1:any
+5
+0
+4 a lo cut 16
+recv(a, buf, sizeof buf, MSG_DONTWAIT): Resource temporarily unavailable
+sendto(b, buf, 1473, 0, NAME(to)): Message too long
+sendto(b, buf, 1472, 0, NAME(to)): ok
+1472
+5 of 10
+connect(b, NAME(none)): ok
+send(b, "x", 1, 0): ok
+recv(b, buf, 1, 0): Connection refused
+getpeername(b, (struct sockaddr *)&from, &n): ok
+peer 127.0.0.1:given
+getsockname(b, (struct sockaddr *)&from, &n): ok
+name 127.0.0.1:any
+getpeername(a, (struct sockaddr *)&from, &n): Transport endpoint is not connected
+sendto(a, "x", 1, 0, NAME(far)): Network is unreachable
+sendto(a, "x", 1, 0, (struct sockaddr *)&far, 8): Invalid argument
+listen(a, 1): Operation not supported
+- echo
+sendto(s, q, sizeof q, 0, NAME(to)): Invalid argument
+sendto(s, q, sizeof q, 0, NAME(to)): ok
+24 octets: type 0, number 9, last 77
+- errors
+socket(AF_INET, 9, 0): Socket type not supported
+socket(AF_INET, SOCK_STREAM, IPPROTO_UDP): Protocol not supported
+socket(10, SOCK_STREAM, 0): Address family not supported by protocol
+read(s, &c, 1): Transport endpoint is not connected
+send(s, "x", 1, MSG_NOSIGNAL): Transport endpoint is not connected
+shutdown(s, SHUT_WR): Transport endpoint is not connected
+accept(s, NULL, NULL): Invalid argument
+connect(s, NAME(none)): Connection refused
+connect(s, NAME(far)): Network is unreachable
+bind(s, NAME(other)): Invalid argument
+connect(s, NAME(none)): ok
+connect(s, NAME(none)): Transport endpoint is already connected
+bind(two, NAME(none)): Address already in use
+listen(s, 1): Invalid argument
+setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on): ok
+getsockopt(s, IPPROTO_TCP, TCP_NODELAY, &v, &n): ok
+1
+setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on): ok
+setsockopt(s, SOL_SOCKET, 77, &on, sizeof on): Protocol not available
+getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &v, &n): ok
+1
+- tcp
+accepted from 127.0.0.1:any
+at 127.0.0.1:given
+server: 28000, sum 3568128
+client: 28000 back, sum 3568128
+- closed by the other side
+read(s, buf, 1): Connection reset by peer
+send(s, "x", 1, MSG_NOSIGNAL): Broken pipe
+in 1 out 1 hup 0
+3 0
+write(s, "x", 1): Connection reset by peer
+write(s, "x", 1): Broken pipe
+read(s, buf, 1): Connection reset by peer
+- without waiting
+accept(l, NULL, NULL): Resource temporarily unavailable
+poll 1
+read(c, buf, 1): Resource temporarily unavailable
+Resource temporarily unavailable, both rings full: 1
+poll 0
+poll 1
+none 0 address 0.0.0.0/24 gateway 0.0.0.0 received 0 sent 0 lost 5
+write(fd, "x", 1): Bad file descriptor
+write(fd, "address 10.0.0.9/24", 19): No such device
+write(fd, "address 10.0.0.0/24", 19): Invalid argument

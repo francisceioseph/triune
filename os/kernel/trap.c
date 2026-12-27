@@ -1,5 +1,5 @@
 /* trap.c: traps from U and from S, and device interrupts. */
-#include "kernel.h"
+#include "net.h"
 
 #define PENDING ((volatile word *)(word)-8748)   /* interrupt controller (spec §9.8) */
 #define ENABLE ((volatile word *)(word)-8745)
@@ -16,16 +16,19 @@
 #define SIGFPE 8
 #define SIGSEGV 11
 
-static word console_on, pointer_on;
+static word console_on, pointer_on, network_on;
 
-/* Enables source (SOURCE_CONSOLE or SOURCE_POINTER) if on, else disables
-   it, and leaves the other as it is. */
+/* Enables source if on, else disables it, and leaves the others as they are. That of
+   the disk is always on. */
 void source_enable(word source, word on) {
     if (source == SOURCE_CONSOLE)
         console_on = on;
     else if (source == SOURCE_POINTER)
         pointer_on = on;
-    *ENABLE = console_on * SOURCE_CONSOLE + SOURCE_DISK + pointer_on * SOURCE_POINTER;
+    else if (source == SOURCE_NETWORK)
+        network_on = on;
+    *ENABLE = console_on * SOURCE_CONSOLE + SOURCE_DISK + pointer_on * SOURCE_POINTER
+            + network_on * SOURCE_NETWORK;
 }
 
 /* Whether trit n of v is 1. */
@@ -57,6 +60,7 @@ static word devintr(word cause) {
         signal_tick();
         consoletick();
         tty_tick();
+        net_tick();
         pollwake();
         return 2;
     }
@@ -72,6 +76,8 @@ static word devintr(word cause) {
             pointerintr();
         if (keys || pointer)
             pollwake();
+        if (trit_set(pending, 5))
+            net_intr();
         if (trit_set(pending, 2)) {
             diskintr();
             return 2;

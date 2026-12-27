@@ -1,0 +1,6 @@
+# The machines of the network: an address, and the names it has here. On one cable
+# station N is 10.0.0.N unless `net` said otherwise.
+127.0.0.1 localhost
+10.0.0.1 one
+10.0.0.2 two
+10.0.0.3 three

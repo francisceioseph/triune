@@ -1,0 +1,79 @@
+// net: shows the network of this machine, or changes its address:
+//
+//     net
+//     net address A.B.C.D/N [gateway A.B.C.D]
+//
+// Without arguments it shows the address, what the card sent and received, and
+// the programs that use the network: the protocol, this side, the other side, the
+// state and the user. A state is one of TCP, or "open". N says how many bits of the
+// address all machines on the cable share; the gateway is the machine that passes on
+// what goes elsewhere. Only root may change it. Without a change station N, the number
+// that the cable gave the machine, has the address 10.0.0.N/24.
+module Net;
+
+import System;
+
+// "host port" as one word, where 0 is any.
+func place(_ host: TOString, _ port: TOString) -> TOString {
+    TOString h = host.isEqual("0.0.0.0") ? "*" : host;
+    return h.appending(":").appending(port.isEqual("0") ? "*" : port);
+}
+
+func show() throws {
+    TOFile f = try TOFile.reading("/dev/network");
+    TOFile out = TOFile.standardOutput();
+    bool first = true;
+    bool any = false;
+    while (true) {
+        guard let line = try f.readLine() else {
+            return;
+        }
+        TOArray<TOString> w = line.withoutNewLine().components(separatedBy: " ");
+        if (first) {
+            first = false;
+            // "station N address A gateway G received R sent S lost L"
+            if (w.at(0).isEqual("none")) {
+                try out.write("no cable\n");
+                continue;
+            }
+            TOString way = w.at(5).isEqual("0.0.0.0") ? "" : ", gateway ".appending(w.at(5));
+            try out.write("station \(w.at(1)), address \(w.at(3))\(way)\n");
+            try out.write("\(w.at(7)) frames received, \(w.at(9)) sent, \(w.at(11)) lost\n");
+            continue;
+        }
+        if (!any) {
+            any = true;
+            try out.write("\nPROTO THIS SIDE             OTHER SIDE            STATE        USER\n");
+        }
+        // The protocol, a host and a port twice, the state, the user, and what waits.
+        TOString user = TOUser.name(ofUser: (int)w.at(6).longValue());
+        try out.write(w.at(0).filled(toWidth: 6)
+            .appending(place(w.at(1), w.at(2)).filled(toWidth: 22))
+            .appending(place(w.at(3), w.at(4)).filled(toWidth: 22))
+            .appending(w.at(5).filled(toWidth: 13)).appending(user).appending("\n"));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> args = TOProcess.arguments(argc: argc, argv: argv);
+    int n = args.count();
+    do {
+        if (n == 1) {
+            try show();
+            return 0;
+        }
+        if ((n != 3 && n != 5) || !args.at(1).isEqual("address") || (n == 5 && !args.at(3).isEqual("gateway"))) {
+            return usage("net [address A.B.C.D/N [gateway A.B.C.D]]");
+        }
+        TOArray<TOString> words = TOArray();
+        for (int i = 1; i < n; i++) {
+            words.add(args.at(i));
+        }
+        TOFile f = try TOFile.writing("/dev/network");
+        try f.write(words.joined(separator: " "));
+    } catch let e {
+        e.report(program: "net");
+        return 1;
+    }
+    return 0;
+}

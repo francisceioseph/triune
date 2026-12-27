@@ -1,0 +1,7 @@
+# The names of ports.
+echo 7/udp
+discard 9/udp
+domain 53/tcp
+domain 53/udp
+http 80/tcp www
+https 443/tcp

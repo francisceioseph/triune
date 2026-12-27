@@ -1,4 +1,5 @@
-/* <sys/socket.h>: sockets, of which there are local streams (ADR-0098). */
+/* <sys/socket.h>: sockets: local streams (ADR-0098), and streams and datagrams of the
+   network (ADR-0117). */
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
 #include <sys/types.h>
@@ -8,6 +9,9 @@ typedef unsigned short sa_family_t;
 #define AF_UNSPEC 0
 #define AF_UNIX 1
 #define AF_LOCAL AF_UNIX
+#define AF_INET 2
+#define PF_UNSPEC AF_UNSPEC
+#define PF_INET AF_INET
 #define PF_UNIX AF_UNIX
 #define PF_LOCAL AF_UNIX
 #define SOCK_STREAM 1

@@ -49,6 +49,8 @@ int *__errno(void);              /* each thread has its own (ADR-0114) */
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98
 #define EADDRNOTAVAIL 99
+#define ENETDOWN 100
+#define ENETUNREACH 101
 #define ECONNABORTED 103
 #define ECONNRESET 104
 #define ENOBUFS 105
@@ -57,6 +59,7 @@ int *__errno(void);              /* each thread has its own (ADR-0114) */
 #define ETOOMANYREFS 109
 #define ETIMEDOUT 110
 #define ECONNREFUSED 111
+#define EHOSTUNREACH 113
 #define EALREADY 114
 #define EINPROGRESS 115
 #define EWOULDBLOCK EAGAIN

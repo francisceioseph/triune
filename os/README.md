@@ -22,6 +22,7 @@ A small Unix-like operating system for TRIUNE, written in Tri-C: a monolithic ke
 | [tests/sh.rs](tests/sh.rs), [tests/ports.rs](tests/ports.rs) | tests that compare the shell with `dash`, and the programs of `ports/` with the same on Linux |
 | [tests/utilities.rs](tests/utilities.rs) | scripts that use the utilities, whose output is that of the same script on the host with those of GNU |
 | [tests/session.rs](tests/session.rs) | `init`, `login`, `passwd` and `su`, with someone at the keyboard |
+| [tests/network.rs](tests/network.rs) | two machines and a cable, which may lose frames |
 | [tests/journal.rs](tests/journal.rs) | stops the machine after each write to the disk, and checks the file system each time |
 | [tests/objc.rs](tests/objc.rs) | tests of `libtobjc`, the [TObjC](../tobjc/README.md) runtime, on the system |
 
@@ -33,7 +34,7 @@ Only critical programs are in C ([ADR-0101](../docs/adr/0101-tobjc-unless-critic
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `describe`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `nice`, `printf`, `ps`, `pwd`, `readlink`, `renice`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `window`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
+| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `describe`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `nc`, `net`, `nice`, `ping`, `printf`, `ps`, `pwd`, `readlink`, `renice`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `window`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `windows` | TObjC, over `Canvas` | the window server: it has the screen, the keys and the mouse, and joins the windows of the programs that connect to its socket ([ADR-0099](../docs/adr/0099-window-server.md)) |
 | `workspace` | TObjC, over `Programs` | the desktop on the screen: folders, and a Dock that starts the programs of `/apps`, each a process with its own windows and menu (milestones M15 to M27, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0062](../docs/adr/0062-the-workspace.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0099](../docs/adr/0099-window-server.md)) |
@@ -105,7 +106,8 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 | `screen.c`, `poll.c` | `/dev/screen` and `/dev/pointer` (ADR-0055), and `ppoll` |
 | `tty.c` | terminals: the line discipline, sessions, pseudo-terminals ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)) |
 | `console.c`, `disk.c` | the drivers of the console and of the disk |
-| `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c`, `socket.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes, local sockets ([ADR-0098](../docs/adr/0098-local-sockets.md)) |
+| `bio.c`, `log.c`, `fs.c`, `file.c`, `pipe.c`, `socket.c` | the block cache, the journal ([ADR-0084](../docs/adr/0084-a-journal.md)), the file system, open files, pipes, the calls of sockets and the local ones ([ADR-0098](../docs/adr/0098-local-sockets.md)) |
+| `net.c`, `tcp.c` | the network ([ADR-0117](../docs/adr/0117-the-network-in-the-kernel.md)) |
 | `printf.c`, `string.c` | output and memory routines |
 
 Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):

@@ -1,0 +1,90 @@
+// ping: asks a machine of the network whether it is there:
+//
+//     ping [-c COUNT] [-s SIZE] HOST
+//
+// Sends a question of SIZE octets, 56 without -s, each second and tells the answers
+// and how long they took, until COUNT were sent or Ctrl-C. HOST is a name of
+// /etc/hosts or an address, as 10.0.0.2. Returns 0 if there was an answer.
+module Ping;
+
+import System;
+
+cimport "signal.h";
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "ping [-c COUNT] [-s SIZE] HOST";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "c:s:");
+    long count = 0;
+    int size = 56;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'c') {
+            count = options.value().longValue();
+        } else if (c == 's') {
+            size = (int)options.value().longValue();
+        } else {
+            return usage(form);
+        }
+    }
+    TOArray<TOString> rest = options.rest();
+    if (rest.count() != 1 || count < 0 || size < 0 || size > 1472) {
+        return usage(form);
+    }
+    int sent = 0;
+    int answers = 0;
+    do {
+        TOArray<TOAddress> all = try TOAddress.find(rest.at(0), "0");
+        TOAddress to = all.at(0);
+        TODatagrams box = try TODatagrams.echoes();
+        TOFile out = TOFile.standardOutput();
+        try out.write("\(rest.at(0)) is \(to.machine()): \(size) octets\n");
+        TOProcess.catchSignal(SIGINT);
+        while ((count == 0 || sent < count) && !TOProcess.hasCaught()) {
+            TOData question = TOData();
+            char head[8] = {8, 0, 0, 0, 0, 0, 0, 0};
+            head[6] = (char)(sent / 256 % 256);
+            head[7] = (char)(sent % 256);
+            question.append(octets: head, count: 8);
+            char one = 0;
+            for (int i = 0; i < size; i++) {
+                one = (char)(i % 256);
+                question.append(octets: &one, count: 1);
+            }
+            long start = TODate.clock();
+            long left = 1000;
+            do {
+                sent++;
+                try box.send(question, to: to);
+                while (left > 0) {
+                    TOData? came = try box.receive(within: (int)left);
+                    long now = TODate.clock();
+                    left = 1000 - (now - start);
+                    guard let answer = came else {
+                        break;
+                    }
+                    // One to an earlier question comes late, or twice.
+                    int number = answer.octet(at: 6) * 256 + answer.octet(at: 7);
+                    TOString late = number == (sent - 1) % 65536 ? "" : " late";
+                    TOString who = box.sender?.machine() ?? "";
+                    try out.write("\(answer.count() - 8) octets from \(who): number \(number + 1), \(now - start) ms\(late)\n");
+                    out.flush();
+                    if (late.length() == 0) {
+                        answers++;
+                    }
+                }
+            } catch let e {
+                if (!TOProcess.hasCaught()) {
+                    e.report(program: "ping");
+                    left = 1000 - (TODate.clock() - start);
+                }
+            }
+            if (left > 0 && (count == 0 || sent < count) && !TOProcess.hasCaught()) {
+                TODate.sleep(milliseconds: left);
+            }
+        }
+        try out.write("\(sent) sent, \(answers) answered\n");
+    } catch let e {
+        e.report(program: "ping");
+        return 2;
+    }
+    return answers > 0 ? 0 : 1;
+}

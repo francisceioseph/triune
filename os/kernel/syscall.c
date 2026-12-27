@@ -71,6 +71,7 @@ word sys_listen(void);
 word sys_connect(void);
 word sys_getsockname(void);
 word sys_getpeername(void);
+word sys_setsockopt(void);
 word sys_getsockopt(void);
 word sys_shutdown(void);
 word sys_sendmsg(void);
@@ -209,6 +210,7 @@ void syscall(void) {
     case 203: r = sys_connect(); break;
     case 204: r = sys_getsockname(); break;
     case 205: r = sys_getpeername(); break;
+    case 208: r = sys_setsockopt(); break;
     case 209: r = sys_getsockopt(); break;
     case 210: r = sys_shutdown(); break;
     case 211: r = sys_sendmsg(); break;

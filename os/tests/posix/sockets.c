@@ -351,7 +351,7 @@ static void wrong(void) {
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     char buf[4];
     int on = 1;
-    say("a family", socket(2, SOCK_STREAM, 0));
+    say("a family", socket(10, SOCK_STREAM, 0));
     say("a type", socket(AF_UNIX, SOCK_DGRAM, 0));
     say("a protocol", socket(AF_UNIX, SOCK_STREAM, 6));
     say("on a file", listen(0, 1));

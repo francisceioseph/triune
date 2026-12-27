@@ -206,6 +206,8 @@ char *strerror(int err) {
     case EAFNOSUPPORT: return "Address family not supported by protocol";
     case EADDRINUSE: return "Address already in use";
     case EADDRNOTAVAIL: return "Cannot assign requested address";
+    case ENETDOWN: return "Network is down";
+    case ENETUNREACH: return "Network is unreachable";
     case ECONNABORTED: return "Software caused connection abort";
     case ECONNRESET: return "Connection reset by peer";
     case ENOBUFS: return "No buffer space available";
@@ -214,6 +216,7 @@ char *strerror(int err) {
     case ETOOMANYREFS: return "Too many references: cannot splice";
     case ETIMEDOUT: return "Connection timed out";
     case ECONNREFUSED: return "Connection refused";
+    case EHOSTUNREACH: return "No route to host";
     case EALREADY: return "Operation already in progress";
     case EINPROGRESS: return "Operation now in progress";
     default: return "Unknown error";

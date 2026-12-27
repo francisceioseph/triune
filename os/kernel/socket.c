@@ -1,14 +1,20 @@
-/* socket.c: local sockets, AF_UNIX streams (ADR-0098). A connection is two
+/* socket.c: the calls about sockets. Those of the network, AF_INET, are in net.c
+   and tcp.c (ADR-0117); here are the local ones, AF_UNIX streams (ADR-0098). A
+   connection is two
    pipes, one each way, and two sockets that hold their ends. One that listens
    has a queue of those that were made for the programs that connected, until
    accept takes them.
 
    Descriptors go through a connection beside the octets: they hang on the pipe at
    the octet that they came with. */
-#include "kernel.h"
+#include "net.h"
 
+#define AF_UNSPEC 0
 #define AF_UNIX 1
+#define AF_INET 2
 #define SOCK_STREAM 1
+#define SOCK_DGRAM 2
+#define NAMEIN 16                 /* octets of a struct sockaddr_in */
 #define SOCK_NONBLOCK 2048
 #define SOCK_CLOEXEC 524288
 #define SHUT_RD 0
@@ -16,12 +22,17 @@
 #define SHUT_RDWR 2
 #define MSG_PEEK 2
 #define MSG_CTRUNC 8
+#define MSG_TRUNC 32
 #define MSG_DONTWAIT 64
 #define MSG_NOSIGNAL 16384
 #define MSG_CMSG_CLOEXEC 1073741824
 #define SOL_SOCKET 1
+#define SOL_TCP 6
+#define TCP_NODELAY 1
+#define SO_REUSEADDR 2
 #define SO_TYPE 3
 #define SO_ERROR 4
+#define SO_KEEPALIVE 9
 #define SO_PEERCRED 17
 #define SO_ACCEPTCONN 30
 #define NRIGHTS 32                /* messages with descriptors, on their way */
@@ -30,6 +41,7 @@
 
 struct socket {
     word used;
+    struct inet *inet;            /* of the network, which has the rest; or NULL */
     word listening, most, count;  /* the longest queue and this one */
     struct socket *queue, *next;
     struct pipe *in, *out;        /* NULL until it is connected */
@@ -92,6 +104,12 @@ static void disconnect(struct socket *s) {
 }
 
 void socket_close(struct socket *s) {
+    if (s->inet != NULL) {
+        inet_close(s->inet);
+        s->inet = NULL;
+        s->used = 0;
+        return;
+    }
     s->listening = 0;
     while (s->queue != NULL) {
         struct socket *t = s->queue;
@@ -107,16 +125,22 @@ void socket_close(struct socket *s) {
 }
 
 word socket_readable(struct socket *s) {
+    if (s->inet != NULL)
+        return inet_readable(s->inet);
     return s->listening ? (word)(s->queue != NULL) : s->in == NULL || pipe_readable(s->in);
 }
 
 word socket_writable(struct socket *s) {
+    if (s->inet != NULL)
+        return inet_writable(s->inet);
     return !s->listening && (s->in == NULL || pipe_writable(s->out));
 }
 
 /* Whether nothing goes either way, now or later. One that is not connected is
    over too, as in Linux. */
 word socket_over(struct socket *s) {
+    if (s->inet != NULL)
+        return inet_over(s->inet);
     return !s->listening && (s->in == NULL || (pipe_over(s->in) && pipe_over(s->out)));
 }
 
@@ -175,8 +199,25 @@ static word is_known(void) {
     return arg(2) == 0 ? 0 : -EPROTONOSUPPORT;
 }
 
+static word inet_new_socket(void) {
+    word type = (word)((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC));
+    if (type != SOCK_STREAM && type != SOCK_DGRAM)
+        return -ESOCKTNOSUPPORT;
+    struct socket *s = socket_new();
+    if (s == NULL)
+        return -ENFILE;
+    word err;
+    s->inet = inet_socket(type, arg(2), s, &err);
+    if (s->inet != NULL)
+        return socket_fd(s, arg(1));
+    s->used = 0;
+    return err;
+}
+
 /* socket(domain, type, protocol) */
 word sys_socket(void) {
+    if (arg(0) == AF_INET)
+        return inet_new_socket();
     word r = is_known();
     if (r < 0)
         return r;
@@ -186,6 +227,8 @@ word sys_socket(void) {
 
 /* socketpair(domain, type, protocol, fds) */
 word sys_socketpair(void) {
+    if (arg(0) == AF_INET)
+        return -EOPNOTSUPP;
     word r = is_known();
     if (r < 0)
         return r;
@@ -254,6 +297,33 @@ static word argname(char *name) {
     return k == 0 ? -EINVAL : 0;  /* there are no names outside the files */
 }
 
+/* The struct sockaddr_in at user address at, of n octets: 0, or −errno. */
+static word get_inet(word at, word n, word *host, word *port) {
+    tryte a[NAMEIN];
+    if (n < NAMEIN)
+        return -EINVAL;
+    if (copyin(myproc()->space, a, at, NAMEIN) < 0)
+        return -EFAULT;
+    for (word i = 0; i < 8; i++) {
+        if (a[i] < 0 || a[i] > 255)
+            return -EINVAL;
+    }
+    if (a[0] != AF_INET || a[1] != 0)
+        return -EAFNOSUPPORT;
+    *port = get16(a + 2);
+    *host = get32(a + 4);
+    return 0;
+}
+
+static word put_inet(word at, word host, word port) {
+    tryte a[NAMEIN];
+    memset_t(a, 0, NAMEIN);
+    a[0] = AF_INET;
+    put16(a + 2, port);
+    put32(a + 4, host);
+    return copyout(myproc()->space, at, a, NAMEIN) < 0 ? -EFAULT : 0;
+}
+
 /* bind(fd, address, length): makes a file of type socket, which connect finds. */
 word sys_bind(void) {
     struct file *f;
@@ -261,6 +331,11 @@ word sys_bind(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
+    if (s->inet != NULL) {
+        word host, port;
+        err = get_inet(arg(1), arg(2), &host, &port);
+        return err < 0 ? err : inet_bind(s->inet, host, port);
+    }
     char name[SOCKPATH + 1];
     err = argname(name);
     if (err < 0)
@@ -281,9 +356,12 @@ word sys_listen(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
+    word most = arg(1) < 1 ? 1 : arg(1) > MAXQUEUE ? MAXQUEUE : arg(1);
+    if (s->inet != NULL)
+        return inet_listen(s->inet, most);
     if (s->ip == NULL || s->in != NULL)
         return -EINVAL;
-    s->most = arg(1) < 1 ? 1 : arg(1) > MAXQUEUE ? MAXQUEUE : arg(1);
+    s->most = most;
     s->listening = 1;
     credentials(s, myproc());
     return 0;
@@ -304,6 +382,11 @@ word sys_connect(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
+    if (s->inet != NULL) {
+        word host, port;
+        err = get_inet(arg(1), arg(2), &host, &port);
+        return err < 0 ? err : inet_connect(s->inet, host, port, f->nonblock);
+    }
     char name[SOCKPATH + 1];
     err = argname(name);
     if (err < 0)
@@ -361,6 +444,41 @@ word sys_connect(void) {
     return 0;
 }
 
+/* Whether the program has room for one descriptor more: 0, or −errno. */
+static word has_room(void) {
+    word fd = fdfree();
+    if (fd < 0)
+        return fd;
+    struct file *room = filealloc();
+    if (room == NULL)
+        return -ENFILE;
+    fileclose(room);
+    return 0;
+}
+
+static word inet_accept(struct inet *l, word nonblock, word flags) {
+    if (l->protocol != P_TCP)
+        return -EOPNOTSUPP;
+    if (l->state != LISTEN)
+        return -EINVAL;
+    while (l->queue == NULL) {
+        if (nonblock)
+            return -EAGAIN;
+        if (interrupted())
+            return -ERESTART;
+        sleep(l);
+    }
+    word err = has_room();
+    if (err < 0)
+        return err;
+    struct socket *s = socket_new();
+    if (s == NULL)
+        return -ENFILE;
+    s->inet = tcp_accept(l);
+    s->inet->socket = s;
+    return socket_fd(s, flags);
+}
+
 /* accept4(fd, flags): a descriptor for the first in the queue. */
 word sys_accept4(void) {
     struct file *f;
@@ -368,7 +486,11 @@ word sys_accept4(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
-    if (((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) != 0 || !s->listening)
+    if (((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) != 0)
+        return -EINVAL;
+    if (s->inet != NULL)
+        return inet_accept(s->inet, f->nonblock, arg(1));
+    if (!s->listening)
         return -EINVAL;
     while (s->queue == NULL) {
         if (f->nonblock)
@@ -379,13 +501,9 @@ word sys_accept4(void) {
     }
     struct socket *t = s->queue;
     /* A program with no room for it leaves it in the queue. */
-    word fd = fdfree();
-    if (fd < 0)
-        return fd;
-    struct file *room = filealloc();
-    if (room == NULL)
-        return -ENFILE;
-    fileclose(room);
+    err = has_room();
+    if (err < 0)
+        return err;
     s->queue = t->next;
     t->next = NULL;
     s->count--;
@@ -394,13 +512,21 @@ word sys_accept4(void) {
 }
 
 /* getsockname(fd, buffer) and getpeername(fd, buffer): the path, with the 0 at
-   its end, in the SOCKPATH + 1 octets at buffer. */
+   its end, in the SOCKPATH + 1 octets at buffer, and 0; or for the network a struct
+   sockaddr_in, and its size. */
 static word name_of(word peer) {
     struct file *f;
     word err;
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
+    if (s->inet != NULL) {
+        struct inet *c = s->inet;
+        if (peer && c->peerport == 0)
+            return -ENOTCONN;
+        err = put_inet(arg(1), peer ? c->peer : c->host, peer ? c->peerport : c->port);
+        return err < 0 ? err : NAMEIN;
+    }
     if (peer && s->in == NULL)
         return -ENOTCONN;
     char *name = peer ? s->peer : s->name;
@@ -429,17 +555,22 @@ word sys_getsockopt(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
-    if (arg(1) != SOL_SOCKET)
-        return -ENOPROTOOPT;
+    struct inet *c = s->inet;
     word n = 4;
     tryte out[12];
-    if (arg(2) == SO_TYPE)
-        set_octets(out, SOCK_STREAM, 4);
-    else if (arg(2) == SO_ERROR)
-        set_octets(out, 0, 4);
-    else if (arg(2) == SO_ACCEPTCONN)
-        set_octets(out, s->listening, 4);
-    else if (arg(2) == SO_PEERCRED) {
+    if (c != NULL && c->protocol == P_TCP && arg(1) == SOL_TCP && arg(2) == TCP_NODELAY)
+        set_octets(out, c->prompt, 4);
+    else if (arg(1) != SOL_SOCKET)
+        return -ENOPROTOOPT;
+    else if (arg(2) == SO_TYPE)
+        set_octets(out, c != NULL && c->protocol != P_TCP ? (word)SOCK_DGRAM : (word)SOCK_STREAM, 4);
+    else if (arg(2) == SO_ERROR) {
+        set_octets(out, c != NULL ? -c->error : 0, 4);
+        if (c != NULL)
+            c->error = 0;
+    } else if (arg(2) == SO_ACCEPTCONN)
+        set_octets(out, c != NULL ? (word)(c->state == LISTEN) : s->listening, 4);
+    else if (arg(2) == SO_PEERCRED && c == NULL) {
         if (s->in == NULL)
             return -ENOTCONN;
         set_octets(out, s->pid, 4);
@@ -451,6 +582,25 @@ word sys_getsockopt(void) {
     return copyout(myproc()->space, arg(3), out, n) < 0 ? -EFAULT : 0;
 }
 
+/* setsockopt(fd, level, option, value): of the options of all sockets, those that change
+   nothing here; and TCP_NODELAY. */
+word sys_setsockopt(void) {
+    struct file *f;
+    word err;
+    struct socket *s = argsocket(&f, &err);
+    if (s == NULL)
+        return err;
+    struct inet *c = s->inet;
+    if (arg(1) == SOL_SOCKET && (arg(2) == SO_REUSEADDR || arg(2) == SO_KEEPALIVE))
+        return 0;
+    if (c == NULL || c->protocol != P_TCP || arg(1) != SOL_TCP || arg(2) != TCP_NODELAY)
+        return -ENOPROTOOPT;
+    c->prompt = (word)(arg(3) != 0);
+    tcp_output(c, 0);
+    net_run();
+    return 0;
+}
+
 /* shutdown(fd, how) */
 word sys_shutdown(void) {
     struct file *f;
@@ -460,6 +610,8 @@ word sys_shutdown(void) {
         return err;
     if (arg(1) < SHUT_RD || arg(1) > SHUT_RDWR)
         return -EINVAL;
+    if (s->inet != NULL)
+        return inet_shutdown(s->inet, (word)(arg(1) != SHUT_WR), (word)(arg(1) != SHUT_RD));
     if (s->in == NULL)
         return -ENOTCONN;
     if (arg(1) != SHUT_WR) {
@@ -495,6 +647,8 @@ static word send(struct socket *s, word src, word n, struct rights *r, word nonb
 }
 
 word socket_send(struct socket *s, word src, word n, word nonblock) {
+    if (s->inet != NULL)
+        return inet_send(s->inet, src, n, 0, 0, nonblock, 0);
     return send(s, src, n, NULL, nonblock, 0);
 }
 
@@ -529,6 +683,10 @@ static word receive(struct socket *s, word dst, word n, word nonblock, word peek
 
 /* A plain read: descriptors on the way are closed. */
 word socket_receive(struct socket *s, word dst, word n, word nonblock) {
+    if (s->inet != NULL) {
+        word host, port, cut;
+        return inet_receive(s->inet, dst, n, nonblock, 0, &host, &port, &cut);
+    }
     struct rights *r;
     word done = receive(s, dst, n, nonblock, 0, &r);
     if (r != NULL)
@@ -536,11 +694,13 @@ word socket_receive(struct socket *s, word dst, word n, word nonblock) {
     return done;
 }
 
-/* What sendmsg and recvmsg take: five words. */
+/* What sendmsg and recvmsg take: six words. */
 struct message {
     word data, size;
     word fds, count;              /* an array of int, and how many it has or has room for */
     word flags;                   /* what recvmsg found */
+    word name;                    /* a struct sockaddr_in: where to, or room for where
+                                     from; or 0 */
 };
 
 /* The rights that a message sends. */
@@ -594,14 +754,34 @@ word sys_sendmsg(void) {
         return -EFAULT;
     if (m.size < 0)
         return -EINVAL;
+    word nonblock = (word)(f->nonblock || (flags & MSG_DONTWAIT));
+    word quiet = (word)((flags & MSG_NOSIGNAL) != 0);
+    if (s->inet != NULL) {
+        word host = 0, port = 0;
+        if (m.count != 0)
+            return -EINVAL;
+        if (m.name != 0) {
+            if (s->inet->protocol == P_TCP)
+                return -EISCONN;
+            err = get_inet(m.name, NAMEIN, &host, &port);
+            if (err < 0)
+                return err;
+            if (port == 0 && s->inet->protocol == P_UDP)
+                return -EINVAL;
+            if (host == 0)
+                host = LOOPBACK;
+        }
+        return inet_send(s->inet, m.data, m.size, host, port, nonblock, quiet);
+    }
+    if (m.name != 0)
+        return -EISCONN;
     struct rights *r = NULL;
     if (m.count != 0) {
         r = collect(&m, &err);
         if (r == NULL)
             return err;
     }
-    word done = send(s, m.data, m.size, r, (word)(f->nonblock || (flags & MSG_DONTWAIT)),
-                     (word)((flags & MSG_NOSIGNAL) != 0));
+    word done = send(s, m.data, m.size, r, nonblock, quiet);
     if (done < 0 && r != NULL)
         rights_free(r);
     return done;
@@ -624,14 +804,24 @@ word sys_recvmsg(void) {
         return -EFAULT;
     if (m.size < 0 || m.count < 0)
         return -EINVAL;
-    struct rights *r;
-    word done = receive(s, m.data, m.size, (word)(f->nonblock || (flags & MSG_DONTWAIT)),
-                        (word)((flags & MSG_PEEK) != 0), &r);
+    struct rights *r = NULL;
+    word nonblock = (word)(f->nonblock || (flags & MSG_DONTWAIT));
+    word peek = (word)((flags & MSG_PEEK) != 0);
+    word done, cut = 0;
+    if (s->inet != NULL) {
+        word host, port;
+        done = inet_receive(s->inet, m.data, m.size, nonblock, peek, &host, &port, &cut);
+        if (done >= 0 && m.name != 0 && s->inet->protocol != P_TCP
+            && put_inet(m.name, host, port) < 0)
+            return -EFAULT;
+    } else {
+        done = receive(s, m.data, m.size, nonblock, peek, &r);
+    }
     if (done < 0)
         return done;
     word room = m.count;
     m.count = 0;
-    m.flags = 0;
+    m.flags = cut > 0 ? (word)MSG_TRUNC : (word)0;
     if (r != NULL) {
         tryte fds[4 * NPASS];
         for (word i = 0; i < r->count && i < room; i++) {

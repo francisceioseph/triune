@@ -1,0 +1,80 @@
+// nc: joins its input and output to a connection of the network:
+//
+//     nc HOST PORT
+//     nc -l PORT
+//
+// Sends standard input to a program at a port of another machine, and writes what
+// comes back, until both have ended; a keyboard need not end. With -l it waits for one connection to PORT
+// of this machine instead. So "nc -l 9000 > file" on one and "nc one 9000 < file" on
+// the other copy a file. PORT is a number or a name of /etc/services.
+module Nc;
+
+import System;
+
+cimport "signal.h";
+
+func copy(_ a: TOFile, _ b: TOFile) throws {
+    for (;;) {
+        TOData d = try a.read(max: 1460);
+        if (d.count() == 0) {
+            return;
+        }
+        try b.write(data: d);
+        b.flush();
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "l");
+    bool listens = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'l') {
+            return usage("nc HOST PORT, or nc -l PORT");
+        }
+        listens = true;
+    }
+    TOArray<TOString> rest = options.rest();
+    if (rest.count() != (listens ? 1 : 2)) {
+        return usage("nc HOST PORT, or nc -l PORT");
+    }
+    int child = 0;
+    do {
+        TOFile? made = nil;
+        if (listens) {
+            TOArray<TOAddress> here = try TOAddress.find("0.0.0.0", rest.at(0));
+            TOListener l = try TOListener.at(port: here.at(0).port);
+            made = try l.accept();
+            l.close();
+        } else {
+            made = try TOFile.connection(toHost: rest.at(0), rest.at(1));
+        }
+        guard let line = made else {
+            return 1;
+        }
+        // A process for each way: one waits at the keyboard while the other listens.
+        child = try TOProcess.fork();
+        if (child == 0) {
+            do {
+                try copy(TOFile.standardInput(), line);
+                try line.endWriting();
+            } catch {
+                TOProcess.exit(1);    // the other one says why
+            }
+            TOProcess.exit(0);
+        }
+        try copy(line, TOFile.standardOutput());
+        // The other side may still take what is left of a file; but nobody should have to
+        // press a key to end this.
+        if (TOTerminal(descriptor: 0).isTerminal()) {
+            try? TOProcess.kill(child, signal: SIGTERM);
+        }
+        try? TOProcess.wait(for: child);
+    } catch let e {
+        if (child > 0) {
+            try? TOProcess.kill(child, signal: SIGTERM);
+        }
+        e.report(program: "nc");
+        return 1;
+    }
+    return 0;
+}

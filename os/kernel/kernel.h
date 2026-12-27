@@ -109,6 +109,8 @@ typedef __tryte tryte;
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define ENOTSOCK 88
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
 #define ENOPROTOOPT 92
 #define EPROTONOSUPPORT 93
 #define ESOCKTNOSUPPORT 94
@@ -116,10 +118,17 @@ typedef __tryte tryte;
 #define EOPNOTSUPP 95
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98
+#define EADDRNOTAVAIL 99
+#define ENETUNREACH 101
+#define ECONNRESET 104
+#define ENOBUFS 105
 #define EISCONN 106
 #define ENOTCONN 107
 #define ETOOMANYREFS 109
 #define ECONNREFUSED 111
+#define EHOSTUNREACH 113
+#define EALREADY 114
+#define EINPROGRESS 115
 /* What a call returns inside the kernel when a signal woke it: it starts again
    if no handler runs, or, with ERESTART, if the handler has SA_RESTART
    (ADR-0088). The program sees EINTR. */
@@ -458,12 +467,14 @@ word signal_fault(struct thread *t, word s, word address);
 #define PTMX_MAJOR 6              /* a new pseudo-terminal, from its master */
 #define PTS_MAJOR 7               /* the slave whose number is the minor one */
 #define PROCESSES_MAJOR 8         /* a line of text for each process (ADR-0092) */
+#define NETWORK_MAJOR 9           /* the state of the network, as text (ADR-0117) */
 
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
 #define SOURCE_CONSOLE 3          /* source 1: 0t10 */
 #define SOURCE_DISK 9             /* source 2: 0t100 */
 #define SOURCE_POINTER 27         /* source 3: 0t1000 */
+#define SOURCE_NETWORK 243        /* source 5: 0t100000 */
 void source_enable(word source, word on);
 void trapinit(void);
 _Noreturn void to_program(void);

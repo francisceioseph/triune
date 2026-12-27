@@ -126,3 +126,4 @@ Rules:
 | [0114](0114-threads.md) | Threads share a process, and wait on words | Proposed |
 | [0115](0115-tasks-and-actors.md) | Tasks end with their scope, and actors run one method at a time | Proposed |
 | [0116](0116-network-card-and-cable.md) | A network card, and machines joined by a folder | Proposed |
+| [0117](0117-the-network-in-the-kernel.md) | IP, UDP and TCP in the kernel, behind the sockets of POSIX | Proposed |

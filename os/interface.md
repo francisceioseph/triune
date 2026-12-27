@@ -1,6 +1,6 @@
 # The system interface of Triune OS
 
-**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (sessions and job control) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md) (`/dev/processes`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries) and [ADR-0113](../docs/adr/0113-one-lock-and-a-fair-scheduler.md) (harts and nice values).
+**Status:** Draft. Decided in [ADR-0028](../docs/adr/0028-triune-os-kernel.md), [ADR-0029](../docs/adr/0029-triune-os-file-system.md) [ADR-0041](../docs/adr/0041-environment.md) (the environment) [ADR-0042](../docs/adr/0042-file-calls-and-utilities.md) (renaming, links, access and truncation) [ADR-0044](../docs/adr/0044-clock-and-time.md) (clocks and the times of files) [ADR-0045](../docs/adr/0045-signals-and-process-groups.md) (signals and process groups), [ADR-0088](../docs/adr/0088-sessions-and-job-control.md) (sessions and job control) [ADR-0074](../docs/adr/0074-null-device-and-longer-arguments.md) (`/dev/null` and the limit of `execve`), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md) (`/dev/processes`) [ADR-0077](../docs/adr/0077-errors-instead-of-panics.md) (the errors of paths and of the disk), [ADR-0078](../docs/adr/0078-writes-that-lose-nothing.md) (appending, writes that stop on the way, and holes), [ADR-0079](../docs/adr/0079-faults-are-signals.md) (faults), [ADR-0080](../docs/adr/0080-pages-when-touched.md) (memory), [ADR-0081](../docs/adr/0081-growing-stack.md) (the stack), [ADR-0082](../docs/adr/0082-mapped-memory-and-spawn.md) (mapped memory and `posix_spawn`) and [ADR-0083](../docs/adr/0083-shared-libraries.md) (shared libraries), [ADR-0113](../docs/adr/0113-one-lock-and-a-fair-scheduler.md) (harts and nice values) and [ADR-0117](../docs/adr/0117-the-network-in-the-kernel.md) (the network).
 
 This document is normative for Triune OS, as `spec/` is for the machine: a program that follows it runs on any kernel that implements it. MUST, SHOULD and MAY are used as in [spec/README.md](../spec/README.md). How it compares with POSIX is in [posix.md](posix.md).
 
@@ -146,15 +146,16 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 176, 177 | `getgid`, `getegid` | | the real group, the effective group |
 | 178 | `gettid` | | the thread's number |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
-| 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048) and `SOCK_CLOEXEC` (524 288) added; protocol 0, else `EPROTONOSUPPORT` |
-| 199 | `socketpair` | domain, type, protocol, address of two `int` | 0; two sockets, connected |
-| 200 | `bind` | fd, address, length | 0; makes the file that names the socket. `EADDRINUSE` if there is one of this name; `EINVAL` if the socket has a name or a connection |
-| 201 | `listen` | fd, backlog | 0; a queue of 1 to 16 connections; `EINVAL` without a name |
+| 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`) or 2 (`AF_INET`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), or for the network also 2 (`SOCK_DGRAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048) and `SOCK_CLOEXEC` (524 288) added; protocol 0, or for the network 6 with streams and 17 or 1 with datagrams, else `EPROTONOSUPPORT` |
+| 199 | `socketpair` | domain, type, protocol, address of two `int` | 0; two sockets, connected; `EOPNOTSUPP` for the network |
+| 200 | `bind` | fd, address, length | 0; makes the file that names the socket. `EADDRINUSE` if there is one of this name; `EINVAL` if the socket has a name or a connection. For the network see [The network](#the-network) |
+| 201 | `listen` | fd, backlog | 0; a queue of 1 to 16 connections; `EINVAL` without a name, but one of the network gets a free port |
 | 203 | `connect` | fd, address, length | 0; waits while the queue is full, `EAGAIN` with `O_NONBLOCK`. `ECONNREFUSED` if nobody listens or it is not a socket; `EACCES` without the right to write to it; `EISCONN` |
-| 204, 205 | `getsockname`, `getpeername` | fd, buffer | 0; writes the path of this side or of the other, with a 0 at its end, at most 109 octets; empty without a name. `ENOTCONN` |
-| 209 | `getsockopt` | fd, level, option, buffer | 0; for level 1 (`SOL_SOCKET`), an `int`: option 3 (`SO_TYPE`), 4 (`SO_ERROR`, always 0) and 30 (`SO_ACCEPTCONN`), and three `int` for 17 (`SO_PEERCRED`), the process, user and group of the other side; else `ENOPROTOOPT` |
+| 204, 205 | `getsockname`, `getpeername` | fd, buffer | 0; writes the path of this side or of the other, with a 0 at its end, at most 109 octets; empty without a name. For the network 16; writes a `struct sockaddr_in`. `ENOTCONN` |
+| 208 | `setsockopt` | fd, level, option, value | 0; the value itself, not its address. Options 2 (`SO_REUSEADDR`) and 9 (`SO_KEEPALIVE`) of level 1 change nothing; option 1 of level 6 (`TCP_NODELAY`) lets small segments go at once; else `ENOPROTOOPT` |
+| 209 | `getsockopt` | fd, level, option, buffer | 0; for level 1 (`SOL_SOCKET`), an `int`: option 3 (`SO_TYPE`), 4 (`SO_ERROR`: for the network, the error that waits, which it takes away; else 0) and 30 (`SO_ACCEPTCONN`), and three `int` for 17 (`SO_PEERCRED`), the process, user and group of the other side, for local sockets; for level 6, option 1; else `ENOPROTOOPT` |
 | 210 | `shutdown` | fd, how | 0; nothing is read any more (0), or written (1), or both (2) |
-| 211 | `sendmsg` | fd, message, flags | octets sent, as `write`; the message is five words (§5). Flags add 64 (`MSG_DONTWAIT`) and 16 384 (`MSG_NOSIGNAL`, no `SIGPIPE`); others are `EOPNOTSUPP` |
+| 211 | `sendmsg` | fd, message, flags | octets sent, as `write`; the message is six words (§5). Flags add 64 (`MSG_DONTWAIT`) and 16 384 (`MSG_NOSIGNAL`, no `SIGPIPE`); others are `EOPNOTSUPP` |
 | 212 | `recvmsg` | fd, message, flags | octets received, as `read`. Flags add 64, 2 (`MSG_PEEK`, which leaves them there) and 1 073 741 824 (`MSG_CMSG_CLOEXEC`) |
 | 242 | `accept4` | fd, flags | a socket connected to the first in the queue, for which it waits; flags may hold `SOCK_NONBLOCK` and `SOCK_CLOEXEC` |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
@@ -443,6 +444,28 @@ A **socket** (ADR-0098) joins two processes with a stream of octets each way. It
 - One call never takes octets from before a message with descriptors and from the message itself. `recvmsg` puts them in the lowest free descriptors. Those without room, and all of them in a plain `read`, are closed; `recvmsg` says so.
 - When one side closes, the other reads what is left and then 0, and a write gives `EPIPE`.
 
+### The network
+
+A socket of domain 2, `AF_INET`, reaches programs of this machine and of others on the same cable ([ADR-0117](../docs/adr/0117-the-network-in-the-kernel.md)). An address is a `struct sockaddr_in` of 16 octets: `sin_family` (2 octets, 2), `sin_port` (2) and `sin_addr` (4), both with the most significant octet first, and 8 octets that are ignored. A shorter one is `EINVAL`.
+
+- **Addresses.** Station *N* has 10.0.0.*N* in a network of 256 (of 2²⁴ if *N* > 254), until `/dev/network` says otherwise. 127.0.0.1, and all that begin with 127, are this machine. 0.0.0.0 is any address of this machine in `bind`, and 127.0.0.1 in `connect` and `sendmsg`. A machine without a cable has only those of 127.
+- **Ports.** `bind` gives `EADDRNOTAVAIL` for an address of another machine, `EACCES` for a port under 1024 unless the effective user is 0, and `EADDRINUSE` for one that a socket without a peer has. Port 0, and a call that needs a port before `bind`, take a free one of 49152 to 65535. Connections that remain from an earlier program do not keep a port from being bound.
+- **Streams** are TCP. `connect` waits for the answer; with `O_NONBLOCK` it gives `EINPROGRESS`, `ppoll` says `POLLOUT` when it is known, and `SO_ERROR` what it was. It is `ECONNREFUSED`, `ETIMEDOUT`, `EHOSTUNREACH` if no machine has the address, or `ENETUNREACH` if there is no way to it. A connection counts for `accept4` when both sides know of it.
+- **A stream ends** with 0 from `read` once the other side closed or shut down its way, and with `ECONNRESET`, once, if it was broken; then `write` gives `EPIPE` and `SIGPIPE`. `close` returns at once: what was written still goes, for as long as the machine runs. If the program closes with octets that it has not read, the other side gets `ECONNRESET`.
+- **Datagrams** are UDP, of at most 1472 octets, else `EMSGSIZE`. They may get lost, also inside the machine if nobody reads. `connect` fixes the other side: the socket hears no other, and gets `ECONNREFUSED` if no program has the port. A `recvmsg` with too little room loses the rest and says 32 (`MSG_TRUNC`).
+- **Echoes** are datagrams of protocol 1. What is sent MUST be a question of ICMP, type 8 and code 0, of at least 8 octets, else `EINVAL`; the system fills in its sum and its identifier. What is received is the answer, with its header.
+- Both directions of a stream, and what waits to be received as datagrams, have 8748 octets of room. In the system there may be 54 ends, those that remain after `close` included; one more is `ENOBUFS`.
+- A tryte outside 0 … 255 is `EINVAL`, as in a file. Descriptors cannot go through the network: `EINVAL`.
+
+`/dev/network` is the device with major number 9. Reading it gives text, whole lines as many as fit:
+
+```text
+station 1 address 10.0.0.1/24 gateway 0.0.0.0 received 12 sent 15 lost 0
+tcp 10.0.0.1 9000 10.0.0.2 49154 established 1000 0 0
+```
+
+The first line begins with `none` in place of `station` without a cable; it counts frames. Each other line is an end: the protocol, address and port of this side and of the other (0 for any or none), the state, the user, and the octets that wait to be read and to be acknowledged. Writing `address A.B.C.D/N`, or that and ` gateway A.B.C.D`, in one call, sets the address of the machine, how many bits of it the network has, and the machine that passes on what goes elsewhere. It is `EINVAL` if it makes no sense and `ENODEV` without a cable.
+
 ## 4. Errors
 
 | *errno* | Name | | *errno* | Name |
@@ -468,7 +491,12 @@ A **socket** (ADR-0098) joins two processes with a stream of octets each way. It
 | 95 | `EOPNOTSUPP` | | 97 | `EAFNOSUPPORT` |
 | 98 | `EADDRINUSE` | | 106 | `EISCONN` |
 | 107 | `ENOTCONN` | | 109 | `ETOOMANYREFS` |
-| 111 | `ECONNREFUSED` | | | |
+| 89 | `EDESTADDRREQ` | | 90 | `EMSGSIZE` |
+| 99 | `EADDRNOTAVAIL` | | 101 | `ENETUNREACH` |
+| 104 | `ECONNRESET` | | 105 | `ENOBUFS` |
+| 110 | `ETIMEDOUT` | | 111 | `ECONNREFUSED` |
+| 113 | `EHOSTUNREACH` | | 114 | `EALREADY` |
+| 115 | `EINPROGRESS` | | | |
 
 ## 5. Structures
 
@@ -510,7 +538,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 
 `struct pollfd`, 8 octets: `fd` (4, `int`), `events` (2, `short`) and `revents` (2, `short`), which `ppoll` writes.
 
-The message of `sendmsg` and `recvmsg` is not octets but five words: the address and the size of a buffer, the address of an array of `int` and how many descriptors it holds, and flags. `recvmsg` takes in the fourth the room of the array, and writes there how many came, and in the fifth 8 (`MSG_CTRUNC`) if some were closed for want of room.
+The message of `sendmsg` and `recvmsg` is not octets but six words: the address and the size of a buffer, the address of an array of `int` and how many descriptors it holds, flags, and the address of a `struct sockaddr_in` or 0. `recvmsg` takes in the fourth the room of the array, and writes there how many came, and in the fifth 8 (`MSG_CTRUNC`) if some were closed for want of room, or 32 (`MSG_TRUNC`) if a datagram was. The last word says where a datagram goes, 0 for the other side of `connect`; `recvmsg` writes there where one came from. For a stream or a local socket `sendmsg` gives `EISCONN` unless it is 0, and `recvmsg` leaves it alone.
 
 `struct rusage`, 144 octets: the time that the processor worked for the process, in its program and in the kernel, at 0–15 (`ru_utime`, a `struct timeval`: seconds and microseconds, `long`), the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
 
@@ -529,6 +557,7 @@ The message of `sendmsg` and `recvmsg` is not octets but five words: the address
 | open files in the system | 128 |
 | pseudo-terminals | 8 |
 | sockets | 64 |
+| ends of the network | 54 |
 | octets in the strings of the arguments and the environment of `execve`, their 0s included, and 8 for the pointer to each (`ARG_MAX`) | 8 192 |
 | octets in a path, and in a symbolic link | 1 023 |
 | octets in a name | 255 |

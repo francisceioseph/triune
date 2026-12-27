@@ -91,6 +91,7 @@ int main(void) {
     unlink("/dev/pointer");
     unlink("/dev/null");
     unlink("/dev/processes");
+    unlink("/dev/network");
     unlink("/dev/tty");
     unlink("/dev/ptmx");
     for (int i = 0; i < 8; i++) {

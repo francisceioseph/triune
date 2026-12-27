@@ -423,7 +423,8 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 ### M30: A network
 
 - [x] A network card in chapter 9, a cable for `tvm` and `tos run`, and machines joined with no host network ([ADR-0116](../adr/0116-network-card-and-cable.md))
-- [ ] IP, UDP, TCP and DNS, and the sockets of POSIX
+- [x] IP, UDP and TCP, and the sockets of POSIX ([ADR-0117](../adr/0117-the-network-in-the-kernel.md))
+- [ ] Names, asked for with DNS
 - [ ] A client and a server of HTTP, then a reader of simple pages
 
 *Open:* encryption. A protocol in the clear is good for teaching and not for the open network, and code for cryptography should be ported and not written here.

@@ -28,6 +28,11 @@ cimport "sys/ioctl.h";
 cimport "regex.h";
 cimport "utf8.h";
 cimport "wctype.h";
+cimport "poll.h";
+cimport "sys/socket.h";
+cimport "netinet/in.h";
+cimport "arpa/inet.h";
+cimport "netdb.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -295,6 +300,44 @@ public class TOFile {
             throw TOSystemError(code: errno, name: path);
         }
         return TOFile(descriptor: fd, path: path, closes: true);
+    }
+
+    // A stream to the program at a (ADR-0117). It is read and written as any other
+    // file.
+    public class func connection(to a: TOAddress) throws -> TOFile {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        struct sockaddr_in to;
+        a.fill(&to);
+        if (connect(s, (struct sockaddr *)&to, sizeof(struct sockaddr_in)) < 0) {
+            int code = errno;
+            close(s);
+            throw TOSystemError(code: code, name: a.description());
+        }
+        return TOFile(descriptor: s, path: a.description(), closes: true);
+    }
+
+    // The same to a machine and a service, each a name or a number. Tries each address
+    // that the machine has.
+    public class func connection(toHost host: TOString, _ service: TOString) throws -> TOFile {
+        TOArray<TOAddress> all = try TOAddress.find(host, service);
+        for (int i = 0; i < all.count() - 1; i++) {
+            do {
+                return try TOFile.connection(to: all.at(i));
+            } catch {
+            }
+        }
+        return try TOFile.connection(to: all.at(all.count() - 1));
+    }
+
+    // Tells the other side of a connection that nothing more will be written; what it
+    // writes still comes.
+    public func endWriting() throws {
+        if (shutdown(fd, SHUT_WR) < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
     }
 
     // Opens path for reading, where "-" is standard input.
@@ -819,6 +862,192 @@ public class TOUser {
     }
 }
 
+// Where a program of the network is: a machine and a port of it (ADR-0117).
+public class TOAddress {
+    private unsigned int host;    // in the order of the network
+    public readonly int port;
+
+    init(_ a: const struct sockaddr_in *) {
+        super.init();
+        host = a->sin_addr.s_addr;
+        _port = ntohs(a->sin_port);
+    }
+
+    // Those of a machine and a service, each a name or a number: one or more. The
+    // error says what is not known.
+    public class func find(_ host: TOString, _ service: TOString) throws -> TOArray<TOAddress> {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(struct addrinfo));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *list = (struct addrinfo *)0;
+        int code = getaddrinfo(host.cString(), service.cString(), &hints, &list);
+        if (code != 0) {
+            throw TOError(message: (code == EAI_SERVICE ? service : host).appending(": ")
+                .appending(TOString(cString: gai_strerror(code))));
+        }
+        TOArray<TOAddress> out = TOArray();
+        for (struct addrinfo *a = list; a; a = a->ai_next) {
+            out.add(TOAddress((const struct sockaddr_in *)a->ai_addr));
+        }
+        freeaddrinfo(list);
+        return out;
+    }
+
+    func fill(_ a: struct sockaddr_in *) {
+        memset(a, 0, sizeof(struct sockaddr_in));
+        a->sin_family = AF_INET;
+        a->sin_port = htons((unsigned short)_port);
+        a->sin_addr.s_addr = host;
+    }
+
+    // "10.0.0.2"
+    public func machine() -> TOString {
+        char s[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &host, s, INET_ADDRSTRLEN);
+        return TOString(cString: s);
+    }
+
+    public func isEqual(_ other: TOAddress) -> bool {
+        return self.machine().isEqual(other.machine()) && _port == other.port;
+    }
+
+    // "10.0.0.2:80"
+    public func description() -> TOString {
+        return self.machine().appending(":").appending("\(_port)");
+    }
+}
+
+// Waits for programs that connect to a port of this machine (ADR-0117).
+public class TOListener {
+    private int fd;
+    // Who called last.
+    public readonly TOAddress? caller;
+
+    private init(descriptor d: int) {
+        super.init();
+        fd = d;
+    }
+
+    // At a port; one under 1024 is for root.
+    public class func at(port: int) throws -> TOListener {
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof(struct sockaddr_in));
+        a.sin_family = AF_INET;
+        a.sin_port = htons((unsigned short)port);
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(struct sockaddr_in)) < 0 || listen(s, SOMAXCONN) < 0) {
+            int code = errno;
+            close(s);
+            throw TOSystemError(code: code, name: "port \(port)");
+        }
+        return TOListener(descriptor: s);
+    }
+
+    // Waits for the next connection.
+    public func accept() throws -> TOFile {
+        struct sockaddr_in a;
+        socklen_t n = sizeof(struct sockaddr_in);
+        int s = accept(fd, (struct sockaddr *)&a, &n);
+        if (s < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        TOAddress who = TOAddress(&a);
+        _caller = who;
+        return TOFile(descriptor: s, path: who.description(), closes: true);
+    }
+
+    public func close() {
+        if (fd >= 0) {
+            close(fd);
+        }
+        fd = -1;
+    }
+
+    func dealloc() {
+        self.close();
+    }
+}
+
+// Sends and receives datagrams, of at most 1472 octets, which may get lost (ADR-0117).
+public class TODatagrams {
+    private int fd;
+    // Where the last one came from.
+    public readonly TOAddress? sender;
+
+    private init(descriptor d: int) {
+        super.init();
+        fd = d;
+    }
+
+    private class func make(_ protocol: int, _ port: int) throws -> TODatagrams {
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof(struct sockaddr_in));
+        a.sin_family = AF_INET;
+        a.sin_port = htons((unsigned short)port);
+        int s = socket(AF_INET, SOCK_DGRAM, protocol);
+        if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(struct sockaddr_in)) < 0) {
+            int code = errno;
+            close(s);
+            throw TOSystemError(code: code, name: "port \(port)");
+        }
+        return TODatagrams(descriptor: s);
+    }
+
+    // At a port, or at one that is free if it is 0.
+    public class func at(port: int) throws -> TODatagrams {
+        return try TODatagrams.make(0, port);
+    }
+
+    // For the questions of ping, which every machine answers: messages of ICMP. The
+    // system puts in the sum and the number that tells the programs apart.
+    public class func echoes() throws -> TODatagrams {
+        return try TODatagrams.make(IPPROTO_ICMP, 0);
+    }
+
+    public func send(_ d: TOData, to a: TOAddress) throws {
+        struct sockaddr_in to;
+        a.fill(&to);
+        if (sendto(fd, d.octets(), d.count(), 0, (struct sockaddr *)&to, sizeof(struct sockaddr_in)) < 0) {
+            throw TOSystemError(code: errno, name: a.description());
+        }
+    }
+
+    // The next one, or nil if none came within so many milliseconds; with a negative
+    // number it waits for ever.
+    public func receive(within ms: int) throws -> TOData? {
+        struct pollfd p;
+        p.fd = fd;
+        p.events = POLLIN;
+        int n = poll(&p, 1, ms);
+        if (n == 0) {
+            return nil;
+        }
+        struct sockaddr_in a;
+        socklen_t size = sizeof(struct sockaddr_in);
+        char buf[1480];
+        n = n < 0 ? -1 : recvfrom(fd, buf, 1480, 0, (struct sockaddr *)&a, &size);
+        if (n < 0) {
+            throw TOSystemError(code: errno, name: nil);
+        }
+        _sender = TOAddress(&a);
+        TOData out = TOData();
+        out.append(octets: buf, count: n);
+        return out;
+    }
+
+    public func close() {
+        if (fd >= 0) {
+            close(fd);
+        }
+        fd = -1;
+    }
+
+    func dealloc() {
+        self.close();
+    }
+}
+
 // A process, as /dev/processes gives it (ADR-0092).
 public class TOProcessInfo {
     public readonly int identifier;
@@ -949,6 +1178,20 @@ public class TODate {
             return "";
         }
         return TOString(cString: buf);
+    }
+
+    // A clock that only counts, in milliseconds: what two readings differ by.
+    public class func clock() -> long {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    }
+
+    public class func sleep(milliseconds ms: long) {
+        struct timespec t;
+        t.tv_sec = ms / 1000;
+        t.tv_nsec = ms % 1000 * 1000000;
+        nanosleep(&t, (struct timespec *)0);
     }
 
     // Waits for seconds seconds.

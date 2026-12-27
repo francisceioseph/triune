@@ -1,7 +1,8 @@
-/* socket.c: sockets (ADR-0098). The kernel's sendmsg and recvmsg take one buffer
+/* socket.c: sockets (ADR-0098, ADR-0117). The kernel's sendmsg and recvmsg take one buffer
    and an array of descriptors; the structures of POSIX are made here. */
 #include <errno.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -52,8 +53,14 @@ int connect(int fd, const struct sockaddr *address, socklen_t n) {
 static int name_of(word number, int fd, struct sockaddr *address, socklen_t *n) {
     struct sockaddr_un a;
     char path[sizeof a.sun_path + 1];
-    if (ret(__syscall(number, fd, (word)path, 0, 0, 0)) < 0)
+    int got = (int)ret(__syscall(number, fd, (word)path, 0, 0, 0));
+    if (got < 0)
         return -1;
+    if (got > 0) {                  /* of the network */
+        memcpy(address, path, (socklen_t)got < *n ? (socklen_t)got : *n);
+        *n = (socklen_t)got;
+        return 0;
+    }
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
     size_t length = strlen(path);
@@ -99,16 +106,12 @@ int getsockopt(int fd, int level, int option, void *value, socklen_t *n) {
     return 0;
 }
 
-/* Those that change nothing for a local stream. */
 int setsockopt(int fd, int level, int option, const void *value, socklen_t n) {
-    int type;
-    socklen_t size = sizeof type;
-    (void)value;
-    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) < 0)
-        return -1;
-    if (level != SOL_SOCKET || (option != SO_REUSEADDR && option != SO_KEEPALIVE))
-        return fail(ENOPROTOOPT);
-    return n < sizeof(int) ? fail(EINVAL) : 0;
+    int v;
+    if (n < sizeof v)
+        return fail(EINVAL);
+    memcpy(&v, value, sizeof v);
+    return (int)ret(__syscall(208, fd, level, option, v, 0));
 }
 
 int shutdown(int fd, int how) {
@@ -189,14 +192,32 @@ ssize_t writev(int fd, const struct iovec *iov, int n) {
 
 /* What the kernel takes. */
 struct message {
-    word data, size, fds, count, flags;
+    word data, size, fds, count, flags, name;
 };
+
+/* What the kernel takes for the address that a message goes to. */
+static int name_in(const struct sockaddr *address, socklen_t n, word *name) {
+    *name = address != NULL && n > 0 ? (word)address : 0;
+    if (*name != 0 && address->sa_family == AF_INET && n < sizeof(struct sockaddr_in))
+        return fail(EINVAL);
+    return 0;
+}
+
+/* Gives the program the address that a message came from; a stream does not say it
+   each time. */
+static void name_out(const struct sockaddr_in *from, struct sockaddr *address, socklen_t *n) {
+    socklen_t size = from->sin_family == 0 ? 0 : sizeof *from;
+    if (address != NULL)
+        memcpy(address, from, size < *n ? size : *n);
+    *n = size;
+}
 
 ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
     int fds[NPASS];
     int count = 0;
-    if (m->msg_name != NULL && m->msg_namelen > 0)
-        return fail(EISCONN);
+    word name;
+    if (name_in(m->msg_name, m->msg_namelen, &name) < 0)
+        return -1;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(m); c != NULL; c = CMSG_NXTHDR(m, c)) {
         int n = (int)(c->cmsg_len - sizeof *c) / (int)sizeof(int);
         if (c->cmsg_len < sizeof *c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS
@@ -217,7 +238,7 @@ ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
         gather(buf, m->msg_iov, m->msg_iovlen);
         data = buf;
     }
-    struct message k = { (word)data, (word)size, (word)fds, count, 0 };
+    struct message k = { (word)data, (word)size, (word)fds, count, 0, name };
     ssize_t done = ret(__syscall(211, fd, (word)&k, flags, 0, 0));
     int e = errno;
     free(buf);
@@ -241,7 +262,10 @@ ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
             return -1;
         data = buf;
     }
-    struct message k = { (word)data, (word)size, (word)fds, room < NPASS ? room : NPASS, 0 };
+    struct sockaddr_in from;
+    memset(&from, 0, sizeof from);
+    struct message k = { (word)data, (word)size, (word)fds, room < NPASS ? room : NPASS, 0,
+                         (word)&from };
     ssize_t done = ret(__syscall(212, fd, (word)&k, flags & ~MSG_WAITALL, 0, 0));
     if (done > 0 && buf != NULL)
         scatter(buf, (size_t)done, m->msg_iov, m->msg_iovlen);
@@ -252,7 +276,7 @@ ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
         return -1;
     int count = (int)k.count;
     m->msg_flags = (int)k.flags;
-    m->msg_namelen = 0;
+    name_out(&from, m->msg_name, &m->msg_namelen);
     m->msg_controllen = 0;
     if (count > 0) {
         struct cmsghdr *c = m->msg_control;
@@ -266,14 +290,14 @@ ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
 }
 
 ssize_t send(int fd, const void *buf, size_t n, int flags) {
-    struct message k = { (word)buf, (word)n, 0, 0, 0 };
+    struct message k = { (word)buf, (word)n, 0, 0, 0, 0 };
     return ret(__syscall(211, fd, (word)&k, flags, 0, 0));
 }
 
 ssize_t recv(int fd, void *buf, size_t n, int flags) {
     size_t done = 0;
     for (;;) {
-        struct message k = { (word)((char *)buf + done), (word)(n - done), 0, 0, 0 };
+        struct message k = { (word)((char *)buf + done), (word)(n - done), 0, 0, 0, 0 };
         ssize_t r = ret(__syscall(212, fd, (word)&k, flags & ~MSG_WAITALL, 0, 0));
         if (r < 0)
             return done > 0 ? (ssize_t)done : -1;
@@ -285,13 +309,21 @@ ssize_t recv(int fd, void *buf, size_t n, int flags) {
 
 ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *address,
                socklen_t length) {
-    return address != NULL && length > 0 ? fail(EISCONN) : send(fd, buf, n, flags);
+    struct message k = { (word)buf, (word)n, 0, 0, 0, 0 };
+    if (name_in(address, length, &k.name) < 0)
+        return -1;
+    return ret(__syscall(211, fd, (word)&k, flags, 0, 0));
 }
 
 ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *address,
                  socklen_t *length) {
-    ssize_t done = recv(fd, buf, n, flags);
-    if (done >= 0 && address != NULL)
-        *length = 0;                /* a stream does not say it each time */
+    if (address == NULL)
+        return recv(fd, buf, n, flags);
+    struct sockaddr_in from;
+    memset(&from, 0, sizeof from);
+    struct message k = { (word)buf, (word)n, 0, 0, 0, (word)&from };
+    ssize_t done = ret(__syscall(212, fd, (word)&k, flags & ~MSG_WAITALL, 0, 0));
+    if (done >= 0)
+        name_out(&from, address, length);
     return done;
 }

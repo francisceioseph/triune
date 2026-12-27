@@ -128,6 +128,7 @@ fn disk_with(program: &tisa::exec::Executable, blocks: usize, inodes: usize) -> 
     fs.add_device("/dev/pointer", 3).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_device("/dev/processes", 8).unwrap();
+    fs.add_device("/dev/network", 9).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
     if !program.uses.is_empty() {
@@ -1208,6 +1209,14 @@ fn nice_processes_get_less() {
     let (stop, output) = run("nice");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(output, include_str!("posix/nice.out"));
+}
+
+/// The sockets of the network inside one machine (ADR-0117).
+#[test]
+fn network() {
+    let (stop, output) = run("network");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/network.out"));
 }
 
 /// Local sockets (ADR-0098): pairs, names, who connects, descriptors on their way.

@@ -1,6 +1,6 @@
 /* main.c: the kernel starts here, in S, without translation, called by
    start.s with the firmware's a0 … a2 (spec §9.10). */
-#include "kernel.h"
+#include "net.h"
 
 void kmain(word hart, word base, word ram_end) {
     word start = hartinit((word)kernel_end);
@@ -14,6 +14,7 @@ void kmain(word hart, word base, word ram_end) {
     trapinit();
     binit();
     screeninit();
+    net_init();
     clockinit();                  /* before fsinit, which may date files */
     fsinit();
     kseal();
