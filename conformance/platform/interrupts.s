@@ -33,13 +33,13 @@ _start:
         CSRR    a0, sip
         LI      a1, 0
         CALL    check                   ; 3: nothing enabled, no S external
-        ; ENABLE keeps only the trits of sources 1 to 4: 0t1111111
-        ; (= 1093) reads 0t11110.
+        ; ENABLE keeps only the trits of sources 1 to 5: 0t1111111
+        ; (= 1093) reads 0t111110.
         LI      t0, 1093
         SW      t0, 3(a3)
         LW      a0, 3(a3)
-        LI      a1, 120
-        CALL    check                   ; 4: ENABLE = 0t11110 (= 120)
+        LI      a1, 363
+        CALL    check                   ; 4: ENABLE = 0t111110 (= 363)
         CSRR    a0, sip
         LI      a1, SEIP
         CALL    check                   ; 5: S external pending

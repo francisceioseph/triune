@@ -422,7 +422,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 
 ### M30: A network
 
-- [ ] A network device in chapter 9, with a host side for `tos run`, and two machines joined with no host network
+- [x] A network card in chapter 9, a cable for `tvm` and `tos run`, and machines joined with no host network ([ADR-0116](../adr/0116-network-card-and-cable.md))
 - [ ] IP, UDP, TCP and DNS, and the sockets of POSIX
 - [ ] A client and a server of HTTP, then a reader of simple pages
 

@@ -196,6 +196,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Threads (ADR-0114, proposed): processes of Triune OS have threads, which run on all harts; `futex`, `tgkill`, `rt_sigtimedwait` and `gettid`; `<pthread.h>` but for cancellation, `<semaphore.h>`, `<sched.h>`, `sigwait`, `flockfile`, `getpwnam_r` and its relatives. `errno` is of each thread. Spec §11.4 says what `tp` holds.
 - Tasks and actors in TObjC (ADR-0115, proposed): `async T x = e;` starts a task that ends with its scope, `await` waits for what it gives, `async` closures and `TOTaskGroup` start as many as there is work, an `actor` runs one method at a time, and a `frozen class` never changes. The compiler refuses to give a task what it could share by accident. The runtime counts references with atomic instructions only in programs with threads.
 - **Fractal** draws the Mandelbrot set in ternary numbers, with a task for each strip, while its window answers: `perform(_:then:)` of the kit gives work to a task and its result to the window. Tutorial 2, *Work for three harts*.
+- **A network card** (ADR-0116, proposed): the full platform sends and receives frames of Ethernet; `tvm --cable DIR` and `tos run --cable FOLDER` join the machines that name the same folder, without the network of the host. `tos run` refuses a `DIR` where a machine runs.
 
 ### Changed
 

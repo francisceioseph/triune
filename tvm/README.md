@@ -15,6 +15,7 @@ prints `Hello, world!`. The program is a `TRIUNE-IMAGE 1` text file ([§9.5](../
 | `--firmware <FILE>` | run the full platform with this firmware; the image argument, if given, is the kernel ([firmware/](../firmware/README.md)) |
 | `--disk <FILE>` | attach this disk image to the full platform ([§9.8](../spec/09-platform.md#disk-images)); its writes reach the file at once |
 | `--disk-latency <N>` | let each transfer of the disk take *N* ticks of the timer ([ADR-0087](../docs/adr/0087-a-disk-that-takes-time.md)); 0 by default |
+| `--cable <DIR>` | join the full platform to the others that name the same folder ([§9.8](../spec/09-platform.md#network-card), [ADR-0116](../docs/adr/0116-network-card-and-cable.md)) |
 | `--epoch <SECONDS>` | the real-time clock's time at reset, in seconds since 1970 ([§9.8](../spec/09-platform.md#real-time-clock)); the host's time by default |
 | `--harts <N>` | how many harts the full platform has, 1 to 9, which take turns ([§9.8](../spec/09-platform.md#timer)); 1 by default |
 | `--realtime` | `TIME` follows the host's clock and `WFI` waits for real ([§9.8](../spec/09-platform.md#timer), ADR-0046); by default `TIME` counts instructions, so that runs repeat |

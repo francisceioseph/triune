@@ -1,7 +1,7 @@
 //! The full platform (spec §9.6 to §9.9): one to nine harts, RAM, a console, a
 //! timer, a power controller, an interrupt controller, a disk, a real-time
-//! clock, a screen and a pointer, started from firmware and an optional
-//! kernel.
+//! clock, a screen, a pointer and a network card, started from firmware and an
+//! optional kernel.
 //!
 //! [`Board`] is the bus: it sends each physical address to RAM or to a
 //! device. [`System`] wires the harts to it, keeps their interrupts in step
@@ -26,6 +26,7 @@ use crate::device::{
 use crate::hart::Hart;
 use crate::image::{self, Image};
 use crate::machine::{BootError, Config, RAM_BASE, RAM_QUANTUM, Stop, deliver};
+use crate::network::Network;
 use crate::screen::{Picture, Pointer, PointerEvent, Screen};
 use crate::trap::Trap;
 
@@ -45,6 +46,8 @@ pub const RTC_BASE: Word = Word::new(-13_122).expect("a word");
 pub const SCREEN_BASE: Word = Word::new(-15_309).expect("a word");
 /// The base of the pointer's page: `0hZ300` (= −17496).
 pub const POINTER_BASE: Word = Word::new(-17_496).expect("a word");
+/// The base of the network card's page: `0hZ000` (= −19683).
+pub const NETWORK_BASE: Word = Word::new(-19_683).expect("a word");
 /// The first address of the kernel region: `0h2000` (= 39366).
 pub const KERNEL_BASE: Word = Word::new(39_366).expect("a word");
 /// The smallest RAM of the full platform: the firmware region and one more
@@ -62,6 +65,7 @@ enum Register {
     Rtc(Offset),
     Screen(Offset),
     Pointer(Offset),
+    Network(Offset),
 }
 
 /// The device register at `addr`, if one is there.
@@ -76,6 +80,7 @@ fn register(addr: Word) -> Option<Register> {
         -6 => Register::Rtc(at(RTC_BASE)),
         -7 => Register::Screen(at(SCREEN_BASE)),
         -8 => Register::Pointer(at(POINTER_BASE)),
+        -9 => Register::Network(at(NETWORK_BASE)),
         _ => return None,
     };
     let exists = match reg {
@@ -87,11 +92,12 @@ fn register(addr: Word) -> Option<Register> {
         Register::Rtc(o) => Rtc::has(o),
         Register::Screen(o) => Screen::has(o),
         Register::Pointer(o) => Pointer::has(o),
+        Register::Network(o) => Network::has(o),
     };
     exists.then_some(reg)
 }
 
-/// The bus of the full platform: RAM and the eight devices (spec §9.7).
+/// The bus of the full platform: RAM and the nine devices (spec §9.7).
 #[derive(Debug)]
 pub struct Board<R, W> {
     /// The RAM.
@@ -112,6 +118,8 @@ pub struct Board<R, W> {
     pub screen: Screen,
     /// The pointer.
     pub pointer: Pointer,
+    /// The network card.
+    pub network: Network,
     /// How many harts there are.
     harts: u8,
     /// Whether the disk wrote RAM since the last instruction.
@@ -130,6 +138,7 @@ impl<R: Input, W: Write> Board<R, W> {
             Source::Disk => self.disk.pending(),
             Source::Pointer => self.pointer.pending(),
             Source::Screen => self.screen.pending(),
+            Source::Network => self.network.pending(),
         }
     }
 
@@ -225,6 +234,7 @@ impl<R: Input, W: Write> Board<R, W> {
             Some(Register::Rtc(o)) => Ok(self.rtc.read(o)),
             Some(Register::Screen(o)) => Ok(self.screen.read(o)),
             Some(Register::Pointer(o)) => Ok(self.pointer.read(o)),
+            Some(Register::Network(o)) => Ok(self.network.read(o)),
             None => Err(Unbacked(addr)),
         }
     }
@@ -247,6 +257,9 @@ impl<R: Input, W: Write> Board<R, W> {
                 self.dma |= self.screen.write(o, value, &mut self.ram);
             }
             Some(Register::Pointer(o)) => self.pointer.write(o, value),
+            Some(Register::Network(o)) => {
+                self.dma |= self.network.write(o, value, &mut self.ram);
+            }
             None => return Err(Unbacked(addr)),
         }
         Ok(())
@@ -346,6 +359,7 @@ impl<R: Input, W: Write> System<R, W> {
                 rtc: Rtc::default(),
                 screen: Screen::default(),
                 pointer: Pointer::default(),
+                network: Network::default(),
                 harts: 1,
                 dma: false,
                 touched: Cell::new(true),
@@ -410,6 +424,7 @@ impl<R: Input, W: Write> System<R, W> {
         let limit = Instant::now() + LONGEST_WAIT;
         loop {
             self.board.pointer.poll();
+            self.board.network.poll();
             self.board.timer.advance_to(Self::host_ticks(start));
             self.board.advance_disk();
             if self.timer_due() || self.board.external() {
@@ -456,6 +471,12 @@ impl<R: Input, W: Write> System<R, W> {
     /// Attaches `disk` in place of the empty one (spec §9.8).
     pub fn attach_disk(&mut self, disk: Disk) {
         self.board.disk = disk;
+        self.board.touched.set(true);
+    }
+
+    /// Puts `network` in place of the card without a cable (spec §9.8).
+    pub fn attach_network(&mut self, network: Network) {
+        self.board.network = network;
         self.board.touched.set(true);
     }
 
@@ -549,15 +570,17 @@ impl<R: Input, W: Write> System<R, W> {
         self.outcome(stop)
     }
 
-    /// Takes in what the host gave the pointer and the console, if `steps`
+    /// Takes in what the host gave the pointer, the network card and the console, if `steps`
     /// more make it time to.
     fn poll_host(&mut self, steps: u32) {
         self.since_poll += steps;
         if self.since_poll >= SYNC_STEPS {
             self.since_poll = 0;
-            let before = self.board.pointer.pending();
+            let waits = |b: &Board<R, W>| (b.pointer.pending(), b.network.pending());
+            let before = waits(&self.board);
             self.board.pointer.poll();
-            if self.board.pointer.pending() != before || self.board.console.is_asynchronous() {
+            self.board.network.poll();
+            if waits(&self.board) != before || self.board.console.is_asynchronous() {
                 self.board.touched.set(true);
             }
         }
@@ -877,6 +900,54 @@ mod tests {
         board.write_word(reg(POINTER_BASE, 15), Word::ZERO).unwrap();
         board.write_word(reg(SCREEN_BASE, 15), Word::ZERO).unwrap();
         assert_eq!(board.pending(), w(3));
+    }
+
+    #[test]
+    fn the_network_card_joins_two_machines() {
+        use crate::network::{Hub, Network};
+        let fw = image("TRIUNE-IMAGE 1\nentry 0h1000\nsegment 0h1000\nw 0h41\n");
+        let config = Config {
+            ram_size: MIN_RAM_SIZE,
+        };
+        let hub = Hub::new();
+        let machine = |station| {
+            let mut m = System::boot(config, &fw, None, io::empty(), io::sink()).unwrap();
+            m.attach_network(Network::new(station, hub.cable()));
+            m
+        };
+        let reg = |offset: i64| w(NETWORK_BASE.value() + offset);
+        let (mut a, mut b) = (machine(1), machine(2));
+        assert_eq!(a.board().read_word(reg(0)), Ok(w(1)));
+        assert_eq!(b.board().read_word(reg(0)), Ok(w(2)));
+        assert_eq!(b.board().read_word(reg(3)), Ok(w(1)));
+        // 14 octets, 0 to 13, from 0h2000 (= 39366).
+        for (i, t) in a
+            .board
+            .ram
+            .range_mut(w(39366), 14)
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            *t = Tryte::new(i as i128).unwrap();
+        }
+        a.board.write_word(reg(6), w(39366)).unwrap();
+        a.board.write_word(reg(9), w(14)).unwrap();
+        // The card takes in frames when the machine looks at its host.
+        assert_eq!(b.board().read_word(reg(15)), Ok(Word::ZERO));
+        b.run(Some(u64::from(SYNC_STEPS))).unwrap();
+        assert_eq!(b.board().read_word(reg(15)), Ok(w(14)));
+        // Source 5, and source 1, since the console's input has ended:
+        // 0t100010 (= 246).
+        assert_eq!(b.board.pending(), w(246));
+        b.board.write_word(reg(12), w(39400)).unwrap();
+        b.board.write_word(reg(15), w(1)).unwrap();
+        let last = b.board.ram.range_mut(w(39413), 1).unwrap()[0];
+        assert_eq!(last.value(), 13);
+        assert_eq!(b.board.pending(), w(3));
+        // The sender does not hear itself.
+        a.run(Some(u64::from(SYNC_STEPS))).unwrap();
+        assert_eq!(a.board().read_word(reg(15)), Ok(Word::ZERO));
     }
 
     #[test]

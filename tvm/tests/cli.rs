@@ -40,3 +40,10 @@ fn reports_errors_with_distinct_statuses() {
     );
     assert_eq!(tvm(&["no-such-file.tim"]).status.code(), Some(74));
 }
+
+/// `--cable` needs the full platform, and a folder that is there or can be made.
+#[test]
+fn a_cable_is_for_the_full_platform() {
+    let out = tvm(&["--cable", "x", "examples/hello.tim"]);
+    assert_eq!(out.status.code(), Some(64));
+}

@@ -67,6 +67,7 @@ cargo run --release -p tos -- run
 | `--epoch SECONDS` | the clock's time at reset, in seconds since 1970; the host's time by default |
 | `--no-realtime` | let the clock count instructions, as the tests do; by default it follows the host's clock, so `sleep 1` lasts a second |
 | `--harts N` | how many harts the machine has, 1 to 9; 3 by default |
+| `--cable FOLDER` | joins the machines that name the same folder, on this computer and without its network ([ADR-0116](../docs/adr/0116-network-card-and-cable.md)); each needs a `DIR` of its own, for its disk |
 | `--ram TRYTES` | the RAM size, a multiple of 19 683 |
 | `DIR` | builds and runs in DIR instead of `os/build/` |
 

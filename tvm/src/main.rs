@@ -39,6 +39,8 @@ Options:
   --disk <FILE>      attach this disk image to the full platform
   --disk-latency <N> let each transfer of the disk take N ticks of the timer,
                      instead of none
+  --cable <DIR>      join the full platform to those that name the same folder
+                     (ADR-0116); the first is station 1, the next 2
   --epoch <SECONDS>  the real-time clock's time at reset, in seconds since
                      1970 [default: the host's time]
   --realtime         TIME follows the host's clock, and WFI waits for real
@@ -60,6 +62,7 @@ struct Options {
     firmware: Option<String>,
     disk: Option<String>,
     disk_latency: u32,
+    cable: Option<String>,
     epoch: Option<i64>,
     realtime: bool,
     harts: usize,
@@ -87,6 +90,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut firmware = None;
     let mut disk = None;
     let mut disk_latency = 0;
+    let mut cable = None;
     let mut epoch = None;
     let mut realtime = false;
     let mut harts = 1;
@@ -103,6 +107,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--firmware" => firmware = Some(args.next().ok_or("--firmware needs a value")?),
             "--disk" => disk = Some(args.next().ok_or("--disk needs a value")?),
             "--disk-latency" => disk_latency = number("--disk-latency", args.next())?,
+            "--cable" => cable = Some(args.next().ok_or("--cable needs a value")?),
             "--epoch" => epoch = Some(number("--epoch", args.next())?),
             "--realtime" => realtime = true,
             "--harts" => harts = number("--harts", args.next())?,
@@ -118,6 +123,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     }
     if disk.is_some() && firmware.is_none() {
         return Err("--disk needs --firmware".into());
+    }
+    if cable.is_some() && firmware.is_none() {
+        return Err("--cable needs --firmware".into());
     }
     if epoch.is_some() && firmware.is_none() {
         return Err("--epoch needs --firmware".into());
@@ -136,6 +144,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         firmware,
         disk,
         disk_latency,
+        cable,
         epoch,
         realtime,
         harts,
@@ -229,6 +238,11 @@ fn run(options: &Options) -> Result<ExitCode, (u8, String)> {
                 .map_err(|e| (status::BAD_IMAGE, format!("{path}: {e}")))?;
             disk.set_latency(options.disk_latency);
             system.attach_disk(disk);
+        }
+        if let Some(path) = &options.cable {
+            let card = tvm::network::join_folder(path.as_ref())
+                .map_err(|e| (status::IO, format!("--cable {path}: {e}")))?;
+            system.attach_network(card);
         }
         drive(system, options)
     } else {

@@ -11,6 +11,7 @@
         .equ    CONSOLE, -2187
         .equ    TIMER, -4374
         .equ    POWER, -6561
+        .equ    NETWORK, -19683
         .equ    MAX, 3812798742493
 
 _start:
@@ -132,6 +133,29 @@ wait:   BEQ     s1, zero, wait
         MV      a0, s1
         LI      a1, 6
         CALL    check                   ; 21
+        ; A network card without a cable: LINK is 0, its addresses read back,
+        ; and nothing comes, not even what it sends.
+        LI      a3, NETWORK
+        LW      a0, 3(a3)
+        LI      a1, 0
+        CALL    check                   ; 22: LINK
+        LA      t0, _start
+        SW      t0, 6(a3)
+        SW      t0, 12(a3)
+        LW      a0, 6(a3)
+        MV      a1, t0
+        CALL    check                   ; 23: SEND_ADDRESS
+        LW      a0, 12(a3)
+        CALL    check                   ; 24: RECEIVE_ADDRESS
+        LI      t0, 14
+        SW      t0, 9(a3)
+        LI      t0, 1
+        SW      t0, 15(a3)
+        LW      a0, 9(a3)
+        LI      a1, 0
+        CALL    check                   ; 25: SEND reads 0
+        LW      a0, 15(a3)
+        CALL    check                   ; 26: RECEIVED
         LI      t0, 0
         SW      t0, 0(a4)               ; EXIT 0
 

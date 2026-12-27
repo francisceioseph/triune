@@ -35,7 +35,7 @@ The expected values come from the specification: its tables and examples where i
 | [privileged/csr.s](privileged/csr.s) | `CSRRW`, `CSRRS`, `CSRRC`, field rules, the `sstatus` and `sie` views, `cycle` and `instret` |
 | [privileged/trap.s](privileged/trap.s) | taking traps, `mcause`, `mepc`, `mtval`, `MRET`, `SRET`, modes U and S, what each mode may not do, delegation |
 | [privileged/interrupt.s](privileged/interrupt.s) | software interrupts, enables, priority, vectored `mtvec`, delegation, `WFI` |
-| [platform/devices.s](platform/devices.s) | the console, the timer and its interrupt, the power controller, word-only device access; run as firmware |
+| [platform/devices.s](platform/devices.s) | the console, the timer and its interrupt, the power controller, word-only device access, the network card without a cable; run as firmware |
 | [platform/interrupts.s](platform/interrupts.s) | the interrupt controller, the console's interrupt, S external in `sip`, level-triggered sources; run as a kernel |
 | [platform/disk.s](platform/disk.s) | the disk: transfers both ways, failed and ignored commands, its interrupt, the end of a reservation; run as a kernel with a disk of three blocks |
 | [platform/harts.s](platform/harts.s) | three harts: their numbers and timers, how the kernel starts and calls them, a fence, and one count that all of them keep |

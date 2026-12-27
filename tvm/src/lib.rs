@@ -44,6 +44,7 @@ pub mod env;
 pub mod hart;
 pub mod image;
 pub mod machine;
+pub mod network;
 pub mod platform;
 pub mod screen;
 pub mod trap;

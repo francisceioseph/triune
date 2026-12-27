@@ -119,7 +119,7 @@ The `AUIPC` sits at 19 689, so the message starts 21 trytes later, at 19 710: ju
 
 ## 9.6 The full platform
 
-The **full platform** is a machine with 1 to 9 **harts**, numbered from 0, RAM and eight devices: a console, a timer, a power controller, an interrupt controller, a disk, a real-time clock, a screen and a pointer. At reset every hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S on hart 0, and then serves it (§9.10). The harts share all physical addresses: each device register, and each word of RAM, is the same for all of them ([§3.4](03-memory-model.md#34-ordering)).
+The **full platform** is a machine with 1 to 9 **harts**, numbered from 0, RAM and nine devices: a console, a timer, a power controller, an interrupt controller, a disk, a real-time clock, a screen, a pointer and a network card. At reset every hart runs **firmware** in mode M. The firmware sets up the machine, starts a **kernel** in mode S on hart 0, and then serves it (§9.10). The harts share all physical addresses: each device register, and each word of RAM, is the same for all of them ([§3.4](03-memory-model.md#34-ordering)).
 
 > **Note.** This is the arrangement of RISC-V systems, where firmware such as OpenSBI runs in M and the kernel calls it through the Supervisor Binary Interface. Programs for the minimal environment do not run on the full platform, and the other way around.
 
@@ -127,6 +127,7 @@ The **full platform** is a machine with 1 to 9 **harts**, numbered from 0, RAM a
 
 | Physical addresses | Contents |
 |--------------------|----------|
+| `0hZ000` (= −19683) … −17 497 | network card (§9.8), page −9 |
 | `0hZ300` (= −17496) … −15 310 | pointer (§9.8), page −8 |
 | `0hZ600` (= −15309) … −13 123 | screen (§9.8), page −7 |
 | `0hZ900` (= −13122) … −10 936 | real-time clock (§9.8), page −6 |
@@ -217,6 +218,7 @@ A **source** is a device condition that can interrupt. Source *n*, for *n* = 1 �
 | 2 | disk | `STATUS` is not 0 |
 | 3 | pointer | `KIND` is not 0 |
 | 4 | screen | `STATUS` is not 0 |
+| 5 | network card | `RECEIVED` is not 0 |
 
 Sources are **level-triggered**: a source is pending exactly while its condition holds. Software clears it by changing the device, not the controller.
 
@@ -357,6 +359,30 @@ The pointer reports a mouse over the screen as a queue of **events**. Its regist
 - A platform with no mouse attached shows no events.
 
 > **Note.** The platform has no keyboard device of its own. A host that shows the screen in a window sends the keys typed there to the console's input, as a terminal would, so programs read keys as they do now.
+
+### Network card
+
+The network card sends **frames** to the cards of other machines on the same cable, and receives theirs. A frame is one of Ethernet: 14 to 1514 octets, which begin with the address of the receiver (6 octets), the address of the sender (6) and the type of what follows (2). It takes a tryte of RAM for each octet.
+
+| Offset | Register | Read | Write |
+|-------:|----------|------|-------|
+| 0 | `STATION` | the number of the card, in 0 … 16 777 215 | ignored |
+| 3 | `LINK` | 1 with a cable, else 0 | ignored |
+| 6 | `SEND_ADDRESS` | the physical address of the frame to send | sets it |
+| 9 | `SEND` | 0 | *n* sends the *n* octets at `SEND_ADDRESS` as a frame |
+| 12 | `RECEIVE_ADDRESS` | the physical address for the next frame | sets it |
+| 15 | `RECEIVED` | the length of the oldest frame that waits, or 0 | 1 moves that frame to `RECEIVE_ADDRESS`; −1 drops it; any other value is ignored |
+
+- The address of the card is 02-54-52 and then the three octets of `STATION`, the most significant first. Cards on one cable MUST have different numbers. A platform without a cable shows `LINK` = 0 and never receives.
+- `SEND` takes a copy of the frame before the next instruction of the hart starts, so software can use its memory again at once. It sends nothing, and reports nothing, if there is no cable, if *n* is not in 14 … 1514, if the *n* trytes are not all RAM, or if one of them is not in 0 … 255.
+- The card gives software every frame that comes, whoever it is for. Software MUST compare the first six octets with its own address.
+- Moving a frame to RAM is complete before the next instruction starts, and ends the hart's reservation ([§8.11](08-virtual-memory.md#811-atomic-access)). If the trytes at `RECEIVE_ADDRESS` are not all RAM, the frame is dropped.
+- Frames MAY be lost, come twice or come in another order. The card MAY lose those that come while many wait. TVM keeps 81.
+- The network card is interrupt source 5: it is pending while `RECEIVED` is not 0.
+
+> **Rationale.** Real cards share rings of descriptors with software, which lets many frames be under way. Two registers for each direction show the same things, DMA, interrupts and frames that get lost, and need no protocol of their own. [ADR-0116](../docs/adr/0116-network-card-and-cable.md) says why the frames are those of Ethernet.
+
+> **Note.** With `tvm --cable DIR` or `tos run --cable DIR`, TVM joins the machines that name the same folder, on one host and without its network. The first gets `STATION` 1, the next 2, and so on.
 
 ## 9.9 Reset and loading
 

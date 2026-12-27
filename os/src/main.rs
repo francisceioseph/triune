@@ -20,7 +20,8 @@ use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 const USAGE: &str = "\
 Usage: tos [DIR]
        tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime]
-               [--disk-latency TICKS] [--harts N] [--ram TRYTES] [DIR]
+               [--disk-latency TICKS] [--harts N] [--ram TRYTES]
+               [--cable FOLDER] [DIR]
        tos fsck IMAGE
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
@@ -54,6 +55,8 @@ Options of run:
                      [default: 100]
   --harts <N>        how many harts the machine has, 1 to 9 (ADR-0113)
                      [default: 3]
+  --cable <FOLDER>   join the machines that name the same folder (ADR-0116),
+                     each with a DIR of its own
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]";
 
 /// The status for a usage error, as `tvm` uses.
@@ -82,6 +85,7 @@ struct RunOptions {
     realtime: bool,
     disk_latency: u32,
     harts: usize,
+    cable: Option<PathBuf>,
     display: Display,
     config: Config,
 }
@@ -94,6 +98,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         realtime: true,
         disk_latency: 100,
         harts: 3,
+        cable: None,
         display: Display::None,
         config: Config::default(),
     };
@@ -101,6 +106,11 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
     let (mut display, mut shell) = (false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
+        if arg == "--cable" {
+            let folder = args.next().ok_or("--cable needs a folder")?;
+            options.cable = Some(PathBuf::from(folder));
+            continue;
+        }
         let mut value = |flag: &str| {
             args.next()
                 .and_then(|v| v.parse::<i64>().ok())
@@ -226,8 +236,24 @@ fn restore_terminal(saved: Option<String>) {
     }
 }
 
+/// Keeps a second machine from `dir`, whose disk both would write: as long as the
+/// result lives, others are refused. A host that has no such sockets, or a name
+/// too long for one, is not protected.
+fn claim(dir: &Path) -> Result<Option<tvm::network::Claim>, Vec<String>> {
+    fs::create_dir_all(dir).map_err(|e| vec![format!("{}: {e}", dir.display())])?;
+    match tvm::network::Claim::new(&dir.join("running")) {
+        Ok(claim) => Ok(Some(claim)),
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => Err(vec![format!(
+            "a machine runs in {}: give this one a DIR of its own",
+            dir.display()
+        )]),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Builds and boots the system; returns the machine's exit status.
 fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
+    let _mine = claim(&options.dir)?;
     let (firmware, kernel) = build(&options.dir, options.fresh, options.epoch)?;
     let path = options.dir.join("disk.img");
     let file = fs::OpenOptions::new()
@@ -263,6 +289,11 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
     )
     .map_err(|e| vec![e.to_string()])?;
     system.attach_disk(disk);
+    if let Some(folder) = &options.cable {
+        let card = tvm::network::join_folder(folder)
+            .map_err(|e| vec![format!("--cable {}: {e}", folder.display())])?;
+        system.attach_network(card);
+    }
     let epoch = tisa::Word::new(options.epoch.into())
         .ok_or_else(|| vec![format!("--epoch: {} is not a word", options.epoch)])?;
     system.set_epoch(epoch);
