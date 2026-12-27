@@ -1,35 +1,16 @@
 // Edit: texts, each in a window. Its arguments are paths (milestone M27, ADR-0099).
 module Main;
 
+import Document;
 import Editor;
 import Link;
 import Programs;
 import System;
 import TUI;
 
-class EditProgram : TOProgram {
-    // Shows a file in the window that has it if one does, or a new one.
-    func open(path p: TOString?) {
-        TOArray<TOWindow> all = self.ownWindows();
-        for (int i = all.count() - 1; p != nil && i >= 0; i--) {
-            TOEditor there = (TOEditor)all.at(i);
-            if ((there.path ?? "").isEqual(p ?? "")) {
-                self.show(there);
-                return;
-            }
-        }
-        TOEditor w = TOEditor(path: p, row: 0, column: 0);
-        w.saved = { [weak self] () in
-            self?.tellFilesChanged();
-        };
-        self.open(w);
-    }
-
-    // A file dropped on a window opens in its own.
-    func take(_ d: TODrag) {
-        if (isFile(d)) {
-            self.open(path: d.text);
-        }
+class EditProgram : TODocumentProgram {
+    func document(path p: TOString?) -> TODocument? {
+        return TOEditor(path: p, row: 0, column: 0);
     }
 }
 
@@ -38,13 +19,6 @@ func main(argc: int, argv: char **) -> int {
     guard let link = connectProgram("Edit", arguments) else {
         return 1;
     }
-    EditProgram program = EditProgram(name: "Edit", link: link);
-    if (arguments.count() == 1) {
-        program.open(path: nil);
-    }
-    for (int i = 1; i < arguments.count(); i++) {
-        program.open(path: arguments.at(i));
-    }
-    program.run();
+    EditProgram(name: "Edit", link: link).run(arguments);
     return 0;
 }

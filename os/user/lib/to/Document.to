@@ -1,0 +1,583 @@
+// Document: a window on a file that can be changed and saved, and the programs that
+// have such windows (milestone M28, ADR-0107). It loses nothing: a file is replaced
+// only by one that is complete, closing keeps what was not saved as a draft, which is
+// there when the file opens again, and what another program wrote is not replaced
+// without a question.
+module Document;
+
+cimport "unistd.h";
+import Bin;
+import Drafts;
+import Link;
+import Programs;
+import System;
+import TUI;
+import Transfer;
+import Undo;
+import Views;
+
+// The files of the drafts that are open in this program.
+private TOArray<TOString>? drafted = nil;
+
+private func openDrafts() -> TOArray<TOString> {
+    TOArray<TOString>? now = drafted;
+    guard let all = now else {
+        TOArray<TOString> made = TOArray();
+        drafted = made;
+        return made;
+    }
+    return all;
+}
+
+private func forgetOpen(_ file: TOString) {
+    TOArray<TOString> all = openDrafts();
+    for (int i = all.count() - 1; i >= 0; i--) {
+        if (all.at(i).isEqual(file)) {
+            all.remove(at: i);
+        }
+    }
+}
+
+// The file that path leads to through symbolic links, so that saving changes that
+// one and leaves the links. A circle of them stops at one, which cannot be written.
+private func followed(_ path: TOString) -> TOString {
+    TOString now = path;
+    for (int i = 0; i < 16; i++) {
+        TOString? next = try? TOFile.target(of: now);
+        guard let to = next else {
+            return now;
+        }
+        now = to.hasPrefix("/") ? to : TOPath.joining(TOTransfer.folder(of: now), to);
+    }
+    return now;
+}
+
+// A subclass says how its contents are read, written and shown, puts what changes
+// them into undo, and calls follow() after each change. Its init calls begin().
+public class TODocument : TOScene, TOWritten {
+    // The file, or nil if it has none yet, and how to call it.
+    public readonly TOString? path;
+    public readonly TOString shownAs;
+    public TOUndo undo;
+    // Whether it can only be looked at.
+    public bool readOnly;
+    // Called after the file was written.
+    public (() -> void)? saved;
+    // Opens a path in a window of its own, or a new document for nil.
+    public ((TOString?) -> void)? openAnother;
+    private TODrafts drafts;
+    // Whether the contents were as in the file at the mark of undo.
+    private bool wasSaved;
+    // How the file was when the changes began, and the draft that keeps them, or −1.
+    private TOString stamp;
+    private int draft;
+    // Whether the file changed since then.
+    private bool differs;
+
+    // In a frame.
+    public init(title t: TOString, drafts folder: TOString) {
+        super.init(title: t);
+        self.start(folder);
+    }
+
+    // To fill a terminal.
+    public init(height h: int, width w: int, drafts folder: TOString) {
+        super.init(height: h, width: w);
+        self.start(folder);
+    }
+
+    private func start(_ folder: TOString) {
+        drafts = TODrafts(folder);
+        _undo = TOUndo();
+        _shownAs = "";
+        stamp = "none";
+        draft = -1;
+        wasSaved = true;
+    }
+
+    // What a subclass says.
+
+    // Takes what the file at from has as the contents, with nothing to undo.
+    public func read(from file: TOString) throws {
+    }
+
+    // Writes the contents to path, whatever is there.
+    public func write(to path: TOString) throws {
+    }
+
+    // Takes what the file has, as a change that can be undone.
+    public func takeAgain(from file: TOString) throws {
+    }
+
+    // Shows a line of text to the user.
+    public func say(_ s: TOString) {
+    }
+
+    // What it says after it was saved.
+    public func size() -> TOString {
+        return "Saved";
+    }
+
+    // Whether there is nothing in it, so that a new one can go without a draft.
+    public func isEmpty() -> bool {
+        return false;
+    }
+
+    // Ends what the user is in the middle of, before it is saved or closed.
+    public func finish() {
+    }
+
+    // The name of a new one, and what its file ends with.
+    public func ending() -> TOString {
+        return "";
+    }
+
+    // The file, which is there, could not be read.
+    public func cannotRead(_ e: TOError) {
+        _readOnly = true;
+        self.say(e.description());
+    }
+
+    // Opening.
+
+    // Reads the file at p, or nothing for nil, and over it the draft of it.
+    public func begin(path p: TOString?) {
+        _path = p;
+        _shownAs = p ?? "Untitled";
+        // A draft is found by the whole path, wherever the program starts.
+        if (p != nil && p?.length() > 0 && !p?.hasPrefix("/")) {
+            TOString? here = try? TOPath.current();
+            _path = TOPath.joining(here ?? "", p ?? "");
+        }
+        TOString file = _path ?? "";
+        stamp = _path == nil ? "none" : TODrafts.stamp(of: file);
+        if (_path != nil && TOFile.exists(file)) {
+            _readOnly = access(file.cString(), W_OK) != 0;
+            do {
+                try self.read(from: file);
+                if (_readOnly) {
+                    self.say("Only to read");
+                }
+            } catch let e {
+                self.cannotRead(e);
+            }
+        } else if (_path != nil) {
+            self.say("A new file");
+        }
+        _undo.mark();
+        if (!_readOnly) {
+            self.takeDraft();
+        }
+        self.follow();
+    }
+
+    private func takeDraft() {
+        draft = drafts.find(_path ?? "", except: openDrafts());
+        if (draft < 0) {
+            return;
+        }
+        do {
+            try self.read(from: drafts.file(draft));
+            openDrafts().add(drafts.file(draft));
+            wasSaved = false;
+            differs = !drafts.stamp(draft).isEqual(stamp);
+            self.say(differs ? "The file changed since you changed it"
+                             : "Your changes are here. They are not in the file yet");
+        } catch let e {
+            draft = -1;
+            self.say(e.description());
+        }
+    }
+
+    // For the program: it has no file after all.
+    public func forgetPath() {
+        _path = nil;
+        _shownAs = "Untitled";
+        stamp = "none";
+    }
+
+    // Whether there are changes that are not in the file.
+    public func isModified() -> bool {
+        return !wasSaved || !_undo.isAtMark();
+    }
+
+    // The contents may have changed: the title says whether they are in the file.
+    // Returns whether that is new.
+    public func follow() -> bool {
+        bool now = self.isModified();
+        TOString name = TOTransfer.name(of: _shownAs);
+        if (now == self.edited && name.isEqual(self.title)) {
+            return false;
+        }
+        self.edited = now;
+        self.title = name;
+        return true;
+    }
+
+    // What the window shows over the contents when the file and the changes do not
+    // belong together: one must go. Nil while they do.
+    public func choice() -> TONode? {
+        if (!differs) {
+            return nil;
+        }
+        return TOStrip([
+            TOText("Another program changed this file after you did."), TOSpacer(),
+            TOPush("Use the File", action: { [weak self] () in self?.revert(); }),
+            TOPush("Keep Mine", action: { [weak self] () in self?.keepMine(); })
+        ], line: 1).key("choice");
+    }
+
+    // Saving.
+
+    // Asks in an alert; returns whether the answer was the first, yes.
+    public func agrees(_ title: TOString, _ question: TOString, _ yes: TOString) -> bool {
+        TOAlert alert = TOAlert(title: title, message: question, buttons: [yes, "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return false;
+        }
+        return a.runModal(alert) == 0;
+    }
+
+    // Asks for the name of a file, or nil. One without a folder is in that of the
+    // document.
+    private func ask(_ title: TOString, _ message: TOString, _ start: TOString) -> TOString? {
+        TOAlert alert = TOAlert(title: title, message: message, buttons: [title, "Cancel"]);
+        TOTextField field = alert.addField(start);
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return nil;
+        }
+        if (a.runModal(alert) != 0 || field.text.length() == 0) {
+            return nil;
+        }
+        return field.text.hasPrefix("/") ? field.text : TOPath.joining(self.folder(), field.text);
+    }
+
+    private func folder() -> TOString {
+        return _path == nil ? homeFolder() : TOTransfer.folder(of: _path ?? "");
+    }
+
+    // Writes the contents to the file at target, which is what it was until the new
+    // one is complete. A file that cannot be replaced by another, as it has more
+    // names, another owner or a folder that is only to read, is written where it is,
+    // with a draft kept until that is done.
+    private func put(_ target: TOString) throws {
+        TOString file = followed(target);
+        TOString folder = TOTransfer.folder(of: file);
+        TOFileStatus? found = try? TOFileStatus.of(file);
+        guard let st = found else {
+            try writeAll(self, self.part(folder), file);
+            return;
+        }
+        if (st.isDevice) {
+            try self.write(to: file);
+            return;
+        }
+        bool mine = geteuid() == 0 || st.owner == (int)geteuid() && st.group == (int)getegid();
+        if (st.links > 1 || !mine || access(folder.cString(), W_OK) != 0) {
+            try self.keepDraft();
+            try self.write(to: file);
+            return;
+        }
+        TOString part = self.part(folder);
+        do {
+            try self.write(to: part);
+            if (geteuid() == 0) {
+                try TOFile.setOwner(st.owner, group: st.group, of: part, link: false);
+            }
+            try TOFile.setMode(st.mode, of: part);
+            try TOFile.rename(part, to: file);
+        } catch let e {
+            try? TOFile.remove(part);
+            throw e;
+        }
+    }
+
+    private func part(_ folder: TOString) -> TOString {
+        return TOTransfer.joining(folder, TOTransfer.freeName(".part", in: folder));
+    }
+
+    // Writes the file, after asking for its name if it has none or asking is true.
+    // Returns whether it did.
+    public func save(asking: bool) -> bool {
+        self.finish();
+        TOString? chosen = _path;
+        if (asking || _path == nil) {
+            TOString start = _path ?? TOPath.joining(homeFolder(), "Untitled".appending(self.ending()));
+            chosen = self.ask("Save", "A name for the file:", start);
+        } else if (_readOnly) {
+            return false;
+        }
+        guard let target = chosen else {
+            return false;
+        }
+        bool same = target.isEqual(_path ?? "");
+        TOString name = TOTransfer.name(of: target);
+        if (!same && TOFile.exists(target)
+            && !self.agrees("Save", "There is a \(name) there already.\nReplace it?", "Replace")) {
+            return false;
+        }
+        if (same && !TODrafts.stamp(of: target).isEqual(stamp)
+            && !self.agrees("Save", "Another program changed \(name).\nReplace what it wrote?",
+                            "Replace")) {
+            return false;
+        }
+        do {
+            if (TOTransfer.folder(of: target).isEqual(homeFolder()) && !TOFile.exists(homeFolder())) {
+                try TODirectory.make(homeFolder());
+            }
+            try self.put(target);
+        } catch let e {
+            self.say(e.description());
+            return false;
+        }
+        if (!same) {
+            _path = target;
+            _shownAs = target;
+            _readOnly = false;
+        }
+        self.isInFile();
+        self.dropDraft();
+        self.changed();
+        self.say(self.size());
+        self.follow();
+        guard let tell = _saved else {
+            return true;
+        }
+        tell();
+        return true;
+    }
+
+    // The contents are those of the file now.
+    private func isInFile() {
+        _undo.mark();
+        wasSaved = true;
+        differs = false;
+        stamp = TODrafts.stamp(of: _path ?? "");
+    }
+
+    // Puts what the file has in place of the contents, as one more change to undo.
+    public func revert() {
+        guard let file = _path else {
+            return;
+        }
+        self.finish();
+        do {
+            try self.takeAgain(from: file);
+        } catch let e {
+            self.say(e.description());
+            return;
+        }
+        self.isInFile();
+        self.changed();
+        self.say("As in the file. Undo brings your changes back");
+        self.follow();
+    }
+
+    private func keepMine() {
+        differs = false;
+        stamp = TODrafts.stamp(of: _path ?? "");
+        self.changed();
+        self.say("");
+    }
+
+    // Drafts.
+
+    // Keeps the contents with the file as it was when the changes began.
+    private func keepDraft() throws {
+        TOString from = differs && draft >= 0 ? drafts.stamp(draft) : stamp;
+        bool fresh = draft < 0;
+        draft = try drafts.keep(self, draft, of: _path ?? "", stamp: from);
+        if (fresh) {
+            openDrafts().add(drafts.file(draft));
+        }
+    }
+
+    private func dropDraft() {
+        if (draft >= 0) {
+            drafts.drop(draft);
+            forgetOpen(drafts.file(draft));
+            draft = -1;
+        }
+    }
+
+    // Keeps what is not in the file. If it cannot, asks whether to lose it.
+    // Returns whether the window may go.
+    public func mayEnd() -> bool {
+        self.finish();
+        if (!self.isModified() || _path == nil && self.isEmpty()) {
+            self.dropDraft();
+            return true;
+        }
+        do {
+            try self.keepDraft();
+            return true;
+        } catch let e {
+            return self.agrees("Close", "Your changes could not be kept:\n\(e.description())\nLose them?",
+                               "Lose Them");
+        }
+    }
+
+    public func close() {
+        if (!self.mayEnd()) {
+            return;
+        }
+        // It is not open any more, so that opening the file finds its draft.
+        if (draft >= 0) {
+            forgetOpen(drafts.file(draft));
+        }
+        super.close();
+    }
+
+    // The menus.
+
+    public func item(_ title: TOString, _ k: int) -> TOMenuItem {
+        return TOMenuItem(title: title, key: k, action: { [weak self] (sender: TOMenuItem) in
+            self?.obey(k);
+        });
+    }
+
+    // The menu File.
+    public func fileMenu() -> TOMenuItem {
+        TOArray<TOMenuItem> all = TOArray();
+        if (_openAnother != nil) {
+            all.add(self.item("New", keyAlt + 'n'));
+            all.add(self.item("Open…", keyAlt + 'o'));
+        }
+        TOMenuItem save = self.item("Save", keyAlt + 's');
+        TOMenuItem back = self.item("Revert to the File", keyAlt + 'r');
+        save.enabled = !_readOnly && (self.isModified() || _path == nil);
+        back.enabled = !_readOnly && _path != nil && self.isModified();
+        all.add(save);
+        all.add(self.item("Save As…", keyAlt + 'S'));
+        all.add(back);
+        return TOMenuItem(title: "File", items: all);
+    }
+
+    // The first items of the menu Edit: Undo and Redo.
+    public func undoItems() -> TOArray<TOMenuItem> {
+        TOMenuItem undoIt = self.item("Undo", keyAlt + 'z');
+        TOMenuItem redoIt = self.item("Redo", keyAlt + 'Z');
+        undoIt.enabled = _undo.canUndo();
+        redoIt.enabled = _undo.canRedo();
+        return [undoIt, redoIt];
+    }
+
+    public func takeBack(again: bool) {
+        self.finish();
+        do {
+            if (again) {
+                try _undo.redo();
+            } else {
+                try _undo.undo();
+            }
+        } catch let e {
+            self.say(e.description());
+        }
+        self.follow();
+    }
+
+    // Does what an item with key k does. Returns whether there is one: a subclass
+    // adds its own.
+    public func obey(_ k: int) -> bool {
+        if (k == keyAlt + 's' || k == keyAlt + 'S') {
+            self.save(asking: k == keyAlt + 'S');
+        } else if (k == keyAlt + 'r') {
+            if (!_readOnly && self.isModified()) {
+                self.revert();
+            }
+        } else if (k == keyAlt + 'z' || k == keyAlt + 'Z') {
+            self.takeBack(again: k == keyAlt + 'Z');
+        } else if (k == keyAlt + 'n' && _openAnother != nil) {
+            self.another(nil);
+        } else if (k == keyAlt + 'o' && _openAnother != nil) {
+            self.openOther();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private func another(_ p: TOString?) {
+        guard let show = _openAnother else {
+            return;
+        }
+        show(p);
+    }
+
+    private func openOther() {
+        TOString start = TOPath.joining(self.folder(), "");
+        guard let file = self.ask("Open", "The file to open:", start) else {
+            return;
+        }
+        TOFileStatus? st = try? TOFileStatus.of(file);
+        if (st == nil || st?.isDirectory) {
+            self.say(st == nil ? "There is no \(file)" : "\(file) is a folder");
+            return;
+        }
+        self.another(file);
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == 19) {
+            self.save(asking: false);
+            return true;
+        }
+        return self.obey(k) || super.handle(key: k);
+    }
+}
+
+// A program whose windows are documents. A subclass makes them.
+public class TODocumentProgram : TOProgram {
+    // A window on the file at p, or on a new document for nil.
+    public func document(path p: TOString?) -> TODocument? {
+        return nil;
+    }
+
+    // Whether a file of that name, dropped on a window, opens in one of its own.
+    public func opens(_ name: TOString) -> bool {
+        return true;
+    }
+
+    // Shows a file in the window that has it if one does, or a new one.
+    public func open(path p: TOString?) {
+        TOArray<TOWindow> all = self.ownWindows();
+        for (int i = all.count() - 1; p != nil && i >= 0; i--) {
+            TODocument there = (TODocument)all.at(i);
+            if ((there.path ?? "").isEqual(p ?? "")) {
+                self.show(there);
+                return;
+            }
+        }
+        TODocument? made = self.document(path: p);
+        guard let w = made else {
+            return;
+        }
+        w.saved = { [weak self] () in
+            self?.tellFilesChanged();
+        };
+        w.openAnother = { [weak self] (path: TOString?) in
+            self?.open(path: path);
+        };
+        self.open(w);
+    }
+
+    public func take(_ d: TODrag) {
+        if (isFile(d) && self.opens(d.text)) {
+            self.open(path: d.text);
+        }
+    }
+
+    // Opens each argument, or a new document if there are none, and runs.
+    public func run(_ arguments: TOArray<TOString>) {
+        if (arguments.count() < 2) {
+            self.open(path: nil);
+        }
+        for (int i = 1; i < arguments.count(); i++) {
+            self.open(path: arguments.at(i));
+        }
+        self.run();
+    }
+}

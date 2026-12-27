@@ -10,14 +10,26 @@ import TUI;
 
 class Test : TOApplication {
     private TOCanvas canvas;
+    private TOWindow? shown;
 
     init(canvas c: TOCanvas) {
         super.init(context: c, keyboard: TOCanvasKeyboard());
         canvas = c;
-        TOPaint p = TOPaint(row: 0, column: 0);
+        self.open(nil);
+    }
+
+    // Another picture takes the place of the one that shows.
+    private func open(_ path: TOString?) {
+        TOPaint p = TOPaint(path: path, row: 0, column: 0);
         p.prepare();
         p.setFrame(row: 20, column: 20, height: p.height, width: p.width);
+        p.openAnother = { [weak self] (file: TOString?) in
+            self?.open(file);
+        };
+        TOWindow? old = shown;
+        shown = p;
         self.show(p);
+        old?.close();
     }
 
     func handle(key k: int) -> bool {

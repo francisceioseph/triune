@@ -48,7 +48,7 @@ func main() -> int {
         try write("/u", "what the other program wrote\n");
         TOLines mine = TOLines();
         mine.insert("what was typed here", 0, 0);
-        try TODrafts.keep(mine, -1, of: "/u", stamp: "1 1");
+        try TODrafts(".edit").keep(mine, -1, of: "/u", stamp: "1 1");
     } catch let e {
         e.report(program: "editor");
         return 1;

@@ -551,6 +551,17 @@ fn changes_of_text_come_undone() {
     );
 }
 
+/// Documents (ADR-0107): what saving keeps of a file, and drafts of texts and of
+/// pictures.
+#[test]
+fn documents_lose_nothing() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/documents.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("objc/documents.out"));
+}
+
 /// A window described by what it shows (ADR-0066), without a frame, in a
 /// terminal: the same body as on the screen, in cells.
 #[test]

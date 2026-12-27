@@ -14,7 +14,8 @@ cimport "string.h";
 cimport "unistd.h";
 cimport "utf8.h";
 cimport "sys/stat.h";
-import Bin;
+import Document;
+import Drafts;
 import Font;
 import Icons;
 import Image;
@@ -239,8 +240,8 @@ public func readPicture(_ path: TOString) throws -> TOImage {
     return try decodePicture(all, got, TOTransfer.name(of: path));
 }
 
-// Writes image to path, through a file beside it that takes its name at the
-// end, so that a failure leaves what was there.
+// Writes image to path. A document gives it a path beside its file, which takes the
+// name of the file when it is complete.
 public func writePicture(_ image: TOImage, _ path: TOString) throws {
     // A few rows at a time: all of them would take three times the memory of the
     // picture.
@@ -252,8 +253,10 @@ public func writePicture(_ image: TOImage, _ path: TOString) throws {
     defer {
         free(out);
     }
-    TOString part = "\(path).part";
-    TOFile f = try TOFile.writing(part);
+    TOFile f = try TOFile.writing(path);
+    defer {
+        f.close();
+    }
     try f.write("P6\n\(image.width) \(image.height)\n26\n");
     for (int y = 0; y < image.height; y = y + rows) {
         int n = image.width * (image.height - y < rows ? image.height - y : rows);
@@ -273,15 +276,13 @@ public func writePicture(_ image: TOImage, _ path: TOString) throws {
         }
         try f.write(octets: out, count: 3 * n);
     }
-    f.close();
-    try TOFile.rename(part, to: path);
 }
 
 // What the parts of the window below ask of it: TOPaint, which comes after
 // them, does it.
-public class TOPainter : TOScene {
+public class TOPainter : TODocument {
     public init(title t: TOString) {
-        super.init(title: t);
+        super.init(title: t, drafts: ".paint");
     }
 
     public func press(x: int, y: int) {
@@ -484,16 +485,10 @@ public class TOPaint : TOPainter {
     private Sheet sheet;
     private Swatches swatches;
     private TOImage well;
-    public readonly TOUndo undo;
     public readonly int tool;
     public readonly int pen;
     public readonly bool filled;
     public readonly tword color;
-    public readonly bool modified;
-    // The file of the picture, or nil for a new one.
-    public readonly TOString? path;
-    // Called after the picture is saved.
-    public (() -> void)? saved;
     // A stroke: where it started and where the mouse was last, and the
     // rectangle that it changed, from top and left up to bottom and right.
     private bool pressing;
@@ -525,59 +520,95 @@ public class TOPaint : TOPainter {
     // The picture of the file at path, or a new one if path is nil. One that
     // cannot be read leaves a new picture, and says why.
     public init(path p: TOString?, row r: int, column c: int) {
-        super.init(title: "Paint");
+        super.init(title: "Untitled");
         self.setFrame(row: r, column: c, height: 0, width: 0);
         self.resizable = true;
         self.leastHeight = 360;
         self.leastWidth = 440;
-        TOString problem = "";
         _image = TOImage(width: paintWidth, height: paintHeight, color: paper);
-        if (p != nil) {
-            do {
-                _image = try readPicture(p ?? "");
-                _path = p;
-                self.title = TOTransfer.name(of: p ?? "");
-            } catch let e {
-                problem = e.description();
-            }
-        }
-        kept = (tryte *)malloc((size_t)(_image.width * _image.height));
-        memcpy(kept, _image.pixels, (size_t)(_image.width * _image.height));
+        kept = NULL;
+        self.keepAll();
         sheet = Sheet(image: _image, painter: self);
         swatches = Swatches(painter: self);
         well = TOImage(width: 32, height: swatchSide, color: 0);
-        _undo = TOUndo();
         _tool = toolPencil;
         _pen = 2;
         _filled = false;
         _color = pixel(-13, -13, -13);
-        _modified = false;
         pressing = false;
         typing = false;
         words = "";
-        said = problem;
+        said = "";
         self.choose(_color);
+        self.begin(path: p);
+    }
+
+    // What the strokes are taken back from is the picture as it is.
+    private func keepAll() {
+        free(kept);
+        size_t n = (size_t)(_image.width * _image.height);
+        kept = (tryte *)malloc(n);
+        memcpy(kept, _image.pixels, n);
     }
 
     // Shows another picture, with nothing to undo.
-    private func take(_ i: TOImage, path p: TOString?) {
-        if (typing) {
-            self.cancelText();
-        }
+    private func take(_ i: TOImage) {
         bool resized = i.width != _image.width || i.height != _image.height;
         _image = i;
-        free(kept);
-        kept = (tryte *)malloc((size_t)(i.width * i.height));
-        memcpy(kept, i.pixels, (size_t)(i.width * i.height));
+        self.keepAll();
         sheet.show(i);
-        _undo.forget();
-        _modified = false;
-        _path = p;
-        self.title = p == nil ? "Paint" : TOTransfer.name(of: p ?? "");
+        self.undo.forget();
         if (resized) {
             self.sizeToFit();
         }
         self.changed();
+    }
+
+    // What a document says.
+
+    public func read(from file: TOString) throws {
+        TOImage there = try readPicture(file);
+        self.take(there);
+    }
+
+    public func write(to path: TOString) throws {
+        try writePicture(_image, path);
+    }
+
+    // One of another size cannot be a stroke, and leaves nothing to undo.
+    public func takeAgain(from file: TOString) throws {
+        TOImage there = try readPicture(file);
+        if (there.width != _image.width || there.height != _image.height) {
+            self.take(there);
+            return;
+        }
+        memcpy(_image.pixels, there.pixels, (size_t)(there.width * there.height));
+        _image.touch(x: 0, y: 0, width: there.width, height: there.height);
+        top = 0;
+        bottom = 0;
+        self.mark(0, 0, there.width, there.height);
+        self.commit("Revert");
+    }
+
+    // Saving a new picture over a file that is none would lose the file.
+    public func cannotRead(_ e: TOError) {
+        self.forgetPath();
+        self.readOnly = false;
+        self.say(e.description());
+    }
+
+    public func finish() {
+        if (typing) {
+            self.finishText();
+        }
+    }
+
+    public func ending() -> TOString {
+        return ".ppm";
+    }
+
+    public func size() -> TOString {
+        return "Saved \(_image.width) × \(_image.height)";
     }
 
     func dealloc() {
@@ -639,7 +670,12 @@ public class TOPaint : TOPainter {
         }
         TONode picture = Sized(sheet, height: _image.height < 400 ? _image.height : 400,
                                width: _image.width < 640 ? _image.width : 640).fill();
-        return TOVStack([
+        TOArray<TONode> all = TOArray();
+        TONode? strip = self.choice();
+        if (strip != nil) {
+            all.add(strip ?? TOSpacer());
+        }
+        TOArray<TONode> rest = [
             TOHStack([bar, picture]).spacing(0).fill(),
             TOStrip([
                 Sized(swatches, height: swatches.height, width: swatches.width),
@@ -648,7 +684,11 @@ public class TOPaint : TOPainter {
             ], line: -1),
             TOStrip(under, line: -1),
             TOStrip([last], line: -1).least(8),
-        ]).spacing(0);
+        ];
+        for (int i = 0; i < rest.count(); i++) {
+            all.add(rest.at(i));
+        }
+        return TOVStack(all).spacing(0);
     }
 
     public func layout() {
@@ -657,7 +697,7 @@ public class TOPaint : TOPainter {
     }
 
     // What the window says at its bottom.
-    private func say(_ t: TOString) {
+    public func say(_ t: TOString) {
         said = t;
         self.changed();
     }
@@ -885,28 +925,23 @@ public class TOPaint : TOPainter {
             memcpy(before + row * w, kept + (y + row) * _image.width + x, (size_t)w);
         }
         _image.copy(x: x, y: y, width: w, height: h, into: after);
-        try? _undo.perform(Stroke(title: title, painter: self, x: x, y: y, width: w, height: h,
+        try? self.undo.perform(Stroke(title: title, painter: self, x: x, y: y, width: w, height: h,
                                  before: before, after: after));
-        _undo.keep(atMost: undoRoom);
-        _modified = true;
+        self.undo.keep(atMost: undoRoom);
+        self.follow();
     }
 
     // Puts pixels saved for Undo back, into the picture and what it was.
     public func put(_ saved: const tryte *, x: int, y: int, width w: int, height h: int) {
         _image.paste(x: x, y: y, width: w, height: h, from: saved);
         _image.keep(x: x, y: y, width: w, height: h, into: kept);
-        _modified = true;
     }
 
     public func takeBack(again: bool) {
         if (typing) {
             self.cancelText();
         }
-        if (again) {
-            try? _undo.redo();
-        } else {
-            try? _undo.undo();
-        }
+        super.takeBack(again: again);
     }
 
     // Paints the whole picture white, as a change.
@@ -923,202 +958,37 @@ public class TOPaint : TOPainter {
 
     // The menu.
 
-    private func item(_ title: TOString, _ k: int) -> TOMenuItem {
-        return TOMenuItem(title: title, key: k, action: { [weak self] (sender: TOMenuItem) in
-            self?.obey(k);
-        });
-    }
-
-    // Files.
-
-    private func agrees(_ title: TOString, _ question: TOString, _ yes: TOString) -> bool {
-        TOAlert alert = TOAlert(title: title, message: question, buttons: [yes, "Cancel"]);
-        alert.setKind(buttonDanger, of: 0);
-        TOApplication? app = (TOApplication?)self.application;
-        guard let a = app else {
-            return false;
-        }
-        return a.runModal(alert) == 0;
-    }
-
-    // Asks for the name of a file, or nil.
-    private func ask(_ title: TOString, _ message: TOString, _ start: TOString) -> TOString? {
-        TOAlert alert = TOAlert(title: title, message: message, buttons: [title, "Cancel"]);
-        TOTextField field = alert.addField(start);
-        TOApplication? app = (TOApplication?)self.application;
-        guard let a = app else {
-            return nil;
-        }
-        if (a.runModal(alert) != 0 || field.text.length() == 0) {
-            return nil;
-        }
-        return field.text;
-    }
-
-    // Whether what was not saved may be lost.
-    private func mayLose(_ what: TOString) -> bool {
-        return !_modified
-               || self.agrees("Paint", "The picture has changes that were not saved.\n\(what) anyway?",
-                              what);
-    }
-
-    public func newPicture() {
-        if (self.mayLose("Lose Them")) {
-            self.take(TOImage(width: paintWidth, height: paintHeight, color: paper), path: nil);
-            self.say("");
-        }
-    }
-
-    public func open() {
-        if (!self.mayLose("Lose Them")) {
-            return;
-        }
-        TOString start = TOPath.joining(homeFolder(), "");
-        guard let file = self.ask("Open", "The picture to open, in PPM:", start) else {
-            return;
-        }
-        self.open(file);
-    }
-
-    public func open(_ file: TOString) {
-        do {
-            TOImage there = try readPicture(file);
-            self.take(there, path: file);
-            self.say("");
-        } catch let e {
-            self.say(e.description());
-        }
-    }
-
-    // Writes the picture. Returns whether it did.
-    public func save(asking: bool) -> bool {
-        if (typing) {
-            self.finishText();
-        }
-        TOString? file = _path;
-        if (asking || file == nil) {
-            TOString start = _path ?? TOPath.joining(homeFolder(), "Untitled.ppm");
-            file = self.ask("Save", "A name for the picture:", start);
-            if (file == nil) {
-                return false;
-            }
-            TOString chosen = file ?? "";
-            if (!chosen.isEqual(_path ?? "") && TOFile.exists(chosen)
-                && !self.agrees("Save", "There is a \(TOTransfer.name(of: chosen)) there already.\nReplace it?",
-                                "Replace")) {
-                return false;
-            }
-        }
-        TOString target = file ?? "";
-        do {
-            if (TOTransfer.folder(of: target).isEqual(homeFolder()) && !TOFile.exists(homeFolder())) {
-                try TODirectory.make(homeFolder());
-            }
-            try writePicture(_image, target);
-        } catch let e {
-            self.say(e.description());
-            return false;
-        }
-        _path = target;
-        _modified = false;
-        self.title = TOTransfer.name(of: target);
-        self.say("Saved \(_image.width) × \(_image.height)");
-        guard let tell = _saved else {
-            return true;
-        }
-        tell();
-        return true;
-    }
-
-    // Takes the picture of the file again, as a change to undo.
-    public func revert() {
-        guard let file = _path else {
-            return;
-        }
-        do {
-            TOImage there = try readPicture(file);
-            if (there.width != _image.width || there.height != _image.height) {
-                self.take(there, path: file);
-                return;
-            }
-            top = 0;
-            bottom = 0;
-            memcpy(_image.pixels, there.pixels, (size_t)(there.width * there.height));
-            _image.touch(x: 0, y: 0, width: there.width, height: there.height);
-            self.mark(0, 0, there.width, there.height);
-            self.commit("Revert");
-            _modified = false;
-        } catch let e {
-            self.say(e.description());
-        }
-    }
-
-    public func close() {
-        if (self.mayLose("Close")) {
-            super.close();
-        }
-    }
-
     public func menuItems() -> TOArray<TOMenuItem> {
-        TOMenuItem fresh = self.item("New", keyAlt + 'n');
-        TOMenuItem openIt = self.item("Open…", keyAlt + 'o');
-        TOMenuItem saveIt = self.item("Save", keyAlt + 's');
-        TOMenuItem saveAs = self.item("Save As…", keyAlt + 'S');
-        TOMenuItem back = self.item("Revert to the File", keyAlt + 'r');
-        saveIt.enabled = _modified || _path == nil;
-        back.enabled = _path != nil && _modified;
-        TOMenuItem undoIt = self.item("Undo", keyAlt + 'z');
-        TOMenuItem redoIt = self.item("Redo", keyAlt + 'Z');
-        undoIt.enabled = _undo.canUndo();
-        redoIt.enabled = _undo.canRedo();
         TOMenuItem wipe = self.item("Clear", keyAlt + 'k');
         wipe.startsGroup = true;
+        TOArray<TOMenuItem> edit = self.undoItems();
+        edit.add(wipe);
         TOArray<TOMenuItem> all = TOArray();
         for (int t = 0; t < tools; t++) {
             TOMenuItem m = self.item(toolName(t), keyAlt + '1' + t);
             m.checked = t == _tool;
             all.add(m);
         }
-        return [TOMenuItem(title: "File", items: [fresh, openIt, saveIt, saveAs, back]),
-                TOMenuItem(title: "Edit", items: [undoIt, redoIt, wipe]),
+        return [self.fileMenu(), TOMenuItem(title: "Edit", items: edit),
                 TOMenuItem(title: "Tool", items: all)];
     }
 
-    // Whether k is one of the keys of the menu.
-    private func isCommand(_ k: int) -> bool {
-        return k == keyAlt + 'z' || k == keyAlt + 'Z' || k == keyAlt + 'k' || k == keyAlt + 'n'
-               || k == keyAlt + 'o' || k == keyAlt + 's' || k == keyAlt + 'S' || k == keyAlt + 'r'
-               || (k >= keyAlt + '1' && k < keyAlt + '1' + tools);
-    }
-
-    private func obey(_ k: int) {
-        if (k == keyAlt + 'n') {
-            self.newPicture();
-        } else if (k == keyAlt + 'o') {
-            self.open();
-        } else if (k == keyAlt + 's' || k == keyAlt + 'S') {
-            self.save(asking: k == keyAlt + 'S');
-        } else if (k == keyAlt + 'r') {
-            self.revert();
-        } else if (k == keyAlt + 'z' || k == keyAlt + 'Z') {
-            self.takeBack(again: k == keyAlt + 'Z');
-        } else if (k == keyAlt + 'k') {
+    public func obey(_ k: int) -> bool {
+        if (k == keyAlt + 'k') {
             self.clear();
         } else if (k >= keyAlt + '1' && k < keyAlt + '1' + tools) {
             self.use(k - keyAlt - '1');
+        } else {
+            return super.obey(k);
         }
+        return true;
     }
 
     public func handle(key k: int) -> bool {
         if (k == 27 && typing) {
             self.cancelText();
-        } else if (k == 19) {
-            self.save(asking: false);
-        } else if (self.isCommand(k)) {
-            self.obey(k);
-        } else {
-            return super.handle(key: k);
+            return true;
         }
-        return true;
+        return super.handle(key: k);
     }
 }

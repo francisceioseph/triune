@@ -125,21 +125,22 @@ func main() -> int {
 
         // Drafts of a file, of none, and of none but the one that is open.
         t.insert("mine\nand yours", 0, 0);
-        int a = try TODrafts.keep(t, -1, of: "/f", stamp: "1 2");
-        int b = try TODrafts.keep(t, -1, of: "", stamp: "none");
+        TODrafts drafts = TODrafts(".edit");
+        int a = try drafts.keep(t, -1, of: "/f", stamp: "1 2");
+        int b = try drafts.keep(t, -1, of: "", stamp: "none");
         TOLines back = TOLines();
-        try TODrafts.read(a, into: back);
+        try back.read(from: drafts.file(a));
         expect("a draft", all(back), "mine\nand yours");
         back.insert("again ", 0, 0);
-        try TODrafts.keep(back, a, of: "/f", stamp: "3 4");
-        try TODrafts.read(a, into: t);
+        try drafts.keep(back, a, of: "/f", stamp: "3 4");
+        try t.read(from: drafts.file(a));
         expect("kept again", all(t), "again mine\nand yours");
-        expect("its stamp", TODrafts.stamp(a), "3 4");
-        printf(c"%d %d: %d %d %d %d\n", a, b, TODrafts.find("/f", except: []),
-               TODrafts.find("", except: []), TODrafts.find("", except: ["\(b)"]),
-               TODrafts.find("/g", except: []));
-        TODrafts.drop(a);
-        printf(c"%d\n", TODrafts.find("/f", except: []));
+        expect("its stamp", drafts.stamp(a), "3 4");
+        printf(c"%d %d: %d %d %d %d\n", a, b, drafts.find("/f", except: []),
+               drafts.find("", except: []), drafts.find("", except: [drafts.file(b)]),
+               drafts.find("/g", except: []));
+        drafts.drop(a);
+        printf(c"%d\n", drafts.find("/f", except: []));
     } catch let e {
         printf(c"%s\n", e.description().cString());
     }

@@ -116,3 +116,4 @@ Rules:
 | [0104](0104-ternary-real-types.md) | Add `__tfloat` and `__tdouble` to Tri-C and TObjC | Accepted |
 | [0105](0105-windows-put-away-and-programs-that-hang.md) | Let the Dock keep windows and end programs, through the window server | Proposed |
 | [0106](0106-programs-as-bundles-and-preferences.md) | Keep a program with its icon and its file types in a folder, and choices in files by subject | Proposed |
+| [0107](0107-documents.md) | Give the kit documents, which lose nothing | Proposed |

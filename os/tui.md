@@ -378,6 +378,12 @@ func main(argc: int, argv: char **) -> int {
 - Alt M, or the sign in the title, puts a window away. It stays in `ownWindows()`, with `hidden`, and `show(_:)` brings it back. The program of the desk hears of all that are away with `shelfChanged(_:_:_:)`.
 - The server asks a program whether it listens when the mouse presses on it, and the kit answers. A program with long work to do should do it in parts, from `tick()` or in a process of its own.
 
+### Documents
+
+- **`TODocument`**, of [Document](user/lib/to/Document.to), is a window on a file ([ADR-0107](../docs/adr/0107-documents.md)). A subclass has `read(from:)`, `write(to:)` and `takeAgain(from:)`, puts its changes into `undo`, and calls `follow()` after each. Its `init` ends with `begin(path:)`.
+- It has the menu File and the first items of Edit, as `fileMenu()` and `undoItems()`. What is not saved is kept as a draft when the window closes. `choice()` is a strip to show over the contents, if there is one.
+- **`TODocumentProgram`** makes such windows with `document(path:)`.
+
 ### Bundles and choices
 
 - **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.

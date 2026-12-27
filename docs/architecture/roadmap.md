@@ -403,7 +403,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] Programs as bundles, a folder with the program, its icon and what files it opens, so that Files needs no list built in ([ADR-0106](../adr/0106-programs-as-bundles-and-preferences.md))
 - [ ] Services: a program offers what it does to the selection of any other
 - [x] One system of defaults for every program, and **Preferences**
-- [ ] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint do each in their own way today
+- [x] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint did each in their own way ([ADR-0107](../adr/0107-documents.md))
 - [ ] Every control reached by keyboard and named for a reader of the screen
 - [ ] **Monitor** and **Librarian**
 - [ ] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md)

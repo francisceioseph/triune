@@ -33,9 +33,15 @@ public class TOChange {
 public class TOUndo {
     private TOArray<TOChange> done;
     private TOArray<TOChange> undone;
+    // How many changes were forgotten, and how many had been done when mark() was
+    // called, or -1 if undoing cannot lead back there.
+    private int forgotten;
+    private int marked;
 
     public init() {
         super.init();
+        forgotten = 0;
+        marked = 0;
         done = TOArray();
         undone = TOArray();
     }
@@ -54,9 +60,22 @@ public class TOUndo {
         return done.count() > 0 ? (TOChange?)done.at(done.count() - 1) : nil;
     }
 
+    // Now is as what the file has.
+    public func mark() {
+        marked = forgotten + done.count();
+    }
+
+    // Whether everything is as when mark() was called, or as at the start.
+    public func isAtMark() -> bool {
+        return marked == forgotten + done.count();
+    }
+
     // Does c, and keeps it to undo.
     public func perform(_ c: TOChange) throws {
         try c.again();
+        if (marked > forgotten + done.count()) {
+            marked = -1;
+        }
         done.add(c);
         undone = TOArray();
     }
@@ -70,7 +89,12 @@ public class TOUndo {
         }
         TOChange c = done.at(done.count() - 1);
         done.removeLast();
-        try c.back();
+        do {
+            try c.back();
+        } catch let e {
+            marked = -1;
+            throw e;
+        }
         undone.add(c);
         return c;
     }
@@ -82,7 +106,12 @@ public class TOUndo {
         }
         TOChange c = undone.at(undone.count() - 1);
         undone.removeLast();
-        try c.again();
+        do {
+            try c.again();
+        } catch let e {
+            marked = -1;
+            throw e;
+        }
         done.add(c);
         return c;
     }
@@ -100,10 +129,12 @@ public class TOUndo {
         while (sum > most && done.count() > 1) {
             sum = sum - done.at(0).cost;
             done.remove(at: 0);
+            forgotten++;
         }
     }
 
     public func forget() {
+        marked = -1;
         done = TOArray();
         undone = TOArray();
     }

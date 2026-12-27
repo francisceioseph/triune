@@ -1,0 +1,130 @@
+// What a document does with its file and its draft (ADR-0107), without a screen.
+module Main;
+
+cimport "stdio.h";
+cimport "sys/stat.h";
+cimport "unistd.h";
+import Canvas;
+import Document;
+import Drafts;
+import Editor;
+import Image;
+import Paint;
+import System;
+import TUI;
+
+private func write(_ path: TOString, _ s: TOString) throws {
+    TOFile f = try TOFile.writing(path);
+    try f.write(s);
+    f.close();
+}
+
+private func has(_ path: TOString) -> TOString {
+    TOString out = "nothing";
+    do {
+        TOFile f = try TOFile.reading(path);
+        TOString? line = try f.readLine();
+        out = line?.withoutNewLine() ?? "nothing";
+        f.close();
+    } catch {
+    }
+    return out;
+}
+
+private func say(_ what: TOString, _ value: TOString) {
+    printf(c"%s: %s\n", what.cString(), value.cString());
+}
+
+private func yes(_ b: bool) -> TOString {
+    return b ? "yes" : "no";
+}
+
+// Types s at the start of the text, as the keyboard would.
+private func type(_ e: TODocument, _ s: TOString) {
+    for (int i = 0; i < s.length(); i++) {
+        e.firstView()?.handle(key: s.octet(at: i));
+    }
+}
+
+private func edit(_ path: TOString, _ s: TOString) -> TOEditor {
+    TOEditor e = TOEditor(path: path, row: 0, column: 0);
+    type(e, s);
+    return e;
+}
+
+private func files() throws {
+    try write("/run", "one\n");
+    try TOFile.setMode(0755, of: "/run");
+    try TOFile.linkSymbolically("/link", to: "run");
+    TOEditor e = edit("/link", "new ");
+    say("changed", yes(e.isModified()));
+    say("saved", yes(e.save(asking: false)));
+    say("the file has", has("/run"));
+    TOFileStatus st = try TOFileStatus.of("/run");
+    printf(c"and may run: %o\n", st.mode);
+    TOFileStatus l = try TOFileStatus.ofLink("/link");
+    say("the link is one", yes(l.isLink));
+    try TOFile.linkSymbolically("/circle", to: "circle");
+    say("a circle of links is saved", yes(edit("/circle", "x").save(asking: false)));
+
+    try write("/a", "two\n");
+    try TOFile.link("/a", to: "/b");
+    e = edit("/a", "both ");
+    say("saved", yes(e.save(asking: false)));
+    say("the other name has", has("/b"));
+    say("no draft is left", yes(TODrafts(".edit").find("/a", except: []) < 0));
+}
+
+private func marks() {
+    TOEditor e = edit("/run", "a");
+    e.takeBack(again: false);
+    say("undone, changed", yes(e.isModified()));
+    e.takeBack(again: true);
+    say("done again, changed", yes(e.isModified()));
+    e.save(asking: false);
+    e.takeBack(again: false);
+    say("undone after saving, changed", yes(e.isModified()));
+    type(e, "b");
+    e.takeBack(again: false);
+    say("another change and back, changed", yes(e.isModified()));
+}
+
+private func pictures() throws {
+    TOImage red = TOImage(width: 40, height: 30, color: 13 * 729);
+    try writePicture(red, "/red.ppm");
+    TOPaint p = TOPaint(path: "/red.ppm", row: 0, column: 0);
+    p.use(1);
+    p.press(x: 5, y: 5);
+    p.drag(x: 20, y: 5);
+    p.release(x: 20, y: 5);
+    say("drawn, changed", yes(p.isModified()));
+    say("may close", yes(p.mayEnd()));
+    TOImage there = try readPicture("/red.ppm");
+    say("the file is as it was", yes(there.at(x: 10, y: 5) == 13 * 729));
+    say("a draft is kept", yes(TODrafts(".paint").find("/red.ppm", except: []) > 0));
+    // The program that has it open does not take it twice.
+    TOPaint q = TOPaint(path: "/red.ppm", row: 0, column: 0);
+    say("opened twice, changed", yes(q.isModified()));
+    p.save(asking: false);
+    there = try readPicture("/red.ppm");
+    say("saved, the line is there", yes(there.at(x: 10, y: 5) != 13 * 729));
+    say("no draft is left", yes(TODrafts(".paint").find("/red.ppm", except: []) < 0));
+    try write("/no.ppm", "no picture\n");
+    TOPaint n = TOPaint(path: "/no.ppm", row: 0, column: 0);
+    say("no picture, a file", yes(n.path != nil));
+}
+
+func main() -> int {
+    // It says how large controls are.
+    TOApplication app = TOApplication(context: TOCanvas(), keyboard: TOCanvasKeyboard());
+    do {
+        try files();
+        marks();
+        try pictures();
+    } catch let e {
+        e.report(program: "documents");
+        return 1;
+    }
+    printf(c"%d window\n", app.windows.count());
+    return 0;
+}

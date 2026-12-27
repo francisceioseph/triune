@@ -6,6 +6,7 @@ module Text;
 cimport "stdlib.h";
 cimport "string.h";
 cimport "utf8.h";
+import Drafts;
 import System;
 import TUI;
 import Undo;
@@ -13,7 +14,7 @@ import Undo;
 // Lines of octets, each ending in a 0 that is not part of it. Each wraps in rows
 // as wide as setWidth(_:) says; where they start is found when it is asked for,
 // and again only after the line changes.
-public class TOLines {
+public class TOLines : TOWritten {
     private char **lines;
     private tword *lengths;
     private tword *capacities;

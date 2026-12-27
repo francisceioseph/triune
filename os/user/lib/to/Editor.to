@@ -14,6 +14,7 @@ cimport "stdlib.h";
 cimport "string.h";
 cimport "unistd.h";
 import Bin;
+import Document;
 import Drafts;
 import Pasteboard;
 import System;
@@ -555,51 +556,25 @@ public class TOTextView : TOView {
 }
 
 // The numbers of the drafts that the windows of the program have.
-private TOArray<TOString>? drafts = nil;
-
-private func openDrafts() -> TOArray<TOString> {
-    TOArray<TOString>? now = drafts;
-    guard let all = now else {
-        TOArray<TOString> made = TOArray();
-        drafts = made;
-        return made;
-    }
-    return all;
-}
-
-public class TOEditor : TOScene {
-    // The file, or nil if it has none yet.
-    public readonly TOString? path;
-    private TOString shownAs;
-    // Called after the file was written.
-    public (() -> void)? saved;
+public class TOEditor : TODocument {
     private TOLines text;
     private TOTextView view;
     // In a terminal, which file it is, as there is no title.
     private TOLabel name;
     private TOLabel message;
     private TOLabel place;
-    // The change that was the last when the text was as in the file, and whether
-    // it has been.
-    private TOChange? savedAt;
-    private bool wasSaved;
-    // How the file was then, and the draft that keeps the changes, or −1.
-    private TOString stamp;
-    private int draft;
-    // Whether the file changed since those changes began.
-    private bool differs;
     private bool finds;
     private TOString pattern;
     private TONode? findField;
 
     // Without a frame, to fill a terminal. path is nil for a new text.
     public init(path p: TOString?, height h: int, width w: int) {
-        super.init(height: h, width: w);
+        super.init(height: h, width: w, drafts: ".edit");
         self.build(p);
     }
 
     public init(path p: TOString?, row r: int, column c: int) {
-        super.init(title: "Untitled");
+        super.init(title: "Untitled", drafts: ".edit");
         self.setFrame(row: r, column: c, height: 0, width: 0);
         self.resizable = true;
         self.leastHeight = 200;
@@ -608,15 +583,9 @@ public class TOEditor : TOScene {
     }
 
     private func build(_ p: TOString?) {
-        _path = p;
-        shownAs = p ?? "Untitled";
-        // A draft is found by the whole path, wherever the program starts.
-        if (p != nil && p?.length() > 0 && p?.octet(at: 0) != '/') {
-            TOString? here = try? TOPath.current();
-            _path = TOPath.joining(here ?? "", p ?? "");
-        }
         text = TOLines();
         view = TOTextView(text: text);
+        self.undo = view.undo;
         view.changed = { [weak self] () in
             self?.follow();
         };
@@ -628,68 +597,68 @@ public class TOEditor : TOScene {
         place.atRight = true;
         pattern = "";
         finds = false;
-        differs = false;
-        self.load();
-        self.follow();
+        self.begin(path: p);
     }
 
-    // Reads the file, and over it what was kept of changes to it.
-    private func load() {
-        savedAt = nil;
-        wasSaved = true;
-        stamp = _path == nil ? "none" : TODrafts.stamp(of: _path ?? "");
-        bool isText = true;
-        if (_path != nil && TOFile.exists(_path ?? "")) {
-            do {
-                isText = try text.read(from: _path ?? "");
-                view.readOnly = !isText || access((_path ?? "").cString(), W_OK) != 0;
-                message.text = !isText ? "This file is not text" : view.readOnly ? "Only to read" : "";
-            } catch let e {
-                view.readOnly = true;
-                message.text = e.description();
-            }
-        } else if (_path != nil) {
-            message.text = "A new file";
-        }
+    // What a document says.
+
+    public func read(from file: TOString) throws {
+        bool isText = try text.read(from: file);
         view.start();
-        draft = view.readOnly ? -1 : TODrafts.find(_path ?? "", except: openDrafts());
-        if (draft < 0) {
-            return;
+        if (!isText) {
+            self.readOnly = true;
         }
-        do {
-            try TODrafts.read(draft, into: text);
-            openDrafts().add("\(draft)");
-            wasSaved = false;
-            differs = !TODrafts.stamp(draft).isEqual(stamp);
-            message.text = differs ? "The file changed since you changed it"
-                                   : "Your changes are here. They are not in the file yet";
-        } catch let e {
-            draft = -1;
-            message.text = e.description();
-        }
+        view.readOnly = self.readOnly;
     }
 
-    // Whether there are changes that are not in the file.
-    public func isModified() -> bool {
-        return !wasSaved || view.undo.last() != savedAt;
+    public func write(to path: TOString) throws {
+        try text.write(to: path);
+    }
+
+    public func takeAgain(from file: TOString) throws {
+        TOLines now = TOLines();
+        if (TOFile.exists(file)) {
+            try now.read(from: file);
+        }
+        tword last = text.count() - 1;
+        tword end = now.count() - 1;
+        view.replace(0, 0, to: last, text.length(last), with: now.string(0, 0, to: end, now.length(end)));
+        view.move(0, 0, selecting: false);
+        text.ends = now.ends;
+    }
+
+    public func cannotRead(_ e: TOError) {
+        super.cannotRead(e);
+        view.readOnly = true;
+    }
+
+    public func finish() {
+        view.endTyping();
+    }
+
+    public func isEmpty() -> bool {
+        return text.isEmpty();
+    }
+
+    public func size() -> TOString {
+        return text.count() == 1 ? "Saved 1 line" : "Saved \(text.count()) lines";
+    }
+
+    public func say(_ s: TOString) {
+        message.text = s;
     }
 
     // The cursor moved, or the text changed.
-    private func follow() {
-        bool changed = self.isModified();
+    public func follow() -> bool {
         place.text = "line \(view.line + 1) of \(text.count()), column \(view.column + 1)";
-        if (changed != self.edited || name.text.length() == 0) {
-            self.edited = changed;
-            if (changed && name.text.length() > 0) {
+        bool isNew = super.follow();
+        if (isNew || name.text.length() == 0) {
+            if (self.edited && name.text.length() > 0) {
                 message.text = "";
             }
-            self.title = TOTransfer.name(of: shownAs);
-            name.text = " edit: \(shownAs)\(changed ? " (not saved)" : "")";
+            name.text = " edit: \(self.shownAs)\(self.edited ? " (not saved)" : "")";
         }
-    }
-
-    private func say(_ s: TOString) {
-        message.text = s;
+        return isNew;
     }
 
     // What shows.
@@ -713,23 +682,15 @@ public class TOEditor : TOScene {
         ], line: 1);
     }
 
-    // The file and the changes do not belong together: one must go.
-    private func choice() -> TONode {
-        return TOStrip([
-            TOText("Another program changed this file after you did."), TOSpacer(),
-            TOPush("Use the File", action: { [weak self] () in self?.revert(); }),
-            TOPush("Keep Mine", action: { [weak self] () in self?.keepMine(); })
-        ], line: 1);
-    }
-
     public func body() -> TONode {
         bool pixels = drawingContext().drawsPixels();
         TOArray<TONode> all = TOArray();
         if (!pixels) {
             all.add(TOEmbed(name).key("name").fillAcross());
         }
-        if (differs) {
-            all.add(self.choice().key("choice"));
+        TONode? strip = self.choice();
+        if (strip != nil) {
+            all.add(strip ?? TOSpacer());
         }
         if (finds) {
             all.add(self.findBar().key("find bar"));
@@ -760,186 +721,8 @@ public class TOEditor : TOScene {
         }
     }
 
-    // Writes the file. Returns whether it did.
-    public func save() -> bool {
-        if (view.readOnly) {
-            return false;
-        }
-        if (_path == nil && !self.askName()) {
-            return false;
-        }
-        TOString file = _path ?? "";
-        if (!TODrafts.stamp(of: file).isEqual(stamp)
-            && !self.agrees("Save", "Another program changed \(TOTransfer.name(of: file)).\nReplace what it wrote?",
-                            "Replace")) {
-            return false;
-        }
-        do {
-            // A file with other names, or a device, is written where it is.
-            TOFileStatus? st = try? TOFileStatus.of(file);
-            if (st != nil && (st?.links > 1 || st?.isDevice)) {
-                try text.write(to: file);
-            } else {
-                TOString folder = TOTransfer.folder(of: file);
-                TOString part = TOTransfer.joining(folder, TOTransfer.freeName(".part", in: folder));
-                try writeAll(text, part, file);
-            }
-        } catch let e {
-            self.say(e.description());
-            return false;
-        }
-        view.endTyping();
-        savedAt = view.undo.last();
-        wasSaved = true;
-        stamp = TODrafts.stamp(of: file);
-        self.dropDraft();
-        differs = false;
-        self.changed();
-        self.say(text.count() == 1 ? "Saved 1 line" : "Saved \(text.count()) lines");
-        self.follow();
-        guard let tell = _saved else {
-            return true;
-        }
-        tell();
-        return true;
-    }
-
-    // Asks for the name of a new file.
-    private func askName() -> bool {
-        TOAlert alert = TOAlert(title: "Save", message: "A name for the file:", buttons: ["Save", "Cancel"]);
-        TOTextField field = alert.addField(TOPath.joining(homeFolder(), "Untitled"));
-        TOApplication? app = (TOApplication?)self.application;
-        guard let a = app else {
-            return false;
-        }
-        if (a.runModal(alert) != 0 || field.text.length() == 0) {
-            return false;
-        }
-        if (TOFile.exists(field.text)) {
-            self.say("There is a \(TOTransfer.name(of: field.text)) there already");
-            return false;
-        }
-        _path = field.text;
-        shownAs = field.text;
-        stamp = "none";
-        name.text = "";
-        do {
-            if (TOTransfer.folder(of: field.text).isEqual(homeFolder()) && !TOFile.exists(homeFolder())) {
-                try TODirectory.make(homeFolder());
-            }
-        } catch let e {
-            self.say(e.description());
-        }
-        return true;
-    }
-
-    // Asks in an alert; returns whether the answer was the first, yes.
-    private func agrees(_ title: TOString, _ question: TOString, _ yes: TOString) -> bool {
-        TOAlert alert = TOAlert(title: title, message: question, buttons: [yes, "Cancel"]);
-        alert.setKind(buttonDanger, of: 0);
-        TOApplication? app = (TOApplication?)self.application;
-        guard let a = app else {
-            return false;
-        }
-        return a.runModal(alert) == 0;
-    }
-
-    // Puts what the file has in place of the text, as one more change to undo.
-    private func revert() {
-        TOString file = _path ?? "";
-        TOLines now = TOLines();
-        do {
-            if (TOFile.exists(file)) {
-                try now.read(from: file);
-            }
-        } catch let e {
-            self.say(e.description());
-            return;
-        }
-        tword last = text.count() - 1;
-        tword end = now.count() - 1;
-        view.replace(0, 0, to: last, text.length(last), with: now.string(0, 0, to: end, now.length(end)));
-        view.move(0, 0, selecting: false);
-        text.ends = now.ends;
-        savedAt = view.undo.last();
-        wasSaved = true;
-        stamp = TODrafts.stamp(of: file);
-        differs = false;
-        self.changed();
-        self.say("As in the file. Undo brings your changes back");
-        self.follow();
-    }
-
-    private func keepMine() {
-        differs = false;
-        stamp = TODrafts.stamp(of: _path ?? "");
-        self.changed();
-        self.say("");
-    }
-
-    private func dropDraft() {
-        if (draft < 0) {
-            return;
-        }
-        TODrafts.drop(draft);
-        TOArray<TOString> all = openDrafts();
-        for (int i = all.count() - 1; i >= 0; i--) {
-            if (all.at(i).isEqual("\(draft)")) {
-                all.remove(at: i);
-            }
-        }
-        draft = -1;
-    }
-
-    // Keeps what is not in the file. If it cannot, asks whether to lose it.
-    // Returns whether the window may go.
-    public func mayEnd() -> bool {
-        if (!self.isModified() || _path == nil && text.isEmpty()) {
-            self.dropDraft();
-            return true;
-        }
-        do {
-            // The draft goes with the file as it was when the changes began.
-            TOString from = differs && draft >= 0 ? TODrafts.stamp(draft) : stamp;
-            draft = try TODrafts.keep(text, draft, of: _path ?? "", stamp: from);
-            return true;
-        } catch let e {
-            return self.agrees("Edit", "Your changes could not be kept:\n\(e.description())\nLose them?",
-                               "Lose Them");
-        }
-    }
-
-    public func close() {
-        if (!self.mayEnd()) {
-            return;
-        }
-        // It is not open any more, so that opening the file finds its draft.
-        int kept = draft;
-        TOArray<TOString> all = openDrafts();
-        for (int i = all.count() - 1; i >= 0; i--) {
-            if (all.at(i).isEqual("\(kept)")) {
-                all.remove(at: i);
-            }
-        }
-        super.close();
-    }
-
-    private func item(_ title: TOString, _ k: int) -> TOMenuItem {
-        return TOMenuItem(title: title, key: k, action: { [weak self] (sender: TOMenuItem) in
-            self?.obey(k);
-        });
-    }
-
     public func menuItems() -> TOArray<TOMenuItem> {
         bool writes = !view.readOnly;
-        TOMenuItem save = self.item("Save", keyAlt + 's');
-        TOMenuItem revert = self.item("Revert to the File", keyAlt + 'r');
-        save.enabled = writes && (self.isModified() || _path == nil);
-        revert.enabled = writes && _path != nil && self.isModified();
-        TOMenuItem undo = self.item("Undo", keyAlt + 'z');
-        TOMenuItem redo = self.item("Redo", keyAlt + 'Z');
-        undo.enabled = view.undo.canUndo();
-        redo.enabled = view.undo.canRedo();
         TOMenuItem cut = self.item("Cut", keyAlt + 'x');
         TOMenuItem copy = self.item("Copy", keyAlt + 'c');
         TOMenuItem paste = self.item("Paste", keyAlt + 'v');
@@ -952,18 +735,20 @@ public class TOEditor : TOScene {
         TOMenuItem next = self.item("Find Next", keyAlt + 'g');
         find.startsGroup = true;
         next.enabled = pattern.length() > 0;
-        return [TOMenuItem(title: "File", items: [save, revert]),
-                TOMenuItem(title: "Edit", items: [undo, redo, cut, copy, paste, all, find, next])];
+        TOArray<TOMenuItem> edit = self.undoItems();
+        TOArray<TOMenuItem> more = [cut, copy, paste, all, find, next];
+        for (int i = 0; i < more.count(); i++) {
+            edit.add(more.at(i));
+        }
+        return [self.fileMenu(), TOMenuItem(title: "Edit", items: edit)];
     }
 
-    private func obey(_ k: int) {
-        if (k == keyAlt + 's') {
-            self.save();
-        } else if (k == keyAlt + 'r') {
-            self.revert();
-        } else if (k == keyAlt + 'z' || k == keyAlt + 'Z') {
-            view.takeBack(again: k == keyAlt + 'Z');
-        } else if (k == keyAlt + 'x') {
+    public func takeBack(again: bool) {
+        view.takeBack(again: again);
+    }
+
+    public func obey(_ k: int) -> bool {
+        if (k == keyAlt + 'x') {
             view.cut();
         } else if (k == keyAlt + 'c') {
             view.copy();
@@ -975,14 +760,15 @@ public class TOEditor : TOScene {
             self.showFind(true);
         } else if (k == keyAlt + 'g') {
             self.findNext();
+        } else {
+            return super.obey(k);
         }
+        return true;
     }
 
     public func handle(key k: int) -> bool {
         if (k == 27 && finds) {
             self.showFind(false);
-        } else if (k == 19) {
-            self.save();
         } else if (k == 6) {
             self.showFind(true);
         } else {
