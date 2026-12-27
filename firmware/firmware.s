@@ -130,6 +130,8 @@ service:
 sbi_exit:
         LI      t1, POWER
         SW      a0, 0(t1)               ; the machine stops here
+stopped:
+        J       stopped
 
 sbi_putchar:
         BLT     a0, zero, einval

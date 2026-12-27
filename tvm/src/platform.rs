@@ -601,6 +601,9 @@ impl<R: Input, W: Write> System<R, W> {
     /// `turn` instructions, or up to its `WFI`. `TIME` stands still meanwhile,
     /// and then moves by as many as the hart that executed most did.
     fn round(&mut self, turn: u32) -> io::Result<Option<Stop>> {
+        if self.board.power.exit().is_some() {
+            return self.outcome(None); // it has stopped for good
+        }
         self.board.advance_disk();
         self.look();
         let mut most = 0;

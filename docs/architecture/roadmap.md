@@ -414,7 +414,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 
 - [ ] Threads: `pthread`, with the thread pointer `tp`, which [spec §11.8](../../spec/11-c-abi.md#118-open-questions) leaves open, and a call to wait on a word of memory
 - [x] TVM with several harts, taking turns in a fixed order, so that runs still repeat exactly ([ADR-0112](../adr/0112-harts-that-take-turns.md))
-- [ ] A kernel with locks, and a scheduler that is fair and has priorities
+- [x] A kernel with a lock, so that programs run on all harts, and a scheduler that is fair and knows who is nice ([ADR-0113](../adr/0113-one-lock-and-a-fair-scheduler.md))
 - [ ] TObjC: `async`/`await`, tasks that end with the scope that started them, and actors
 
 **Demo:** the window server, a long copy and a calculation run at once on three harts, and a run with the same input gives the same picture.

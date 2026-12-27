@@ -14,6 +14,7 @@ typedef __tryte tryte;
 /* Sizes and limits. */
 #define PAGE 2187                 /* trytes in a page and in a block (spec §8.2) */
 #define NPROC 32                  /* processes */
+#define NHART 9                   /* harts (spec §9.6) */
 #define NOFILE 32                 /* open files per process */
 #define NFILE 128                 /* open files in the system */
 /* Inodes in memory: one for each open file, one for the working directory
@@ -124,6 +125,7 @@ struct trapframe {
     word kernel_sp, epc;
     word ra, sp, gp, tp, a0, a1, a2, a3, a4, a5, t0, t1, t2;
     word s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, t3, t4, t5;
+    word kernel_tp;
 };
 void swtch(struct context *old, struct context *new);
 void userret(struct trapframe *tf);
@@ -146,6 +148,16 @@ void w_sie(word v);
 void intr_on(void);
 void intr_off(void);
 void wfi(void);
+struct hart;
+struct hart *myhart(void);
+void w_tp(struct hart *h);
+void clear_call(void);
+void hart_entry(void);
+word atomic_add(word *at, word n);
+word sbi_harts(void);
+word sbi_start_hart(word hart, word entry, word value);
+word sbi_call_hart(word hart);
+void sbi_fence(void);
 void sbi_set_timer(word t);
 word sbi_time(void);
 _Noreturn void sbi_exit(word status);
@@ -246,6 +258,29 @@ word object_idle(void);
 word object_busy(word inum);
 void object_forget(word inum);
 
+/* hart.c */
+struct proc;
+struct hart {
+    word number;
+    word stack;                   /* the top of the stack of its scheduler */
+    struct proc *proc;            /* what it runs, or NULL */
+    struct context scheduler;
+    word mark;                    /* until when its time is given out */
+    word idle;                    /* it waits for an interrupt, and no one called it */
+    struct proc *reals;           /* whose real numbers its registers hold, or NULL */
+};
+word hart_count(void);
+struct hart *hart_at(word i);
+word hartinit(word start);
+void hartstart(void);
+_Noreturn void hart_main(void);
+void kernel_lock(void);
+void kernel_unlock(void);
+word hart_wake_idle(void);
+void hart_wake(struct proc *p);
+void hart_poke(struct proc *p);
+void sfence_all(void);
+
 /* proc.c */
 #define UNUSED 0
 #define USED 1
@@ -271,6 +306,10 @@ struct proc {
     word kstack_top;
     struct trapframe tf;
     struct context ctx;
+    struct hart *hart;            /* where it runs, or ran last */
+    word rests;                   /* in nanosleep: until when */
+    word nice;                    /* −20 … 19: how little it wants the processor */
+    word claim;                   /* the time that it had, more for a nice one */
     word reals;                   /* it uses the registers of real numbers, */
     word real[REALS];             /* which are here when they are not in the machine */
     struct file *ofile[NOFILE];
@@ -305,7 +344,12 @@ void sched(void);
 void yield(void);
 void enter_kernel(void);
 void leave_kernel(void);
+#define CLAIM_QUANTUM (729 * QUANTUM) /* a turn of a process that is not nice */
 void sleep(void *chan);
+void make_ready(struct proc *p);
+word proc_claim(struct proc *p);
+void proc_hurry(struct proc *p);
+word outranked(void);
 void wakeup(void *chan);
 word kfork(word borrow, word stack);
 void give_back(struct proc *p);
@@ -315,6 +359,7 @@ word proc_count(void);
 word proc_ticks(struct proc *p);
 word proc_table(word dst, word n, word *off);
 word kkill(word pid, word sig);
+extern word proc_top;
 struct proc *proc_at(word i);
 
 /* reals.c */

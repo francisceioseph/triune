@@ -33,9 +33,14 @@ word now_seconds(void) {
     return epoch + sbi_time() / frequency;
 }
 
-/* Wakes the processes that sleep on time: the timer calls it. */
+/* Wakes the processes that slept long enough: the timer calls it. */
 void clocktick(void) {
-    wakeup(&clock_chan);
+    word now = sbi_time();
+    for (word i = 0; i < proc_top; i++) {
+        struct proc *p = proc_at(i);
+        if (p->state == SLEEPING && p->chan == &clock_chan && p->rests <= now)
+            make_ready(p);
+    }
 }
 
 /* Writes v at dst as n octets, least significant first, in two's
@@ -127,6 +132,7 @@ word sys_nanosleep(void) {
     while (sbi_time() < deadline) {
         if (interrupted(p))
             return -ERESTARTNOHAND;
+        p->rests = deadline;
         sleep(&clock_chan);
     }
     return 0;

@@ -6,6 +6,19 @@
 #include <sys/sysinfo.h>
 #include <unistd.h>
 
+__tword __syscall(__tword n, __tword a, __tword b, __tword c, __tword d, __tword e);
+
+/* The harts that a process may run on (ADR-0113): the kernel gives a bit for
+   each. */
+static long harts(void) {
+    unsigned long mask = 0;
+    long n = 0;
+    __syscall(123, 0, sizeof(mask), (__tword)&mask, 0, 0);
+    for (; mask != 0; mask >>= 1)
+        n += (long)(mask & 1);
+    return n;
+}
+
 long sysconf(int name) {
     struct sysinfo s;
     switch (name) {
@@ -35,7 +48,7 @@ long sysconf(int name) {
     case _SC_GETPW_R_SIZE_MAX:
     case _SC_GETGR_R_SIZE_MAX: return 256;
     case _SC_NPROCESSORS_CONF:
-    case _SC_NPROCESSORS_ONLN: return 1;
+    case _SC_NPROCESSORS_ONLN: return harts();
     case _SC_PHYS_PAGES:
     case _SC_AVPHYS_PAGES:
         sysinfo(&s);

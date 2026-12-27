@@ -1,10 +1,10 @@
-this one: 14 fields, child of 0, group 1, user 0, terminal 8, R, has memory, name sh
+this one: 16 fields, child of 0, group 1, user 0, terminal 8, R, has memory, name sh
 a small buffer: -22
 in parts: 1
 writing: 1
-a sleeper: 14 fields, child of 1, group 1, user 7, terminal 8, S, has memory, name sh
-stopped: 14 fields, child of 1, group 1, user 7, terminal 8, T, has memory, name sh
-over: 14 fields, child of 1, group 1, user 7, terminal 8, Z, no memory, name sh
+a sleeper: 16 fields, child of 1, group 1, user 7, terminal 8, S, has memory, name sh
+stopped: 16 fields, child of 1, group 1, user 7, terminal 8, T, has memory, name sh
+over: 16 fields, child of 1, group 1, user 7, terminal 8, Z, no memory, name sh
 sleep: 1
 work: 1
 a child: 1 1 1

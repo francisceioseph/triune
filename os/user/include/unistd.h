@@ -94,6 +94,7 @@ char *ttyname(int fd);
 char *getpass(const char *prompt);
 char *crypt(const char *key, const char *setting);
 int sched_yield(void);
+int nice(int more);
 unsigned int sleep(unsigned int seconds);
 unsigned int alarm(unsigned int seconds);
 int pause(void);

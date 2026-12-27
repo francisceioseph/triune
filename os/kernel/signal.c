@@ -129,6 +129,13 @@ static void tell_parent(struct proc *p, word code, word status) {
     signal_child(p, code, status);
 }
 
+/* Whether s ends p. */
+static word ends(struct proc *p, word s) {
+    return (word)(!catchable(s) ? s == SIGKILL
+                  : p->sighandler[s] == SIG_DFL && !stops_by_default(s) && !ignored_by_default(s)
+                        && p->pid != 1);
+}
+
 /* Makes s pending in p, unless p ignores it, and wakes p if it sleeps. SIGCONT
    continues a stopped process even if p ignores or blocks it, and it and the
    signals that stop take each other away. */
@@ -137,7 +144,7 @@ static void send(struct proc *p, word s, word code, word from, word user, word v
         for (word t = SIGSTOP; t <= SIGTTOU; t++)
             p->sigpending = without(p->sigpending, t);
         if (p->state == STOPPED) {
-            p->state = RUNNABLE;
+            make_ready(p);
             p->stopped = -1;
             tell_parent(p, CLD_CONTINUED, SIGCONT);
         }
@@ -153,8 +160,12 @@ static void send(struct proc *p, word s, word code, word from, word user, word v
         p->siguser[s] = user;
         p->sigvalue[s] = value;
     }
+    if (ends(p, s) && (!has(p->sigblocked, s) || !catchable(s)))
+        proc_hurry(p);
     if (p->state == SLEEPING || (p->state == STOPPED && s == SIGKILL))
-        p->state = RUNNABLE;
+        make_ready(p);
+    else if (p->state == RUNNING)
+        hart_poke(p);
 }
 
 /* Sends s from the kernel. */
@@ -639,7 +650,7 @@ word sys_setitimer(void) {
 /* Sends SIGALRM to the processes whose alarm is due: the timer calls it. */
 void signal_tick(void) {
     word now = sbi_time();
-    for (word i = 0; i < NPROC; i++) {
+    for (word i = 0; i < proc_top; i++) {
         struct proc *p = proc_at(i);
         if (p->alarm != 0 && p->alarm <= now && lives(p)) {
             p->alarm = 0;

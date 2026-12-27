@@ -3,11 +3,12 @@
 #include "kernel.h"
 
 void kmain(word hart, word base, word ram_end) {
+    word start = hartinit((word)kernel_end);
     consoleinit();
     kputs("Triune OS for TRIUNE, M4\n");
     if (ram_end > 581131827)
         panic("RAM must end in the kernel half, below 581 131 827");
-    kinit((word)kernel_end, screen_reserve(ram_end));
+    kinit(start, screen_reserve(ram_end));
     kvminit();
     procinit();
     trapinit();
@@ -22,5 +23,7 @@ void kmain(word hart, word base, word ram_end) {
     kputnum(disk_blocks());
     kputs(" blocks\n");
     userinit();
+    kernel_lock();
+    hartstart();
     scheduler();
 }

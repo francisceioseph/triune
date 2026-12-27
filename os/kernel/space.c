@@ -183,7 +183,7 @@ struct space *space_fork(struct space *s) {
         struct region *r = &s->region[i];
         if (space_add(n, r) < 0) {
             space_put(n);
-            sfence();
+            sfence_all();
             return NULL;
         }
         word va = r->start;
@@ -205,7 +205,7 @@ struct space *space_fork(struct space *s) {
             va = va + k * PAGE;
         }
     }
-    sfence();                     /* the pages that s could write */
+    sfence_all();                 /* the pages that s could write */
     return n;
 }
 
@@ -289,7 +289,7 @@ word space_fault(struct space *s, word va, word access) {
     }
     if (p->majflt == reads)
         p->minflt++;
-    sfence();
+    sfence_all();
     return 0;
 }
 
@@ -385,7 +385,7 @@ word space_unmap(struct space *s, word start, word end) {
     word i = region_after(s, start);
     while (i < s->regions && s->region[i].start < end)
         take_away(s, i);
-    sfence();
+    sfence_all();
     return 0;
 }
 
@@ -446,7 +446,7 @@ word space_protect(struct space *s, word start, word end, word flags) {
         }
     }
     join(s);
-    sfence();
+    sfence_all();
     return err;
 }
 
@@ -482,7 +482,7 @@ void space_forget(struct object *o, word first) {
             unmap(s, at > r->start ? at : r->start, r->end);
         }
     }
-    sfence();
+    sfence_all();
 }
 
 /* The pages of s, whether they are there yet or not. */

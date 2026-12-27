@@ -21,6 +21,7 @@ cimport "signal.h";
 cimport "spawn.h";
 cimport "sys/wait.h";
 cimport "sys/sysinfo.h";
+cimport "sys/resource.h";
 cimport "time.h";
 cimport "termios.h";
 cimport "sys/ioctl.h";
@@ -837,16 +838,19 @@ public class TOProcessInfo {
     public readonly long born;
     public readonly long ran;
     public readonly long pages;
+    // How nice it is, −20 … 19, and the hart where it runs or ran last.
+    public readonly int niceness;
+    public readonly int hart;
     // Of its program, at most 15 octets.
     public readonly TOString name;
 
     init(line: TOString) {
         super.init();
-        long numbers[13] = {0};
+        long numbers[15] = {0};
         int from = 0;
         int field = 0;
         _state = "";
-        for (int i = 0; field < 13 && i < line.length(); i++) {
+        for (int i = 0; field < 15 && i < line.length(); i++) {
             if (line.octet(at: i) != ' ') {
                 continue;
             }
@@ -870,6 +874,8 @@ public class TOProcessInfo {
         _born = numbers[10];
         _ran = numbers[11];
         _pages = numbers[12];
+        _niceness = (int)numbers[13];
+        _hart = (int)numbers[14];
         _name = line.substring(from: from);
     }
 
@@ -1349,6 +1355,26 @@ public class TOProcess {
         if (kill(pid, signal) < 0) {
             int code = errno;
             throw TOSystemError(code: code, name: #(pid).description());
+        }
+    }
+
+    // How nice the process pid is, or this one if it is 0: from −20, which wants
+    // the processor most, to 19 (ADR-0113).
+    public class func niceness(of pid: int) throws -> int {
+        errno = 0;
+        int value = getpriority(PRIO_PROCESS, (id_t)pid);
+        if (value == -1 && errno != 0) {
+            int code = errno;
+            throw TOSystemError(code: code, name: "\(pid)");
+        }
+        return value;
+    }
+
+    // Only root makes a process less nice than it is.
+    public class func setNiceness(_ value: int, of pid: int) throws {
+        if (setpriority(PRIO_PROCESS, (id_t)pid, value) < 0) {
+            int code = errno;
+            throw TOSystemError(code: code, name: "\(pid)");
         }
     }
 

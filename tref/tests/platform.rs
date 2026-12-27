@@ -275,3 +275,28 @@ fn the_firmware_stops_without_a_kernel() {
     assert_eq!(stop, Stop::Exit(70));
     assert_eq!(output, "firmware: no kernel\n");
 }
+
+/// The machine stops at the store to `EXIT` (spec §9.8), and does not go on when it
+/// is run again.
+#[test]
+fn several_harts_stop_for_good() {
+    let source = "        .global _start\n_start:\n        LI      t0, -6561\n        \
+                  LI      t1, 7\n        SW      t1, 0(t0)\n        LI      t0, -2187\n        \
+                  LI      t1, 33\n        SW      t1, 0(t0)\nhalt:   J       halt\n";
+    let read = |p: &Path| fs::read_to_string(p);
+    let kernel = tas::assemble_at(source, Path::new("."), &read, KERNEL_BASE.into())
+        .expect("assembles")
+        .image();
+    let config = Config {
+        ram_size: MIN_RAM_SIZE,
+    };
+    let input: &[u8] = b"";
+    let mut system =
+        System::boot(config, &firmware(), Some(&kernel), input, Vec::new()).expect("boots");
+    system.set_harts(2);
+    for _ in 0..3 {
+        let stop = system.run(Some(LIMIT)).expect("no host I/O error");
+        assert_eq!(stop, Stop::Exit(7));
+    }
+    assert_eq!(system.into_output(), b"");
+}

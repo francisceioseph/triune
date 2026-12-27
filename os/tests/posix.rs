@@ -1,7 +1,7 @@
 //! Checks the POSIX calls of milestone M10 from C programs, each run as the
 //! shell that `init` starts, with the environment `init` gives it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -154,6 +154,19 @@ fn run_on(
 /// one waits (ADR-0087). The disk of the other tests takes none.
 const LATENCY: u32 = 700;
 
+thread_local! {
+    static HARTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The harts of the machine: what the test asks for with `HARTS`, or else
+/// `TOS_HARTS`, which runs these tests on more than one, or 1.
+fn harts() -> usize {
+    match HARTS.get() {
+        0 => std::env::var("TOS_HARTS").map_or(1, |n| n.parse().expect("a number of harts")),
+        n => n,
+    }
+}
+
 /// Runs as `run_on` does, and returns the disk as the machine left it too.
 fn run_keeping(
     disk: Vec<u8>,
@@ -172,6 +185,7 @@ fn run_keeping(
     let mut device = Disk::new(Box::new(disk.clone())).expect("a disk");
     device.set_latency(LATENCY);
     system.attach_disk(device);
+    system.set_harts(harts());
     system.set_epoch(tisa::Word::new(epoch.into()).expect("a word"));
     let stop = drive(&mut system, &input).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
@@ -1162,6 +1176,24 @@ fn processes_and_their_time() {
     let (stop, output) = run("processes");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(output, include_str!("posix/processes.out"));
+}
+
+/// Processes on three harts at once, and who is nice (ADR-0113).
+#[test]
+fn processes_on_harts() {
+    HARTS.set(3);
+    let (stop, output) = run("harts");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/harts.out"));
+}
+
+/// The same machine with one hart: the nice get less of it, but some.
+#[test]
+fn nice_processes_get_less() {
+    HARTS.set(1);
+    let (stop, output) = run("nice");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/nice.out"));
 }
 
 /// Local sockets (ADR-0098): pairs, names, who connects, descriptors on their way.
@@ -2703,6 +2735,7 @@ fn the_workspace_opens_programs_and_windows() {
             .count();
         assert!(whites > 150_000, "{whites} white pixels");
         keys(system, b"\x1bw")?;
+        keep("work-7b", &system.picture());
         assert!(
             before.pixels == system.picture().pixels,
             "the windows are back"
@@ -3093,7 +3126,7 @@ fn interface_builder_makes_a_program() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let session = b"cat >all <<'END'\n\
 \"/apps/Interface Builder.app/Interface Builder\" & sleep 140; describe 'Interface Builder' >made; kill $!; wait\n\
-workspace & sleep 78; describe Fahrenheit; kill $!\nEND\n\
+workspace & sleep 88; describe Fahrenheit; kill $!\nEND\n\
 windows sh all >said 2>&1; cat said made Apps/Fahrenheit.app/Fahrenheit; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
         system.run(Some(20_000_000))?;
@@ -3210,7 +3243,7 @@ chmod 755 Apps/Sign.app/Sign; cat >all <<'END'\n\
 Apps/Sign.app/Sign & sleep 60; describe Sign; cat Apps/Sign.app/place\nEND\n\
 windows sh all >said 2>&1; cat said; window all; echo $?; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
-        system.run(Some(30_000_000))?;
+        system.run(Some(36_000_000))?;
         input.type_in(b"+");
         system.run(Some(system.steps() + 6_000_000))?;
         keep("sign-0", &system.picture());

@@ -7,6 +7,14 @@
 static char argbuf[ARG_MAX];
 static char pathbuf[MAXPATH];
 
+/* Writes v at o, as k octets of a structure, least significant first. */
+static void octets_of(tryte *o, word v, word k) {
+    for (word i = 0; i < k; i++) {
+        o[i] = (tryte)(v % 256);
+        v = v / 256;
+    }
+}
+
 word sys_exit(void) {
     word code = arg(0) % 256;
     if (code < 0)
@@ -107,6 +115,76 @@ word sys_yield(void) {
     return 0;
 }
 
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+
+/* Whether p is one that which and who mean, as getpriority and setpriority take
+   them: 0 is the current process, its group or its user. */
+static word is_meant(struct proc *p, word which, word who) {
+    struct proc *me = myproc();
+    if (p->state == UNUSED || p->state == USED || p->state == ZOMBIE)
+        return 0;
+    if (which == PRIO_PROCESS)
+        return (word)(p->pid == (who == 0 ? me->pid : who));
+    if (which == PRIO_PGRP)
+        return (word)(p->pgid == (who == 0 ? me->pgid : who));
+    return (word)(p->uid == (who == 0 ? me->uid : who));
+}
+
+/* getpriority(which, who): 20 less the lowest nice value among them, which is
+   never negative, as Linux gives it. */
+word sys_getpriority(void) {
+    if (arg(0) < PRIO_PROCESS || arg(0) > PRIO_USER)
+        return -EINVAL;
+    word best = -ESRCH;
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = proc_at(i);
+        if (is_meant(p, arg(0), arg(1)) && 20 - p->nice > best)
+            best = 20 - p->nice;
+    }
+    return best;
+}
+
+/* setpriority(which, who, nice): only root makes a process less nice. */
+word sys_setpriority(void) {
+    if (arg(0) < PRIO_PROCESS || arg(0) > PRIO_USER)
+        return -EINVAL;
+    word nice = arg(2) < -20 ? -20 : arg(2) > 19 ? 19 : arg(2);
+    struct proc *me = myproc();
+    word err = -ESRCH;
+    for (word i = 0; i < NPROC; i++) {
+        struct proc *p = proc_at(i);
+        if (!is_meant(p, arg(0), arg(1)))
+            continue;
+        if (me->euid != 0 && me->euid != p->uid && me->euid != p->euid)
+            err = -EPERM;
+        else if (me->euid != 0 && nice < p->nice)
+            err = -EACCES;
+        else {
+            p->nice = nice;
+            if (err == -ESRCH)
+                err = 0;
+        }
+    }
+    return err;
+}
+
+/* sched_getaffinity(pid, size, mask): a process may run on every hart. */
+word sys_getaffinity(void) {
+    tryte mask[8];
+    if (arg(1) < 8)
+        return -EINVAL;
+    memset_t(mask, 0, 8);
+    word all = 1;
+    for (word i = 0; i < hart_count(); i++)
+        all = all * 2;
+    octets_of(mask, all - 1, 8);
+    if (copyout(myproc()->space, arg(2), mask, 8) < 0)
+        return -EFAULT;
+    return 8;
+}
+
 /* uname: struct utsname, six fields of 65 octets. */
 word sys_uname(void) {
     tryte u[390];
@@ -125,14 +203,6 @@ word sys_uname(void) {
     if (copyout(myproc()->space, arg(0), u, 390) < 0)
         return -EFAULT;
     return 0;
-}
-
-/* Writes v at o, as k octets of a structure, least significant first. */
-static void octets_of(tryte *o, word v, word k) {
-    for (word i = 0; i < k; i++) {
-        o[i] = (tryte)(v % 256);
-        v = v / 256;
-    }
 }
 
 /* sysinfo: struct sysinfo, whose memory is counted in pages. */

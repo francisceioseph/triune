@@ -446,6 +446,25 @@ int getrusage(int who, struct rusage *r) {
     return (int)ret(__syscall(165, who, (word)r, 0, 0, 0));
 }
 
+/* The kernel gives 20 less the value, so that no value looks like an error. */
+int getpriority(int which, id_t who) {
+    long r = ret(__syscall(141, which, who, 0, 0, 0));
+    return r < 0 ? -1 : (int)(20 - r);
+}
+
+int setpriority(int which, id_t who, int value) {
+    return (int)ret(__syscall(140, which, who, value, 0, 0));
+}
+
+int nice(int more) {
+    if (setpriority(PRIO_PROCESS, 0, getpriority(PRIO_PROCESS, 0) + more) < 0) {
+        if (errno == EACCES)
+            errno = EPERM;
+        return -1;
+    }
+    return getpriority(PRIO_PROCESS, 0);
+}
+
 long __getdents(int fd, void *buf, size_t n) {
     return ret(__syscall(61, fd, (word)buf, (word)n, 0, 0));
 }

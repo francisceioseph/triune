@@ -1,0 +1,41 @@
+// nice: runs a command that leaves the processor to others, or without one says
+// how nice programs from here are:
+//
+//     nice [-n MORE] [COMMAND [ARGUMENT]...]
+//
+// MORE, 10 if not given, is added to the value of this process: 19 is the nicest,
+// and only root goes down, to −20. Each step gives about a tenth less of a
+// processor that two want (ADR-0113). If the value cannot be had, nice says so and
+// runs the command all the same.
+module Nice;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "nice [-n MORE] [COMMAND [ARGUMENT]...]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "n:");
+    int more = 10;
+    do {
+        for (int c = options.next(); c != 0; c = options.next()) {
+            if (c != 'n' || !options.value().isInteger()) {
+                return usage(form);
+            }
+            more = (int)options.value().longValue();
+        }
+        TOArray<TOString> command = options.rest();
+        int value = try TOProcess.niceness(of: 0);
+        if (command.count() == 0) {
+            try TOFile.standardOutput().write("\(value)\n");
+            return 0;
+        }
+        do {
+            try TOProcess.setNiceness(value + more, of: 0);
+        } catch let e {
+            e.report(program: "nice");
+        }
+        try TOProcess.execute(command);
+    } catch let e {
+        e.report(program: "nice");
+    }
+    return 127;
+}

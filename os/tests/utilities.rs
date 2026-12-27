@@ -20,11 +20,11 @@ const LIMIT: u64 = 2_000_000_000;
 const RAM: usize = 14_348_907;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 40] = [
+const PROGRAMS: [&str; 42] = [
     "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "printf",
     "wc", "mkdir", "rm", "sed", "ln", "touch", "mv", "cp", "cut", "tr", "basename", "dirname",
     "cmp", "find", "xargs", "uniq", "head", "tail", "diff", "tar", "make", "ps", "tty", "sleep",
-    "man", "more", "awk", "yes",
+    "man", "more", "awk", "yes", "nice", "renice",
 ];
 
 /// The octets of each of `PROGRAMS`, built once for all the tests.
@@ -102,6 +102,23 @@ fn processes_terminals_and_pages() {
                   man tty | cat; man -k TERMINAL; man none 2>&1; echo $?\n";
     let output = run(script, &[]);
     assert_eq!(output, include_str!("utilities/ps.expected"));
+}
+
+/// `nice` and `renice` (ADR-0113).
+#[test]
+fn nice_and_renice() {
+    let script = "nice; nice nice; nice -n 3 nice -n 4 nice; nice -n 99 nice; nice -n -5 nice\n\
+                  nice -n 6 sleep 100 & sleep 1; ps -o nice,psr,comm -p $!\n\
+                  renice -n 5 $!; echo $?; ps -o nice= -p $!; kill $!; wait\n\
+                  renice -n 5 999 2>&1; echo $?; renice -n x 1 2>&1; echo $?\n\
+                  nice -n 2 nothing 2>&1; echo $?\n";
+    let output = run(script, &[]);
+    assert_eq!(
+        output,
+        "0\n10\n7\n19\n-5\nNI PSR COMMAND\n 6   0 sleep\n0\n11\n\
+         renice: 999: No such process\n1\nusage: renice -n MORE PID...\n2\n\
+         nice: nothing: No such file or directory\n127\nstatus 0\n"
+    );
 }
 
 /// Characters that are not ASCII (ADR-0096). The utilities of GNU that take octets

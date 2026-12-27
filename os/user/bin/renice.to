@@ -1,0 +1,43 @@
+// renice: changes how nice processes are that run already:
+//
+//     renice -n MORE PID...
+//
+// MORE is added to the value of each, from −20, which wants the processor most, to
+// 19. Only root makes a process less nice, or changes one of another user
+// (ADR-0113).
+module Renice;
+
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "renice -n MORE PID...";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "n:");
+    int more = 0;
+    bool given = false;
+    int status = 0;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'n' || !options.value().isInteger()) {
+            return usage(form);
+        }
+        more = (int)options.value().longValue();
+        given = true;
+    }
+    TOArray<TOString> pids = options.rest();
+    if (!given || pids.count() == 0) {
+        return usage(form);
+    }
+    for (int i = 0; i < pids.count(); i++) {
+        if (!pids.at(i).isInteger() || pids.at(i).longValue() <= 0) {
+            return usage(form);
+        }
+        int pid = (int)pids.at(i).longValue();
+        do {
+            int value = try TOProcess.niceness(of: pid);
+            try TOProcess.setNiceness(value + more, of: pid);
+        } catch let e {
+            e.report(program: "renice");
+            status = 1;
+        }
+    }
+    return status;
+}

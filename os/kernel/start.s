@@ -4,11 +4,17 @@
 ;
 ; Offsets in a trap frame (struct trapframe in kernel.h), in trytes:
 ; kernel_sp 0, epc 3, then ra, sp, gp, tp, a0 … a5, t0 … t2, s0 … s9,
-; t3 … t5 from 6 to 81.
+; t3 … t5 from 6 to 81, and kernel_tp 84. In the kernel tp holds the hart
+; (struct hart), which C asks for with myhart().
 
         .equ    SET_TIMER, 6
         .equ    TIME, 7
         .equ    EXIT, 1
+        .equ    HARTS, 8
+        .equ    START_HART, 9
+        .equ    CALL_HART, 10
+        .equ    FENCE, 11
+        .equ    SSIP, 3                 ; sip trit 1: another hart called
 
         .global _start
 ; The firmware starts the kernel in S with a0 = the hart, a1 = 0h2000 and
@@ -17,6 +23,15 @@ _start:
         LA      sp, boot_stack_top
         CALL    kmain
 halt:   J       halt
+
+        .global hart_entry
+; Another hart starts here (hartstart in hart.c): a1 is its struct hart, whose
+; second word is its stack.
+hart_entry:
+        MV      tp, a1
+        LW      sp, 3(a1)
+        CALL    hart_main
+        J       halt
 
 ; ----- traps -----
 
@@ -53,6 +68,7 @@ uservec:
         SW      t0, 18(a0)              ; the user's a0
         CSRR    t0, sepc
         SW      t0, 3(a0)
+        LW      tp, 84(a0)              ; the hart
         LW      sp, 0(a0)               ; the process's kernel stack
         LA      t0, kernelvec
         CSRW    stvec, t0
@@ -285,7 +301,46 @@ wfi:
         WFI
         RET
 
+; ----- the harts -----
+
+        .global myhart, w_tp, clear_call, atomic_add
+myhart: MV      a0, tp
+        RET
+w_tp:   MV      tp, a0
+        RET
+; Ends the S software interrupt.
+clear_call:
+        LI      t0, SSIP
+        CSRC    sip, t0
+        RET
+; atomic_add(at, n): adds n to the word at a0; returns what it was.
+atomic_add:
+        MV      t0, a0
+again:  LR.W    a0, (t0)
+        ADD     t1, a0, a1
+        SC.W    t2, t1, (t0)
+        BNE     t2, zero, again
+        RET
+
 ; ----- firmware services (spec §9.10) -----
+
+        .global sbi_harts, sbi_start_hart, sbi_call_hart, sbi_fence
+sbi_harts:
+        LI      a5, HARTS
+        ECALL
+        RET
+sbi_start_hart:
+        LI      a5, START_HART
+        ECALL
+        RET
+sbi_call_hart:
+        LI      a5, CALL_HART
+        ECALL
+        RET
+sbi_fence:
+        LI      a5, FENCE
+        ECALL
+        RET
 
         .global sbi_set_timer, sbi_time, sbi_exit
 sbi_set_timer:

@@ -2,8 +2,9 @@
    and kill.
 
    The kernel is not preemptive: it runs with interrupts off and gives up
-   the processor only in sleep, yield and exit. So sleep needs no lock: a
-   wakeup cannot slip in between testing a condition and sleeping on it.
+   the processor only in sleep, yield and exit, and one hart at a time is in it
+   (hart.c). So sleep needs no lock: a wakeup cannot slip in between testing a
+   condition and sleeping on it.
    While a process waits for the disk, only it goes on in the kernel; the
    others run their programs (ADR-0087). */
 #include "kernel.h"
@@ -14,15 +15,24 @@
 
 static struct proc procs[NPROC];
 static char kstacks[NPROC * KSTACK];
-static struct proc *current;
-static struct context scheduler_ctx;
 static word nextpid = 1;
+word proc_top;                    /* none from here on was ever used */
 static struct proc *initproc;
-static word mark;                 /* until when the processor's time is given out */
 static word wanted;               /* a process waits to go on in the kernel */
 
+/* What a tick adds to the claim of a process, by its nice value from −20 on:
+   729 × 1.25 to the power of it. So one that is nicer by 1 gets a tenth less of a
+   processor that two want. */
+static const word weight[40] = {
+    8, 11, 13, 16, 21, 26, 32, 40, 50, 63, 78, 98, 122, 153, 191, 239, 299, 373, 467,
+    583, 729, 911, 1139, 1424, 1780, 2225, 2781, 3476, 4345, 5431, 6789, 8487, 10608,
+    13260, 16576, 20719, 25899, 32374, 40468, 50585
+};
+#define CLAIM_MOST 100000000000   /* 10^11: then all claims get smaller */
+static word least;                /* the claim of the last that got its turn */
+
 struct proc *myproc(void) {
-    return current;
+    return myhart()->proc;
 }
 
 void procinit(void) {
@@ -48,6 +58,8 @@ struct proc *allocproc(void) {
     }
     if (p == NULL)
         return NULL;
+    if (p - procs >= proc_top)
+        proc_top = (word)(p - procs) + 1;
     p->space = NULL;
     p->minflt = 0;
     p->majflt = 0;
@@ -67,8 +79,11 @@ struct proc *allocproc(void) {
     p->stopped = 0;
     p->again = 0;
     p->resumed = 0;
+    p->hart = myhart();
+    p->nice = 0;
+    p->claim = least;
     p->reals = 0;
-    reals_forget(p);             /* the machine may have those of who was here */
+    reals_forget(p);             /* a hart may have those of who was here */
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
     p->umask = 18;                /* 022 */
@@ -126,53 +141,146 @@ void userinit(void) {
    another stopped, or since the last wait for an interrupt: so one look at the
    clock is enough for each turn. */
 static void run(struct proc *p) {
+    struct hart *h = myhart();
     p->state = RUNNING;
-    current = p;
+    p->hart = h;
+    h->proc = p;
+    if (p->claim > least)
+        least = p->claim;
     w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
-    swtch(&scheduler_ctx, &p->ctx);
+    swtch(&h->scheduler, &p->ctx);
     if (p->reals)
         reals_leave(p);
-    current = NULL;
+    h->proc = NULL;
     word now = sbi_time();
-    p->cpu = p->cpu + now - mark;
-    mark = now;
+    p->cpu = p->cpu + now - h->mark;
+    p->claim = p->claim + (now - h->mark) * weight[p->nice + 20];
+    h->mark = now;
 }
 
-/* Runs the runnable processes in turn, forever. One whose transfer has ended
-   goes first, since others may wait for it to leave the kernel, and the turn
-   goes on after it. With none to run, the kernel waits for an interrupt with
-   interrupts on: only here does it take one. */
-_Noreturn void scheduler(void) {
-    struct proc *next = procs;
-    word passed = 0;              /* how many could not run, one after another */
-    mark = sbi_time();
-    for (;;) {
-        struct proc *p = next;
-        if (disk_waiter != NULL && disk_waiter->state == RUNNABLE)
-            p = disk_waiter;
-        next = p + 1;
-        if (next == procs + NPROC)
-            next = procs;
-        if (p->state == RUNNABLE) {
-            if (disk_waiter == NULL || p == disk_waiter || !p->in_kernel) {
-                run(p);
-                passed = 0;
-                continue;
-            }
-            wanted = 1;
-        }
-        passed++;
-        if (passed < NPROC)
+/* The claim of p, with the turn that it has. */
+word proc_claim(struct proc *p) {
+    if (p->state != RUNNING)
+        return p->claim;
+    return p->claim + (sbi_time() - p->hart->mark) * weight[p->nice + 20];
+}
+
+/* Whether p, which is RUNNABLE, may go on now: while one waits for the disk, no
+   other goes on in the kernel. */
+static word may_run(struct proc *p) {
+    return (word)(disk_waiter == NULL || p == disk_waiter || !p->in_kernel);
+}
+
+/* The process that had the least time for how nice it is, and of those the first
+   after the last one chosen; or NULL. One whose transfer has ended goes first,
+   since others may wait for it to leave the kernel. Sets others to how many more
+   there are. */
+static word others;
+static struct proc *choose(void) {
+    static word last;
+    others = 0;
+    if (disk_waiter != NULL && disk_waiter->state == RUNNABLE)
+        return disk_waiter;
+    struct proc *best = NULL;
+    word at = last;
+    for (word n = 0; n < proc_top; n++) {
+        at++;
+        if (at >= proc_top)
+            at = 0;
+        struct proc *p = &procs[at];
+        if (p->state != RUNNABLE)
             continue;
-        passed = 0;
-        if (disk_waiter == NULL)
+        if (!may_run(p))
+            wanted = 1;
+        else {
+            others++;
+            if (best == NULL || p->claim < best->claim)
+                best = p;
+        }
+    }
+    if (best != NULL)
+        last = (word)(best - procs);
+    return best;
+}
+
+/* Whether a process waits that has had clearly less than the current one, which
+   an interrupt stopped: then it need not wait for the end of the turn. */
+word outranked(void) {
+    word mine = proc_claim(myproc()) - CLAIM_QUANTUM / 3;
+    for (word i = 0; i < proc_top; i++) {
+        if (procs[i].state == RUNNABLE && procs[i].claim < mine && may_run(&procs[i]))
+            return 1;
+    }
+    return 0;
+}
+
+/* p can go on. One that slept has no claim to the time that others had
+   meanwhile, but for a turn: so who waits for a key gets its turn at once, and
+   who slept long does not keep the hart for itself. */
+void make_ready(struct proc *p) {
+    if (p->claim < least - CLAIM_QUANTUM)
+        p->claim = least - CLAIM_QUANTUM;
+    p->state = RUNNABLE;
+    hart_wake(p);
+}
+
+/* Has p, which is to end, run soon, however much time it had: that frees what it
+   holds. */
+void proc_hurry(struct proc *p) {
+    if (p->claim > least - CLAIM_QUANTUM)
+        p->claim = least - CLAIM_QUANTUM;
+}
+
+/* Keeps the claims small enough for a word: what counts is their distance from
+   least, and below it no more than a turn. */
+static void lower_claims(void) {
+    for (word i = 0; i < NPROC; i++) {
+        word claim = procs[i].claim - least;
+        procs[i].claim = claim < -CLAIM_QUANTUM ? -CLAIM_QUANTUM : claim;
+    }
+    least = 0;
+}
+
+/* Whether a process runs on some hart. */
+static word some_running(void) {
+    for (word i = 0; i < hart_count(); i++) {
+        if (hart_at(i)->proc != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+/* Runs processes on this hart, forever. With none to run, the hart waits for an
+   interrupt with interrupts on, and lets others into the kernel: only here does
+   the kernel take one. */
+_Noreturn void scheduler(void) {
+    struct hart *h = myhart();
+    h->mark = sbi_time();
+    for (;;) {
+        if (least > CLAIM_MOST)
+            lower_claims();
+        struct proc *p = choose();
+        if (p != NULL) {
+            if (others > 1)
+                hart_wake_idle();
+            run(p);
+            continue;
+        }
+        if (disk_waiter == NULL && !some_running())
             log_commit();         /* an error waits for fsync */
+        /* The last one that ran here may end elsewhere, and its tables with it. */
+        if (hart_count() > 1)
+            w_satp(kvm_satp());
+        h->idle = 1;
+        kernel_unlock();
         /* First to wait: an interrupt that came just now would be taken before
            WFI, which would then wait for the next. */
         wfi();
         intr_on();
         intr_off();
-        mark = sbi_time();
+        kernel_lock();
+        h->idle = 0;
+        h->mark = sbi_time();
     }
 }
 
@@ -180,7 +288,7 @@ _Noreturn void scheduler(void) {
 void sched(void) {
     struct proc *p = myproc();
     p->in_kernel = 1;
-    swtch(&p->ctx, &scheduler_ctx);
+    swtch(&p->ctx, &myhart()->scheduler);
 }
 
 /* Lets others run. The process is on its way back to its program, and needs
@@ -189,7 +297,7 @@ void yield(void) {
     struct proc *p = myproc();
     p->state = RUNNABLE;
     p->in_kernel = 0;
-    swtch(&p->ctx, &scheduler_ctx);
+    swtch(&p->ctx, &myhart()->scheduler);
 }
 
 /* The current process comes from its program: waits until the kernel is
@@ -220,10 +328,10 @@ void sleep(void *chan) {
 }
 
 void wakeup(void *chan) {
-    for (word i = 0; i < NPROC; i++) {
+    for (word i = 0; i < proc_top; i++) {
         struct proc *p = &procs[i];
         if (p->state == SLEEPING && p->chan == chan)
-            p->state = RUNNABLE;
+            make_ready(p);
     }
 }
 
@@ -278,7 +386,9 @@ word kfork(word borrow, word stack) {
     np->parent = p;
     signal_fork(p, np);
     cred_fork(p, np);
-    np->state = RUNNABLE;
+    np->nice = p->nice;
+    np->claim = proc_claim(p);
+    make_ready(np);
     word pid = np->pid;
     np->borrows = borrow;
     while (np->borrows && !signal_killed(p))
@@ -456,7 +566,7 @@ word proc_count(void) {
 
 /* The ticks that p has run. */
 word proc_ticks(struct proc *p) {
-    return p->state == RUNNING ? p->cpu + sbi_time() - mark : p->cpu;
+    return p->state == RUNNING ? p->cpu + sbi_time() - p->hart->mark : p->cpu;
 }
 
 /* Adds v and a blank to the line at s, whose length is n; returns the new
@@ -516,6 +626,8 @@ word proc_table(word dst, word n, word *off) {
         k = put_field(line, k, milliseconds(p->born));
         k = put_field(line, k, milliseconds(proc_ticks(p)));
         k = put_field(line, k, p->space != NULL ? space_size(p->space) : 0);
+        k = put_field(line, k, p->nice);
+        k = put_field(line, k, p->hart->number);
         for (word c = 0; c < 16 && p->name[c] != 0; c++) {
             /* A name is what a file is called, and may have any octet. */
             line[k] = p->name[c] == '\n' ? '?' : p->name[c];

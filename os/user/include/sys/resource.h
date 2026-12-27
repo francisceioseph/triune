@@ -25,4 +25,14 @@ struct rusage {
     long ru_nivcsw;
 };
 int getrusage(int who, struct rusage *r);
+
+/* How nice processes are: from -20, which want the processor most, to 19
+   (ADR-0113). */
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+#define PRIO_MIN -20
+#define PRIO_MAX 20
+int getpriority(int which, id_t who);
+int setpriority(int which, id_t who, int value);
 #endif

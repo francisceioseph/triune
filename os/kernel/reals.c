@@ -11,10 +11,10 @@
 #define FS_UNCHANGED ((word)-59049)
 #define FS_CHANGED 59049
 
-/* Whose registers the machine has, or NULL. FS is 1 only while the process that
+/* Each hart knows whose registers it has, or NULL; they are worth something only
+   if it is also where that process ran last. FS is 1 only while the process that
    runs is this one: whatever takes its turn or its registers away goes through
    reals_leave or reals_forget. */
-static struct proc *owner;
 
 /* Whether w is an instruction of extension "F", by its opcode (spec §13.5,
    §13.6). */
@@ -45,18 +45,22 @@ void reals_leave(struct proc *p) {
 /* p->real is about to change, or p is to have none: what the machine has of p
    is worth nothing, even if it changed. */
 void reals_forget(struct proc *p) {
-    if (owner == p) {
-        owner = NULL;
-        reals_drop();
+    for (word i = 0; i < hart_count(); i++) {
+        if (hart_at(i)->reals == p)
+            hart_at(i)->reals = NULL;
     }
+    if (myhart()->reals == NULL)
+        reals_drop();
 }
 
 /* p, which has the registers, goes back to its program: gives FS, as a part of
    sstatus. */
 word reals_enter(struct proc *p) {
-    if (owner == p)
+    struct hart *h = myhart();
+    if (h->reals == p)
         return reals_state() == 1 ? FS_CHANGED : FS_UNCHANGED;
+    reals_forget(p);              /* another hart may have old ones */
     reals_load(p->real);
-    owner = p;
+    h->reals = p;
     return FS_UNCHANGED;
 }

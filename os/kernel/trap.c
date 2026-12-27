@@ -3,10 +3,11 @@
 
 #define PENDING ((volatile word *)(word)-8748)   /* interrupt controller (spec §9.8) */
 #define ENABLE ((volatile word *)(word)-8745)
-#define SIE_BITS 270                              /* S external (243) and S timer (27) */
+#define SIE_BITS 273                              /* S external (243), S timer (27), S software (3) */
 #define SSTATUS_TO_USER -702                      /* SPP = U (−729), SPIE = 1 (27), SIE = 0, FS = 0 */
 #define CAUSE_ILLEGAL 3
 #define CAUSE_ECALL_U 9
+#define CAUSE_CALL -1             /* another hart called */
 #define CAUSE_TIMER -3
 #define CAUSE_EXTERNAL -5
 #define SIGILL 4
@@ -32,10 +33,13 @@ static word trit_set(word v, word n) {
     return (v >> n) - ((v >> (n + 1)) << 1) == 1;
 }
 
+/* Each hart does this once. */
 void trapinit(void) {
     w_stvec((word)kernelvec);
-    source_enable(SOURCE_CONSOLE, 1);
-    source_enable(SOURCE_POINTER, 1);
+    if (myhart()->number == 0) {
+        source_enable(SOURCE_CONSOLE, 1);
+        source_enable(SOURCE_POINTER, 1);
+    }
     w_sie(SIE_BITS);
     sbi_set_timer(sbi_time() + QUANTUM);
 }
@@ -47,6 +51,8 @@ void trapinit(void) {
 static word devintr(word cause) {
     if (cause == CAUSE_TIMER) {
         sbi_set_timer(sbi_time() + QUANTUM);
+        if (myhart()->number != 0)
+            return 2;             /* the first hart keeps the time for all */
         clocktick();
         signal_tick();
         consoletick();
@@ -54,6 +60,8 @@ static word devintr(word cause) {
         pollwake();
         return 2;
     }
+    if (cause == CAUSE_CALL)
+        clear_call();
     if (cause == CAUSE_EXTERNAL) {
         word pending = *PENDING;
         word keys = trit_set(pending, 1);
@@ -111,6 +119,7 @@ static void report_fault(struct proc *p, word cause, word address) {
 /* A trap from U: a system call, an interrupt, or a fault, which is a signal
    (ADR-0079). On the way back the process takes its signals. */
 void usertrap(void) {
+    kernel_lock();
     struct proc *p = myproc();
     word cause = r_scause();
     word address = r_stval();     /* before another process traps; or the instruction */
@@ -124,6 +133,8 @@ void usertrap(void) {
         if (devintr(cause) == 2) {
             if (disk_waiter == NULL)
                 log_tick();
+            yield();
+        } else if (outranked()) {
             yield();
         }
     } else if (cause != CAUSE_ILLEGAL || !reals_begin(p, address)) {
@@ -153,9 +164,11 @@ _Noreturn void usertrapret(void) {
     struct proc *p = myproc();
     w_stvec((word)uservec);
     p->tf.kernel_sp = p->kstack_top;
+    p->tf.kernel_tp = (word)myhart();
     w_sscratch((word)&p->tf);
     w_sstatus(p->reals ? SSTATUS_TO_USER + reals_enter(p) : SSTATUS_TO_USER);
     w_sepc(p->tf.epc);
+    kernel_unlock();
     userret(&p->tf);
     panic("userret returned");
 }
@@ -173,5 +186,7 @@ void kerneltrap(void) {
         kputs("\n");
         panic("kernel trap");
     }
+    kernel_lock();
     devintr(cause);
+    kernel_unlock();
 }

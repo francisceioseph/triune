@@ -23,6 +23,9 @@ word sys_write(void);
 word sys_fstat(void);
 word sys_exit(void);
 word sys_yield(void);
+word sys_getpriority(void);
+word sys_setpriority(void);
+word sys_getaffinity(void);
 word sys_kill(void);
 word sys_sigaltstack(void);
 word sys_rt_sigaction(void);
@@ -164,6 +167,7 @@ void syscall(void) {
     case 101: r = sys_nanosleep(); break;
     case 103: r = sys_setitimer(); break;
     case 113: r = sys_clock_gettime(); break;
+    case 123: r = sys_getaffinity(); break;
     case 124: r = sys_yield(); break;
     case 129: r = sys_kill(); break;
     case 132: r = sys_sigaltstack(); break;
@@ -171,6 +175,8 @@ void syscall(void) {
     case 134: r = sys_rt_sigaction(); break;
     case 135: r = sys_rt_sigprocmask(); break;
     case 139: r = sys_rt_sigreturn(); break;
+    case 140: r = sys_setpriority(); break;
+    case 141: r = sys_getpriority(); break;
     case 143: r = sys_setregid(); break;
     case 144: r = sys_setgid(); break;
     case 145: r = sys_setreuid(); break;

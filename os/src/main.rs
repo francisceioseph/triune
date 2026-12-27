@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use tdisplay::{Event, Window};
-use tvm::device::{Disk, HostInput};
+use tvm::device::{Disk, HostInput, MAX_HARTS};
 use tvm::image::Image;
 use tvm::machine::{Config, Stop};
 use tvm::platform::System;
@@ -20,7 +20,7 @@ use tvm::screen::{HEIGHT_PIXELS, Picture, PointerEvent, WIDTH_PIXELS};
 const USAGE: &str = "\
 Usage: tos [DIR]
        tos run [--fresh] [--display [--shell]] [--epoch SECONDS] [--no-realtime]
-               [--disk-latency TICKS] [--ram TRYTES] [DIR]
+               [--disk-latency TICKS] [--harts N] [--ram TRYTES] [DIR]
        tos fsck IMAGE
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
@@ -52,6 +52,8 @@ Options of run:
   --disk-latency <TICKS>
                      how long a transfer of the disk takes, in microseconds
                      [default: 100]
+  --harts <N>        how many harts the machine has, 1 to 9 (ADR-0113)
+                     [default: 3]
   --ram <TRYTES>     RAM size, a multiple of 19683 [default: 14348907]";
 
 /// The status for a usage error, as `tvm` uses.
@@ -79,6 +81,7 @@ struct RunOptions {
     epoch: i64,
     realtime: bool,
     disk_latency: u32,
+    harts: usize,
     display: Display,
     config: Config,
 }
@@ -90,6 +93,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         epoch: now(),
         realtime: true,
         disk_latency: 100,
+        harts: 3,
         display: Display::None,
         config: Config::default(),
     };
@@ -112,6 +116,12 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
                 let ticks = value("--disk-latency")?;
                 options.disk_latency = u32::try_from(ticks)
                     .map_err(|_| format!("--disk-latency: invalid value {ticks}"))?;
+            }
+            "--harts" => {
+                options.harts = usize::try_from(value("--harts")?)
+                    .ok()
+                    .filter(|n| (1..=MAX_HARTS).contains(n))
+                    .ok_or_else(|| format!("--harts: a machine has 1 to {MAX_HARTS} harts"))?;
             }
             "--ram" => {
                 let ram = value("--ram")?;
@@ -256,6 +266,7 @@ fn run(options: &RunOptions) -> Result<u8, Vec<String>> {
     let epoch = tisa::Word::new(options.epoch.into())
         .ok_or_else(|| vec![format!("--epoch: {} is not a word", options.epoch)])?;
     system.set_epoch(epoch);
+    system.set_harts(options.harts);
     system.set_realtime(options.realtime);
     tvm::device::follow_terminal_size(&system.window_size());
     let saved = raw_terminal();

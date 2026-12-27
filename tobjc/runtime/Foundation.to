@@ -156,6 +156,22 @@ public extension TOString {
         return atol(self.cString());
     }
 
+    // Whether the string is a decimal integer and nothing else, with or without
+    // a sign.
+    public func isInteger() -> bool {
+        const char *p = self.cString();
+        if (*p == '-' || *p == '+') {
+            p++;
+        }
+        if (*p == 0) {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            p++;
+        }
+        return *p == 0;
+    }
+
     // The string with spaces before it to make it width octets int, as
     // printf's %7s; unchanged if it is as int already.
     public func padded(toWidth width: int) -> TOString {

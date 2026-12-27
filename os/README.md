@@ -33,7 +33,7 @@ Only critical programs are in C ([ADR-0101](../docs/adr/0101-tobjc-unless-critic
 
 | Programs | Language | Why |
 |----------|----------|-----|
-| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `describe`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `printf`, `ps`, `pwd`, `readlink`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `window`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
+| `basename`, `cat`, `chmod`, `chown`, `clear`, `cmp`, `cp`, `cut`, `date`, `describe`, `diff`, `dirname`, `echo`, `env`, `find`, `grep`, `halt`, `head`, `hello`, `id`, `kill`, `ln`, `ls`, `make`, `man`, `mkdir`, `mv`, `nice`, `printf`, `ps`, `pwd`, `readlink`, `renice`, `rm`, `sed`, `sleep`, `sort`, `stty`, `sync`, `tail`, `tar`, `tee`, `test` (also `/bin/[`), `touch`, `tr`, `tty`, `uname`, `uniq`, `wc`, `window`, `xargs`, `yes` | TObjC | the utilities, which show the language ([ADR-0042](../docs/adr/0042-file-calls-and-utilities.md), [ADR-0092](../docs/adr/0092-utilities-regex-and-processes.md)) |
 | `calc`, `edit`, `files`, `gallery`, `more`, `snake`, `trits` | TObjC, over `TUI` | full-screen programs in the terminal (milestones M11, M13, M18 and M19), built from the views, windows and controls of the kit of [tui.md](tui.md) ([ADR-0048](../docs/adr/0048-tui-library.md), [ADR-0054](../docs/adr/0054-tui-kit.md)); `calc`, `trits`, `files` and `edit` are described by what they show ([ADR-0066](../docs/adr/0066-views-from-descriptions.md)) |
 | `windows` | TObjC, over `Canvas` | the window server: it has the screen, the keys and the mouse, and joins the windows of the programs that connect to its socket ([ADR-0099](../docs/adr/0099-window-server.md)) |
 | `workspace` | TObjC, over `Programs` | the desktop on the screen: folders, and a Dock that starts the programs of `/apps`, each a process with its own windows and menu (milestones M15 to M27, [ADR-0058](../docs/adr/0058-kit-over-pixels.md), [ADR-0062](../docs/adr/0062-the-workspace.md), [ADR-0064](../docs/adr/0064-day-night-and-depth.md), [ADR-0099](../docs/adr/0099-window-server.md)) |
@@ -66,6 +66,7 @@ cargo run --release -p tos -- run
 | `--disk-latency TICKS` | how long a transfer of the disk takes, in microseconds; 100 by default, about what an SSD takes |
 | `--epoch SECONDS` | the clock's time at reset, in seconds since 1970; the host's time by default |
 | `--no-realtime` | let the clock count instructions, as the tests do; by default it follows the host's clock, so `sleep 1` lasts a second |
+| `--harts N` | how many harts the machine has, 1 to 9; 3 by default |
 | `--ram TRYTES` | the RAM size, a multiple of 19 683 |
 | `DIR` | builds and runs in DIR instead of `os/build/` |
 
@@ -90,7 +91,8 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 | `main.c` | boot |
 | `kalloc.c` | free physical pages, and a count of the holders of each page, and the pages that are promised |
 | `vm.c` | page tables; `copyin` and `copyout`, which walk a process's tables in software |
-| `proc.c` | processes, the round-robin scheduler, `sleep` and `wakeup`, `fork`, `exit`, `wait`, `kill` |
+| `hart.c` | the harts, the lock of the kernel, and the calls from one hart to another ([ADR-0113](../docs/adr/0113-one-lock-and-a-fair-scheduler.md)) |
+| `proc.c` | processes, the scheduler, which gives each its share, `sleep` and `wakeup`, `fork`, `exit`, `wait`, `kill` |
 | `trap.c` | traps from U and S, the timer, the interrupt controller |
 | `syscall.c`, `sysproc.c`, `sysfile.c`, `sysmem.c` | the system calls |
 | `space.c` | address spaces: regions, page faults, copying on write |
@@ -108,6 +110,7 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
 
 - **Every address space has the kernel in it.** Root entry 0 of every page table is one superpage that maps the kernel's half, pages −265 720 … 265 720, to themselves, without `U`. Programs live from `0h3000000` (= 1162261467) up, in root entry 1, so a trap needs no change of `satp`.
+- **One hart at a time is in the kernel.** Programs run on all harts, 3 with `tos run`; a trap takes the one lock of the kernel.
 - **The kernel is not preemptive.** It runs with interrupts off and switches processes only in `sleep`, `yield` and `exit`; the scheduler takes interrupts while it waits with `WFI`. While a process sleeps until the disk has moved a block, the others run their programs, and wait if they need the kernel ([ADR-0087](../docs/adr/0087-a-disk-that-takes-time.md)). So no data structure needs a lock of its own.
 - **The kernel never trusts a user pointer.** `copyin` and `copyout` walk the process's tables; a bad pointer is `EFAULT`.
 - **Words for the machine, octets for programs.** Page tables, inodes and directories are made of words; files and pipes hold octets, one per tryte.
