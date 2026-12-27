@@ -58,6 +58,16 @@ public class TOTritInspector : TOScene {
         self.changed();
     }
 
+    // Shows the number that a text of another program says: in decimal, or else in
+    // base 27.
+    public func take(_ s: TOString) {
+        TOString t = s.components(separatedBy: "\n").at(0);
+        self.type(t, base: 10);
+        if (problem.length() > 0) {
+            self.type(t, base: 27);
+        }
+    }
+
     // Takes what was typed in base, if it is a number that fits; the text stays
     // as it was typed.
     func type(_ t: TOString, base: tword) {

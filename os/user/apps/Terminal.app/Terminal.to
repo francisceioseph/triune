@@ -21,7 +21,6 @@ func main(argc: int, argv: char **) -> int {
         return 1;
     }
     TerminalProgram program = TerminalProgram(name: "Terminal", link: link);
-    program.open(path: nil);
-    program.run();
+    program.run(arguments);
     return 0;
 }

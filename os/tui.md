@@ -384,6 +384,11 @@ func main(argc: int, argv: char **) -> int {
 - It has the menu File and the first items of Edit, as `fileMenu()` and `undoItems()`. What is not saved is kept as a draft when the window closes. `choice()` is a strip to show over the contents, if there is one.
 - **`TODocumentProgram`** makes such windows with `document(path:)`.
 
+### Services
+
+- A window whose text can be selected says so with `selectedText()`, and takes another in its place with `canReplace()` and `replaceSelection(with:)`. The kit does the rest ([ADR-0108](../docs/adr/0108-services.md)).
+- A program whose `Info` has `takes TITLE` gets the text in `given(text:)`. A line `filter TITLE: COMMAND`, there or in `~/.preferences/Services`, needs no program.
+
 ### Bundles and choices
 
 - **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.

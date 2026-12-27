@@ -117,7 +117,7 @@ fn run_program(
 /// A disk with the devices, and `program` as the shell.
 fn disk_of(program: &tisa::exec::Executable) -> Fs {
     let init = tos::program("init").unwrap();
-    let mut fs = Fs::new(1000, 100);
+    let mut fs = Fs::new(1500, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/screen", 2).unwrap();
     fs.add_device("/dev/pointer", 3).unwrap();
@@ -298,7 +298,7 @@ fn a_block_that_cannot_be_read() {
     use tos::mkfs::BLOCK;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/badblock.c");
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let mut fs = Fs::new(1000, 100);
+    let mut fs = Fs::new(1500, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_file("/bin/init", &tos::program("init").unwrap().to_octets())
         .unwrap();
@@ -2922,6 +2922,62 @@ echo 'opens txt' >Mine.app/Info; workspace\n";
     let kept = "background minus\nclock 24\ndock Files\ndock Edit\ndock Calculator\n\
 dock Trit Inspector\ndock Paint\ndock Terminal\n";
     assert!(output.replace('\r', "").contains(kept), "{output}");
+}
+
+/// Services (ADR-0108): a filter sorts what is selected in Edit, one that fails
+/// changes nothing, and a number goes to the Trit Inspector, which starts for it.
+#[test]
+fn services_take_what_is_selected() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        let mut n = 0;
+        let mut step = |system: &mut System<Typed, Vec<u8>>, keys: &[u8], clicks: &[(i64, i64)]| {
+            if !keys.is_empty() {
+                input.type_in(keys);
+                settle_desk(system)?;
+            }
+            for &(x, y) in clicks {
+                system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+                settle_desk(system)?;
+            }
+            keep(&format!("service-{n}"), &system.picture());
+            n += 1;
+            std::io::Result::Ok(())
+        };
+        step(system, b"", &[(982, 170)])?;
+        // Sorted, and saved under the name that Edit proposes.
+        step(system, b"3 c\r1 a\r2 b\x1ba", &[(60, 120), (201, 120)])?;
+        step(system, b"\x1bs", &[])?;
+        step(system, b"\r", &[])?;
+        // A command that fails says so, and the text stays.
+        step(system, b"\x1baexit 3\x1ba", &[(60, 120), (201, 240)])?;
+        step(system, b"\r", &[])?;
+        step(system, b"\x1bs", &[])?;
+        // The Trit Inspector starts, and has the number.
+        assert_eq!(at(system, 958, 325), look::RAISED);
+        step(system, b"\x1ba25\x1ba", &[(60, 120), (201, 288)])?;
+        assert_eq!(at(system, 958, 325), look::ACCENT);
+        // A filter leaves nothing behind.
+        step(system, b"", &[(982, 40), (900, 96)])?;
+        settle_desk(system)?;
+        input.type_in(b"cat Untitled; ls /tmp | grep -c service; cat .edit/*.text; exit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    assert!(output.contains("exit 3\n0\n25\n"), "{output}");
 }
 
 /// What goes from one program to another (ADR-0100): a file that the mouse drags

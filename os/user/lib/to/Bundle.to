@@ -3,6 +3,8 @@
 // folder without .app; Info, lines of a name and a value; and Icon.
 //
 //   about TEXT    what the program does, in a line
+//   filter TITLE: COMMAND
+//   takes TITLE   what it does with a text of other programs: see Services
 //   opens ppm     it opens files whose name ends in .ppm; * stands for all others
 module Bundle;
 
@@ -61,6 +63,11 @@ public class TOBundle {
 
     public func program() -> TOString {
         return TOPath.joining(_path, _name);
+    }
+
+    // The values of name in its Info.
+    public func values(of name: TOString) -> TOArray<TOString> {
+        return valuesNamed(name, lines);
     }
 
     public func about() -> TOString {

@@ -555,6 +555,10 @@ public class TODocumentProgram : TOProgram {
         guard let w = made else {
             return;
         }
+        self.open(document: w);
+    }
+
+    public func open(document w: TODocument) {
         w.saved = { [weak self] () in
             self?.tellFilesChanged();
         };
@@ -568,16 +572,5 @@ public class TODocumentProgram : TOProgram {
         if (isFile(d) && self.opens(d.text)) {
             self.open(path: d.text);
         }
-    }
-
-    // Opens each argument, or a new document if there are none, and runs.
-    public func run(_ arguments: TOArray<TOString>) {
-        if (arguments.count() < 2) {
-            self.open(path: nil);
-        }
-        for (int i = 1; i < arguments.count(); i++) {
-            self.open(path: arguments.at(i));
-        }
-        self.run();
     }
 }

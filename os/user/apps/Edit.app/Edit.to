@@ -12,6 +12,10 @@ class EditProgram : TODocumentProgram {
     func document(path p: TOString?) -> TODocument? {
         return TOEditor(path: p, row: 0, column: 0);
     }
+
+    func given(text s: TOString) {
+        self.open(document: TOEditor(text: s, row: 0, column: 0));
+    }
 }
 
 func main(argc: int, argv: char **) -> int {

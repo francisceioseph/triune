@@ -1,0 +1,169 @@
+// Services: what programs do with a text that is selected in any other (milestone
+// M28, ADR-0108). A filter is a command: it reads the text, and what it writes
+// takes its place. Other services give the text to a program of the desktop.
+//
+// They are lines "TITLE: COMMAND" named filter, in the Info of a bundle or in the
+// subject Services of the preferences, and lines "TITLE" named takes in an Info.
+module Services;
+
+cimport "signal.h";
+cimport "sys/wait.h";
+import Bundle;
+import Image;
+import Link;
+import Preferences;
+import System;
+
+// How long a filter may take, in seconds, and how much it may write.
+private long mostTime = 10;
+private long mostOctets = 1000000;
+
+public class TOService {
+    public readonly TOString title;
+    // The program that takes the text, or nil for a filter.
+    public readonly TOString? program;
+    private TOString command;
+    // The folder where the command runs: that of its bundle, or "".
+    private TOString folder;
+
+    private init(title t: TOString, program p: TOString?, command c: TOString, folder f: TOString) {
+        super.init();
+        _title = t;
+        _program = p;
+        command = c;
+        folder = f;
+    }
+
+    private class func filters(_ lines: TOArray<TOString>, _ folder: TOString,
+                               _ out: TOArray<TOService>) {
+        for (int i = 0; i < lines.count(); i++) {
+            TOString line = lines.at(i);
+            int at = 0;
+            while (at < line.length() && line.octet(at: at) != ':') {
+                at++;
+            }
+            if (at > 0 && at + 2 < line.length()) {
+                out.add(TOService(title: line.substring(from: 0, to: at), program: nil,
+                                  command: line.substring(from: at + 2), folder: folder));
+            }
+        }
+    }
+
+    // All there are: the filters of the preferences first, then those of each program.
+    public class func all() -> TOArray<TOService> {
+        TOArray<TOService> out = TOArray();
+        TOService.filters(TOPreferences("Services").values(of: "filter"), "", out);
+        TOArray<TOBundle> programs = TOBundle.all(in: "/apps");
+        for (int i = 0; i < programs.count(); i++) {
+            TOBundle b = programs.at(i);
+            TOService.filters(b.values(of: "filter"), b.path, out);
+            TOArray<TOString> takes = b.values(of: "takes");
+            for (int j = 0; j < takes.count(); j++) {
+                out.add(TOService(title: takes.at(j), program: b.name, command: "", folder: ""));
+            }
+        }
+        return out;
+    }
+
+    // What the command makes of text. Throws what it says when it fails.
+    public func filtered(_ text: TOString) throws -> TOString {
+        TOString base = "/tmp/service.\(TOProcess.identifier())";
+        TOString from = base.appending(".in");
+        TOString into = base.appending(".out");
+        TOString why = base.appending(".err");
+        defer {
+            try? TOFile.remove(from);
+            try? TOFile.remove(into);
+            try? TOFile.remove(why);
+        }
+        try write(text, from);
+        TOString all = "cd \(quoted(folder.length() > 0 ? folder : homeOr("/"))) && { \(command)\n} <\(from) >\(into) 2>\(why)";
+        int pid = try TOProcess.spawn(["/bin/sh", "-c", all], inGroup: 0);
+        int status = 0;
+        for (long waited = 0; waitpid(pid, &status, WNOHANG) == 0; waited++) {
+            if (waited >= 20 * mostTime) {
+                kill(-pid, SIGKILL);
+                waitpid(pid, &status, 0);
+                throw TOError(message: "\(_title) took longer than \(mostTime) seconds");
+            }
+            struct timespec t;
+            t.tv_sec = 0;
+            t.tv_nsec = 50000000;
+            nanosleep(&t, NULL);
+        }
+        if (status != 0) {
+            TOString said = try readText(why);
+            throw TOError(message: said.length() > 0 ? said : "\(_title) failed");
+        }
+        TOString out = try readText(into);
+        // A command ends its last line, also if the text did not.
+        int n = out.length();
+        bool ends = text.length() > 0 && text.octet(at: text.length() - 1) == '\n';
+        if (!ends && n > 0 && out.octet(at: n - 1) == '\n') {
+            return out.substring(from: 0, to: n - 1);
+        }
+        return out;
+    }
+}
+
+private func homeOr(_ other: TOString) -> TOString {
+    TOString home = TOProcess.variable(named: "HOME") ?? other;
+    return TOFile.exists(home) ? home : other;
+}
+
+// s as one word of the shell.
+private func quoted(_ s: TOString) -> TOString {
+    TOArray<TOString> parts = s.components(separatedBy: "'");
+    TOString out = parts.at(0);
+    for (int i = 1; i < parts.count(); i++) {
+        out = out.appending("'\\''").appending(parts.at(i));
+    }
+    return "'\(out)'";
+}
+
+private func write(_ s: TOString, _ path: TOString) throws {
+    TOFile f = try TOFile.writing(path, mode: 0600);
+    defer { f.close(); }
+    try f.write(s);
+}
+
+private func readText(_ path: TOString) throws -> TOString {
+    TOFileStatus st = try TOFileStatus.of(path);
+    if (st.size > mostOctets) {
+        throw TOError(message: "the text is longer than \(mostOctets) octets");
+    }
+    TOFile f = try TOFile.reading(path);
+    defer { f.close(); }
+    TOData all = TOData();
+    while (true) {
+        TOData some = try f.read(max: 4000);
+        if (some.count() == 0) {
+            return all.string();
+        }
+        all.append(some);
+    }
+}
+
+// A text for a program, in a file beside the socket of the window server: the
+// program is asked to open that path, which it knows by its name.
+private TOString given = "given.";
+
+private func givenFolder() -> TOString {
+    return TOProcess.variable(named: linkVariable) ?? "/tmp";
+}
+
+public func leaveText(_ s: TOString) throws -> TOString {
+    TOString path = "\(givenFolder())/\(given)\(TOProcess.identifier())";
+    try write(s, path);
+    return path;
+}
+
+public func isGiven(_ path: TOString) -> bool {
+    return path.hasPrefix("\(givenFolder())/\(given)");
+}
+
+// Reads such a text, and removes its file.
+public func pickUpText(_ path: TOString) throws -> TOString {
+    defer { try? TOFile.remove(path); }
+    return try readText(path);
+}

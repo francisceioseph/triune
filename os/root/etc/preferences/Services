@@ -1,0 +1,7 @@
+# Commands that take what is selected and give what takes its place.
+filter Sort Lines: sort
+filter Join Lines: tr '\n' ' '
+filter Upper Case: tr a-z A-Z
+filter Lower Case: tr A-Z a-z
+filter Calculate: echo $(($(cat)))
+filter Run in the Shell: sh

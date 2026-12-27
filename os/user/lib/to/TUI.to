@@ -2030,6 +2030,19 @@ public class TOWindow : TOView {
         return self;
     }
 
+    // The text that is selected in it, for the services (ADR-0108), or nil. And
+    // whether another may take its place, and what puts that there.
+    public func selectedText() -> TOString? {
+        return nil;
+    }
+
+    public func canReplace() -> bool {
+        return false;
+    }
+
+    public func replaceSelection(with s: TOString) {
+    }
+
     // What a menu shows for the window while it gets the keys.
     public func menuItems() -> TOArray<TOMenuItem> {
         return TOArray();

@@ -573,6 +573,26 @@ public class TOEditor : TODocument {
         self.build(p);
     }
 
+    // A new text, with s in it.
+    public init(text s: TOString, row r: int, column c: int) {
+        self.init(path: nil, row: r, column: c);
+        // It may have the draft of another text, which goes on after this one.
+        view.move(0, 0, selecting: false);
+        view.insert(text.isEmpty() ? s : s.appending("\n\n"));
+    }
+
+    public func selectedText() -> TOString? {
+        return view.selected();
+    }
+
+    public func canReplace() -> bool {
+        return !view.readOnly;
+    }
+
+    public func replaceSelection(with s: TOString) {
+        view.insert(s);
+    }
+
     public init(path p: TOString?, row r: int, column c: int) {
         super.init(title: "Untitled", drafts: ".edit");
         self.setFrame(row: r, column: c, height: 0, width: 0);

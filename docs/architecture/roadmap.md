@@ -401,7 +401,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] The Dock can end a program that hangs ([ADR-0105](../adr/0105-windows-put-away-and-programs-that-hang.md))
 - [x] Windows that change size and are put away in the Dock
 - [x] Programs as bundles, a folder with the program, its icon and what files it opens, so that Files needs no list built in ([ADR-0106](../adr/0106-programs-as-bundles-and-preferences.md))
-- [ ] Services: a program offers what it does to the selection of any other
+- [x] Services: a program, or a command of the shell, offers what it does to the selection of any other ([ADR-0108](../adr/0108-services.md))
 - [x] One system of defaults for every program, and **Preferences**
 - [x] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint did each in their own way ([ADR-0107](../adr/0107-documents.md))
 - [ ] Every control reached by keyboard and named for a reader of the screen

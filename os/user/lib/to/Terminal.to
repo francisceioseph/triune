@@ -1255,6 +1255,10 @@ public class TOTerminalWindow : TOWindow {
         super.close();
     }
 
+    public func selectedText() -> TOString? {
+        return _view.hasSelection() ? _view.selected() : "";
+    }
+
     public func menuItems() -> TOArray<TOMenuItem> {
         TOMenuItem copy = TOMenuItem(title: "Copy", key: keyAlt + 'c',
                                      action: { [weak self] (item: TOMenuItem) in

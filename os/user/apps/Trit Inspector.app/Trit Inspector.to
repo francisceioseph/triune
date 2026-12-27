@@ -11,6 +11,12 @@ class InspectorProgram : TOProgram {
     func open(path p: TOString?) {
         self.open(TOTritInspector(row: 0, column: 0));
     }
+
+    func given(text s: TOString) {
+        TOTritInspector w = TOTritInspector(row: 0, column: 0);
+        w.take(s);
+        self.open(w);
+    }
 }
 
 func main(argc: int, argv: char **) -> int {
@@ -19,7 +25,6 @@ func main(argc: int, argv: char **) -> int {
         return 1;
     }
     InspectorProgram program = InspectorProgram(name: "Trit Inspector", link: link);
-    program.open(path: nil);
-    program.run();
+    program.run(arguments);
     return 0;
 }
