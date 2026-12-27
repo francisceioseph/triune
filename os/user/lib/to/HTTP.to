@@ -1,0 +1,404 @@
+// HTTP: addresses of pages, and what gets them (ADR-0118).
+//
+// The client speaks HTTP/1.1 and asks for one thing on each connection. It takes a
+// body of a told length, in chunks, or up to the end of the connection, and follows a
+// page that moved. There is no https, and nothing is kept between two requests.
+module HTTP;
+
+import System;
+
+cimport "ctype.h";
+cimport "errno.h";
+cimport "string.h";
+
+private int longestLine = 8192;
+private int mostHeaders = 100;
+private int mostMoves = 5;
+
+private func hexadecimal(_ c: int) -> int {
+    return c >= '0' && c <= '9' ? c - '0' : isxdigit(c) ? tolower(c) - 'a' + 10 : -1;
+}
+
+private func position(_ c: int, _ s: TOString, _ i: int) -> int {
+    int n = s.length();
+    while (i < n && s.octet(at: i) != c) {
+        i++;
+    }
+    return i;
+}
+
+// Without blanks and an end of line around it.
+private func bare(_ s: TOString) -> TOString {
+    int a = 0;
+    int b = s.length();
+    while (a < b && isspace(s.octet(at: a))) {
+        a++;
+    }
+    while (b > a && isspace(s.octet(at: b - 1))) {
+        b--;
+    }
+    return s.substring(from: a, to: b);
+}
+
+// Text for the path of an address: %20 for a blank, and so on.
+public func percentEncoded(_ s: TOString) -> TOString {
+    TOData out = TOData();
+    TOString digits = "0123456789ABCDEF";
+    for (int i = 0; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if ((c < 128 && isalnum(c)) || (c > 0 && strchr(c"-._~/!$&'()*+,;=:@", c))) {
+            char one = (char)c;
+            out.append(octets: &one, count: 1);
+        } else {
+            char three[3] = {'%', 0, 0};
+            three[1] = (char)digits.octet(at: c / 16);
+            three[2] = (char)digits.octet(at: c % 16);
+            out.append(octets: three, count: 3);
+        }
+    }
+    return out.string();
+}
+
+// The other way, or nil if there is no such text: a % without two digits, or %00.
+public func percentDecoded(_ s: TOString) -> TOString? {
+    TOData out = TOData();
+    for (int i = 0; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if (c == '%') {
+            int a = i + 2 < s.length() ? hexadecimal(s.octet(at: i + 1)) : -1;
+            int b = i + 2 < s.length() ? hexadecimal(s.octet(at: i + 2)) : -1;
+            if (a < 0 || b < 0 || a + b == 0) {
+                return nil;
+            }
+            c = a * 16 + b;
+            i = i + 2;
+        }
+        char one = (char)c;
+        out.append(octets: &one, count: 1);
+    }
+    return out.string();
+}
+
+// The address of a page: "http://two:8000/spec/README.md#layout".
+public class TOPageAddress {
+    public readonly TOString host;
+    // A number or a name of a service.
+    public readonly TOString port;
+    // From its slash, with what follows a question mark.
+    public readonly TOString path;
+    // What follows #, or an empty text.
+    public readonly TOString place;
+
+    init(host h: TOString, port p: TOString, path t: TOString, place l: TOString) {
+        super.init();
+        _host = h;
+        _port = p;
+        _path = t;
+        _place = l;
+    }
+
+    // From its text, or nil if it is none of http.
+    public class func from(_ s: TOString) -> TOPageAddress? {
+        if (!s.lowercased().hasPrefix("http://")) {
+            return nil;
+        }
+        int n = s.length();
+        int end = 7;
+        while (end < n && s.octet(at: end) != '/' && s.octet(at: end) != '?' && s.octet(at: end) != '#') {
+            end++;
+        }
+        TOString place = s.substring(from: 7, to: end);
+        int colon = position(':', place, 0);
+        TOString host = place.substring(from: 0, to: colon);
+        TOString port = colon + 1 < place.length() ? place.substring(from: colon + 1) : "80";
+        if (host.length() == 0 || !port.isInteger() || port.longValue() < 1 || port.longValue() > 65535) {
+            return nil;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            int c = host.octet(at: i);
+            if (c != '-' && c != '.' && c != '_' && (c > 127 || !isalnum(c))) {
+                return nil;
+            }
+        }
+        return TOPageAddress(host: host, port: port, path: "/", place: "").to(s.substring(from: end));
+    }
+
+    // The same machine, with a path as it is written in a link: one that no request
+    // can carry gives nil.
+    private func to(_ rest: TOString) -> TOPageAddress? {
+        for (int i = 0; i < rest.length(); i++) {
+            if (rest.octet(at: i) <= ' ' || rest.octet(at: i) == 127) {
+                return nil;
+            }
+        }
+        int hash = position('#', rest, 0);
+        TOString place = hash < rest.length() ? rest.substring(from: hash + 1) : "";
+        TOString all = rest.substring(from: 0, to: hash);
+        int mark = position('?', all, 0);
+        TOArray<TOString> parts = all.substring(from: 0, to: mark).components(separatedBy: "/");
+        TOArray<TOString> out = TOArray();
+        for (int i = 1; i < parts.count(); i++) {
+            TOString part = parts.at(i);
+            bool last = i == parts.count() - 1;
+            bool up = part.isEqual("..");
+            if (up && out.count() > 0) {
+                out.removeLast();
+            }
+            if (!up && !part.isEqual(".")) {
+                out.add(part);
+            } else if (last) {
+                out.add("");
+            }
+        }
+        TOString path = "/".appending(out.joined(separator: "/")).appending(all.substring(from: mark));
+        return TOPageAddress(host: _host, port: _port, path: path, place: place);
+    }
+
+    // Where a link of this page goes, or nil if that is no page of http.
+    public func following(_ link: TOString) -> TOPageAddress? {
+        int i = 0;
+        int n = link.length();
+        while (i < n && (isalnum(link.octet(at: i)) || strchr(c"+-.", link.octet(at: i)))) {
+            i++;
+        }
+        if (i > 0 && i < n && link.octet(at: i) == ':') {
+            return TOPageAddress.from(link);
+        }
+        if (link.hasPrefix("//")) {
+            return TOPageAddress.from("http:".appending(link));
+        }
+        if (link.hasPrefix("/")) {
+            return self.to(link);
+        }
+        int mark = position('?', _path, 0);
+        TOString mine = _path.substring(from: 0, to: mark);
+        if (n == 0 || link.hasPrefix("#")) {
+            return self.to(_path.appending(link));
+        }
+        if (link.hasPrefix("?")) {
+            return self.to(mine.appending(link));
+        }
+        int slash = mine.length();
+        while (mine.octet(at: slash - 1) != '/') {
+            slash--;
+        }
+        return self.to(mine.substring(from: 0, to: slash).appending(link));
+    }
+
+    // The machine, and its port unless it is 80.
+    public func machine() -> TOString {
+        return _port.isEqual("80") ? _host : _host.appending(":").appending(_port);
+    }
+
+    public func description() -> TOString {
+        TOString s = "http://".appending(self.machine()).appending(_path);
+        return _place.length() > 0 ? s.appending("#").appending(_place) : s;
+    }
+}
+
+// The lines "Name: value" before a body, of a question or an answer.
+public class TOHeaders {
+    private TODictionary<TOString, TOString> values;
+    // As they came, without the end of line.
+    public readonly TOArray<TOString> lines;
+
+    init() {
+        super.init();
+        _lines = TOArray();
+        values = TODictionary();
+    }
+
+    // Reads them, up to the empty line.
+    public class func reading(_ f: TOFile) throws -> TOHeaders {
+        TOHeaders h = TOHeaders();
+        for (int i = 0; i <= mostHeaders; i++) {
+            TOString line = try TOHeaders.line(f);
+            if (line.length() == 0) {
+                return h;
+            }
+            int colon = position(':', line, 0);
+            if (colon == 0 || colon == line.length()) {
+                throw TOError(message: "a header without a name");
+            }
+            h.add(line, colon);
+        }
+        throw TOError(message: "too many headers");
+    }
+
+    private func add(_ line: TOString, _ colon: int) {
+        _lines.add(line);
+        values.set(bare(line.substring(from: colon + 1)), forKey: line.substring(from: 0, to: colon).lowercased());
+    }
+
+    // One line without blanks around it, which must have an end and not be too long.
+    public class func line(_ f: TOFile) throws -> TOString {
+        TOString? line = try f.readLine(max: longestLine);
+        guard let s = line else {
+            throw TOError(message: "the connection ended early");
+        }
+        if (!s.hasSuffix("\n")) {
+            throw TOError(message: s.length() >= longestLine ? "a line is too long" : "the connection ended early");
+        }
+        return bare(s);
+    }
+
+    // The value of the header with this name, in small letters.
+    public func value(_ name: TOString) -> TOString? {
+        return values.object(forKey: name);
+    }
+}
+
+// The answer to a request. Its body is read as a file is.
+public class TOReply {
+    // 200, 404 and so on, and the words after it.
+    public readonly int status;
+    public readonly TOString words;
+    public readonly TOHeaders headers;
+    // Where it came from: another place than was asked if that moved.
+    public readonly TOPageAddress address;
+    private TOFile file;
+    // What remains of the body, or of a chunk of it; -1 is all until the end.
+    private long left;
+    private bool chunks;
+    private bool ended;
+
+    private init(file f: TOFile, address a: TOPageAddress) {
+        super.init();
+        file = f;
+        _address = a;
+        _words = "";
+        _headers = TOHeaders();
+        left = -1;
+    }
+
+    // Sends method for a, and reads the answer up to its body.
+    class func to(_ method: TOString, _ a: TOPageAddress) throws -> TOReply {
+        TOFile f = try TOFile.connection(toHost: a.host, a.port);
+        f.patience = 30000;
+        try f.write("\(method) \(a.path) HTTP/1.1\r\nHost: \(a.machine())\r\nUser-Agent: Triune\r\nConnection: close\r\n\r\n");
+        TOReply r = TOReply(file: f, address: a);
+        try r.begin(method);
+        return r;
+    }
+
+    private func begin(_ method: TOString) throws {
+        do {
+            // "HTTP/1.1 200 OK"
+            TOString line = try TOHeaders.line(file);
+            if (!line.hasPrefix("HTTP/1.") || line.length() < 12 || line.octet(at: 8) != ' '
+                || !line.substring(from: 9, to: 12).isInteger()) {
+                throw TOError(message: "this is no answer of HTTP");
+            }
+            _status = (int)line.substring(from: 9, to: 12).longValue();
+            _words = bare(line.substring(from: 12));
+            _headers = try TOHeaders.reading(file);
+        } while (_status >= 100 && _status < 200);
+        if (method.isEqual("HEAD") || _status == 204 || _status == 304) {
+            ended = true;
+        } else if ((_headers.value("transfer-encoding") ?? "").lowercased().isEqual("chunked")) {
+            chunks = true;
+            left = 0;
+        } else {
+            guard let size = _headers.value("content-length") else {
+                return;
+            }
+            if (!size.isInteger() || size.longValue() < 0) {
+                throw TOError(message: "a length that is no number");
+            }
+            left = size.longValue();
+            ended = left == 0;
+        }
+    }
+
+    // Begins the next chunk, "1a3;name=value"; the last one has no octets.
+    private func beginChunk() throws {
+        TOString line = try TOHeaders.line(file);
+        int i = 0;
+        left = 0;
+        while (i < line.length() && i < 8 && hexadecimal(line.octet(at: i)) >= 0) {
+            left = left * 16 + hexadecimal(line.octet(at: i));
+            i++;
+        }
+        if (i == 0 || (i < line.length() && line.octet(at: i) != ';' && line.octet(at: i) != ' ')) {
+            throw TOError(message: "a chunk without a size");
+        }
+        if (left == 0) {
+            ended = true;
+            try TOHeaders.reading(file);
+        }
+    }
+
+    // The next part of the body, or nil after its end. An error if it ends before it
+    // should.
+    public func read() throws -> TOData? {
+        if (!ended && chunks && left == 0) {
+            try self.beginChunk();
+        }
+        if (ended) {
+            return nil;
+        }
+        TOData d = try file.read(max: left >= 0 && left < 4096 ? (int)left : 4096);
+        if (d.count() == 0) {
+            ended = true;
+            if (left >= 0) {
+                throw TOError(message: "the connection ended early");
+            }
+            return nil;
+        }
+        if (left > 0) {
+            left = left - d.count();
+            if (left == 0 && chunks) {
+                try TOHeaders.line(file);
+            } else if (left == 0) {
+                ended = true;
+            }
+        }
+        return d;
+    }
+
+    // All of the body, which may have max octets.
+    public func body(max: int) throws -> TOData {
+        TOData out = TOData();
+        for (;;) {
+            TOData? part = try self.read();
+            guard let d = part else {
+                return out;
+            }
+            if (out.count() + d.count() > max) {
+                throw TOError(message: "it is too large");
+            }
+            out.append(d);
+        }
+    }
+
+    // The kind of what came, as "text/html", in small letters.
+    public func kind() -> TOString {
+        TOString all = _headers.value("content-type") ?? "";
+        return bare(all.substring(from: 0, to: position(';', all, 0))).lowercased();
+    }
+}
+
+public class TOWeb {
+    // Asks for a page, and for the place it moved to.
+    public class func get(_ a: TOPageAddress) throws -> TOReply {
+        TOPageAddress at = a;
+        for (int i = 0; i <= mostMoves; i++) {
+            TOReply r = try TOReply.to("GET", at);
+            bool moved = r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308;
+            TOString where = moved ? r.headers.value("location") ?? "" : "";
+            if (where.length() == 0) {
+                return r;
+            }
+            guard let next = at.following(where) else {
+                throw TOError(message: "it moved to \(where), which is no page of http");
+            }
+            at = next;
+        }
+        throw TOError(message: "it moves on and on");
+    }
+
+    // Only the headers of a page, wherever it moved.
+    public class func head(_ a: TOPageAddress) throws -> TOReply {
+        return try TOReply.to("HEAD", a);
+    }
+}

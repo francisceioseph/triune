@@ -1,0 +1,70 @@
+// fetch: gets a page or a file with HTTP:
+//
+//     fetch [-I] [-o FILE] http://HOST[:PORT]/PATH
+//
+// Writes what the server sends to standard output, or to FILE with -o. With -I it
+// shows the status and the headers only. "http://" may be left out. Returns 1 if
+// the server has no such page, and then its words go to standard error; 2 if there
+// was no whole answer, and then FILE is removed. There is no https.
+module Fetch;
+
+import HTTP;
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "fetch [-I] [-o FILE] http://HOST[:PORT]/PATH";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "Io:");
+    bool only = false;
+    TOString? target = nil;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'I') {
+            only = true;
+        } else if (c == 'o') {
+            target = options.value();
+        } else {
+            return usage(form);
+        }
+    }
+    if (options.rest().count() != 1) {
+        return usage(form);
+    }
+    TOString given = options.rest().at(0);
+    guard let address = TOPageAddress.from(given.contains("://") ? given : "http://".appending(given)) else {
+        TOError(message: "\(given): no address of http").report(program: "fetch");
+        return 2;
+    }
+    bool made = false;
+    do {
+        TOFile out = TOFile.standardOutput();
+        if (only) {
+            TOReply r = try TOWeb.head(address);
+            try out.write("\(r.status) \(r.words)\n");
+            for (int i = 0; i < r.headers.lines.count(); i++) {
+                try out.write(r.headers.lines.at(i).appending("\n"));
+            }
+            return r.status < 400 ? 0 : 1;
+        }
+        TOReply r = try TOWeb.get(address);
+        if (r.status >= 300 || r.status < 200) {
+            TOError(message: "\(r.address): \(r.status) \(r.words)").report(program: "fetch");
+            return 1;
+        }
+        if (target != nil) {
+            out = try TOFile.writing(target ?? "");
+            made = true;
+        }
+        for (;;) {
+            TOData? part = try r.read();
+            guard let d = part else {
+                return 0;
+            }
+            try out.write(data: d);
+        }
+    } catch let e {
+        e.report(program: "fetch");
+        if (made) {
+            try? TOFile.remove(target ?? "");
+        }
+        return 2;
+    }
+}

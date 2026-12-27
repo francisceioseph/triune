@@ -49,7 +49,7 @@ Triune OS aims at POSIX compatibility so that C software can be ported to it ([A
 | `<crypt.h>` | `crypt`, also in `<unistd.h>`, and `crypt_checkpass` of OpenBSD |
 | `<fnmatch.h>` | `fnmatch` with `FNM_PATHNAME`, `FNM_PERIOD` and `FNM_NOESCAPE` |
 | `<sys/socket.h>`, `<sys/un.h>`, `<sys/uio.h>` | local streams with descriptors and `SO_PEERCRED` ([ADR-0098](../docs/adr/0098-local-sockets.md)); streams and datagrams of the network ([ADR-0117](../docs/adr/0117-the-network-in-the-kernel.md)); `readv` and `writev`, by a copy; no local datagrams, no `SO_LINGER`, `SO_RCVTIMEO` or sizes of buffers |
-| `<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<netdb.h>` | IPv4 and `TCP_NODELAY`; names from `/etc/hosts` and `/etc/services`; no IPv6, no `gethostent` and its kin |
+| `<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<netdb.h>` | IPv4 and `TCP_NODELAY`; names from `/etc/hosts` and with DNS ([ADR-0118](../docs/adr/0118-names-and-pages.md)), services from `/etc/services`; no IPv6, no `gethostent` and its kin |
 | `<poll.h>`, `<sys/select.h>`, `<pty.h>`, `<termios.h>`, `<spawn.h>`, `<sys/mman.h>` | the system interfaces above |
 | `<pwd.h>`, `<grp.h>` | `getpwnam`, `getpwuid`, `getpwent`, `getpwnam_shadow` of OpenBSD, `getgrnam`, `getgrgid`, `getgrent` |
 | `<limits.h>` | the limits of the integer types, `NAME_MAX`, `PATH_MAX`, `SYMLOOP_MAX`, `ARG_MAX`, `PIPE_BUF` and what `sysconf` gives |

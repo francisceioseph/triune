@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::Path;
 use std::rc::Rc;
@@ -320,6 +321,100 @@ fn two_shells() {
     assert!(two.contains("\nnc: 10.0.0.1:9001: Connection refused\n"));
     assert!(two.contains("\n1 sent, 0 answered\n"));
     assert!(two.contains("\nstation 2, address 10.0.0.2/24\n"));
+}
+
+/// `named`, `httpd` and `fetch`: one machine has a name for itself that the other
+/// asks for.
+#[test]
+fn names_and_pages() {
+    let hub = cable(|_, _| Fate::Arrive);
+    let mut machines = two_systems(
+        &hub,
+        "su\necho 10.0.0.1 Library.triune library >> /etc/hosts\nnamed &\nhttpd > /tmp/log &\n\
+         nc -l 9000 < /dev/null\nps -A -o user | grep nobody | wc -l\nkill %1 %2\ncat /tmp/log\nexit\nexit\n",
+        "fetch library\nsu\necho nameserver 10.0.0.1 > /etc/resolv.conf\nexit\nsleep 2\n\
+         fetch library/spec | head -n 3\nfetch -o got LIBRARY.triune/spec/01-data-types.md\n\
+         cmp got /usr/share/doc/triune/spec/01-data-types.md && echo same\nfetch attic\n\
+         echo done | nc one 9000\nexit\n",
+    );
+    run(&mut machines, 150_000_000);
+    let [one, two] = [machines[0].text(), machines[1].text()];
+    println!("{one}\n{two}");
+    assert_eq!(machines[0].stop, Some(Stop::Exit(0)));
+    assert_eq!(machines[1].stop, Some(Stop::Exit(0)));
+    assert!(
+        one.contains("\n      3\n"),
+        "both go on as nobody, and so did a child"
+    );
+    assert!(one.contains(
+        "\n10.0.0.2 \"GET /spec HTTP/1.1\" 301 0\n10.0.0.2 \"GET /spec/ HTTP/1.1\" 200 "
+    ));
+    assert!(two.contains("fetch: library: Name or service not known\n"));
+    assert!(two.contains("\n<title>/spec/</title>\n"));
+    assert!(two.contains("\nsame\n"));
+    assert!(two.contains("fetch: attic: Name or service not known\n"));
+}
+
+/// Answers of servers that are not `httpd`.
+#[test]
+fn odd_servers() {
+    let hub = cable(|_, _| Fate::Arrive);
+    let answers = [
+        (
+            "Transfer-Encoding: chunked",
+            "5\\r\\nhello\\r\\n6;a=b\\r\\n world\\r\\n0\\r\\nLast: 1\\r\\n\\r\\n",
+        ),
+        ("Transfer-Encoding: chunked", "5\\r\\nhel"),
+        ("Transfer-Encoding: chunked", "x\\r\\n"),
+        ("Content-Length: 9", "short"),
+        ("Content-Length: 4", "long, really"),
+        ("Content-Length: -4", "x"),
+        ("Any: 1", "to the end"),
+        (": 1", "x"),
+        ("Zero: 1", ""),
+    ];
+    let mut typed = String::from("cat > a << E\n");
+    for (header, body) in answers {
+        let _ = writeln!(typed, "HTTP/1.1 200 OK\\r\\n{header}\\r\\n\\r\\n{body}");
+    }
+    typed.push_str("HTTP/1.1 302 Off\\r\\nLocation: ftp://x/\\r\\n\\r\\n\nWhat?\\r\\n\nE\n");
+    typed.push_str(
+        "n=8000; while read -r l; do n=$((n+1)); printf \"$l\" | nc -l $n > /dev/null & sleep 1; \
+         fetch localhost:$n; echo \" $?\"; done < a\nexit\n",
+    );
+    let mut machines = [Machine::new(1, &hub, system_disk(), &typed)];
+    run(&mut machines, 150_000_000);
+    let text = machines[0].text();
+    println!("{text}");
+    let end = text.rfind("done < a\n").expect("the loop") + 9;
+    let shown: Vec<&str> = text[end..]
+        .lines()
+        .filter(|l| !l.starts_with('['))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "hello world 0",
+            "helfetch: the connection ended early",
+            " 2",
+            "fetch: a chunk without a size",
+            " 2",
+            "shortfetch: the connection ended early",
+            " 2",
+            "long 0",
+            "fetch: a length that is no number",
+            " 2",
+            "to the end 0",
+            "fetch: a header without a name",
+            " 2",
+            " 0",
+            "fetch: it moved to ftp://x/, which is no page of http",
+            " 2",
+            "fetch: this is no answer of HTTP",
+            " 2",
+            "/home/me $ exit",
+        ]
+    );
 }
 
 /// Something on the cable that is no Triune: a test that speaks in frames.

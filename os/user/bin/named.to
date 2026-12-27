@@ -1,0 +1,142 @@
+// named: tells other machines the addresses in /etc/hosts:
+//
+//     named
+//
+// It answers questions of DNS at port 53, so root has to start it; it goes on as the
+// user nobody. A machine whose /etc/resolv.conf has the line
+//
+//     nameserver 10.0.0.1
+//
+// asks the machine 10.0.0.1 for each name that is not in its own /etc/hosts. named
+// reads the file again for each question, and knows no other names.
+module Named;
+
+import System;
+
+cimport "arpa/inet.h";
+cimport "string.h";
+
+// The addresses of name, in small letters, each four octets.
+func addresses(_ name: TOString) throws -> TOData {
+    TOData out = TOData();
+    TOFile f = try TOFile.reading("/etc/hosts");
+    for (;;) {
+        TOString? line = try f.readLine(max: 256);
+        guard let s = line else {
+            return out;
+        }
+        TOArray<TOString> words = s.components(separatedBy: "#").at(0).withoutNewLine().words();
+        unsigned int a = 0;
+        if (words.count() < 2 || inet_pton(2, words.at(0).cString(), &a) != 1) {
+            continue;
+        }
+        for (int i = 1; i < words.count(); i++) {
+            if (words.at(i).lowercased().isEqual(name) && out.count() < 32) {
+                out.append(octets: (const char *)&a, count: 4);
+                break;
+            }
+        }
+    }
+}
+
+// Adds a number of two octets.
+func add(_ d: TOData, _ n: int) {
+    char two[2];
+    two[0] = (char)(n / 256);
+    two[1] = (char)(n % 256);
+    d.append(octets: two, count: 2);
+}
+
+// The answer to a question, or nil if it is none.
+func answer(_ q: TOData) throws -> TOData? {
+    int n = q.count();
+    if (n < 12 || q.octet(at: 2) >= 128) {
+        return nil;
+    }
+    // The name, in parts with their lengths, and the type and the class.
+    TOArray<TOString> parts = TOArray();
+    int p = 12;
+    bool whole = q.octet(at: 4) == 0 && q.octet(at: 5) == 1;
+    while (whole && p < n && q.octet(at: p) != 0) {
+        int k = q.octet(at: p);
+        if (k > 63 || p + k >= n) {
+            break;
+        }
+        TOData part = TOData();
+        part.append(octets: (const char *)q.octets() + p + 1, count: k);
+        parts.add(part.string());
+        p = p + k + 1;
+    }
+    whole = whole && p + 5 <= n && q.octet(at: p) == 0;
+    bool query = q.octet(at: 2) / 8 % 16 == 0;
+    TOData found = TOData();
+    int code = !query ? 4 : !whole ? 1 : 0;
+    if (code == 0) {
+        found = try addresses(parts.joined(separator: ".").lowercased());
+        code = found.count() == 0 ? 3 : 0;
+        bool isAddress = q.octet(at: p + 1) == 0 && q.octet(at: p + 2) == 1 && q.octet(at: p + 3) == 0
+            && q.octet(at: p + 4) == 1;
+        if (!isAddress) {
+            found.clear();    // the name is there, but not what was asked of it
+        }
+    }
+    TOData out = TOData();
+    out.append(octets: (const char *)q.octets(), count: 2);
+    // An answer, by who knows; and whether it was asked to ask on.
+    add(out, (128 + 4 + q.octet(at: 2) % 2) * 256 + code);
+    add(out, whole ? 1 : 0);
+    add(out, found.count() / 4);
+    add(out, 0);
+    add(out, 0);
+    if (whole) {
+        out.append(octets: (const char *)q.octets() + 12, count: p + 5 - 12);
+    }
+    for (int i = 0; i < found.count(); i = i + 4) {
+        add(out, 49164);          // the name at octet 12
+        add(out, 1);
+        add(out, 1);
+        add(out, 0);
+        add(out, 60);             // good for a minute
+        add(out, 4);
+        out.append(octets: (const char *)found.octets() + i, count: 4);
+    }
+    return out;
+}
+
+func main(argc: int, argv: char **) -> int {
+    if (argc != 1) {
+        return usage("named");
+    }
+    TODatagrams? made = nil;
+    do {
+        made = try TODatagrams.at(port: 53);
+        guard let nobody = TOUser.named("nobody") else {
+            throw TOError(message: "there is no user nobody");
+        }
+        try TOProcess.become(nobody);
+    } catch let e {
+        e.report(program: "named");
+        return 1;
+    }
+    guard let box = made else {
+        return 1;
+    }
+    for (;;) {
+        do {
+            TOData? came = try box.receive(within: -1);
+            guard let q = came else {
+                continue;
+            }
+            guard let from = box.sender else {
+                continue;
+            }
+            TOData? told = try answer(q);
+            guard let a = told else {
+                continue;
+            }
+            try box.send(a, to: from);
+        } catch let e {
+            e.report(program: "named");
+        }
+    }
+}

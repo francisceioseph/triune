@@ -1,0 +1,284 @@
+// httpd: shows the files of a folder to other machines, with HTTP:
+//
+//     httpd [-p PORT] [DIR]
+//
+// DIR is /usr/share/doc/triune unless given, and PORT 80, for which root has to start
+// it; it goes on as the user nobody. For a folder it sends its index.html, or else a
+// page with the names in it. It answers GET and HEAD, eight clients at a time, and
+// writes a line for each request: the client, what it asked, the status and the size.
+// Everything that its user may read under DIR can be seen, also through symbolic
+// links; names that begin with a dot cannot.
+module Httpd;
+
+import HTTP;
+import System;
+
+int mostClients = 8;
+
+func kind(_ path: TOString) -> TOString {
+    TOArray<TOString> pairs = [".html", "text/html; charset=utf-8", ".md", "text/markdown; charset=utf-8",
+        ".txt", "text/plain; charset=utf-8", ".ppm", "image/x-portable-pixmap", ".css", "text/css",
+        ".tar", "application/x-tar"];
+    for (int i = 0; i < pairs.count(); i = i + 2) {
+        if (path.hasSuffix(pairs.at(i))) {
+            return pairs.at(i + 1);
+        }
+    }
+    TOArray<TOString> parts = path.components(separatedBy: "/");
+    // A name without a dot, as README or a page of the manual.
+    return parts.at(parts.count() - 1).contains(".") ? "application/octet-stream" : "text/plain; charset=utf-8";
+}
+
+// Text inside HTML.
+func escaped(_ s: TOString) -> TOString {
+    return s.components(separatedBy: "&").joined(separator: "&amp;").components(separatedBy: "<")
+        .joined(separator: "&lt;").components(separatedBy: "\"").joined(separator: "&quot;");
+}
+
+func words(_ status: int) -> TOString {
+    switch (status) {
+    case 200: return "OK";
+    case 301: return "Moved Permanently";
+    case 400: return "Bad Request";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 505: return "HTTP Version Not Supported";
+    default: return "Internal Server Error";
+    }
+}
+
+// What a client sent, for the log: a terminal may show it.
+func printable(_ s: TOString) -> TOString {
+    TOData out = TOData();
+    for (int i = 0; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        char one = (char)(c < ' ' || c > '~' || c == '"' ? '?' : c);
+        out.append(octets: &one, count: 1);
+    }
+    return out.string();
+}
+
+// One client and its request.
+class Exchange {
+    private TOFile line;
+    private TOString root;
+    private TOString who;
+    private TOString request;
+    private bool headOnly;
+
+    init(_ f: TOFile, root r: TOString, client w: TOString) {
+        super.init();
+        line = f;
+        root = r;
+        who = w;
+        request = "-";
+    }
+
+    private func begin(_ status: int, kind k: TOString, size: long, more: TOString) throws {
+        TOString day = TODate.now().formatted("%a, %d %b %Y %H:%M:%S GMT");
+        try line.write("HTTP/1.1 \(status) \(words(status))\r\nDate: \(day)\r\nServer: Triune\r\nContent-Type: \(k)\r\nContent-Length: \(size)\r\nConnection: close\r\n\(more)\r\n");
+        try TOFile.standardOutput().write("\(who) \(request) \(status) \(size)\n");
+    }
+
+    private func send(_ status: int, page: TOString, more: TOString) throws {
+        TOData d = TOData(string: page);
+        try self.begin(status, kind: "text/html; charset=utf-8", size: d.count(), more: more);
+        if (!headOnly) {
+            try line.write(data: d);
+        }
+    }
+
+    private func fail(_ status: int) throws {
+        TOString w = "\(status) \(words(status))";
+        try self.send(status, page: "<!DOCTYPE html>\n<title>\(w)</title>\n<h1>\(w)</h1>\n",
+            more: status == 405 ? "Allow: GET, HEAD\r\n" : "");
+    }
+
+    private func send(file path: TOString, size: long) throws {
+        TOFile f = try TOFile.reading(path);
+        try self.begin(200, kind: kind(path), size: size, more: "");
+        long left = headOnly ? 0 : size;
+        while (left > 0) {
+            // It was told how much comes: a file that grew ends there.
+            TOData d = try f.read(max: left < 4096 ? (int)left : 4096);
+            if (d.count() == 0) {
+                return;
+            }
+            try line.write(data: d);
+            left = left - d.count();
+        }
+    }
+
+    private func send(folder path: TOString, named name: TOString) throws {
+        TOString title = escaped(name);
+        TOArray<TOString> out = ["<!DOCTYPE html>\n<title>\(title)</title>\n<h1>\(title)</h1>\n<ul>\n"];
+        if (!name.isEqual("/")) {
+            out.add("<li><a href=\"../\">../</a></li>\n");
+        }
+        TOArray<TOString> names = try TODirectory.listing(at: path);
+        for (int i = 0; i < names.count(); i++) {
+            TOString n = names.at(i);
+            if (!n.hasPrefix(".")) {
+                out.add("<li><a href=\"./\(escaped(percentEncoded(n)))\">\(escaped(n))</a></li>\n");
+            }
+        }
+        out.add("</ul>\n");
+        try self.send(200, page: out.joined(separator: ""), more: "");
+    }
+
+    // What the path of a request names.
+    private func answer(_ asked: TOString) throws {
+        TOString plain = asked.components(separatedBy: "?").at(0);
+        guard let path = percentDecoded(plain) else {
+            try self.fail(400);
+            return;
+        }
+        // One name that begins with a dot is "..", which leaves the folder.
+        if (!path.hasPrefix("/") || path.contains("/.")) {
+            try self.fail(path.hasPrefix("/") ? 404 : 400);
+            return;
+        }
+        TOString full = root.appending(path);
+        do {
+            TOFileStatus st = try TOFileStatus.of(full);
+            if (st.isDirectory && !path.hasSuffix("/")) {
+                try self.send(301, page: "", more: "Location: \(percentEncoded(path))/\r\n");
+                return;
+            }
+            if (st.isDirectory) {
+                TOString index = full.appending("index.html");
+                if (TOFile.exists(index)) {
+                    TOFileStatus file = try TOFileStatus.of(index);
+                    try self.send(file: index, size: file.size);
+                } else {
+                    try self.send(folder: full, named: path);
+                }
+                return;
+            }
+            // Reading a device or a socket could wait for ever.
+            if (st.isDevice || st.isSocket) {
+                try self.fail(403);
+                return;
+            }
+            try self.send(file: full, size: st.size);
+        } catch let e as TOSystemError {
+            // 2 and 20 are ENOENT and ENOTDIR, and 13 EACCES.
+            if (e.code != 2 && e.code != 20 && e.code != 13) {
+                throw e;
+            }
+            try self.fail(e.code == 13 ? 403 : 404);
+        }
+    }
+
+    // Ends the answer, and waits for the client to have it: ending with something unread
+    // would break the connection, and the answer could get lost.
+    func end() throws {
+        try line.endWriting();
+        line.patience = 2000;
+        for (int i = 0; i < 16; i++) {
+            TOData d = try line.read(max: 4096);
+            if (d.count() == 0) {
+                return;
+            }
+        }
+    }
+
+    func run() throws {
+        line.patience = 30000;
+        TOString first = try TOHeaders.line(line);
+        TOArray<TOString> w = first.words();
+        TOString shown = "";
+        for (int i = 0; i < w.count(); i++) {
+            shown = shown.appending(i > 0 ? " " : "").appending(printable(w.at(i)));
+        }
+        request = "\"\(shown)\"";
+        bool good = w.count() == 3 && w.at(2).hasPrefix("HTTP/");
+        if (!good) {
+            try self.fail(400);
+            return;
+        }
+        headOnly = w.at(0).isEqual("HEAD");
+        do {
+            TOHeaders h = try TOHeaders.reading(line);
+            good = w.at(2).isEqual("HTTP/1.0") || h.value("host") != nil;
+        } catch let e as TOSystemError {
+            throw e;
+        } catch {
+            good = false;
+        }
+        if (!w.at(2).hasPrefix("HTTP/1.")) {
+            try self.fail(505);
+        } else if (!good) {
+            try self.fail(400);
+        } else if (!headOnly && !w.at(0).isEqual("GET")) {
+            try self.fail(405);
+        } else {
+            try self.answer(w.at(1));
+        }
+    }
+}
+
+func serve(_ door: TOListener, _ root: TOString) throws {
+    int clients = 0;
+    for (;;) {
+        TOFile line = try door.accept();
+        while (clients > 0 && (clients >= mostClients ? TOProcess.waitAny() : TOProcess.finished()) != nil) {
+            clients--;
+        }
+        TOString who = door.caller?.machine() ?? "";
+        TOFile.standardOutput().flush();
+        int child = try TOProcess.fork();
+        if (child != 0) {
+            clients++;
+            line.close();
+            continue;
+        }
+        door.close();
+        int status = 0;
+        do {
+            Exchange e = Exchange(line, root: root, client: who);
+            try e.run();
+            try? e.end();
+        } catch let e {
+            TOError(message: "\(who): \(e)").report(program: "httpd");
+            status = 1;
+        }
+        TOProcess.exit(status);
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "httpd [-p PORT] [DIR]";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "p:");
+    int port = 80;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'p' || !options.value().isInteger()) {
+            return usage(form);
+        }
+        port = (int)options.value().longValue();
+    }
+    TOArray<TOString> rest = options.rest();
+    if (rest.count() > 1 || port < 1 || port > 65535) {
+        return usage(form);
+    }
+    TOString root = rest.count() > 0 ? rest.at(0) : "/usr/share/doc/triune";
+    do {
+        TOFileStatus st = try TOFileStatus.of(root);
+        if (!st.isDirectory) {
+            throw TOError(message: root.appending(": Not a directory"));
+        }
+        TOListener door = try TOListener.at(port: port);
+        if (TOProcess.user() == 0) {
+            guard let nobody = TOUser.named("nobody") else {
+                throw TOError(message: "there is no user nobody");
+            }
+            try TOProcess.become(nobody);
+        }
+        try serve(door, root);
+    } catch let e {
+        e.report(program: "httpd");
+        return 1;
+    }
+    return 0;
+}

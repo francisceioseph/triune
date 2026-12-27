@@ -127,3 +127,4 @@ Rules:
 | [0115](0115-tasks-and-actors.md) | Tasks end with their scope, and actors run one method at a time | Proposed |
 | [0116](0116-network-card-and-cable.md) | A network card, and machines joined by a folder | Proposed |
 | [0117](0117-the-network-in-the-kernel.md) | IP, UDP and TCP in the kernel, behind the sockets of POSIX | Proposed |
+| [0118](0118-names-and-pages.md) | Ask for names with DNS, and for pages with HTTP/1.1 | Proposed |

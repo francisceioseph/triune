@@ -1,12 +1,16 @@
-/* netdb.c: names of machines, in /etc/hosts, and of services, in /etc/services
-   (ADR-0117). */
+/* netdb.c: names of machines, in /etc/hosts or asked for with DNS (ADR-0118), and of
+   services, in /etc/services (ADR-0117). */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
 
 #define LINE 256
 #define MOST 8                      /* addresses of a name */
@@ -29,7 +33,7 @@ static char *word_of(char **s) {
 static int in_hosts(const char *name, struct in_addr *out) {
     char line[LINE];
     int n = 0;
-    FILE *f = fopen("/etc/hosts", "r");
+    FILE *f = fopen("/etc/hosts", "re");
     if (f == NULL)
         return 0;
     while (n < MOST && fgets(line, sizeof line, f) != NULL) {
@@ -48,11 +52,165 @@ static int in_hosts(const char *name, struct in_addr *out) {
     return n;
 }
 
+/* A name in a message of DNS that begins at p: where what follows it begins, or -1
+   if it does not end inside. A name is not followed to the place it points to. */
+static int past_name(const unsigned char *m, int n, int p) {
+    while (p < n) {
+        int k = m[p];
+        if (k >= 192)
+            return p + 2 <= n ? p + 2 : -1;
+        if (k >= 64)
+            return -1;
+        p += k + 1;
+        if (k == 0)
+            return p;
+    }
+    return -1;
+}
+
+/* Writes the question for the addresses of name to m: its size, or 0 if it can be no
+   name of DNS. */
+static int question(unsigned char *m, const char *name, unsigned int id) {
+    static const unsigned char head[12] = {0, 0, 1, 0, 0, 1};  /* ask on for me; 1 question */
+    int n = 12;
+    memcpy(m, head, 12);
+    m[0] = (unsigned char)(id >> 8 & 255);
+    m[1] = (unsigned char)(id & 255);
+    while (*name != 0) {
+        size_t k = strcspn(name, ".");
+        if (k == 0 || k > 63 || n + (int)k + 1 > 12 + 254)
+            return 0;
+        m[n++] = (unsigned char)k;
+        memcpy(m + n, name, k);
+        n += (int)k;
+        name += k;
+        if (*name == '.')
+            name++;
+    }
+    m[n++] = 0;
+    m[n++] = 0;
+    m[n++] = 1;                     /* type A */
+    m[n++] = 0;
+    m[n++] = 1;                     /* class IN */
+    return n == 17 ? 0 : n;         /* the root is no machine */
+}
+
+/* Whether two questions are the same, with letters of any case. */
+static int same_question(const unsigned char *a, const unsigned char *b, int n) {
+    for (int i = 12; i < n; i++) {
+        int x = a[i], y = b[i];
+        if (x != y && (x < 'A' || (x | 32) != (y | 32) || (x | 32) > 'z' || (x | 32) < 'a'))
+            return 0;
+    }
+    return 1;
+}
+
+/* The addresses in the answer m of n octets: how many, or an error EAI_*. */
+static int in_answer(const unsigned char *m, int n, int asked, struct in_addr *out) {
+    int code = m[3] % 16, count = 0;
+    if (code == 3)
+        return EAI_NONAME;
+    if (code != 0)
+        return code == 2 ? EAI_AGAIN : EAI_FAIL;
+    int records = m[6] * 256 + m[7];
+    int p = asked;
+    while (records-- > 0 && count < MOST) {
+        p = past_name(m, n, p);
+        if (p < 0 || p + 10 > n)
+            break;
+        int type = m[p] * 256 + m[p + 1], class = m[p + 2] * 256 + m[p + 3];
+        int size = m[p + 8] * 256 + m[p + 9];
+        p += 10;
+        if (p + size > n)
+            break;
+        /* The machine may have another name: its record comes with the address. */
+        if (type == 1 && class == 1 && size == 4)
+            memcpy(&out[count++], m + p, 4);
+        p += size;
+    }
+    return count > 0 ? count : EAI_NONAME;
+}
+
+/* Milliseconds of a clock that only counts. */
+static long clock_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Asks one server, twice at most: how many addresses, or an error EAI_*. */
+static int ask(struct in_addr server, const char *name, struct in_addr *out) {
+    unsigned char mine[300], m[513];
+    struct sockaddr_in a;
+    struct timespec t;
+    int result = EAI_AGAIN;
+    clock_gettime(CLOCK_REALTIME, &t);
+    int size = question(mine, name, (unsigned int)(t.tv_nsec / 1000 + getpid() * 7919));
+    if (size == 0)
+        return EAI_NONAME;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(53);
+    a.sin_addr = server;
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0)
+        return EAI_SYSTEM;
+    /* Connected, it hears only the server. */
+    if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(s);
+        return EAI_AGAIN;
+    }
+    for (int i = 0; i < 2 && result == EAI_AGAIN; i++) {
+        long end = clock_ms() + 2000;
+        if (send(s, mine, (size_t)size, MSG_NOSIGNAL) < 0)
+            continue;
+        for (;;) {
+            struct pollfd w = {s, POLLIN, 0};
+            long left = end - clock_ms();
+            if (left <= 0 || poll(&w, 1, (int)left) <= 0)
+                break;
+            int n = (int)recv(s, m, sizeof m, 0);
+            if (n < 0)
+                break;              /* nobody has the port */
+            if (n >= size && m[0] == mine[0] && m[1] == mine[1] && m[2] >= 128
+                && m[4] == 0 && m[5] == 1 && same_question(m, mine, size)) {
+                result = in_answer(m, n, size, out);
+                break;
+            }
+        }
+    }
+    close(s);
+    return result;
+}
+
+/* Asks the servers of /etc/resolv.conf, in lines "nameserver A.B.C.D", until one
+   knows: how many addresses, or an error EAI_*. */
+static int in_dns(const char *name, struct in_addr *out) {
+    char line[LINE];
+    int result = EAI_NONAME;
+    FILE *f = fopen("/etc/resolv.conf", "re");
+    if (f == NULL)
+        return EAI_NONAME;
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *s = line;
+        struct in_addr server;
+        char *w = word_of(&s);
+        if (w == NULL || strcmp(w, "nameserver") != 0 || (w = word_of(&s)) == NULL
+            || inet_pton(AF_INET, w, &server) != 1)
+            continue;
+        result = ask(server, name, out);
+        if (result > 0 || result == EAI_NONAME)
+            break;
+    }
+    fclose(f);
+    return result;
+}
+
 /* The first name of an address in /etc/hosts. */
 static int name_in_hosts(struct in_addr a, char *name, size_t n) {
     char line[LINE];
     int found = 0;
-    FILE *f = fopen("/etc/hosts", "r");
+    FILE *f = fopen("/etc/hosts", "re");
     if (f == NULL)
         return 0;
     while (!found && fgets(line, sizeof line, f) != NULL) {
@@ -77,7 +235,7 @@ static struct servent *service_of(const char *name, int port, const char *protoc
     static char line[LINE];
     static char *none[1];
     static struct servent out;
-    FILE *f = fopen("/etc/services", "r");
+    FILE *f = fopen("/etc/services", "re");
     if (f == NULL)
         return NULL;
     struct servent *found = NULL;
@@ -153,8 +311,10 @@ int getaddrinfo(const char *host, const char *service, const struct addrinfo *hi
         found[0].s_addr = htonl(flags & AI_PASSIVE ? INADDR_ANY : INADDR_LOOPBACK);
     else if (!inet_aton(host, &found[0]))
         n = flags & AI_NUMERICHOST ? 0 : in_hosts(host, found);
-    if (n == 0)
-        return EAI_NONAME;
+    if (n == 0 && !(flags & AI_NUMERICHOST))
+        n = in_dns(host, found);
+    if (n <= 0)
+        return n < 0 ? n : EAI_NONAME;
     struct addrinfo *first = NULL, **last = &first;
     int known = 0;
     for (int type = SOCK_STREAM; type <= SOCK_DGRAM; type++) {

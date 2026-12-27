@@ -33,6 +33,8 @@ cimport "sys/socket.h";
 cimport "netinet/in.h";
 cimport "arpa/inet.h";
 cimport "netdb.h";
+cimport "limits.h";
+cimport "ctype.h";
 
 // An error of the system: an errno value, its message as strerror gives
 // it, "No such file or directory", and the name it is about, such as a
@@ -125,6 +127,24 @@ public extension TOString {
     public func hasSuffix(_ end: TOString) -> bool {
         int n = self.length() - end.length();
         return n >= 0 && self.substring(from: n).isEqual(end);
+    }
+
+    // Its parts between blanks, none of them empty.
+    public func words() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        int n = self.length();
+        int i = 0;
+        while (i < n) {
+            int from = i;
+            while (i < n && !isspace(self.octet(at: i))) {
+                i++;
+            }
+            if (i > from) {
+                out.add(self.substring(from: from, to: i));
+            }
+            i++;
+        }
+        return out;
     }
 
     public func withoutNewLine() -> TOString {
@@ -227,6 +247,10 @@ public class TOFile {
     private char *buffer;
     private int start;
     private int end;
+    private bool isConnection;
+    // The most milliseconds that a read of a connection waits for something to come,
+    // or 0 to wait for ever; then it throws ETIMEDOUT.
+    public int patience;
 
     // The file open as d, opened from path p; its errors name p.
     init(descriptor d: int, path p: TOString?, closes c: bool) {
@@ -234,6 +258,32 @@ public class TOFile {
         fd = d;
         path = p;
         closes = c;
+    }
+
+    // A connection to a. Writing to one that is broken throws, and sends no signal.
+    init(connection d: int, to a: TOAddress) {
+        super.init();
+        fd = d;
+        path = a.description();
+        closes = true;
+        isConnection = true;
+    }
+
+    // Reads at most n octets to p: how many, 0 at the end.
+    private func take(_ p: char *, _ n: int) throws -> int {
+        if (_patience > 0) {
+            struct pollfd w;
+            w.fd = fd;
+            w.events = POLLIN;
+            if (poll(&w, 1, _patience) == 0) {
+                throw TOSystemError(code: ETIMEDOUT, name: path);
+            }
+        }
+        int got = read(fd, p, n);
+        if (got < 0) {
+            throw TOSystemError(code: errno, name: path);
+        }
+        return got;
     }
 
     // What the file at path holds.
@@ -316,7 +366,7 @@ public class TOFile {
             close(s);
             throw TOSystemError(code: code, name: a.description());
         }
-        return TOFile(descriptor: s, path: a.description(), closes: true);
+        return TOFile(connection: s, to: a);
     }
 
     // The same to a machine and a service, each a name or a number. Tries each address
@@ -445,11 +495,12 @@ public class TOFile {
         if (!chunk) {
             abort();
         }
-        int n = read(fd, chunk, max);
-        if (n < 0) {
-            int code = errno;
+        int n = 0;
+        do {
+            n = try self.take(chunk, max);
+        } catch let e {
             free(chunk);
-            throw TOSystemError(code: code, name: path);
+            throw e;
         }
         out.append(octets: chunk, count: n);
         free(chunk);
@@ -459,8 +510,17 @@ public class TOFile {
     // The next line, with its new line if it has one; nil at the end of
     // the file.
     public func readLine() throws -> TOString? {
+        return try self.readLine(max: INT_MAX);
+    }
+
+    // The same, but at most max octets of it: without a newline there is more, unless
+    // it was the last. For lines of others, who may never end one.
+    public func readLine(max: int) throws -> TOString? {
         TOData line = TOData();
         for (;;) {
+            if (line.count() >= max) {
+                return line.string();
+            }
             if (start == end) {
                 if (!buffer) {
                     buffer = (char *)malloc(512);
@@ -471,10 +531,7 @@ public class TOFile {
                 if (fd == 0) {
                     fflush(stdout);
                 }
-                int n = read(fd, buffer, 512);
-                if (n < 0) {
-                    throw TOSystemError(code: errno, name: path);
-                }
+                int n = try self.take(buffer, 512);
                 if (n == 0) {
                     if (line.count() == 0) {
                         return nil;
@@ -485,16 +542,17 @@ public class TOFile {
                 end = n;
             }
             int i = start;
-            while (i < end && buffer[i] != '\n') {
+            int last = end - start > max - line.count() ? start + max - line.count() : end;
+            while (i < last && buffer[i] != '\n') {
                 i++;
             }
-            if (i < end) {
+            if (i < last) {
                 line.append(octets: buffer + start, count: i + 1 - start);
                 start = i + 1;
                 return line.string();
             }
-            line.append(octets: buffer + start, count: end - start);
-            start = end;
+            line.append(octets: buffer + start, count: last - start);
+            start = last;
         }
     }
 
@@ -548,7 +606,7 @@ public class TOFile {
         }
         int done = 0;
         while (done < n) {
-            int k = write(fd, p + done, n - done);
+            int k = isConnection ? send(fd, p + done, n - done, MSG_NOSIGNAL) : write(fd, p + done, n - done);
             if (k <= 0) {
                 throw TOSystemError(code: errno, name: path);
             }
@@ -954,7 +1012,7 @@ public class TOListener {
         }
         TOAddress who = TOAddress(&a);
         _caller = who;
-        return TOFile(descriptor: s, path: who.description(), closes: true);
+        return TOFile(connection: s, to: who);
     }
 
     public func close() {
@@ -1743,6 +1801,20 @@ public class TOProcess {
     // Ends this process with status, after flushing standard output.
     public class func exit(_ status: int) {
         exit(status);
+    }
+
+    // Goes on as another user, for good: a server that root started, once it has the
+    // port that only root may take.
+    public class func become(_ user: TOUser) throws {
+        // The group first: after setuid it could not change.
+        if (setgid((gid_t)user.group) < 0 || setuid((uid_t)user.identifier) < 0) {
+            throw TOSystemError(code: errno, name: user.name);
+        }
+    }
+
+    // The user it runs as.
+    public class func user() -> int {
+        return (int)geteuid();
     }
 
     // Waits for the child pid to end.
