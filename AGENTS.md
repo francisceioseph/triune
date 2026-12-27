@@ -12,7 +12,7 @@ The specification and teaching material for **TRIUNE**, a balanced-ternary compu
 |------|------|-----------|
 | `spec/` | TISA specification | **Normative**: defines the architecture |
 | `docs/adr/` | Architecture Decision Records | Record *why*; frozen once accepted |
-| `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
+| `docs/tutorial/`, `docs/foundations/`, `docs/architecture/`, `docs/glossary.md` | Teaching material, overview, roadmap | Informative |
 | `scripts/check.py` | Consistency checker | Must pass before every commit |
 | `tisa/`, `tvm/`, `tas/`, `tld/`, `tricc/`, `tref/`, `tdisplay/` | Rust crates of a Cargo workspace ([ADR-0011](docs/adr/0011-rust-monorepo-and-code-license.md)): the architecture as a library, the emulator, the assembler, the linker, the C compiler, the reference model, a window for the screen | Implement `spec/`; where they disagree, the code is wrong |
 | `conformance/` | Self-checking assembly programs, one per group of instructions | Derived from `spec/`; every expected value is computed with code |

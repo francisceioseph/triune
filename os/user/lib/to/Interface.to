@@ -1,0 +1,956 @@
+// Interface: a window as a text, which Interface Builder writes and /bin/window
+// shows (milestone M28, ADR-0111).
+//
+//   window "Fahrenheit"
+//     row
+//       field "Celsius" name=celsius value="20"
+//       button "Convert" style=primary
+//         : result="$((celsius * 9 / 5 + 32)) °F"
+//     text name=result style=large
+//
+// Each line is a part: what it is, its title, and what else it says of itself. A part
+// is in the one above it that is less far in, by two blanks. The lines that start with
+// a colon are commands of the shell, which run when the user acts on the part, or, for
+// the window, when it opens. The parts with a name are variables there, and show what
+// the commands leave in them.
+module Interface;
+
+cimport "signal.h";
+cimport "sys/wait.h";
+import System;
+import TUI;
+import Views;
+
+// What a part can be: the first four hold others.
+public func partKinds() -> TOArray<TOString> {
+    return ["window", "row", "column", "box", "text", "button", "field", "check", "choice", "menu", "list",
+            "trits", "space"];
+}
+
+// What a line may say of a part of each kind, after its title.
+public func partKeys(_ kind: TOString) -> TOArray<TOString> {
+    if (kind.isEqual("text")) {
+        return ["name", "style"];
+    } else if (kind.isEqual("button")) {
+        return ["style"];
+    } else if (kind.isEqual("field")) {
+        return ["name", "value", "hint"];
+    } else if (kind.isEqual("check")) {
+        return ["name", "value"];
+    } else if (kind.isEqual("choice") || kind.isEqual("menu")) {
+        return ["name", "value", "items"];
+    } else if (kind.isEqual("list")) {
+        return ["name", "items", "lines"];
+    } else if (kind.isEqual("trits")) {
+        return ["name", "value", "count"];
+    }
+    return [];
+}
+
+// Where a text is in a list, or -1.
+public func placeOf(_ s: TOString, _ list: TOArray<TOString>) -> int {
+    for (int i = 0; i < list.count(); i++) {
+        if (list.at(i).isEqual(s)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+public func partStyles(_ kind: TOString) -> TOArray<TOString> {
+    if (kind.isEqual("button")) {
+        return ["plain", "primary", "danger"];
+    }
+    return ["plain", "strong", "quiet", "large"];
+}
+
+private func isBlankLine(_ s: TOString, from i: int) -> bool {
+    while (i < s.length() && s.octet(at: i) == ' ') {
+        i++;
+    }
+    return i == s.length();
+}
+
+// Whether s can name a part: a variable of the shell, in lower case, so that none is
+// one that the shell uses itself.
+public func isPartName(_ s: TOString) -> bool {
+    for (int i = 0; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if (!(c >= 'a' && c <= 'z' || c == '_' || i > 0 && c >= '0' && c <= '9')) {
+            return false;
+        }
+    }
+    return s.length() > 0;
+}
+
+private func escaped(_ s: TOString) -> TOString {
+    TOData out = TOData(string: "\"");
+    const char *p = s.cString();
+    for (int i = 0; i < s.length(); i++) {
+        if (p[i] == '\n') {
+            out.append(octets: c"\\n", count: 2);
+            continue;
+        }
+        if (p[i] == '"' || p[i] == '\\') {
+            out.append(octets: c"\\", count: 1);
+        }
+        out.append(octets: p + i, count: 1);
+    }
+    out.append(octets: c"\"", count: 1);
+    return out.string();
+}
+
+// The items of a choice, a menu or a list, with | between them.
+public func partItems(_ s: TOString) -> TOArray<TOString> {
+    return s.length() == 0 ? TOArray() : s.components(separatedBy: "|");
+}
+
+public class TOPart {
+    public readonly TOString kind;
+    public TOString title;
+    // Commands of the shell, in lines, or "".
+    public TOString action;
+    public readonly TOArray<TOPart> parts;
+    public readonly weak TOPart? holder;
+    private TOArray<TOString> keys;
+    private TOArray<TOString> values;
+    // What shows it, in the window that was made of it last.
+    public TONode? node;
+
+    // Whether its first command was read.
+    private bool begun;
+
+    public init(kind k: TOString) {
+        super.init();
+        _kind = k;
+        _title = "";
+        _action = "";
+        _parts = TOArray();
+        keys = TOArray();
+        values = TOArray();
+    }
+
+    // Reads one more line of its commands.
+    func add(command line: TOString) {
+        _action = begun ? "\(_action)\n\(line)" : line;
+        begun = true;
+    }
+
+    // Whether the user can act on it, or, for a window, whether it opens.
+    public func acts() -> bool {
+        return !_kind.isEqual("row") && !_kind.isEqual("column") && !_kind.isEqual("box")
+               && !_kind.isEqual("text") && !_kind.isEqual("space");
+    }
+
+    // Whether it holds others.
+    public func holds() -> bool {
+        return placeOf(_kind, partKinds()) < 4;
+    }
+
+    // What it says of itself for a key, or "".
+    public func value(of key: TOString) -> TOString {
+        int i = placeOf(key, keys);
+        return i < 0 ? "" : values.at(i);
+    }
+
+    public func set(_ value: TOString, for key: TOString) {
+        int i = placeOf(key, keys);
+        if (i >= 0) {
+            keys.remove(at: i);
+            values.remove(at: i);
+        }
+        if (value.length() > 0) {
+            keys.add(key);
+            values.add(value);
+        }
+    }
+
+    // A number that it says, from 1 to most, or else other.
+    public func number(of key: TOString, orElse other: int, atMost most: int) -> int {
+        long n = self.value(of: key).longValue();
+        return n < 1 ? other : n > most ? most : (int)n;
+    }
+
+    public func insert(_ p: TOPart, at i: int) {
+        _parts.insert(p, at: i);
+        p.setHolder(self);
+    }
+
+    public func remove(at i: int) {
+        _parts.at(i).setHolder(nil);
+        _parts.remove(at: i);
+    }
+
+    private func setHolder(_ p: TOPart?) {
+        _holder = p;
+    }
+
+    // It and all in it, as they follow each other in the text.
+    public func gather(into out: TOArray<TOPart>) {
+        out.add(self);
+        for (int i = 0; i < _parts.count(); i++) {
+            _parts.at(i).gather(into: out);
+        }
+    }
+
+    private func write(into out: TOData, _ depth: int) {
+        TOString start = "".padded(toWidth: 2 * depth);
+        out.append(string: "\(start)\(_kind)");
+        if (_title.length() > 0) {
+            out.append(string: " \(escaped(_title))");
+        }
+        // In the order of the table, whatever that of the changes was.
+        TOArray<TOString> all = partKeys(_kind);
+        for (int i = 0; i < all.count(); i++) {
+            TOString v = self.value(of: all.at(i));
+            if (v.length() > 0) {
+                bool plain = isPartName(v) || v.isEqual("\(v.longValue())");
+                out.append(string: " \(all.at(i))=\(plain ? v : escaped(v))");
+            }
+        }
+        out.append(string: "\n");
+        if (_action.length() > 0) {
+            TOArray<TOString> lines = _action.components(separatedBy: "\n");
+            for (int i = 0; i < lines.count(); i++) {
+                out.append(string: "\(start)  : \(lines.at(i))\n");
+            }
+        }
+        for (int i = 0; i < _parts.count(); i++) {
+            _parts.at(i).write(into: out, depth + 1);
+        }
+    }
+
+    // The text of it and all in it.
+    public func text() -> TOString {
+        TOData out = TOData(string: "");
+        self.write(into: out, 0);
+        return out.string();
+    }
+}
+
+// Reading.
+
+// A line, and how far it is read.
+class PartLine {
+    TOString text;
+    int at;
+    int number;
+
+    init(_ s: TOString, number n: int) {
+        super.init();
+        _text = s;
+        _at = 0;
+        _number = n;
+    }
+
+    func fail(_ why: TOString) -> TOError {
+        return TOError(message: "line \(_number): \(why)");
+    }
+
+    func skipBlanks() -> int {
+        int from = _at;
+        while (_at < _text.length() && _text.octet(at: _at) == ' ') {
+            _at++;
+        }
+        return _at - from;
+    }
+
+    func atEnd() -> bool {
+        return _at >= _text.length();
+    }
+
+    func here() -> int {
+        return _at < _text.length() ? _text.octet(at: _at) : 0;
+    }
+
+    // Up to a blank or an equals sign.
+    func word() -> TOString {
+        int from = _at;
+        while (_at < _text.length() && _text.octet(at: _at) != ' ' && _text.octet(at: _at) != '=') {
+            _at++;
+        }
+        return _text.substring(from: from, to: _at);
+    }
+
+    // What is between quotes.
+    func quoted() throws -> TOString {
+        TOData out = TOData(string: "");
+        _at++;
+        while (!self.atEnd() && self.here() != '"') {
+            char c = (char)self.here();
+            if (c == '\\') {
+                _at++;
+                c = self.here() == 'n' ? '\n' : (char)self.here();
+                if (self.atEnd()) {
+                    break;
+                }
+            }
+            out.append(octets: &c, count: 1);
+            _at++;
+        }
+        if (self.atEnd()) {
+            throw self.fail("a quotation mark is missing");
+        }
+        _at++;
+        return out.string();
+    }
+
+    // The part that the line is of, without what it does.
+    func part() throws -> TOPart {
+        TOString kind = self.word();
+        if (placeOf(kind, partKinds()) < 0) {
+            throw self.fail("there is no part \(kind)");
+        }
+        TOPart p = TOPart(kind: kind);
+        TOArray<TOString> known = partKeys(kind);
+        while (true) {
+            self.skipBlanks();
+            if (self.atEnd()) {
+                return p;
+            }
+            if (self.here() == '"') {
+                TOString title = try self.quoted();
+                p.title = title;
+                continue;
+            }
+            TOString key = self.word();
+            if (placeOf(key, known) < 0 || self.here() != '=') {
+                throw self.fail("a \(kind) has no \(key)");
+            }
+            _at++;
+            TOString value = "";
+            if (self.here() == '"') {
+                value = try self.quoted();
+            } else {
+                value = self.word();
+            }
+            if (key.isEqual("name") && !isPartName(value)) {
+                throw self.fail("\(value) cannot be a name: small letters, digits and _ can");
+            }
+            if (key.isEqual("style") && placeOf(value, partStyles(kind)) < 0) {
+                throw self.fail("there is no style \(value)");
+            }
+            p.set(value, for: key);
+        }
+    }
+}
+
+// The window that a text describes. What is before the line that starts with window is
+// for the shell. Throws which line makes no sense.
+public func parsedInterface(_ text: TOString) throws -> TOPart {
+    TOArray<TOString> lines = text.components(separatedBy: "\n");
+    int i = 0;
+    while (i < lines.count() && !lines.at(i).isEqual("window") && !lines.at(i).hasPrefix("window ")) {
+        i++;
+    }
+    if (i == lines.count()) {
+        throw TOError(message: "there is no window in it");
+    }
+    // The part that is open at each depth.
+    TOArray<TOPart> open = TOArray();
+    for (; i < lines.count(); i++) {
+        PartLine line = PartLine(lines.at(i), number: i + 1);
+        int in = line.skipBlanks();
+        if (line.atEnd() || line.here() == '#') {
+            continue;
+        }
+        if (in % 2 != 0 || in / 2 > open.count() || in == 0 && open.count() > 0) {
+            throw line.fail("it is not two blanks further in than what holds it");
+        }
+        while (open.count() > in / 2) {
+            open.removeLast();
+        }
+        if (line.here() == ':') {
+            TOPart of = open.at(open.count() - 1);
+            int from = line.at + 1;
+            if (from < line.text.length() && line.text.octet(at: from) == ' ') {
+                from++;
+            }
+            of.add(command: line.text.substring(from: from));
+            continue;
+        }
+        TOPart p = try line.part();
+        if (open.count() > 0) {
+            TOPart holder = open.at(open.count() - 1);
+            if (!holder.holds() || p.kind.isEqual("window")) {
+                throw line.fail("a \(holder.kind) cannot hold a \(p.kind)");
+            }
+            holder.insert(p, at: holder.parts.count());
+        }
+        open.add(p);
+    }
+    return open.at(0);
+}
+
+// Showing.
+
+// How long an action may run before the window shows that it waits, in tenths of a second.
+private int patience = 5;
+
+// A window made of its parts: what each control has now, and the action that runs.
+public class TOInterface {
+    public readonly TOPart root;
+    // What changed must be shown; and an action failed, for this reason.
+    public (() -> void)? changed;
+    public ((TOString) -> void)? failed;
+    // Whether it is only looked at: what holds nothing shows its kind.
+    public bool isDrawing;
+    // The folder where the commands run.
+    private TOString folder;
+    private TODictionary<TOString, TOString> values;
+    private TOArray<TOPart> all;
+    // The group of the action that runs, or 0, and for how many looks.
+    private int pid;
+    private int waited;
+    // What its variables were, and the part that acts next.
+    private TOArray<TOString>? given;
+    private TOPart? next;
+
+    public init(_ p: TOPart, folder f: TOString) {
+        super.init();
+        _root = p;
+        folder = f;
+        values = TODictionary();
+        all = TOArray();
+        p.gather(into: all);
+        for (int i = 0; i < all.count(); i++) {
+            TOPart q = all.at(i);
+            TOString v = q.value(of: "value");
+            if (q.kind.isEqual("text")) {
+                v = q.title;
+            } else if (q.kind.isEqual("check") && v.length() == 0) {
+                v = "no";
+            } else if (v.length() == 0 && (q.kind.isEqual("choice") || q.kind.isEqual("menu"))) {
+                TOArray<TOString> items = partItems(q.value(of: "items"));
+                v = items.count() > 0 ? items.at(0) : "";
+            } else if (q.kind.isEqual("trits")) {
+                v = "\(v.longValue())";
+            }
+            values.set(v, forKey: self.key(q));
+            values.set(partItems(q.value(of: "items")).joined(separator: "\n"), forKey: "\(self.key(q))_items");
+        }
+    }
+
+    // Its name, or else its place among all, which no name can be.
+    private func key(_ p: TOPart) -> TOString {
+        TOString name = p.value(of: "name");
+        return name.length() > 0 ? name : "\(all.index(of: p))";
+    }
+
+    public func value(of key: TOString) -> TOString {
+        return values.object(forKey: key) ?? "";
+    }
+
+    private func tell() {
+        guard let say = _changed else {
+            return;
+        }
+        say();
+    }
+
+    private func set(_ v: TOString, _ p: TOPart) {
+        values.set(v, forKey: self.key(p));
+        self.tell();
+    }
+
+    // The user changed a control.
+    private func choose(_ v: TOString, _ p: TOPart) {
+        self.set(v, p);
+        self.run(p);
+    }
+
+    // The nodes.
+
+    // What shows the window for its present state.
+    public func node() -> TONode {
+        TONode n = self.node(for: _root);
+        _root.node = n;
+        return n;
+    }
+
+    // Whether its title is a label beside it.
+    private func isLabeled(_ p: TOPart) -> bool {
+        TOString k = p.kind;
+        return p.title.length() > 0 && (k.isEqual("field") || k.isEqual("choice") || k.isEqual("menu")
+                                        || k.isEqual("trits"));
+    }
+
+    // Its parts one under the other. Those with labels that follow each other are a
+    // form, so that their labels end in one column.
+    private func stack(_ p: TOPart) -> TONode {
+        TOArray<TONode> out = TOArray();
+        TOArray<TOLabeled> form = TOArray();
+        for (int i = 0; i < p.parts.count(); i++) {
+            TOPart q = p.parts.at(i);
+            TONode n = self.node(for: q);
+            q.node = n;
+            if (self.isLabeled(q)) {
+                form.add(TOLabeled(q.title, n));
+                continue;
+            }
+            if (form.count() > 0) {
+                out.add(TOForm(form));
+                form = TOArray();
+            }
+            out.add(n);
+        }
+        if (form.count() > 0) {
+            out.add(TOForm(form));
+        }
+        return TOVStack(out).spacing(3);
+    }
+
+    private func row(_ p: TOPart) -> TONode {
+        TOArray<TONode> out = TOArray();
+        for (int i = 0; i < p.parts.count(); i++) {
+            TOPart q = p.parts.at(i);
+            TONode n = self.node(for: q);
+            q.node = n;
+            if (self.isLabeled(q)) {
+                out.add(TOLabeled(q.title, n));
+            } else {
+                out.add(n);
+            }
+        }
+        return TOHStack(out).spacing(3);
+    }
+
+    private func node(for p: TOPart) -> TONode {
+        TOString k = p.kind;
+        TOString now = self.value(of: self.key(p));
+        if (p.holds()) {
+            if (_isDrawing && p.parts.count() == 0) {
+                TOString what = k.isEqual("window") ? "Drop parts here" : "An empty \(k)";
+                TONode empty = TOText(what).quiet();
+                return k.isEqual("box") ? TOWell(empty) : empty;
+            }
+            return k.isEqual("row") ? self.row(p) : k.isEqual("box") ? TOWell(self.stack(p)) : self.stack(p);
+        }
+        TOString style = p.value(of: "style");
+        if (k.isEqual("text")) {
+            TOText t = TOText(_isDrawing && now.length() == 0 ? p.value(of: "name") : now);
+            return style.isEqual("strong") ? t.strong() : style.isEqual("quiet") ? t.quiet()
+                   : style.isEqual("large") ? t.display() : t;
+        } else if (k.isEqual("button")) {
+            TOPush b = TOPush(p.title.length() > 0 ? p.title : "Button", action: { [weak self] () in
+                self?.run(p);
+            }).enabled(waited < patience);
+            return style.isEqual("primary") ? b.primary() : style.isEqual("danger") ? b.danger() : b;
+        } else if (k.isEqual("field")) {
+            return TOField(now, changed: { [weak self] (t: TOString) in
+                self?.set(t, p);
+            }).hint(p.value(of: "hint")).submit({ [weak self] () in
+                self?.run(p);
+            }).called(p.title);
+        } else if (k.isEqual("check")) {
+            return TOToggle(p.title, now.isEqual("yes"), changed: { [weak self] (yes: bool) in
+                self?.choose(yes ? "yes" : "no", p);
+            });
+        } else if (k.isEqual("choice") || k.isEqual("menu") || k.isEqual("list")) {
+            return self.node(items: p, now);
+        } else if (k.isEqual("trits")) {
+            return TOTrits((tword)now.longValue(), count: p.number(of: "count", orElse: 9, atMost: 27),
+                           changed: { [weak self] (v: tword) in
+                self?.choose("\((long)v)", p);
+            }).called(p.title);
+        }
+        return TOSpacer();
+    }
+
+    private func node(items p: TOPart, _ now: TOString) -> TONode {
+        TOString lines = self.value(of: "\(self.key(p))_items");
+        TOArray<TOString> items = lines.length() > 0 ? lines.components(separatedBy: "\n") : TOArray();
+        if (_isDrawing && items.count() == 0) {
+            items = ["One", "Two"];
+        }
+        int at = placeOf(now, items);
+        if (p.kind.isEqual("list")) {
+            return TORows(items, selected: at < 0 ? -2 : at).changed({ [weak self] (i: int) in
+                self?.set(i >= 0 && i < items.count() ? items.at(i) : "", p);
+            }).open({ [weak self] (i: int) in
+                self?.run(p);
+            }).lines(p.number(of: "lines", orElse: 5, atMost: 40)).called(p.title);
+        }
+        if (items.count() == 0) {
+            return TOText("").quiet();
+        }
+        (int) -> void act = { [weak self] (i: int) in
+            self?.choose(items.at(i), p);
+        };
+        at = at < 0 ? 0 : at;
+        if (p.kind.isEqual("choice")) {
+            return TOChoice(items, selected: at, changed: act).called(p.title);
+        }
+        return TOPicker(items, selected: at, changed: act).called(p.title);
+    }
+
+    // Actions.
+
+    private func names() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            TOString name = all.at(i).value(of: "name");
+            if (name.length() > 0 && !out.contains(name)) {
+                out.add(name);
+                if (partKeys(all.at(i).kind).contains("items")) {
+                    out.add("\(name)_items");
+                }
+            }
+        }
+        return out;
+    }
+
+    private func place(_ end: TOString) -> TOString {
+        return "/tmp/window.\(TOProcess.identifier()).\(end)";
+    }
+
+    // Starts the commands of a part, if there are any: after those that run now. What
+    // they leave in the variables shows when they end.
+    public func run(_ p: TOPart) {
+        if (p.action.length() == 0 || _isDrawing) {
+            return;
+        }
+        if (pid != 0) {
+            next = p;
+            return;
+        }
+        // All that is not theirs is on the line where the commands start, so that what
+        // the shell says of a line counts theirs. The values are arguments.
+        TOArray<TOString> names = self.names();
+        TOArray<TOString> all = ["/bin/sh", "-c", "", p.title.length() > 0 ? p.title : p.kind, folder, self.place("err"), self.place("out")];
+        TOString start = "exec 2>\"$2\"; cd \"$1\" || exit; TO_out=$3";
+        TOString last = "";
+        TOArray<TOString> before = TOArray();
+        given = before;
+        for (int i = 0; i < names.count(); i++) {
+            before.add(self.value(of: names.at(i)));
+            all.add(before.at(i));
+            start = start.appending("; \(names.at(i))=${\(i + 4)}");
+            last = "\(last) \"$\(names.at(i))\"";
+        }
+        TOString end = "; set --; trap 'printf \"%s\\001\"\(last) >\"$TO_out\"' EXIT; ";
+        all.remove(at: 2);
+        all.insert("\(start)\(end)\(p.action)\n", at: 2);
+        do {
+            // New ones, so that no link that another user left there leads elsewhere.
+            self.clean();
+            TOFile err = try TOFile.creating(self.place("err"), mode: 0600);
+            err.close();
+            TOFile out = try TOFile.creating(self.place("out"), mode: 0600);
+            out.close();
+            pid = try TOProcess.spawn(all, inGroup: 0);
+            waited = 0;
+        } catch let e {
+            pid = 0;
+            self.fail(e.description());
+        }
+    }
+
+    // Runs the commands of the window.
+    public func start() {
+        self.run(_root);
+    }
+
+    private func fail(_ why: TOString) {
+        guard let say = _failed else {
+            return;
+        }
+        say(why);
+    }
+
+    // Whether an action runs. The program looks each tenth of a second while one does.
+    public func isBusy() -> bool {
+        return pid != 0;
+    }
+
+    // Takes what the action left, if it ended.
+    public func look() {
+        int status = 0;
+        if (pid == 0) {
+            return;
+        }
+        if (waitpid(pid, &status, WNOHANG) == 0) {
+            waited++;
+            if (waited == patience) {
+                self.tell();
+            }
+            return;
+        }
+        pid = 0;
+        waited = 0;
+        TOString why = "";
+        do {
+            TOData said = try TOFile.contents(of: self.place("err"));
+            TOData left = try TOFile.contents(of: self.place("out"));
+            why = said.string().withoutNewLine();
+            TOArray<TOString> now = left.string().components(separatedBy: "\x01");
+            TOArray<TOString> names = self.names();
+            TOArray<TOString> before = given ?? TOArray();
+            for (int i = 0; status == 0 && i < names.count() && i + 1 < now.count(); i++) {
+                // What the commands left as it was, the user may have changed since.
+                if (!now.at(i).isEqual(before.at(i))) {
+                    values.set(now.at(i), forKey: names.at(i));
+                }
+            }
+        } catch let e {
+            why = e.description();
+            status = 1;
+        }
+        self.clean();
+        self.tell();
+        if (status != 0) {
+            self.fail(why.length() > 0 ? why : "The commands failed");
+        }
+        guard let more = next else {
+            return;
+        }
+        next = nil;
+        self.run(more);
+    }
+
+    private func clean() {
+        try? TOFile.remove(self.place("err"));
+        try? TOFile.remove(self.place("out"));
+    }
+
+    // Ends the action that runs.
+    public func stop() {
+        next = nil;
+        if (pid != 0) {
+            kill(-pid, SIGKILL);
+            waitpid(pid, NULL, 0);
+            pid = 0;
+            self.clean();
+        }
+    }
+}
+
+// A window that shows an interface and runs what its parts do.
+public class TOInterfaceWindow : TOScene {
+    public readonly TOInterface shown;
+
+    public init(_ p: TOPart, folder f: TOString) {
+        super.init(title: p.title.length() > 0 ? p.title : "Window");
+        _shown = TOInterface(p, folder: f);
+        _shown.changed = { [weak self] () in
+            self?.changed();
+        };
+        _shown.failed = { [weak self] (why: TOString) in
+            self?.say(why);
+        };
+        self.resizable = true;
+        _shown.start();
+    }
+
+    private func say(_ why: TOString) {
+        TOApplication? app = (TOApplication?)self.application;
+        app?.runModal(TOAlert(title: self.title, message: why, buttons: ["Go On"]));
+    }
+
+    public func body() -> TONode {
+        return _shown.node();
+    }
+
+    public func close() {
+        _shown.stop();
+        super.close();
+    }
+}
+
+// In TObjC.
+
+private func camel(_ s: TOString) -> TOString {
+    TOData out = TOData(string: "");
+    bool up = false;
+    for (int i = 0; i < s.length(); i++) {
+        char c = (char)s.octet(at: i);
+        if (c == '_') {
+            up = out.count() > 0;
+            continue;
+        }
+        if (up && c >= 'a' && c <= 'z') {
+            c = (char)(c - 32);
+        }
+        up = false;
+        out.append(octets: &c, count: 1);
+    }
+    return out.string();
+}
+
+// A text as TObjC writes it: what \( would start is no expression there.
+private func literal(_ s: TOString) -> TOString {
+    return escaped(s);
+}
+
+// The scene of ADR-0066 that shows the same window, as the text of a module of TObjC
+// for a program named name. Its actions have the commands as comments, for the one who
+// writes them.
+public class TOInterfaceWriter {
+    private TOData out;
+    private TOArray<TOPart> all;
+
+    public init(_ root: TOPart) {
+        super.init();
+        out = TOData(string: "");
+        all = TOArray();
+        root.gather(into: all);
+    }
+
+    // What its property is called.
+    private func name(_ p: TOPart) -> TOString {
+        TOString n = camel(p.value(of: "name"));
+        return n.length() > 0 ? "\(n)Now" : "\(p.kind)\(all.index(of: p))";
+    }
+
+    // The method with its action, or "".
+    private func method(_ p: TOPart) -> TOString {
+        return p.action.length() > 0 ? "act\(all.index(of: p))" : "";
+    }
+
+    private func isState(_ p: TOPart) -> bool {
+        return !p.holds() && !p.kind.isEqual("button") && !p.kind.isEqual("space");
+    }
+
+    private func type(_ p: TOPart) -> TOString {
+        TOString k = p.kind;
+        return k.isEqual("check") ? "bool" : k.isEqual("trits") ? "tword"
+               : k.isEqual("text") || k.isEqual("field") ? "TOString" : "int";
+    }
+
+    private func first(_ p: TOPart) -> TOString {
+        TOString k = p.kind;
+        TOString v = p.value(of: "value");
+        if (k.isEqual("check")) {
+            return v.isEqual("yes") ? "true" : "false";
+        } else if (k.isEqual("trits")) {
+            return "\(v.longValue())";
+        } else if (k.isEqual("text") || k.isEqual("field")) {
+            return literal(k.isEqual("text") ? p.title : v);
+        }
+        int at = placeOf(v, partItems(p.value(of: "items")));
+        at = at < 0 ? 0 : at;
+        return k.isEqual("list") ? "-2" : "\(at)";
+    }
+
+    private func items(_ p: TOPart) -> TOString {
+        TOArray<TOString> list = partItems(p.value(of: "items"));
+        TOArray<TOString> quoted = TOArray();
+        for (int i = 0; i < list.count(); i++) {
+            quoted.add(literal(list.at(i)));
+        }
+        return "[\(quoted.joined(separator: ", "))]";
+    }
+
+    private func add(_ s: TOString) {
+        out.append(string: s);
+    }
+
+    private func list(_ p: TOPart, _ in: TOString) {
+        for (int i = 0; i < p.parts.count(); i++) {
+            TOPart q = p.parts.at(i);
+            TOString k = q.kind;
+            bool label = q.title.length() > 0 && (k.isEqual("field") || k.isEqual("choice") || k.isEqual("menu")
+                                                  || k.isEqual("trits"));
+            self.add(in);
+            if (label) {
+                self.add("TOLabeled(\(literal(q.title)), ");
+            }
+            self.node(q, in);
+            self.add(label ? ")" : "");
+            self.add(i + 1 < p.parts.count() ? ",\n" : "\n");
+        }
+    }
+
+    // A closure that keeps what a control has in the property, and acts.
+    private func keeps(_ p: TOPart, _ type: TOString, _ in: TOString) -> TOString {
+        TOString act = self.method(p);
+        TOString more = act.length() > 0 && !p.kind.isEqual("field") && !p.kind.isEqual("list")
+                        ? "\n\(in)    self?.\(act)();" : "";
+        return "{ [weak self] (now: \(type)) in\n\(in)    self?.\(self.setter(p))(now);\(more)\n\(in)}";
+    }
+
+    private func setter(_ p: TOPart) -> TOString {
+        return "set\(all.index(of: p))";
+    }
+
+    private func node(_ p: TOPart, _ in: TOString) {
+        TOString k = p.kind;
+        TOString next = "\(in)    ";
+        TOString style = p.value(of: "style");
+        TOString act = self.method(p);
+        if (p.holds()) {
+            bool box = k.isEqual("box");
+            self.add(k.isEqual("row") ? "TOHStack([\n" : box ? "TOWell(TOVStack([\n" : "TOVStack([\n");
+            self.list(p, next);
+            self.add("\(in)]).spacing(3)\(box ? ")" : "")");
+        } else if (k.isEqual("text")) {
+            TOString how = style.isEqual("large") ? "display" : style;
+            self.add("TOText(\(self.name(p)))\(how.length() > 0 && !how.isEqual("plain") ? ".\(how)()" : "")");
+        } else if (k.isEqual("button")) {
+            self.add("TOPush(\(literal(p.title)), action: { [weak self] () in\n\(next)self?.\(act.length() > 0 ? act : "changed")();\n\(in)})");
+            self.add(style.length() > 0 && !style.isEqual("plain") ? ".\(style)()" : "");
+        } else if (k.isEqual("field")) {
+            self.add("TOField(\(self.name(p)), changed: \(self.keeps(p, "TOString", in)))");
+            if (p.value(of: "hint").length() > 0) {
+                self.add(".hint(\(literal(p.value(of: "hint"))))");
+            }
+            if (act.length() > 0) {
+                self.add(".submit({ [weak self] () in\n\(next)self?.\(act)();\n\(in)})");
+            }
+        } else if (k.isEqual("check")) {
+            self.add("TOToggle(\(literal(p.title)), \(self.name(p)), changed: \(self.keeps(p, "bool", in)))");
+        } else if (k.isEqual("choice") || k.isEqual("menu")) {
+            self.add("\(k.isEqual("menu") ? "TOPicker" : "TOChoice")(\(self.items(p)), selected: \(self.name(p)), changed: \(self.keeps(p, "int", in)))");
+        } else if (k.isEqual("list")) {
+            self.add("TORows(\(self.items(p)), selected: \(self.name(p))).changed(\(self.keeps(p, "int", in))).lines(\(p.number(of: "lines", orElse: 5, atMost: 40)))");
+            if (act.length() > 0) {
+                self.add(".open({ [weak self] (i: int) in\n\(next)self?.\(act)();\n\(in)})");
+            }
+        } else if (k.isEqual("trits")) {
+            self.add("TOTrits(\(self.name(p)), count: \(p.number(of: "count", orElse: 9, atMost: 27)), changed: \(self.keeps(p, "tword", in)))");
+        } else {
+            self.add("TOSpacer()");
+        }
+    }
+
+    public func text(program: TOString) -> TOString {
+        TOPart root = all.at(0);
+        TOString quoted = literal(program);
+        self.add("// \(program): written by Interface Builder (ADR-0111).\nmodule Main;\n\n");
+        self.add("import Link;\nimport Programs;\nimport System;\nimport TUI;\nimport Views;\n\n");
+        self.add("class MainWindow : TOScene {\n");
+        for (int i = 0; i < all.count(); i++) {
+            if (self.isState(all.at(i))) {
+                self.add("    private \(self.type(all.at(i))) \(self.name(all.at(i)));\n");
+            }
+        }
+        self.add("\n    init() {\n        super.init(title: \(literal(root.title.length() > 0 ? root.title : program)));\n");
+        for (int i = 0; i < all.count(); i++) {
+            if (self.isState(all.at(i))) {
+                self.add("        \(self.name(all.at(i))) = \(self.first(all.at(i)));\n");
+            }
+        }
+        self.add("        self.resizable = true;\n");
+        if (root.action.length() > 0) {
+            self.add("        self.\(self.method(root))();\n");
+        }
+        self.add("    }\n\n    func body() -> TONode {\n        return ");
+        self.node(root, "        ");
+        self.add(";\n    }\n");
+        for (int i = 0; i < all.count(); i++) {
+            TOPart p = all.at(i);
+            if (self.isState(p) && !p.kind.isEqual("text")) {
+                self.add("\n    private func \(self.setter(p))(_ now: \(self.type(p))) {\n        \(self.name(p)) = now;\n        self.changed();\n    }\n");
+            }
+            if (p.action.length() > 0) {
+                self.add("\n    // As commands of the shell:\n    //   \(p.action.components(separatedBy: "\n").joined(separator: "\n    //   "))\n");
+                self.add("    private func \(self.method(p))() {\n        self.changed();\n    }\n");
+            }
+        }
+        self.add("}\n\nclass MainProgram : TOProgram {\n    func open(path p: TOString?) {\n        self.open(MainWindow());\n    }\n}\n\n");
+        self.add("func main(argc: int, argv: char **) -> int {\n    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);\n");
+        self.add("    guard let link = connectProgram(\(quoted), arguments) else {\n        return 1;\n    }\n");
+        self.add("    MainProgram(name: \(quoted), link: link).run(arguments);\n    return 0;\n}\n");
+        return out.string();
+    }
+}

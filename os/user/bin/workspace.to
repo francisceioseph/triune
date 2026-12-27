@@ -1,7 +1,8 @@
 // workspace: the desktop of Triune OS on the screen (milestones M17 and M27,
 // ADR-0062, ADR-0099).
 //   workspace
-// It shows folders, and the Dock at the right, which starts the programs of /apps.
+// It shows folders, and the Dock at the right, which starts the programs of /apps and
+// those in Apps of the folder of the user.
 // Each is a folder with its icon and what files it opens (ADR-0106), and runs as
 // a process with its own windows and menu; windows(1) puts them all on the
 // screen. Log Out asks every program to end: in a session that tos run --display
@@ -93,7 +94,7 @@ class Workspace : TOProgram {
         clock = "";
         active = TOArray();
         kept = TOPreferences("Workspace").values(of: "dock");
-        bundles = TOBundle.all(in: apps);
+        bundles = TOBundle.installed();
         programs = TOArray();
         self.arrange();
         dock = TODock(items: programs);
@@ -388,8 +389,34 @@ class Workspace : TOProgram {
         }
     }
 
+    // Finds the programs that were installed since, and forgets those that are gone.
+    private func readPrograms() {
+        for (int i = bundles.count() - 1; i >= 0; i--) {
+            if (!TOFile.canRun(bundles.at(i).program())) {
+                bundles.remove(at: i);
+            }
+        }
+        TOArray<TOString> folders = [apps, ownPrograms()];
+        for (int k = 0; k < folders.count(); k++) {
+            TOArray<TOString>? found = try? TODirectory.names(at: folders.at(k));
+            TOArray<TOString> names = found ?? TOArray();
+            for (int i = 0; i < names.count(); i++) {
+                TOString name = names.at(i);
+                if (!TOBundle.isBundle(name) || self.bundle(named: name.substring(from: 0, to: name.length() - 4)) != nil) {
+                    continue;
+                }
+                TOBundle? made = TOBundle.at(TOPath.joining(folders.at(k), name));
+                guard let b = made else {
+                    continue;
+                }
+                bundles.add(b);
+            }
+        }
+    }
+
     func filesChanged() {
         self.refresh(except: nil);
+        self.readPrograms();
         self.readDesk();
     }
 

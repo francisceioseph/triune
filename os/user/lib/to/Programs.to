@@ -128,7 +128,8 @@ public class TOProgram : TOApplication {
         window.canPutAway = true;
         // The Dock must not hide the box that closes it.
         int right = self.screen.columns - 82 - window.width;
-        int left = 160 + off;
+        _menu.fit(window.menuItems());
+        int left = _menu.column + _menu.width + 24 + off;
         window.setFrame(row: 40 + off, column: left < right ? left : right, height: window.height,
                         width: window.width);
         self.show(window);

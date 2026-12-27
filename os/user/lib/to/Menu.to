@@ -226,7 +226,22 @@ public class TOMenu : TOWindow {
         open = -1;
     }
 
+    // Makes it wide enough for these items, and for its title. It does not shrink, so
+    // that it stays as it is while windows take turns.
+    public func fit(_ list: TOArray<TOMenuItem>) {
+        TOContext x = drawingContext();
+        int most = x.menuItemWidth(self.title, key: "");
+        for (int i = 0; i < list.count(); i++) {
+            int need = x.menuItemWidth(list.at(i).title, key: list.at(i).key);
+            most = need > most ? need : most;
+        }
+        if (most > self.width) {
+            self.setFrame(row: self.row, column: self.column, height: self.height, width: most);
+        }
+    }
+
     public func setItems(_ list: TOArray<TOMenuItem>) {
+        self.fit(list);
         TOContext x = drawingContext();
         items = list;
         self.setFrame(row: self.row, column: self.column,

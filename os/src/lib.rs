@@ -909,6 +909,7 @@ pub fn add_documents(fs: &mut mkfs::Fs) -> Result<(), Vec<String>> {
             &[
                 "README.md",
                 "docs/README.md",
+                "docs/tutorial",
                 "docs/foundations",
                 "docs/architecture",
                 "docs/glossary.md",

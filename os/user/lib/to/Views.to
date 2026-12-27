@@ -967,8 +967,10 @@ public class TOLabeled : TONode {
     public func place(row r: int, column c: int, height h: int, width w: int) {
         TONode a = self.children.at(0);
         TONode b = self.children.at(1);
-        int left = _labels + drawingContext().spaceAcross(3);
-        a.put(row: r + (h - a.wantHeight) / 2, column: c + _labels - a.wantWidth,
+        // Alone, and in no form, it has the only label.
+        int all = _labels > a.wantWidth ? _labels : a.wantWidth;
+        int left = all + drawingContext().spaceAcross(3);
+        a.put(row: r + (h - a.wantHeight) / 2, column: c + all - a.wantWidth,
                 height: a.wantHeight, width: a.wantWidth);
         b.put(row: r + (h - b.wantHeight) / 2, column: c + left, height: b.wantHeight,
                 width: b.growsAcross() ? w - left : b.wantWidth);

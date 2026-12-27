@@ -132,6 +132,15 @@ public class TODocument : TOScene, TOWritten {
         return "";
     }
 
+    // The file that the user means with path: another one, if a document is in a folder of
+    // its own. And makes such a folder, before the first writing.
+    public func place(for path: TOString) -> TOString {
+        return path;
+    }
+
+    public func makeFolder(for path: TOString) throws {
+    }
+
     // The file, which is there, could not be read.
     public func cannotRead(_ e: TOError) {
         _readOnly = true;
@@ -255,7 +264,8 @@ public class TODocument : TOScene, TOWritten {
         return field.text.hasPrefix("/") ? field.text : TOPath.joining(self.folder(), field.text);
     }
 
-    private func folder() -> TOString {
+    // Where the names of files without a folder are.
+    public func folder() -> TOString {
         return _path == nil ? homeFolder() : TOTransfer.folder(of: _path ?? "");
     }
 
@@ -305,14 +315,15 @@ public class TODocument : TOScene, TOWritten {
         self.finish();
         TOString? chosen = _path;
         if (asking || _path == nil) {
-            TOString start = _path ?? TOPath.joining(homeFolder(), "Untitled".appending(self.ending()));
+            TOString start = _path ?? TOPath.joining(self.folder(), "Untitled".appending(self.ending()));
             chosen = self.ask("Save", "A name for the file:", start);
         } else if (_readOnly) {
             return false;
         }
-        guard let target = chosen else {
+        guard let named = chosen else {
             return false;
         }
+        TOString target = self.place(for: named);
         bool same = target.isEqual(_path ?? "");
         TOString name = TOTransfer.name(of: target);
         if (!same && TOFile.exists(target)
@@ -328,6 +339,7 @@ public class TODocument : TOScene, TOWritten {
             if (TOTransfer.folder(of: target).isEqual(homeFolder()) && !TOFile.exists(homeFolder())) {
                 try TODirectory.make(homeFolder());
             }
+            try self.makeFolder(for: target);
             try self.put(target);
         } catch let e {
             self.say(e.description());
@@ -509,9 +521,10 @@ public class TODocument : TOScene, TOWritten {
 
     private func openOther() {
         TOString start = TOPath.joining(self.folder(), "");
-        guard let file = self.ask("Open", "The file to open:", start) else {
+        guard let named = self.ask("Open", "The file to open:", start) else {
             return;
         }
+        TOString file = self.place(for: named);
         TOFileStatus? st = try? TOFileStatus.of(file);
         if (st == nil || st?.isDirectory) {
             self.say(st == nil ? "There is no \(file)" : "\(file) is a folder");
@@ -531,6 +544,9 @@ public class TODocument : TOScene, TOWritten {
 
 // A program whose windows are documents. A subclass makes them.
 public class TODocumentProgram : TOProgram {
+    // Those that were opened, as a program may have other windows too.
+    private TOArray<TODocument>? documents;
+
     // A window on the file at p, or on a new document for nil.
     public func document(path p: TOString?) -> TODocument? {
         return nil;
@@ -543,10 +559,13 @@ public class TODocumentProgram : TOProgram {
 
     // Shows a file in the window that has it if one does, or a new one.
     public func open(path p: TOString?) {
-        TOArray<TOWindow> all = self.ownWindows();
-        for (int i = all.count() - 1; p != nil && i >= 0; i--) {
-            TODocument there = (TODocument)all.at(i);
-            if ((there.path ?? "").isEqual(p ?? "")) {
+        TOArray<TODocument> all = documents ?? TOArray();
+        TOArray<TOWindow> open = self.ownWindows();
+        for (int i = all.count() - 1; i >= 0; i--) {
+            TODocument there = all.at(i);
+            if (!open.contains(there)) {
+                all.remove(at: i);
+            } else if (p != nil && (there.path ?? "").isEqual(p ?? "")) {
                 self.show(there);
                 return;
             }
@@ -559,6 +578,9 @@ public class TODocumentProgram : TOProgram {
     }
 
     public func open(document w: TODocument) {
+        TOArray<TODocument> all = documents ?? TOArray();
+        all.add(w);
+        documents = all;
         w.saved = { [weak self] () in
             self?.tellFilesChanged();
         };

@@ -279,6 +279,11 @@ public class TOFile {
         return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_EXCL);
     }
 
+    // The same, with the mode, less the umask.
+    public class func creating(_ path: TOString, mode: int) throws -> TOFile {
+        return try TOFile.open(path, flags: O_WRONLY | O_CREAT | O_EXCL, mode: mode);
+    }
+
     class func open(_ path: TOString, flags: int) throws -> TOFile {
         return try TOFile.open(path, flags: flags, mode: 0666);
     }

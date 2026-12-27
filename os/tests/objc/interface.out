@@ -1,0 +1,31 @@
+window "A \"b\" \\ c"
+  : n=1
+  : 
+  :   m=2
+  row
+    field "Celsius" name=celsius value=20 hint="a number"
+    button "Convert" style=primary
+      : result="$celsius"
+  box
+    choice "Unit" name=unit value="F" items="C|F"
+    trits "Trits" name=t value=-5 count=6
+    list name=lines items="x|y" lines=3
+    check "Exact" name=is_exact value=yes
+  text "r" name=result style=large
+  space
+
+the same
+20 F x
+y
+there is no window in it
+line 2: it is not two blanks further in than what holds it
+line 2: it is not two blanks further in than what holds it
+line 3: a text cannot hold a text
+line 2: there is no part oval
+line 2: a text has no size
+line 2: PATH cannot be a name: small letters, digits and _ can
+line 2: there is no style wide
+line 2: a quotation mark is missing
+line 2: it is not two blanks further in than what holds it
+line 2: a window cannot hold a window
+0 parts

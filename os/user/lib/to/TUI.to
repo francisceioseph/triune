@@ -1780,6 +1780,11 @@ public class TOView : TOResponder {
         return f == self;
     }
 
+    // Whether the views in it never get the keys, as those of a picture of a window.
+    public func keepsKeys() -> bool {
+        return false;
+    }
+
     // Shows a view that is somewhere inside, if it scrolls.
     public func reveal(_ v: TOView) {
     }
@@ -1960,8 +1965,13 @@ private func gather(_ view: TOView, _ into: TOArray<TOView>) {
     if (view.acceptsFirstResponder()) {
         into.add(view);
     }
-    for (int i = 0; i < view.subviews.count(); i++) {
-        gather(view.subviews.at(i), into);
+    TOArray<TOView> inside = view.subviews;
+    int count = inside.count();
+    if (count == 0 || view.keepsKeys()) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        gather(inside.at(i), into);
     }
 }
 

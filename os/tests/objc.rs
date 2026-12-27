@@ -562,6 +562,25 @@ fn documents_lose_nothing() {
     assert_eq!(output, include_str!("objc/documents.out"));
 }
 
+/// Windows as texts (ADR-0111): what is read is written again, each mistake has its
+/// line, and the module in `TObjC` compiles.
+#[test]
+fn interfaces_are_texts() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/interface.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let (output, module) = output.split_once("----\n").expect("a module");
+    assert_eq!(output, include_str!("objc/interface.out"));
+    let folder = std::env::temp_dir().join(format!("triune-interface-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("Sample.to");
+    std::fs::write(&file, module).unwrap();
+    let made = tos::objc_program(&file);
+    std::fs::remove_dir_all(&folder).unwrap();
+    made.unwrap_or_else(|e| panic!("{}\n{module}", e.join("\n")));
+}
+
 /// A window described by what it shows (ADR-0066), without a frame, in a
 /// terminal: the same body as on the screen, in cells.
 #[test]

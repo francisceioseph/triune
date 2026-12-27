@@ -409,8 +409,30 @@ func main(argc: int, argv: char **) -> int {
 
 ### Bundles and choices
 
-- **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.
+- **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. The programs of a user are in `Apps` of their folder. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.
 - **`TOPreferences(subject)`**, of [Preferences](user/lib/to/Preferences.to), has the choices of a program: `value(of:)` and `values(of:)` read those of the user or else of the system, and `keep` writes the user's.
+
+### Windows as texts
+
+[ADR-0111](../docs/adr/0111-windows-as-texts.md) has a window as a text, which Interface Builder writes, `/bin/window` runs, and an editor can change. Each line is a part, inside the one above that starts two blanks before it:
+
+| Part | It is | It may say |
+|------|-------|------------|
+| `window` | the window, the first line. Its commands run when it opens | |
+| `row`, `column`, `box` | what places others: side by side, or one under the other, in a box as a `TOWell` | |
+| `text` | a `TOText` | `name`, `style`: `plain`, `strong`, `quiet`, `large` |
+| `button` | a `TOPush`: its commands run | `style`: `plain`, `primary`, `danger` |
+| `field` | a `TOField`: Return runs the commands | `name`, `value`, `hint` |
+| `check` | a `TOToggle`: `yes` or `no` | `name`, `value` |
+| `choice`, `menu` | a `TOChoice` or a `TOPicker` | `name`, `value`, `items`, with a bar between them |
+| `list` | a `TORows`: Return runs the commands | `name`, `items`, `lines` |
+| `trits` | a `TOTrits` of `count` trits | `name`, `value`, `count` |
+| `space` | a `TOSpacer` | |
+
+- A title in quotes comes after the kind, and then each `KEY=VALUE`, in quotes if it has blanks.
+- The lines that start with a colon are the commands of the part above. A part with a `name` is a variable there, and shows what they leave in it. `NAME_items` has the items of a list, one in each line.
+- The commands run in the folder of the file. If they fail, nothing changes, and the window shows what they wrote to standard error.
+- `parsedInterface(_:)`, of [Interface](user/lib/to/Interface.to), reads such a text as a tree of `TOPart`, `TOInterfaceWindow` shows and runs it, and `TOInterfaceWriter` writes it as TObjC.
 
 ### Menus and the Dock
 

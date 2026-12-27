@@ -62,6 +62,11 @@ app Monitor 2.5
 fill M9 8h30q3 0 3 3v26q0 3-3 3h-30q-3 0-3-3v-26q0-3 3-3z
 line M11 26h6l4-10 6 18 4-8h6
 
+app Interface Builder 2.5
+fill M8 7h28q3 0 3 3v24q0 3-3 3h-28q-3 0-3-3v-24q0-3 3-3z
+line M5 15h34M11 21h12M11 27h7
+fill M25 22l16 7-7 3 5 8-4 2-5-8-5 5z
+
 # What a program without an icon of its own shows.
 icon Program 2.5
 fill M24 6l17 9v18l-17 9l-17-9v-18z

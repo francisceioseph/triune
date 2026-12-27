@@ -1,0 +1,56 @@
+// Windows as texts (milestone M28, ADR-0111): reading, writing, and the module in TObjC.
+module Main;
+
+import Interface;
+import System;
+import TUI;
+import Views;
+
+cimport "stdio.h";
+
+private TOString sample = "# for the shell\nexec window \"$0\"\n\nwindow \"A \\\"b\\\" \\\\ c\"\n  : n=1\n  : \n  :   m=2\n  row\n    field \"Celsius\" value=20 name=celsius hint=\"a number\"\n\n    button \"Convert\" style=primary\n      : result=\"$celsius\"\n  # a comment\n  box\n    choice \"Unit\" name=unit items=\"C|F\" value=F\n    trits \"Trits\" name=t value=-5 count=6\n    list name=lines items=\"x|y\" lines=3\n    check \"Exact\" name=is_exact value=yes\n  text \"r\" name=result style=large\n  space\n";
+
+private func tries(_ s: TOString) {
+    do {
+        TOPart p = try parsedInterface(s);
+        printf(c"%d parts\n", p.parts.count());
+    } catch let e {
+        printf(c"%s\n", e.message().cString());
+    }
+}
+
+func main() -> int {
+    do {
+        TOPart p = try parsedInterface(sample);
+        TOString text = p.text();
+        text.print();
+        TOPart again = try parsedInterface(text);
+        printf(c"%s\n", again.text().isEqual(text) ? c"the same" : c"another");
+        TOInterface shown = TOInterface(p, folder: "/");
+        printf(c"%s %s %s\n", shown.value(of: "celsius").cString(), shown.value(of: "unit").cString(),
+               shown.value(of: "lines_items").cString());
+        shown.node();
+    } catch let e {
+        e.report(program: "interface");
+        return 1;
+    }
+    tries("nothing");
+    tries("window\n   text");
+    tries("window\n    text");
+    tries("window\n  text\n    text");
+    tries("window\n  oval");
+    tries("window\n  text size=3");
+    tries("window\n  text name=PATH");
+    tries("window\n  text style=wide");
+    tries("window\n  text \"a");
+    tries("window\nwindow");
+    tries("window\n  window");
+    tries("window");
+    printf(c"----\n");
+    do {
+        TOPart p = try parsedInterface(sample);
+        TOInterfaceWriter(p).text(program: "Sample").print();
+    } catch {
+    }
+    return 0;
+}

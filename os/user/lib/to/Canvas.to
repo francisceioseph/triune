@@ -56,7 +56,7 @@ private int margin = 1;             // above and below a line of text
 
 // Where the letters of a style start in the tables of Font.
 private func faceOf(_ style: int) -> int {
-    if (style / styleFixed % 2 == 1) {
+    if (style >= styleFixed) {
         return fontFixed + (style % 2 == 1 ? fontBold : 0);
     }
     return style / 8 % 2 == 1 ? fontDisplay : (style % 2 == 1 ? fontBold : 0);

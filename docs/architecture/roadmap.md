@@ -406,7 +406,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint did each in their own way ([ADR-0107](../adr/0107-documents.md))
 - [x] Every control reached by keyboard and named for a reader of the screen ([ADR-0109](../adr/0109-keys-and-names.md))
 - [x] **Monitor** and **Librarian**
-- [ ] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md)
+- [x] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md), and programs without a compiler ([ADR-0111](../adr/0111-windows-as-texts.md))
 
 **Demo:** a student draws a window in Interface Builder, writes its actions, and starts the bundle from the Dock.
 

@@ -46,6 +46,17 @@ public class TOBundle {
         return out;
     }
 
+    // Those of all users, in /apps, and those of the user, in Apps of their folder. Of
+    // two with a name, the first is the one.
+    public class func installed() -> TOArray<TOBundle> {
+        TOArray<TOBundle> out = TOBundle.all(in: "/apps");
+        TOArray<TOBundle> mine = TOBundle.all(in: ownPrograms());
+        for (int i = 0; i < mine.count(); i++) {
+            out.add(mine.at(i));
+        }
+        return out;
+    }
+
     // The one at a path, or nil if there is no program in it.
     public class func at(_ p: TOString) -> TOBundle? {
         TOBundle b = TOBundle(path: p);
@@ -132,6 +143,12 @@ public class TOBundle {
         }
         return out;
     }
+}
+
+// The folder of the programs of the user.
+public func ownPrograms() -> TOString {
+    TOString home = TOProcess.variable(named: "HOME") ?? "/";
+    return TOPath.joining(home.isEqual("/") ? "/home" : home, "Apps");
 }
 
 // One of the icons of the kit.

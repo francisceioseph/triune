@@ -844,7 +844,8 @@ fn the_system_disk_has_room() {
 /// them less than half. There are more by now, among them awk and the window
 /// server, and the libraries have floating point, UTF-8 and more letters. The awk
 /// in `TObjC` takes 164 150 octets more than the one in C did (ADR-0097), and the
-/// kit has grown with bundles, documents and services (ADR-0106 to ADR-0108).
+/// kit has grown with bundles, documents and services (ADR-0106 to ADR-0108),
+/// and with the windows that are texts, which took it past 3 100 000 (ADR-0111).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -856,7 +857,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 3_100_000, "{total} octets");
+    assert!(total < 3_150_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -3041,7 +3042,7 @@ fn the_desktop_by_keys() {
         "\nmenu \"Workspace\"\n  | File, has more\n",
         "\nwindow \"/\"\n  button \"Back\", off\n",
         "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
-        "  list \"apps/\": none of 9\n    | Calculator.app\n",
+        "  list \"apps/\": none of 10\n    | Calculator.app\n",
         "\nWorkspace: menu: Edit, has more, 3 of 8\n",
         "\nEdit: window \"Untitled\": changed; text area: Hello\n",
         "\nEdit: menu: Move by Keys, 3 of 5\n",
@@ -3083,6 +3084,155 @@ fn monitor_ends_a_process() {
     ] {
         assert!(output.contains(said), "{said}\nis not in\n{output}");
     }
+}
+
+/// Interface Builder draws a window, writes what it does, and keeps it as a program
+/// that the desktop starts (ADR-0111): the demo of milestone M28.
+#[test]
+fn interface_builder_makes_a_program() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+\"/apps/Interface Builder.app/Interface Builder\" & sleep 140; describe 'Interface Builder' >made; kill $!; wait\n\
+workspace & sleep 78; describe Fahrenheit; kill $!\nEND\n\
+windows sh all >said 2>&1; cat said made Apps/Fahrenheit.app/Fahrenheit; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(20_000_000))?;
+        settle_desk(system)?;
+        keep("interface-0", &system.picture());
+        let keys: [&[u8]; 13] = [
+            // A row with a field and a button, and what they say of themselves.
+            b"\rf\r\t\t\x15Celsius\tcelsius\t20",
+            b"\x1b[Z\x1b[Z\x1b[Z\x1b[Zb\x1b[B\x1b[B\r",
+            b"\t\t\x15Convert\t\tresult=\"$((celsius * 9 / 5 + 32)) F\"",
+            // In the window itself, a text for the result, and a title.
+            b"\x1b[Z\x1b[Z\x1b[Z\x1b[A\x1b[A\x1b[A\x1b[Zte\r",
+            b"\t\t\x15\tResult\t\r\x1b[B\x1b[B\x1b[B\r",
+            b"\x1b[Z\x1b[Z\x1b[Z\x1b[A\x1b[A\x1b[A\x1b[A\t\x15Fahrenheit",
+            // Saved in the folder of the user, and closed.
+            b"\x1bs",
+            b"\x15Fahrenheit\r",
+            // The Workspace.
+            b"",
+            b"\x1bu",
+            b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[C\x1b[A",
+            b"\r",
+            b"\t\r",
+        ];
+        for (n, typed) in keys.iter().enumerate() {
+            input.type_in(typed);
+            let steps = if n == 8 { 60_000_000 } else { 13_000_000 };
+            system.run(Some(system.steps() + steps))?;
+            keep(&format!("interface-{}", n + 1), &system.picture());
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    for said in [
+        "\nwindow \"Fahrenheit\"\n  text: Celsius\n  text field \"Celsius\": 20\n  \
+         button \"Convert\", has the keys\n  text: 68 F\n",
+        "\n  drawing \"Fahrenheit\": window \"Fahrenheit\", 1 of 5\n",
+        "\nexec window \"$0\" \"$@\"\n\nwindow \"Fahrenheit\"\n  row\n    \
+         field \"Celsius\" name=celsius value=20\n    button \"Convert\"\n      \
+         : result=\"$((celsius * 9 / 5 + 32)) F\"\n  text name=result style=large\n",
+    ] {
+        assert!(output.contains(said), "{said}\nis not in\n{output}");
+    }
+}
+
+/// The mouse drags parts into the window and to other places in it, Undo takes them
+/// back, and a command that fails says so (ADR-0111).
+#[test]
+fn interface_builder_by_mouse() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+\"/apps/Interface Builder.app/Interface Builder\" & sleep 130; describe 'Interface Builder'\nEND\n\
+windows sh all >said 2>&1; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(20_000_000))?;
+        settle_desk(system)?;
+        let mut n = 0;
+        let mut drag = |system: &mut System<Typed, Vec<u8>>, from: (i64, i64), to: (i64, i64)| {
+            let (x, y) = from;
+            system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+            system.run(Some(system.steps() + 1_000_000))?;
+            for part in 1..=4 {
+                let (x, y) = (x + (to.0 - x) * part / 4, y + (to.1 - y) * part / 4);
+                system.push_pointer(PointerEvent::Move { x, y });
+                system.run(Some(system.steps() + 1_000_000))?;
+            }
+            keep(&format!("parts-{n}"), &system.picture());
+            n += 1;
+            let (x, y) = to;
+            system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+            system.run(Some(system.steps() + 5_000_000))
+        };
+        // A text, a button under it, and that dragged over it.
+        drag(system, (195, 163), (353, 153))?;
+        drag(system, (195, 186), (353, 200))?;
+        drag(system, (315, 188), (315, 148))?;
+        // A row, taken back.
+        drag(system, (195, 97), (353, 230))?;
+        input.type_in(b"\x1bz");
+        system.run(Some(system.steps() + 5_000_000))?;
+        // The button gets commands that fail, and is tried.
+        input.type_in(b"\t\t\t\techo not today >&2; false\x1bt");
+        system.run(Some(system.steps() + 40_000_000))?;
+        input.type_in(b"\r");
+        system.run(Some(system.steps() + 10_000_000))?;
+        keep("parts-4", &system.picture());
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    for said in [
+        "  text: not today\n  button \"Go On\"",
+        "\nwindow \"Untitled\"\n  button \"Button\", has the keys\n  text: Text\n",
+        "\n  drawing \"Untitled\": button \"Button\", 2 of 3\n    button \"Button\"\n    text: Text\n",
+    ] {
+        assert!(output.contains(said), "{said}\nis not in\n{output}");
+    }
+}
+
+/// A window that a file describes: its commands when it opens, the items of a list, trits
+/// that follow each other, and commands that fail (ADR-0111, and the tutorial).
+#[test]
+fn a_file_is_a_window() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"mkdir -p Apps/Sign.app; cat >Apps/Sign.app/Sign <<'END'\n\
+exec window \"$0\" \"$@\"\n\nwindow \"Sign\"\n  : lines_items=$(ls /apps | head -n 2); pwd >place\n  \
+trits \"Number\" name=n value=6 count=5\n    : other=$((-n))\n  \
+trits \"Turned\" name=other value=-6 count=5\n  list name=lines lines=3\n  \
+field \"Celsius\" name=celsius value=cold\n    : result=\"$((celsius * 9 / 5 + 32)) F\"\n  \
+text name=result\nEND\n\
+chmod 755 Apps/Sign.app/Sign; cat >all <<'END'\n\
+Apps/Sign.app/Sign & sleep 60; describe Sign; cat Apps/Sign.app/place\nEND\n\
+windows sh all >said 2>&1; cat said; window all; echo $?; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(30_000_000))?;
+        input.type_in(b"+");
+        system.run(Some(system.steps() + 6_000_000))?;
+        keep("sign-0", &system.picture());
+        system.run(Some(system.steps() + 10_000_000))?;
+        input.type_in(b"\t\t\t\r");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    let said = "\nwindow \"Sign\": Celsius: 1: arithmetic: 'cold' is not a number\n  \
+         text: Celsius: 1: arithmetic: 'cold' is not a number\n  button \"Go On\", has the keys\n\
+         menu \"Sign\"\n  | Windows, has more\n  | Quit, Alt Q\n\
+         window \"Sign\"\n  text: Number\n  trits \"Number\": 001T1, at t0\n  \
+         text: Turned\n  trits \"Turned\": 00T1T, at t0\n  \
+         list: none of 2\n    | Calculator.app\n    | Edit.app\n  \
+         text: Celsius\n  text field \"Celsius\": cold, has the keys\n\
+         /home/me/Apps/Sign.app\n";
+    assert!(output.contains(said), "{output}");
+    assert!(
+        output.contains("\nwindow: there is no window in it\n1\n"),
+        "{output}"
+    );
 }
 
 /// Every document of the system disk can be read and laid out, and a link to a
@@ -3635,8 +3785,9 @@ fn the_calculator_and_the_trits() {
                 system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             })?;
             check(system, format!("apps-click-{i}"), took)?;
-            // The first was at 980 000 before ADR-0085, and is at 1 000 000.
-            assert!(took < 1_100_000, "a click: {took}");
+            // The first took 980 000 until M28e, and takes 1 120 000: 40 000 of them
+            // ask whether the menu still says what can be done.
+            assert!(took < 1_150_000, "a click: {took}");
         }
         input.type_in(b"\x03");
         system.run(Some(system.steps() + LIMIT))

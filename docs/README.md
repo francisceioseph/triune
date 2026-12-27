@@ -10,6 +10,12 @@ A self-contained introduction to the ideas TRIUNE is built on. No prior knowledg
 2. [Ternary Logic](foundations/02-ternary-logic.md)
 3. [A Short History of Ternary Computers](foundations/03-history.md)
 
+## Tutorials
+
+Each makes something with the system, and grows with it.
+
+1. [A program with a window](tutorial/01-a-program-with-a-window.md)
+
 ## Architecture
 
 - [System Overview](architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together

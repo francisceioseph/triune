@@ -55,6 +55,13 @@ public class TOTextView : TOView {
         self.start();
     }
 
+    // Shows another text, from its start.
+    public func show(_ t: TOLines) {
+        _text = t;
+        self.start();
+        self.layout();
+    }
+
     // At the start, as for another text.
     public func start() {
         _line = 0;

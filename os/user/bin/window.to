@@ -1,0 +1,71 @@
+// window: shows a window that a file describes, and runs the commands of its parts
+// (milestone M28, ADR-0111). Interface Builder writes such files. One is a program: its
+// first line gives it to the shell, which runs window with its path.
+module Main;
+
+import Bundle;
+import Image;
+import Interface;
+import Link;
+import Programs;
+import System;
+import Transfer;
+import TUI;
+import Views;
+
+class WindowProgram : TOProgram {
+    private TOInterfaceWindow? window;
+
+    // It has one window, whoever asks.
+    func open(path p: TOString?) {
+        guard let there = window else {
+            return;
+        }
+        self.show(there);
+    }
+
+    func begin(_ w: TOInterfaceWindow) {
+        window = w;
+        self.open(w);
+    }
+
+    func draw() {
+        super.draw();
+        self.interval = window?.shown?.isBusy() ? 1 : 0;
+    }
+
+    func tick() {
+        window?.shown?.look();
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    if (arguments.count() < 2) {
+        try? TOFile.standardError().write("usage: window file\n");
+        return 2;
+    }
+    TOString path = arguments.at(1);
+    TOPart? made = nil;
+    do {
+        TOString here = try TOPath.current();
+        path = path.hasPrefix("/") ? path : TOPath.joining(here, path);
+        TOData text = try TOFile.contents(of: path);
+        made = try parsedInterface(text.string());
+    } catch let e {
+        e.report(program: "window");
+        return 1;
+    }
+    guard let root = made else {
+        return 1;
+    }
+    // Its name is that of the bundle, which the path of the file says.
+    TOArray<TOString> own = TOProcess.variable(named: linkVariable) == nil ? arguments : [path];
+    guard let link = connectProgram(TOPath.last(of: path), own) else {
+        return 1;
+    }
+    WindowProgram program = WindowProgram(name: TOPath.last(of: path), link: link);
+    program.begin(TOInterfaceWindow(root, folder: TOTransfer.folder(of: path)));
+    program.run();
+    return 0;
+}
