@@ -1,0 +1,40 @@
+""
+"" [0 0 0 0 a < b & c & <AB&#0;&#xD800;&#99999999;é]
+"One & <b> two" [0 0 0 0#x word] [0 0 0 0#y next]
+"" [0 2 0 0 Two] [0 3 0 0 Three] [0 0 0 0 rest]
+"" [0 0 1 0 • a] [0 0 2 0 - b] [0 0 1 0 • ] [0 0 1 0 • c] [0 0 0 0 d]
+"" [0 0 1 0 5. a] [0 0 1 0 6. b] [0 0 1 0 • alone]
+"" [0 0 0 0 bold] [0 0 0 0 on off one two none -> 1 1]
+"" [3 0 0 0 a | b/in] [0 0 0 0 Name] [0 0 0 0 after]
+""
+"" [1 0 0 0 / a    b] [1 0 0 0 open]
+"" [0 0 0 0 x]
+"" [0 0 0 0 c]
+"" [0 0 0 0 q[p]/r/s -> a&b]
+"" [0 0 0 0 <]
+""
+""
+"" [0 0 0 0 a] [0 0 0 1 b] [0 0 0 0 c]
+http://one +  = http://one/
+HTTP://one:8000/a/b?c#d + e = http://one:8000/a/e
+http://one/a/b?c + ?e = http://one/a/b?e
+http://one/a/b?c + #e = http://one/a/b?c#e
+http://one/a/b/ + ../../../x/./y/.. = http://one/x/
+http://one/a/b + /c//d/. = http://one/c//d/
+http://one/a + //two:81/b = http://two:81/b
+http://one/a + http://two?x = http://two/?x
+http://one/a + https://two = nothing
+http://one/a + mailto:me = nothing
+http://one/a + b c = nothing
+http://one:0/ + a = no address
+http://one:x/ + a = no address
+http://:80/ + a = no address
+http://o
+X/ + a = no address
+ftp://one/ + a = no address
+a%20b%2f: a b/, a%2520b%252f
+é "%: nothing, %C3%A9%20%22%25
+%zz: nothing, %25zz
+%00: nothing, %2500
+%2: nothing, %252
+all read

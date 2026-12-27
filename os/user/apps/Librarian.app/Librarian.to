@@ -3,10 +3,14 @@
 //
 // The documents are in /usr/share/doc/triune, and its file Contents lists them. A
 // click on a link goes to the document it names; Back returns. What is looked for
-// may have any case, and Enter again goes to the next place in the document.
+// may have any case, and Enter again goes to the next place in the document. An
+// address there, such as http://one/, shows that page of another machine, which httpd
+// can serve; a page may be HTML, Markdown or plain text.
 module Main;
 
 import Controls;
+import HTML;
+import HTTP;
 import Icons;
 import Link;
 import Markdown;
@@ -18,6 +22,8 @@ import Views;
 
 private TOString documents = "/usr/share/doc/triune";
 private TOString everything = "Everything";
+// The most octets of a page of another machine.
+private const int largestPage = 1000000;
 
 // A line of Contents.
 class Document {
@@ -43,6 +49,60 @@ class Place {
         super.init();
         _path = p;
         _top = n;
+    }
+}
+
+// A page of another machine, as a task gets it.
+frozen class Fetched {
+    // Where it came from in the end.
+    readonly TOString address;
+    readonly TOString kind;
+    readonly TOString text;
+    // What went wrong, or an empty text.
+    readonly TOString trouble;
+
+    init(_ a: TOString, kind k: TOString, text t: TOString, trouble w: TOString) {
+        super.init();
+        _address = a;
+        _kind = k;
+        _text = t;
+        _trouble = w;
+    }
+}
+
+// Whether a page of this kind can be shown.
+private func isReadable(_ kind: TOString) -> bool {
+    return kind.length() == 0 || kind.hasPrefix("text/") || kind.isEqual("application/xhtml+xml");
+}
+
+// Gets a page. It may take long: a task runs it.
+private func fetched(_ where: TOString) -> Fetched {
+    guard let address = TOPageAddress.from(where) else {
+        return Fetched(where, kind: "", text: "", trouble: "\(where) is no address that can be shown");
+    }
+    do {
+        TOReply r = try TOWeb.get(address);
+        TOString from = r.address.description();
+        if (r.status != 200) {
+            return Fetched(from, kind: "", text: "", trouble: "\(from): \(r.status) \(r.words)");
+        }
+        if (!isReadable(r.kind())) {
+            return Fetched(from, kind: "", text: "", trouble: "\(from) is \(r.kind()), which cannot be shown here");
+        }
+        TOData all = TOData();
+        for (;;) {
+            TOData? part = try r.read();
+            guard let d = part else {
+                break;
+            }
+            all.append(d);
+            if (all.count() > largestPage || TOTask.isCancelled()) {
+                return Fetched(from, kind: "", text: "", trouble: "\(from) is too large");
+            }
+        }
+        return Fetched(from, kind: r.kind(), text: all.string(), trouble: "");
+    } catch let e {
+        return Fetched(where, kind: "", text: "", trouble: e.description());
     }
 }
 
@@ -85,6 +145,13 @@ class LibrarianWindow : TOScene {
     private TOString searched;
     private TONode? field;
     private TOString said;
+    // Runs the tasks.
+    weak TOProgram? owner;
+    // The page on its way: its task, and a number that tells it from those before.
+    private TOTaskGroup<id>? coming;
+    private int asked;
+    // Where the links of the page begin: its own address, or that of its <base>.
+    private TOPageAddress? base;
 
     init() {
         super.init(title: "Librarian");
@@ -170,6 +237,10 @@ class LibrarianWindow : TOScene {
             self.list(section: section);
             return;
         }
+        if (t.hasPrefix("http://") || t.hasPrefix("https://")) {
+            self.go(to: t, anchor: "");
+            return;
+        }
         if (t.isEqual(searched)) {
             page.find(t, again: true);
             self.changed();
@@ -234,17 +305,109 @@ class LibrarianWindow : TOScene {
         }
     }
 
+    // Asks another machine for a page, to show it from line top. What shows stays until
+    // it is here; then act runs.
+    private func fetch(_ where: TOString, top: int, then act: () -> void) {
+        guard let program = _owner else {
+            return;
+        }
+        asked++;
+        int mine = asked;
+        coming?.cancel();
+        said = "Asking for \(where) …";
+        self.changed();
+        coming = program.perform(async { () -> id in
+            return fetched(where);
+        }, then: { [weak self] (made: id) in
+            self?.arrive((Fetched)made, mine, top, act);
+        });
+    }
+
+    // Shows what came, unless something else was asked for since.
+    private func arrive(_ f: Fetched, _ number: int, _ top: int, _ act: () -> void) {
+        if (number != asked) {
+            return;
+        }
+        coming = nil;
+        said = f.trouble;
+        if (f.trouble.length() == 0) {
+            act();
+            self.show(text: f.text, kind: f.kind, at: f.address);
+            TOString place = base?.place ?? "";
+            if (place.length() > 0) {
+                page.scroll(toAnchor: place);
+            }
+            if (top > 0) {
+                page.scroll(to: top);
+            }
+        }
+        self.mark();
+    }
+
+    // Shows the text of a document that came from p.
+    private func show(text t: TOString, kind k: TOString, at p: TOString) {
+        TOArray<TOString> parts = p.components(separatedBy: "/");
+        TOString name = parts.at(parts.count() - 1);
+        path = p;
+        base = TOPageAddress.from(p);
+        self.title = base != nil && name.length() > 0 ? name : base != nil ? p : "Librarian";
+        if (k.isEqual("text/markdown") || name.contains(".md")) {
+            page.show(markdownBlocks(t));
+        } else if (k.isEqual("text/html") || k.isEqual("application/xhtml+xml") || name.hasSuffix(".html")) {
+            TOHTMLPage read = TOHTMLPage(t);
+            page.show(read.blocks);
+            self.title = read.title.length() > 0 ? read.title : self.title;
+            if (read.base.length() > 0) {
+                base = base?.following(read.base) ?? base;
+            }
+        } else if (base != nil) {
+            // Its lines are as they should be.
+            TOPageBlock b = TOPageBlock(kind: pageCode);
+            TOArray<TOString> lines = t.components(separatedBy: "\n");
+            for (int i = 0; i < lines.count(); i++) {
+                b.add(lines.at(i).withoutNewLine(), style: styleFixed, link: nil);
+            }
+            page.show([b]);
+        } else {
+            page.show(plainBlocks(t, name));
+        }
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).path.isEqual(p)) {
+                self.title = all.at(i).title;
+            }
+        }
+    }
+
+    // Puts the present place among those to go back to.
+    private func leave(_ here: Place) {
+        if (here.path.length() > 0) {
+            backs.add(here);
+        }
+        forwards = TOArray();
+    }
+
+    private func leaveHere() {
+        self.leave(Place(path, page.top));
+    }
+
     // Opens a document as the next one after what shows.
     func go(to p: TOString, anchor a: TOString) {
+        if (p.contains("://")) {
+            self.fetch(p, top: 0, then: { [weak self] () in
+                self?.leaveHere();
+            });
+            return;
+        }
+        // Whatever was asked for before is wanted no more.
+        asked++;
         Place here = Place(path, page.top);
         bool first = path.length() == 0;
         if (!p.isEqual(path) && !self.load(p)) {
             return;
         }
         if (!first) {
-            backs.add(here);
+            self.leave(here);
         }
-        forwards = TOArray();
         if (a.length() > 0 && !page.scroll(toAnchor: a)) {
             said = "There is no heading #\(a)";
         }
@@ -263,22 +426,21 @@ class LibrarianWindow : TOScene {
             self.changed();
             return false;
         }
-        path = p;
-        bool manual = !p.contains(".md");
-        TOArray<TOString> parts = p.components(separatedBy: "/");
-        page.show(manual ? plainBlocks(text, parts.at(parts.count() - 1)) : markdownBlocks(text));
-        self.title = "Librarian";
-        for (int i = 0; i < all.count(); i++) {
-            if (all.at(i).path.isEqual(p)) {
-                self.title = all.at(i).title;
-            }
-        }
+        self.show(text: text, kind: "", at: p);
         return true;
     }
 
     private func follow(_ link: TOString) {
-        if (link.contains("://") || link.hasPrefix("mailto:")) {
-            said = "\(link) is not on this machine";
+        TOPageAddress? there = base != nil ? base?.following(link) : TOPageAddress.from(link);
+        if (link.hasPrefix("#") && page.scroll(toAnchor: link.substring(from: 1))) {
+            return;
+        }
+        if (there != nil) {
+            self.go(to: there?.description() ?? "", anchor: "");
+            return;
+        }
+        if (base != nil || link.contains("://") || link.hasPrefix("mailto:")) {
+            said = "\(link) cannot be shown here";
             self.changed();
             return;
         }
@@ -303,7 +465,16 @@ class LibrarianWindow : TOScene {
         }
         Place next = a.at(a.count() - 1);
         Place here = Place(path, page.top);
+        if (next.path.contains("://") && !next.path.isEqual(path)) {
+            // The lists change when the page is here.
+            self.fetch(next.path, top: next.top, then: { () in
+                a.removeLast();
+                b.add(here);
+            });
+            return;
+        }
         a.removeLast();
+        asked++;
         if (next.path.isEqual(path) || self.load(next.path)) {
             b.add(here);
             page.scroll(to: next.top);
@@ -356,7 +527,7 @@ class LibrarianWindow : TOScene {
     func body() -> TONode {
         TONode search = TOField(words, changed: { [weak self] (t: TOString) in
             self?.type(t);
-        }).hint("Find in \(sections.at(section))").submit({ [weak self] () in
+        }).hint("Find in \(sections.at(section)), or http://…").submit({ [weak self] () in
             self?.searchTyped();
         }).key("search").called("Find").width(28);
         field = search;
@@ -394,6 +565,7 @@ class LibrarianProgram : TOProgram {
     private func window() -> LibrarianWindow {
         guard let there = shown else {
             LibrarianWindow w = LibrarianWindow();
+            w.owner = self;
             shown = w;
             self.open(w);
             return w;

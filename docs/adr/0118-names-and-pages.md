@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-27
-- **Affects:** `<netdb.h>`, the module `HTTP`, `System`, the utilities `fetch`, `httpd` and `named`, the user `nobody`
+- **Affects:** `<netdb.h>`, the module `HTTP`, `System`, the utilities `fetch`, `httpd` and `named`, the module `HTML`, Librarian, the user `nobody`
 
 ## Context
 
@@ -19,6 +19,8 @@ The project owner delegated this phase, and has not reviewed it yet.
 **HTTP is a module of TObjC, `HTTP`,** in `libkit`: addresses of pages with their relative links, the headers, and the reply, whose body is read in parts. It speaks HTTP/1.1 and opens a connection for each request. It takes the three ways to know where a body ends: its length, chunks, and the end of the connection. It says so when a body ends before it should.
 
 **`httpd` shows a folder.** It answers `GET` and `HEAD`, and forks for each client, eight at most. A name that begins with a dot is not found, so no path leaves the folder. A client has 30 seconds between two parts of its request.
+
+**Librarian shows pages.** Where it says *Find* it takes an address of `http`, too. A page is HTML, Markdown or plain text, by its `Content-Type`; at most 1 000 000 octets. A task gets it, so the window answers meanwhile. The module `HTML` makes of it the same blocks as `Markdown` does: headings, lists, tables, quotations, code and links. It takes any text without an error, and leaves out styles, scripts, forms and pictures.
 
 **Servers do not stay `root`.** Only root may take a port under 1024. `named` and `httpd` take it and then become the user `nobody`, 65534, who owns nothing and cannot log in. `TOProcess.become` does it.
 
@@ -37,6 +39,14 @@ It is simpler, and there are no chunks. Many servers answer it with 1.1 anyway, 
 ### Threads or tasks in `httpd`
 
 A task ends with its scope and shares its memory ([ADR-0115](0115-tasks-and-actors.md)). A process for each client is what a mistake in one cannot leave, and the fork costs less than sending most pages. Files are not values that a task may take, either.
+
+### HTML as its standard reads it
+
+The rules of today say for every wrong text which tree it is, in some hundred pages. Librarian needs no tree. A list of blocks is enough for documents, and the reader has 500 lines.
+
+### A browser of its own
+
+It would show the same pages with the same view, history and search as Librarian.
 
 ### A cache of names
 

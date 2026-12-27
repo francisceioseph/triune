@@ -861,6 +861,8 @@ fn the_system_disk_has_room() {
 /// in `TObjC` takes 164 150 octets more than the one in C did (ADR-0097), and the
 /// kit has grown with bundles, documents and services (ADR-0106 to ADR-0108),
 /// and with the windows that are texts, which took it past 3 100 000 (ADR-0111).
+/// The programs of the network and the pages of HTML took it past 3 300 000
+/// (ADR-0118).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -872,7 +874,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 3_300_000, "{total} octets");
+    assert!(total < 3_400_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -3389,6 +3391,52 @@ fn librarian_finds_what_is_written() {
     ] {
         assert!(output.contains(said), "{said}\nis not in\n{output}");
     }
+}
+
+/// Librarian shows pages of HTML from `httpd`, follows their links, goes back, and
+/// says what it cannot show (milestone M30).
+#[test]
+fn librarian_reads_pages_of_other_machines() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let html = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/page.html"))
+        .expect("the page");
+    let mut session = b"mkdir w w/d; cat >w/index.html <<'END'\n".to_vec();
+    session.extend(html);
+    session.extend(
+        b"END\necho '# Deep' >w/d/deep.md; printf 'one\\n  two\\n' >w/d/plain; echo x >w/d/x.bin\n\
+          httpd -p 8000 w >log &\n\
+          cat >all <<'END'\n\
+          show() { describe Librarian | grep -v '^  list\\|^  *|.*, Alt\\|^    | [TA1-9CGRS]'; }\n\
+          L='/apps/Librarian.app/Librarian'\n\
+          $L http://localhost:8000/ & sleep 120; echo '== keys'; show; kill $!; wait\n\
+          for a in d d/deep.md d/plain d/x.bin nothing; do\n\
+          $L http://localhost:8000/$a & sleep 100; echo \"== $a\"; show; kill $!; wait\ndone\nEND\n\
+          windows sh all >said 2>&1; cat said log; kill %1; exit\n",
+    );
+    let (stop, output) = run_on(disk, 0, &session, |system, input| {
+        while system.picture().pixels[300 * WIDTH_PIXELS as usize + 600].value() != 9841 {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        // The page is there; its first link; and back.
+        settle_desk(system)?;
+        for typed in [b"\x1b[C\r", b"\x1bb"] as [&[u8]; 2] {
+            let before = system.picture();
+            input.type_in(typed);
+            settle_desk_changed(system, &before)?;
+            // The page may come after what says that it was asked for.
+            system.run(Some(system.steps() + 3_000_000))?;
+            settle_desk(system)?;
+            keep("librarian-page", &system.picture());
+        }
+        system.run(Some(system.steps() + 12 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0));
+    let output = output.replace('\r', "");
+    let from = output.find("== keys\n").unwrap_or(0);
+    assert_eq!(&output[from..], include_str!("posix/librarian-pages.out"));
 }
 
 /// Whatever the programs show for the keys has a name for a reader of the screen

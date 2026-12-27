@@ -1,0 +1,106 @@
+// Pages of HTML: what becomes of marks, addresses and their links, and that no text
+// stops the reader.
+module Main;
+
+import HTML;
+import HTTP;
+import Page;
+import System;
+
+cimport "stdio.h";
+cimport "string.h";
+
+func show(_ text: TOString) {
+    TOHTMLPage page = TOHTMLPage(text);
+    TOFile out = TOFile.standardOutput();
+    try? out.write("\"\(page.title)\"");
+    for (int i = 0; i < page.blocks.count(); i++) {
+        TOPageBlock b = page.blocks.at(i);
+        TOString words = b.plain().components(separatedBy: "\n").joined(separator: "/");
+        TOString before = b.marker != nil ? "\(b.marker ?? "") " : "";
+        TOString mark = b.anchor != nil ? "#\(b.anchor ?? "")" : "";
+        TOString links = b.links.count() > 0 ? " -> \(b.links.joined(separator: " "))" : "";
+        try? out.write(" [\(b.kind) \(b.level) \(b.indent) \(b.quotes)\(mark) \(before)\(words)\(links)]");
+    }
+    try? out.write("\n");
+}
+
+func follow(_ from: TOString, _ link: TOString) {
+    TOPageAddress? base = TOPageAddress.from(from);
+    TOPageAddress? to = base?.following(link);
+    TOString said = base == nil ? "no address" : to == nil ? "nothing" : to?.description() ?? "";
+    printf(c"%s + %s = %s\n", from.cString(), link.cString(), said.cString());
+}
+
+func coded(_ s: TOString) {
+    TOString? plain = percentDecoded(s);
+    printf(c"%s: %s, %s\n", s.cString(), (plain ?? "nothing").cString(), percentEncoded(s).cString());
+}
+
+func main() -> int {
+    show("");
+    show("a < b & c &amp &lt;&#65;&#x42;&#0;&#xD800;&#99999999;&eacute;");
+    show("<title>One &amp; <b> two </title><p id=x>word<p><a name=y></a>next");
+    show("<h2>Two<h3>Three</h3>rest");
+    show("<ul><li>a<ul><li>b</ul><li><li>c</ul></ul>d");
+    show("<ol start=5><li>a<li>b</ol><li>alone");
+    show("<b>bold<p>on</b> off</b> <a href=1>one <i>two</i></a> <a>none</a>");
+    show("<table><caption>Name<tr></tr><tr><td>a<td>b<table><tr><td>in</table>after");
+    show("<table></table><table>");
+    show("<pre>\n\n a\tb\n</pre><pre></pre><pre>open");
+    show("<script>a</b></script>x<style>y<p>z");
+    show("<!-- a > b -->c<!-- d");
+    show("<a href='a&amp;b' href=2>q</a><img alt='p'><img><br><br>r<br>s");
+    show("<");
+    show("</");
+    show("<p a=\"");
+    show("a<blockquote>b</blockquote></blockquote>c");
+
+    follow("http://one", "");
+    follow("HTTP://one:8000/a/b?c#d", "e");
+    follow("http://one/a/b?c", "?e");
+    follow("http://one/a/b?c", "#e");
+    follow("http://one/a/b/", "../../../x/./y/..");
+    follow("http://one/a/b", "/c//d/.");
+    follow("http://one/a", "//two:81/b");
+    follow("http://one/a", "http://two?x");
+    follow("http://one/a", "https://two");
+    follow("http://one/a", "mailto:me");
+    follow("http://one/a", "b c");
+    follow("http://one:0/", "a");
+    follow("http://one:x/", "a");
+    follow("http://:80/", "a");
+    follow("http://o\r\nX/", "a");
+    follow("ftp://one/", "a");
+
+    coded("a%20b%2f");
+    coded("é \"%");
+    coded("%zz");
+    coded("%00");
+    coded("%2");
+
+    // A text with marks, in which each round changes a few octets.
+    char text[400];
+    strcpy(text, c"<html><title>T</title><ul><li>a<ol start=2><li>b</ol></ul><table><tr><th>c<td>d</table><pre>e\n f</pre><h1 id=g>h</h1><blockquote><a href=\"i\">j</a>&amp;<br><!-- k --><script>l</script></blockquote>");
+    const char *some = c"<>/&;\"'= a!-#1hp";
+    int n = (int)strlen(text);
+    int x = 1;
+    long blocks = 0;
+    for (int round = 0; round < 3000; round++) {
+        for (int k = 0; k < 3; k++) {
+            x = (x * 1103 + 12345) % 1048573;
+            int at = x % n;
+            x = (x * 1103 + 12345) % 1048573;
+            text[at] = some[x / 7 % 16];
+        }
+        TOHTMLPage page = TOHTMLPage(TOString(cString: text));
+        for (int i = 0; i < page.blocks.count(); i++) {
+            blocks = blocks + (page.blocks.at(i).plain().length() >= 0 ? 1 : 0);
+        }
+        if (round % 40 == 39) {
+            strcpy(text, c"<html><title>T</title><ul><li>a<ol start=2><li>b</ol></ul><table><tr><th>c<td>d</table><pre>e\n f</pre><h1 id=g>h</h1><blockquote><a href=\"i\">j</a>&amp;<br><!-- k --><script>l</script></blockquote>");
+        }
+    }
+    printf(c"%s\n", blocks > 3000 ? c"all read" : c"few blocks");
+    return 0;
+}

@@ -610,6 +610,17 @@ fn documents_lose_nothing() {
     assert_eq!(output, include_str!("objc/documents.out"));
 }
 
+/// Pages of HTML and their addresses, with 3000 texts that are wrong in some way
+/// (milestone M30).
+#[test]
+fn pages_from_anywhere() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/pages.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 10 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("objc/pages.out"));
+}
+
 /// Windows as texts (ADR-0111): what is read is written again, each mistake has its
 /// line, and the module in `TObjC` compiles.
 #[test]

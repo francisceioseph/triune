@@ -322,7 +322,7 @@ A window that has changes in no file sets `edited`, and its title has a dot. `ma
 
 ## Pages
 
-A **`TOPage`**, of the module [Page](user/lib/to/Page.to), is a text to read, such as a document of Librarian. `show(_:)` takes its blocks.
+A **`TOPage`**, of the module [Page](user/lib/to/Page.to), is a text to read, such as a document of Librarian. `show(_:)` takes its blocks, which `markdownBlocks` of the module [Markdown](user/lib/to/Markdown.to) and `TOHTMLPage` of [HTML](user/lib/to/HTML.to) make.
 
 - A `TOPageBlock` is of kind `pageText`, `pageCode`, `pageRule` or `pageTable`. `add(_:style:link:)` adds words to it, and `rows` has the cells of a table, which are blocks too. `level` makes it a heading, and `indent`, `quotes` and `marker` put it in lists and quotations.
 - The page fills lines with the words, gives the columns of a table the room that they need, and lays itself out again when its width changes. `styleFixed` is for letters of one width.

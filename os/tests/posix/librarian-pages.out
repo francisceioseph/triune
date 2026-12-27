@@ -1,0 +1,87 @@
+== keys
+menu "Librarian"
+  | Windows, has more
+window "Pages & more"
+  button "Back", off
+  button "Forward"
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document": A simple page, has the keys
+    | Words with bold, a link, code a < b −1é &unknown; 1 < 2.
+    | Next line
+    | No end
+    | • One
+    | • Two
+    | more
+    | Quoted
+    | twice
+    | int a = 1;
+    | 
+    | if (a < 2)
+    | [A picture]
+    | Last
+[?1006l[?1000l[0m[?25h[?1049l== d
+menu "Librarian"
+  | Windows, has more
+window "/d/"
+  button "Back", off
+  button "Forward", off
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document": /d/, has the keys
+    | /d/
+    | • ../
+    | • deep.md
+    | • plain
+    | • x.bin
+[?1006l[?1000l[0m[?25h[?1049l== d/deep.md
+menu "Librarian"
+  | Windows, has more
+window "deep.md"
+  button "Back", off
+  button "Forward", off
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document": Deep, has the keys
+    | Deep
+[?1006l[?1000l[0m[?25h[?1049l== d/plain
+menu "Librarian"
+  | Windows, has more
+window "plain"
+  button "Back", off
+  button "Forward", off
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document", has the keys
+    | one
+    |   two
+    | 
+[?1006l[?1000l[0m[?25h[?1049l== d/x.bin
+menu "Librarian"
+  | Windows, has more
+window "Librarian"
+  button "Back", off
+  button "Forward", off
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document", has the keys
+  text: http://localhost:8000/d/x.bin is application/octet-stream, which cannot be shown here
+[?1006l[?1000l[0m[?25h[?1049l== nothing
+menu "Librarian"
+  | Windows, has more
+window "Librarian"
+  button "Back", off
+  button "Forward", off
+  text field "Find"
+  choice "Section": Learn, 2 of 7
+  page "Document", has the keys
+  text: http://localhost:8000/nothing: 404 Not Found
+[?1006l[?1000l[0m[?25h[?1049l127.0.0.1 "GET / HTTP/1.1" 200 700
+127.0.0.1 "GET /d/deep.md HTTP/1.1" 200 7
+127.0.0.1 "GET / HTTP/1.1" 200 700
+127.0.0.1 "GET /d HTTP/1.1" 301 0
+127.0.0.1 "GET /d/ HTTP/1.1" 200 205
+127.0.0.1 "GET /d/deep.md HTTP/1.1" 200 7
+127.0.0.1 "GET /d/plain HTTP/1.1" 200 10
+127.0.0.1 "GET /d/x.bin HTTP/1.1" 200 2
+127.0.0.1 "GET /nothing HTTP/1.1" 404 68

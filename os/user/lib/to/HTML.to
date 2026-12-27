@@ -1,0 +1,531 @@
+// HTML: the blocks of a page from HTML (milestone M30).
+//
+// It reads simple pages, whatever their mistakes: words, headings, lists, tables,
+// quotations, code, lines across and links. It has no styles, scripts, pictures (their
+// words show) or forms. As in all readers of HTML, no text is an error: a mark that
+// it does not know is left out, and one without an end ends with what it is in.
+module HTML;
+
+import Page;
+import System;
+import TUI;
+
+cimport "ctype.h";
+cimport "string.h";
+cimport "strings.h";
+cimport "utf8.h";
+
+// Underlined, in the blue of the look.
+private func linked() -> int {
+    return styleUnderline + colors(colorBlue, 0);
+}
+
+// Whether name is one of the words of list, which has a blank at both ends.
+private func among(_ name: const char *, _ list: const char *) -> bool {
+    size_t n = strlen(name);
+    for (const char *p = strstr(list, name); p; p = strstr(p + 1, name)) {
+        if (p[-1] == ' ' && p[n] == ' ') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The characters of names that are not ASCII, and some that are.
+private const char *names[] = {
+    c"amp", c"&", c"lt", c"<", c"gt", c">", c"quot", c"\"", c"apos", c"'", c"nbsp", c" ",
+    c"copy", c"©", c"reg", c"®", c"middot", c"·", c"bull", c"•", c"hellip", c"…",
+    c"ndash", c"–", c"mdash", c"—", c"minus", c"−", c"times", c"×", c"lsquo", c"‘", c"rsquo", c"’",
+    c"ldquo", c"“", c"rdquo", c"”", c"laquo", c"«", c"raquo", c"»", c"larr", c"←", c"rarr", c"→",
+    c"deg", c"°", c"plusmn", c"±", c"le", c"≤", c"ge", c"≥", c"ne", c"≠", c"sect", c"§",
+    c"aacute", c"á", c"agrave", c"à", c"acirc", c"â", c"atilde", c"ã", c"auml", c"ä", c"ccedil", c"ç",
+    c"eacute", c"é", c"egrave", c"è", c"ecirc", c"ê", c"euml", c"ë", c"iacute", c"í", c"ntilde", c"ñ",
+    c"oacute", c"ó", c"ocirc", c"ô", c"otilde", c"õ", c"ouml", c"ö", c"szlig", c"ß", c"uacute", c"ú",
+    c"uuml", c"ü", (const char *)0
+};
+
+// A list that is open: the number of its next item, or 0 if it has none.
+class Level {
+    int next;
+
+    init(_ n: int) {
+        super.init();
+        _next = n;
+    }
+}
+
+// A page of HTML, read.
+public class TOHTMLPage {
+    public readonly TOArray<TOPageBlock> blocks;
+    public readonly TOString title;
+    // Where links begin that do not say it: the address in <base>, or an empty text.
+    public readonly TOString base;
+    private const char *s;
+    private int n;
+    private int i;
+
+    // Where the words go: a block, or a cell of a table.
+    private TOPageBlock? block;
+    // A blank is due before the next word; and whether the block has words.
+    private bool blank;
+    private bool begun;
+    private TOArray<Level> lists;
+    private TOString? marker;
+    private TOString? anchor;
+    private TOString? link;
+    private int quotes;
+    private int bold;
+    private int fixed;
+    private int heading;
+    private TOPageBlock? table;
+    private TOData? lines;        // of <pre>
+
+    public init(_ text: TOString) {
+        super.init();
+        _blocks = TOArray();
+        _title = "";
+        _base = "";
+        lists = TOArray();
+        s = text.cString();
+        n = text.length();
+        while (i < n) {
+            if ((int)s[i] == '<' && self.isTag()) {
+                self.tag();
+            } else {
+                self.words();
+            }
+        }
+        self.endLines();
+        if (table != nil) {
+            self.endTable();
+        }
+        self.endItem();
+        // text holds the octets of s until here.
+        n = text.length();
+        s = c"";
+    }
+
+    // The words.
+
+    private func words() {
+        int from = i;
+        TOData out = TOData();
+        while (i < n && ((int)s[i] != '<' || !self.isTag())) {
+            if ((int)s[i] == '&') {
+                self.entity(out);
+            } else {
+                int start = i;
+                do {
+                    i++;
+                } while (i < n && (int)s[i] != '<' && (int)s[i] != '&');
+                out.append(octets: s + start, count: i - start);
+            }
+        }
+        if (i > from) {
+            self.add(out);
+        }
+    }
+
+    // Adds text, with each stretch of blanks as one, and none at the start of a block.
+    private func add(_ text: TOData) {
+        guard let code = lines else {
+            const char *t = (const char *)text.octets();
+            int count = text.count();
+            TOData out = TOData();
+            for (int k = 0; k < count; k++) {
+                int c = (int)(unsigned char)t[k];
+                if (isspace(c)) {
+                    blank = true;
+                    continue;
+                }
+                if (blank && begun) {
+                    out.append(octets: c" ", count: 1);
+                }
+                blank = false;
+                begun = true;
+                out.append(octets: t + k, count: 1);
+            }
+            if (out.count() > 0) {
+                int style = heading > 0 || bold > 0 ? styleBold : 0;
+                style = style + (fixed > 0 ? styleFixed : 0) + (link != nil ? linked() : 0);
+                self.here().add(octets: (const char *)out.octets(), count: out.count(), style: style, link: link);
+            }
+            return;
+        }
+        code.append(text);
+    }
+
+    private func here() -> TOPageBlock {
+        guard let b = block else {
+            return self.start(pageText);
+        }
+        return b;
+    }
+
+    private func start(_ kind: int) -> TOPageBlock {
+        TOPageBlock b = TOPageBlock(kind: kind);
+        b.indent = lists.count();
+        b.quotes = quotes;
+        b.level = heading;
+        b.marker = marker;
+        b.anchor = anchor;
+        marker = nil;
+        anchor = nil;
+        _blocks.add(b);
+        block = b;
+        return b;
+    }
+
+    // The same where an item ends: without words it shows its mark.
+    private func endItem() {
+        if (table == nil && marker != nil) {
+            self.start(pageText);
+        }
+        self.end();
+    }
+
+    // Ends a block. In a table the words of one cell stay together.
+    private func end() {
+        if (table != nil) {
+            blank = true;
+            return;
+        }
+        block = nil;
+        begun = false;
+        blank = false;
+    }
+
+    private func entity(_ out: TOData) {
+        int end = i + 1;
+        while (end < n && end - i < 12 && (isalnum((int)(unsigned char)s[end]) || (int)s[end] == '#')) {
+            end++;
+        }
+        int next = end < n && (int)s[end] == ';' ? end + 1 : end;
+        TOString name = TOString(octets: s + i + 1, count: end - i - 1);
+        int c = 0;
+        if (name.hasPrefix("#")) {
+            bool hexadecimal = name.hasPrefix("#x") || name.hasPrefix("#X");
+            for (int k = hexadecimal ? 2 : 1; k < name.length() && c < 1114112; k++) {
+                int d = name.octet(at: k);
+                d = d <= '9' ? d - '0' : tolower(d) - 'a' + 10;
+                if (d < 0 || d >= (hexadecimal ? 16 : 10)) {
+                    c = 0;
+                    break;
+                }
+                c = c * (hexadecimal ? 16 : 10) + d;
+            }
+            if (c >= 32 && c < 1114112 && (c < 55296 || c > 57343)) {
+                char four[4];
+                out.append(octets: four, count: utf8_put(four, c));
+                i = next;
+                return;
+            }
+        }
+        for (int k = 0; names[k]; k = k + 2) {
+            if (strcmp(names[k], name.cString()) == 0) {
+                out.append(octets: names[k + 1], count: (int)strlen(names[k + 1]));
+                i = next;
+                return;
+            }
+        }
+        out.append(octets: c"&", count: 1);
+        i++;
+    }
+
+    // The marks.
+
+    private func isTag() -> bool {
+        int c = i + 1 < n ? (int)(unsigned char)s[i + 1] : 0;
+        return isalpha(c) || c == '/' || c == '!' || c == '?';
+    }
+
+    // Goes on after the next of these words, or to the end.
+    private func skip(past end: const char *) {
+        int k = (int)strlen(end);
+        while (i < n && strncasecmp(s + i, end, k) != 0) {
+            i++;
+        }
+        i = i + k > n ? n : i + k;
+    }
+
+    private func tag() {
+        if (strncmp(s + i, c"<!--", 4) == 0) {
+            i = i + 4;
+            self.skip(past: c"-->");
+            return;
+        }
+        if ((int)s[i + 1] == '!' || (int)s[i + 1] == '?') {
+            self.skip(past: c">");
+            return;
+        }
+        bool ends = (int)s[i + 1] == '/';
+        i = i + (ends ? 2 : 1);
+        char name[16];
+        int k = 0;
+        while (i < n && isalnum((int)(unsigned char)s[i])) {
+            if (k < 15) {
+                name[k] = (char)tolower((int)(unsigned char)s[i]);
+                k++;
+            }
+            i++;
+        }
+        name[k] = 0;
+        TODictionary<TOString, TOString> values = self.attributes();
+        if (k == 0) {
+            return;
+        }
+        if (ends) {
+            self.close(name);
+            return;
+        }
+        TOString? mark = values.object(forKey: "id") ?? (strcmp(name, c"a") == 0 ? values.object(forKey: "name") : nil);
+        self.open(name, values, mark);
+    }
+
+    // What follows the name of a mark, up to its ">".
+    private func attributes() -> TODictionary<TOString, TOString> {
+        TODictionary<TOString, TOString> out = TODictionary();
+        while (i < n && (int)s[i] != '>') {
+            if (isspace((int)(unsigned char)s[i]) || (int)s[i] == '/' || (int)s[i] == '=') {
+                i++;
+                continue;
+            }
+            int from = i;
+            while (i < n && !isspace((int)(unsigned char)s[i]) && (int)s[i] != '=' && (int)s[i] != '>' && (int)s[i] != '/') {
+                i++;
+            }
+            TOString name = TOString(octets: s + from, count: i - from).lowercased();
+            while (i < n && isspace((int)(unsigned char)s[i])) {
+                i++;
+            }
+            if (i >= n || (int)s[i] != '=') {
+                continue;
+            }
+            i++;
+            while (i < n && isspace((int)(unsigned char)s[i])) {
+                i++;
+            }
+            int quote = i < n && ((int)s[i] == '"' || (int)s[i] == '\'') ? (int)s[i] : 0;
+            if (quote != 0) {
+                i++;
+            }
+            TOData value = TOData();
+            while (i < n && (quote != 0 ? (int)s[i] != quote : !isspace((int)(unsigned char)s[i]) && (int)s[i] != '>')) {
+                if ((int)s[i] == '&') {
+                    self.entity(value);
+                } else {
+                    value.append(octets: s + i, count: 1);
+                    i++;
+                }
+            }
+            if (quote != 0 && i < n) {
+                i++;
+            }
+            if (out.object(forKey: name) == nil) {
+                out.set(value.string(), forKey: name);
+            }
+        }
+        i++;
+        return out;
+    }
+
+    private func open(_ name: const char *, _ values: TODictionary<TOString, TOString>, _ mark: TOString?) {
+        if (among(name, c" script style template svg ")) {
+            TOString over = "</\(TOString(cString: name))";
+            self.skip(past: over.cString());
+            self.skip(past: c">");
+            return;
+        }
+        if (strcmp(name, c"title") == 0) {
+            TOData out = TOData();
+            while (i < n && strncasecmp(s + i, c"</title", 7) != 0) {
+                if ((int)s[i] == '&') {
+                    self.entity(out);
+                } else {
+                    out.append(octets: s + i, count: 1);
+                    i++;
+                }
+            }
+            _title = out.string().words().joined(separator: " ");
+            return;
+        }
+        if (strcmp(name, c"base") == 0) {
+            _base = values.object(forKey: "href") ?? "";
+            return;
+        }
+        self.begin(name, values);
+        // What it names is what comes next, or the words it is among.
+        if (mark != nil) {
+            guard let b = block else {
+                anchor = mark;
+                return;
+            }
+            if (b.anchor == nil) {
+                b.anchor = mark;
+            }
+        }
+    }
+
+    private func begin(_ name: const char *, _ values: TODictionary<TOString, TOString>) {
+        if (strcmp(name, c"a") == 0) {
+            link = values.object(forKey: "href");
+        } else if (among(name, c" b strong em i cite dfn var ")) {
+            bold++;
+        } else if (among(name, c" code tt kbd samp ")) {
+            fixed++;
+        } else if (strcmp(name, c"img") == 0) {
+            TOString alt = values.object(forKey: "alt") ?? "";
+            if (alt.length() > 0) {
+                self.add(TOData(string: "[\(alt)]"));
+            }
+        } else if (strcmp(name, c"br") == 0) {
+            if (lines != nil) {
+                self.add(TOData(string: "\n"));
+            } else if (table != nil) {
+                blank = true;
+            } else if (begun) {
+                self.here().add("\n", style: 0, link: nil);
+                begun = false;
+                blank = false;
+            }
+        } else if (strcmp(name, c"pre") == 0 && table == nil) {
+            self.endLines();
+            self.end();
+            lines = TOData();
+            // A line that ends at once is no line.
+            if (i < n && (int)s[i] == '\n') {
+                i++;
+            }
+        } else if (strcmp(name, c"hr") == 0 && table == nil) {
+            self.end();
+            self.start(pageRule);
+            self.end();
+        } else if (strlen(name) == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6') {
+            self.end();
+            heading = table == nil ? name[1] - '0' : 0;
+        } else if (among(name, c" ul ol menu dir dl ")) {
+            self.endItem();
+            TOString first = values.object(forKey: "start") ?? "1";
+            lists.add(Level(strcmp(name, c"ol") == 0 ? first.isInteger() ? (int)first.longValue() : 1 : 0));
+        } else if (strcmp(name, c"li") == 0 && table == nil) {
+            self.endItem();
+            if (lists.count() == 0) {
+                lists.add(Level(0));
+            }
+            Level l = lists.at(lists.count() - 1);
+            marker = l.next != 0 ? "\(l.next)." : lists.count() % 2 == 1 ? "•" : "-";
+            l.next = l.next != 0 ? l.next + 1 : 0;
+        } else if (strcmp(name, c"blockquote") == 0) {
+            self.end();
+            quotes++;
+        } else if (strcmp(name, c"table") == 0 && table == nil) {
+            self.endLines();
+            self.end();
+            table = self.start(pageTable);
+            block = nil;
+        } else if (strcmp(name, c"tr") == 0) {
+            self.endCell();
+            table?.rows?.add(TOArray());
+        } else if (strcmp(name, c"td") == 0 || strcmp(name, c"th") == 0) {
+            self.beginCell(strcmp(name, c"th") == 0);
+        } else if (!among(name, c" span font small big sub sup u s abbr time label q mark a wbr ")) {
+            // Any other begins a paragraph, as p, div, section, dt, dd and option do.
+            self.end();
+        }
+    }
+
+    private func close(_ name: const char *) {
+        if (strcmp(name, c"a") == 0) {
+            link = nil;
+        } else if (among(name, c" b strong em i cite dfn var ")) {
+            bold = bold > 0 ? bold - 1 : 0;
+        } else if (among(name, c" code tt kbd samp ")) {
+            fixed = fixed > 0 ? fixed - 1 : 0;
+        } else if (strcmp(name, c"pre") == 0) {
+            self.endLines();
+        } else if (strlen(name) == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6') {
+            self.end();
+            heading = 0;
+        } else if (among(name, c" ul ol menu dir dl ")) {
+            self.endItem();
+            if (lists.count() > 0) {
+                lists.removeLast();
+            }
+        } else if (strcmp(name, c"blockquote") == 0) {
+            self.end();
+            quotes = quotes > 0 ? quotes - 1 : 0;
+        } else if (strcmp(name, c"table") == 0) {
+            self.endTable();
+        } else if (among(name, c" td th tr ")) {
+            self.endCell();
+        } else if (!among(name, c" span font small big sub sup u s abbr time label q mark wbr br ")) {
+            self.end();
+        }
+    }
+
+    // Code, line by line.
+    private func endLines() {
+        guard let code = lines else {
+            return;
+        }
+        lines = nil;
+        TOArray<TOString> all = code.string().components(separatedBy: "\n");
+        int count = all.count();
+        while (count > 0 && all.at(count - 1).withoutNewLine().length() == 0) {
+            count--;
+        }
+        if (count > 0) {
+            TOPageBlock b = self.start(pageCode);
+            for (int k = 0; k < count; k++) {
+                b.add(all.at(k).components(separatedBy: "\t").joined(separator: "    ").withoutNewLine(),
+                      style: styleFixed, link: nil);
+            }
+        }
+        self.end();
+    }
+
+    private func beginCell(_ head: bool) {
+        guard let t = table else {
+            self.end();
+            return;
+        }
+        self.endCell();
+        if (t.rows.count() == 0) {
+            t.rows.add(TOArray());
+        }
+        TOPageBlock cell = TOPageBlock(kind: pageText);
+        t.rows.at(t.rows.count() - 1).add(cell);
+        block = cell;
+        bold = head ? 1 : 0;
+    }
+
+    private func endCell() {
+        if (table == nil) {
+            self.end();
+            return;
+        }
+        // Words between the cells have no place: they go to the last one.
+        begun = false;
+        blank = false;
+        bold = 0;
+    }
+
+    private func endTable() {
+        guard let t = table else {
+            self.end();
+            return;
+        }
+        self.endCell();
+        table = nil;
+        // Without rows that have cells there is nothing to show.
+        for (int r = t.rows.count() - 1; r >= 0; r--) {
+            if (t.rows.at(r).count() == 0) {
+                t.rows.remove(at: r);
+            }
+        }
+        if (t.rows.count() == 0) {
+            _blocks.remove(at: _blocks.index(of: t));
+        }
+        self.end();
+    }
+}

@@ -426,11 +426,11 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] IP, UDP and TCP, and the sockets of POSIX ([ADR-0117](../adr/0117-the-network-in-the-kernel.md))
 - [x] Names, asked for with DNS ([ADR-0118](../adr/0118-names-and-pages.md))
 - [x] A client and a server of HTTP ([ADR-0118](../adr/0118-names-and-pages.md))
-- [ ] A reader of simple pages
+- [x] A reader of simple pages: Librarian, with addresses of `http`
 
 *Open:* encryption. A protocol in the clear is good for teaching and not for the open network, and code for cryptography should be ported and not written here.
 
-**Demo:** two Triune machines on one host: one serves the teaching material, and Librarian reads it on the other.
+**Demo:** two Triune machines on one host: one serves the teaching material, and Librarian reads it on the other. [Tutorial 3](../tutorial/03-two-machines.md) does it step by step. Done.
 
 ### M31: Seeing inside
 
