@@ -1,0 +1,258 @@
+// Fractal: the Mandelbrot set, drawn by tasks on all harts while the window goes on
+// (milestone M29, ADR-0115).
+//
+// Its numbers are ternary (ADR-0102). The points of a picture are 3⁻ᵏ apart, and a
+// click brings a place three times nearer: one trit more, so no point is rounded
+// until the numbers have no trits left.
+module Main;
+
+import Controls;
+import Image;
+import Link;
+import Programs;
+import System;
+import TUI;
+import Views;
+
+// The picture has this many points each way, as squares of 2 × 2 pixels.
+private const int points = 243;
+private const int dot = 2;
+// It is computed in strips of this many rows, each by a task.
+private const int strip = 27;
+private const int strips = 9;
+private const int nearest = 36;      // the trits after the point, at most
+private const int farthest = 4;
+
+// 3⁻ᵏ.
+private func thirds(_ k: int) -> __tdouble {
+    __tdouble d = 1;
+    for (int i = 0; i < k; i++) {
+        d = d / 3;
+    }
+    return d;
+}
+
+// How many steps z² + c takes from 0 to a distance over 2 from it, at most `most`.
+private func steps(_ cx: __tdouble, _ cy: __tdouble, _ most: int) -> int {
+    __tdouble x = 0;
+    __tdouble y = 0;
+    for (int n = 0; n < most; n++) {
+        __tdouble xx = x * x;
+        __tdouble yy = y * y;
+        if (xx + yy > 4) {
+            return n;
+        }
+        y = 2 * x * y + cy;
+        x = xx - yy + cx;
+    }
+    return most;
+}
+
+// The color of a point: black in the set, and around it one that changes with every
+// step, each channel at its own pace.
+private func color(_ n: int, _ most: int) -> tword {
+    if (n >= most) {
+        return -13 * 729 - 13 * 27 - 13;
+    }
+    tword red = (tword)(n * 2 % 27) - 13;
+    tword green = (tword)(n % 27) - 13;
+    tword blue = (tword)((n * 5 + 9) % 27) - 13;
+    return red * 729 + green * 27 + blue;
+}
+
+// The rows from top on of the picture around (x, y), or as many as there was time
+// for before the task was cancelled.
+private func rows(_ x: __tdouble, _ y: __tdouble, _ k: int, _ top: int) -> TOImage {
+    TOImage out = TOImage(width: points, height: strip, color: 0);
+    __tdouble step = thirds(k);
+    int most = 27 * k - 27;
+    for (int row = 0; row < strip && !TOTask.isCancelled(); row++) {
+        __tdouble cy = y + (top + row - points / 2) * step;
+        for (int column = 0; column < points; column++) {
+            int n = steps(x + (column - points / 2) * step, cy, most);
+            out.pixels[row * points + column] = (tryte)color(n, most);
+        }
+    }
+    return out;
+}
+
+// The picture. A click on it calls chosen with the point.
+class PictureView : TOView {
+    readonly TOImage image;
+    ((int, int) -> void)? chosen;
+
+    init() {
+        super.init(row: 0, column: 0, height: points * dot, width: points * dot);
+        _image = TOImage(width: points * dot, height: points * dot, color: 0);
+    }
+
+    func part() -> TOString {
+        return "picture";
+    }
+
+    func spokenValue() -> TOString {
+        return "\(points) points a side";
+    }
+
+    func draw(on screen: TOContext) {
+        screen.drawImage(_image, row: 0, column: 0);
+    }
+
+    // Puts the rows of a strip in their place.
+    func put(_ rows: TOImage, top: int) {
+        for (int row = 0; row < strip; row++) {
+            for (int column = 0; column < points; column++) {
+                tryte p = rows.pixels[row * points + column];
+                tryte *to = _image.pixels + (top + row) * dot * points * dot + column * dot;
+                to[0] = p;
+                to[1] = p;
+                to[points * dot] = p;
+                to[points * dot + 1] = p;
+            }
+        }
+        _image.touch(x: 0, y: top * dot, width: points * dot, height: strip * dot);
+    }
+
+    func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        guard let act = _chosen else {
+            return false;
+        }
+        act(c / dot, r / dot);
+        return true;
+    }
+}
+
+class FractalWindow : TOScene {
+    private weak FractalProgram? owner;
+    private PictureView picture;
+    private TOArray<TOTaskGroup<id>> working;
+    private __tdouble x;
+    private __tdouble y;
+    private int trits;
+    private bool stale;               // the tasks work on a picture nobody wants now
+    private int running;              // how many tasks have not ended
+    private int ready;                // how many strips of the picture are there
+
+    init(for p: FractalProgram) {
+        super.init(title: "Fractal");
+        owner = p;
+        picture = PictureView();
+        picture.label = "Mandelbrot set";
+        working = TOArray();
+        running = 0;
+        picture.chosen = { [weak self] (column: int, row: int) in
+            self?.goTo(column, row);
+        };
+        self.whole();
+    }
+
+    // All of the set, 3 wide.
+    private func whole() {
+        x = -2 / 3.0t;
+        y = 0;
+        trits = farthest;
+        self.begin();
+    }
+
+    private func goTo(_ column: int, _ row: int) {
+        if (trits < nearest) {
+            __tdouble step = thirds(trits);
+            x = x + (column - points / 2) * step;
+            y = y + (row - points / 2) * step;
+            trits++;
+            self.begin();
+        }
+    }
+
+    private func away() {
+        if (trits > farthest) {
+            trits--;
+            self.begin();
+        }
+    }
+
+    // Starts a task for each strip. Those of the picture before stop at their next
+    // row, and what they give is not used. The new ones wait for that, so there are
+    // never more than nine, however fast someone clicks: each takes memory.
+    private func begin() {
+        ready = 0;
+        if (running > 0) {
+            for (int i = 0; i < working.count(); i++) {
+                working.at(i).cancel();
+            }
+            stale = true;
+            self.changed();
+            return;
+        }
+        stale = false;
+        working = TOArray();
+        __tdouble cx = x;
+        __tdouble cy = y;
+        int k = trits;
+        guard let program = owner else {
+            return;
+        }
+        for (int i = 0; i < strips; i++) {
+            int top = i * strip;
+            running++;
+            working.add(program.perform(async { () -> id in
+                return rows(cx, cy, k, top);
+            }, then: { [weak self] (made: id) in
+                self?.take((TOImage)made, top: top);
+            }));
+        }
+        self.changed();
+    }
+
+    private func take(_ rows: TOImage, top: int) {
+        running--;
+        if (stale) {
+            if (running == 0) {
+                self.begin();
+            }
+            return;
+        }
+        picture.put(rows, top: top);
+        ready++;
+        self.changed();
+    }
+
+    func firstView() -> TOView? {
+        return nil;
+    }
+
+    func body() -> TONode {
+        TOString state = ready < strips ? "\(ready) of \(strips) parts" : "Points 3^-\(trits) apart";
+        return TOVStack([
+            TOEmbed(picture).room(1, 61),
+            TOHStack([
+                TOText(state).quiet().fillAcross(),
+                TOPush("Nearer", action: { [weak self] () in
+                    self?.goTo(points / 2, points / 2);
+                }).enabled(trits < nearest),
+                TOPush("Farther", action: { [weak self] () in
+                    self?.away();
+                }).enabled(trits > farthest),
+                TOPush("Whole", action: { [weak self] () in
+                    self?.whole();
+                })
+            ]).spacing(2)
+        ]).spacing(3);
+    }
+}
+
+class FractalProgram : TOProgram {
+    func open(path p: TOString?) {
+        self.open(FractalWindow(for: self));
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Fractal", arguments) else {
+        return 1;
+    }
+    FractalProgram program = FractalProgram(name: "Fractal", link: link);
+    program.run(arguments);
+    return 0;
+}

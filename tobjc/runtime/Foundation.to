@@ -192,7 +192,7 @@ public extension TOString {
 }
 
 // An integer as an object.
-public class TONumber {
+public frozen class TONumber {
     public readonly long longValue;
 
     public init(long value: long) {
@@ -556,5 +556,112 @@ public class TOError {
         TOString line = program.appending(": ").appending(self.description()).appending("\n");
         fflush(stdout);
         write(2, line.cString(), line.length());
+    }
+}
+
+// The elements that an array had, which never change, so that threads can share
+// them if they can share each one (ADR-0115).
+public class TOFrozenArray<Element> {
+    private id *items;
+    private int used;
+
+    public init(_ from: TOArray<Element>) {
+        super.init();
+        used = from.count();
+        items = (id *)malloc((used + 1) * sizeof(id));
+        if (!items) {
+            abort();
+        }
+        for (int i = 0; i < used; i++) {
+            items[i] = to_retain(from.at(i));
+        }
+    }
+
+    public func count() -> int {
+        return used;
+    }
+
+    public func at(_ i: int) -> Element {
+        if (i < 0 || i >= used) {
+            fflush(stdout);
+            fprintf(stderr, c"index %d is outside a frozen array of %d\n", i, used);
+            abort();
+        }
+        return items[i];
+    }
+
+    // A new array of the same elements.
+    public func array() -> TOArray<Element> {
+        TOArray<Element> out = TOArray();
+        for (int i = 0; i < used; i++) {
+            out.add(items[i]);
+        }
+        return out;
+    }
+
+    public func description() -> TOString {
+        return self.array().description();
+    }
+
+    func dealloc() {
+        for (int i = 0; i < used; i++) {
+            to_release(items[i]);
+        }
+        free(items);
+    }
+}
+
+// What a task can ask about itself (ADR-0115).
+public class TOTask {
+    // Whether its result is not wanted any more: a long task asks now and then, and
+    // returns early. Outside every task it is false.
+    public class func isCancelled() -> bool {
+        return to_cancelled();
+    }
+}
+
+// Tasks whose number is known only when the program runs. They end with the group:
+// one whose results nobody asked for is cancelled and waited for (ADR-0115).
+public class TOTaskGroup<Element> {
+    private struct TOWork **tasks;
+    private int used;
+    private int capacity;
+
+    // Starts a task that runs a closure.
+    public func add(_ work: async () -> Element) {
+        if (used == capacity) {
+            capacity = capacity == 0 ? 4 : 2 * capacity;
+            tasks = (struct TOWork **)realloc(tasks, capacity * sizeof(struct TOWork *));
+            if (!tasks) {
+                abort();
+            }
+        }
+        tasks[used++] = to_start_object((id)work);
+    }
+
+    // Waits for every task: their results, in the order in which they were added.
+    public func results() -> TOArray<Element> {
+        TOArray<Element> out = TOArray();
+        for (int i = 0; i < used; i++) {
+            id result = to_await_object(tasks[i]);
+            out.add(result);
+            to_release(result);
+        }
+        return out;
+    }
+
+    // Tells every task that its result is not wanted.
+    public func cancel() {
+        for (int i = 0; i < used; i++) {
+            to_cancel(tasks[i]);
+        }
+    }
+
+    func dealloc() {
+        self.cancel();
+        for (int i = 0; i < used; i++) {
+            to_end(tasks[i]);
+        }
+        free(tasks);
     }
 }

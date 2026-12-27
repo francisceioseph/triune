@@ -80,11 +80,25 @@ impl Ref {
     }
 }
 
+/// What a class promises to threads (ADR-0115).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sharing {
+    /// Nothing: one thread at a time may have its objects.
+    #[default]
+    None,
+    /// `frozen class`: its objects never change once they are made.
+    Frozen,
+    /// `actor`: the methods of an object run one at a time.
+    Actor,
+}
+
 /// A class declaration (§4).
 #[derive(Clone, Debug)]
 pub struct Class {
     /// The class's name.
     pub name: String,
+    /// `frozen class` or `actor`.
+    pub sharing: Sharing,
     /// Its type parameters, as in `TOArray<Element>`: only the
     /// Foundation's collections have them (ADR-0035).
     pub params: Vec<String>,
@@ -305,6 +319,16 @@ pub enum Stmt {
     Throw(Expr, Pos),
     /// `do { … } catch …`, at a position (ADR-0037).
     DoCatch(Vec<Stmt>, Vec<Catch>, Pos),
+    /// `async T x = e;`: a task that computes `e`, whose result has type `T`; it
+    /// throws if `e` begins with `try` (ADR-0115).
+    Async {
+        /// The name of the task.
+        name: String,
+        /// `{ () -> T in return e; }`.
+        work: Box<Closure>,
+        /// Where the name is.
+        pos: Pos,
+    },
     /// `;`.
     Empty,
 }
@@ -435,6 +459,8 @@ pub enum ExprKind {
     Interp(Vec<Part>),
     /// `try e`, `try? e` or `try! e`: a call that may throw (ADR-0037).
     Try(TryKind, Box<Expr>),
+    /// `await e`: the result of a task, or messages to actors (ADR-0115).
+    Await(Box<Expr>),
     /// `[r sel: a …]`: the receiver and the parts of the selector with
     /// their arguments; one part without an argument for a unary selector.
     Message(Box<Expr>, Vec<(String, Option<Expr>)>),
@@ -453,6 +479,11 @@ pub struct Closure {
     pub body: Vec<Stmt>,
     /// The names its capture list makes weak: `[weak self, weak x]`.
     pub weak: Vec<String>,
+    /// `async`: it may run in any thread, so what it captures can be shared
+    /// (ADR-0115).
+    pub apart: bool,
+    /// Whether its body may throw: only that of an `async` declaration.
+    pub throws: bool,
     /// Where it starts.
     pub pos: Pos,
 }
@@ -461,3 +492,6 @@ pub struct Closure {
 /// its [`Ty::args`] are the parameters' types and then the result's
 /// (ADR-0052).
 pub const FUNCTION_TYPE: &str = "->";
+
+/// The same for `async (A, B) -> R` (ADR-0115).
+pub const ASYNC_TYPE: &str = "async";

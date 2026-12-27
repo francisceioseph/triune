@@ -67,6 +67,11 @@ fill M8 7h28q3 0 3 3v24q0 3-3 3h-28q-3 0-3-3v-24q0-3 3-3z
 line M5 15h34M11 21h12M11 27h7
 fill M25 22l16 7-7 3 5 8-4 2-5-8-5 5z
 
+app Fractal 2.5
+fill M24 9l5 5q12-1 12 10q0 11-12 10l-5 5-5-5q-12 1-12-10q0-11 12-10z
+line M24 3v6M24 39v6M1 24h6M41 24h6
+line M24 19v10M19 24h10
+
 # What a program without an icon of its own shows.
 icon Program 2.5
 fill M24 6l17 9v18l-17 9l-17-9v-18z

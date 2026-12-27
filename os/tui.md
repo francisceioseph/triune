@@ -157,6 +157,8 @@ It returns the exit status, 128 plus the signal that ended the program, or 127 i
 
 `watch(_:action:)` of `TOApplication` runs an action whenever a descriptor can be read, or its other side has gone, until `ignore(_:)` ([ADR-0089](../docs/adr/0089-pseudo-terminals-and-terminal.md)). The action reads what there is, once, and the application draws after it. Keys and the mouse come first. At most 14 descriptors can be watched.
 
+`perform(_:then:)` of `TOApplication` runs an `async` closure in a task of its own while the application goes on, and then calls the second closure with the result, in the loop, where views may be changed ([ADR-0115](../docs/adr/0115-tasks-and-actors.md)). It returns a `TOTaskGroup`: `cancel()` asks the work to stop, and the second closure is called all the same. All that an application performs shares one of the 14 descriptors.
+
 ## In pixels
 
 Since milestone M15 the same kit draws on the screen of the full platform ([ADR-0058](../docs/adr/0058-kit-over-pixels.md)). Views do not know which: they draw on a `TOContext`.

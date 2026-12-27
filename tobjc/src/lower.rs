@@ -13,10 +13,10 @@ use std::fmt::Write as _;
 
 use crate::ast::{
     Arg, Catch, Class, Closure, Declarator, Expr, ExprKind, Extension, Func, Init, Item, Method,
-    MethodKind, Module, Part, Protocol, Ref, Stmt, TryKind, VarDecl,
+    MethodKind, Module, Part, Protocol, Ref, Sharing, Stmt, TryKind, VarDecl,
 };
 use crate::classes::{
-    ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
+    ACTOR, ClassInfo, Classes, Ivar, ProtocolInfo, ROOT, Sig, Type, capitalized, selector,
 };
 use crate::diag::{Diag, Pos};
 use crate::interface;
@@ -190,6 +190,13 @@ pub fn lower_keeping(
         }
     }
     conform(&mut classes, &mut m)?;
+    for item in &m.items {
+        if let Item::Class(c) = item
+            && c.sharing == Sharing::Frozen
+        {
+            check_frozen(&classes, c)?;
+        }
+    }
     let interface_text = interface::write(&m);
     for item in &m.items {
         match item {
@@ -592,6 +599,10 @@ fn class_names(m: &Module) -> Vec<String> {
 /// methods: its instance variables and accessors. In an interface
 /// (`iface`), only public properties have accessors that other modules may
 /// name. Returns the superclass's name.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each step adds one part of the class, in order"
+)]
 fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Result<String> {
     if let Some(other) = classes.get(&c.name) {
         return Err(Diag::new(
@@ -611,7 +622,12 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
             ),
         ));
     }
-    let superclass = c.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
+    let root = if c.sharing == Sharing::Actor {
+        ACTOR
+    } else {
+        ROOT
+    };
+    let superclass = c.superclass.clone().unwrap_or_else(|| root.to_owned());
     let known = if iface {
         classes.get(&superclass)
     } else {
@@ -625,6 +641,25 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
             ),
         ));
     }
+    let above = known.expect("checked").sharing;
+    let why = match (c.sharing, above) {
+        (Sharing::Actor, _) if c.superclass.is_some() => {
+            Some("an actor has no superclass: name only the protocols that it adopts")
+        }
+        (Sharing::None | Sharing::Frozen, Sharing::Actor) => {
+            Some("a class cannot inherit from an actor")
+        }
+        (Sharing::None, Sharing::Frozen) => {
+            Some("a class that inherits from a frozen class must be frozen: write `frozen class`")
+        }
+        (Sharing::Frozen, Sharing::None) if superclass != ROOT => {
+            Some("a frozen class inherits only from a frozen class: another may change")
+        }
+        _ => None,
+    };
+    if let Some(why) = why {
+        return Err(Diag::new(c.pos, format!("{why} (ADR-0115)")));
+    }
     let info = ClassInfo {
         name: c.name.clone(),
         module: module.to_owned(),
@@ -636,6 +671,7 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
         visible: true,
         protocols: c.protocols.clone(),
         params: c.params.clone(),
+        sharing: c.sharing,
     };
     let sup = info.superclass.clone().unwrap_or_else(|| ROOT.to_owned());
     // The class is known before its fields' types are read, so that a
@@ -678,6 +714,31 @@ fn add_class(classes: &mut Classes, module: &str, c: &Class, iface: bool) -> Res
         add_accessors(info, f, ty);
     }
     Ok(sup)
+}
+
+/// An error if a field of the frozen class `c` could change, or holds what could
+/// (ADR-0115).
+fn check_frozen(classes: &Classes, c: &Class) -> Result<()> {
+    for f in &c.fields {
+        let ty = classes.resolve(&f.ty)?;
+        let why = if !f.readonly && !f.private {
+            "has a setter: declare it `readonly` or `private`".to_owned()
+        } else if f.reference != Ref::Strong {
+            format!("is `{}`, so it may change", f.reference.keyword().trim())
+        } else if !classes.shareable(&ty) {
+            format!("is a `{}`, which may change", ty.name())
+        } else {
+            continue;
+        };
+        return Err(Diag::new(
+            f.pos,
+            format!(
+                "`{}` of the frozen class `{}` {why} (ADR-0115)",
+                f.name, c.name
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// An error if `weak` or `unowned` is given to a type it does not fit
@@ -958,6 +1019,9 @@ fn release_local(r: Ref, name: &str) -> Option<String> {
     release(r, name)
 }
 
+/// What may go from one thread to another, for the errors.
+const SHAREABLE: &str = "give it a number, a `TOString`, a `TOFrozenArray`, an object of a frozen class, an actor or an `async` closure (ADR-0115)";
+
 /// Whether values of type `t` are counted by ARC (ADR-0034): objects, but
 /// not classes, which are never freed.
 fn counted(t: &Type) -> bool {
@@ -1218,6 +1282,13 @@ struct FnCtx {
     closure: bool,
     /// For a closure, whether `self` is captured weakly.
     weak_self: bool,
+    /// Whether it is an `async` closure's, or that of a closure inside one,
+    /// which any thread may run (ADR-0115).
+    apart: bool,
+    /// Whether an `await` is being lowered, and how many messages to actors
+    /// it has.
+    awaiting: bool,
+    awaited: usize,
     /// For a closure, the names it captured so far, `self` included.
     used: RefCell<BTreeSet<String>>,
 }
@@ -1570,6 +1641,7 @@ impl Gen {
                 table.push((sel, name));
             }
         }
+        Self::enter(&info, &mut table, &mut out);
         // A class that holds objects and declares no dealloc gets one, which
         // releases them.
         let clears = ivar_clears(&info);
@@ -1616,6 +1688,40 @@ impl Gen {
             }
         );
         Ok(out)
+    }
+
+    /// If `info` is an actor, puts before each of its methods in `table` a
+    /// function that waits until no other of the object runs (ADR-0115). So a
+    /// message is safe also when it is sent to an `id`. An initializer needs
+    /// none, since nobody else knows the object, nor has `dealloc`.
+    fn enter(info: &ClassInfo, table: &mut [(String, String)], out: &mut String) {
+        if info.sharing != Sharing::Actor {
+            return;
+        }
+        for (sel, name) in table {
+            if sel == "dealloc" || init_family(sel) {
+                continue;
+            }
+            let sig = &info.methods[sel.as_str()];
+            let ret = sig.ret.c();
+            let entry = name.replacen("TO_imp_", "TO_act_", 1);
+            let mut params = String::new();
+            let mut args = String::new();
+            for (i, p) in sig.params.iter().enumerate() {
+                let _ = write!(params, ", {} a{i}", p.c());
+                let _ = write!(args, ", a{i}");
+            }
+            let (keep, give) = if sig.ret == Type::Void {
+                (String::new(), "")
+            } else {
+                (format!("{ret} r = "), "    return r;\n")
+            };
+            let _ = write!(
+                out,
+                "\nstatic {ret} {entry}(id self, SEL _cmd{params}) {{\n    id before = to_enter(self);\n    {keep}{name}(self, _cmd{args});\n    to_leave(self, before);\n{give}}}\n"
+            );
+            *name = entry;
+        }
     }
 
     /// Method `m` of class `info`, with symbols prefixed by `prefix`:
@@ -1736,6 +1842,7 @@ impl Gen {
                 table.push((sel, name));
             }
         }
+        Self::enter(&info, &mut table, &mut out);
         for (rows, kind, holder) in [
             (self.kept(table), "", info.cls_symbol()),
             (self.kept(ctable), "c", info.meta_symbol()),
@@ -1900,9 +2007,15 @@ impl Gen {
     /// Records the local `name`, of kind `r`, which leaving its scope lets
     /// go of.
     fn declare_held(&mut self, name: &str, r: Ref, pos: Pos) -> Result<()> {
-        let Some(c) = release_local(r, name) else {
-            return Ok(());
-        };
+        match release_local(r, name) {
+            Some(c) => self.declare_exit(name, c, "holds an object", pos),
+            None => Ok(()),
+        }
+    }
+
+    /// Records that leaving its scope does `c` for the local `name`; `what`
+    /// says why, for the error.
+    fn declare_exit(&mut self, name: &str, c: String, what: &str, pos: Pos) -> Result<()> {
         let n = self.f.frames.len();
         if n >= 2
             && self.f.frames[n - 2].kind == FrameKind::Switch
@@ -1911,7 +2024,7 @@ impl Gen {
             return Err(Diag::new(
                 pos,
                 format!(
-                    "`{name}` holds an object, so a `case` could jump past it: declare it in a block of its own"
+                    "`{name}` {what}, so a `case` could jump past it: declare it in a block of its own"
                 ),
             ));
         }
@@ -1955,6 +2068,123 @@ impl Gen {
             f.exits.push(Exit::Defer(text));
         }
         Ok(String::new())
+    }
+
+    // ---- tasks (ADR-0115) ----
+
+    /// `async T name = e;`: starts a task whose closure is `work`. Leaving the
+    /// scope ends it.
+    fn async_stmt(&mut self, name: &str, work: &Closure, pos: Pos, depth: usize) -> Result<String> {
+        let ind = "    ".repeat(depth);
+        self.check_hides(name, pos)?;
+        let v = self.closure(work)?;
+        let Type::Closure(_, ret, _) = v.ty.clone() else {
+            unreachable!("a closure's type");
+        };
+        let run = format!("TO_run_{}_{}", self.module, self.closure_count);
+        let c = ret.c();
+        let call = format!("(({c} (*)(id))((struct TOClosure *)TO_c)->fn)(TO_c)");
+        let (keep, size) = if *ret == Type::Void {
+            (String::new(), "0".to_owned())
+        } else {
+            (format!("*({c} *)TO_r = "), format!("sizeof({c})"))
+        };
+        let _ = write!(
+            self.closures,
+            "\nstatic void {run}(id TO_c, void *TO_r) {{\n    {keep}{call};\n}}\n"
+        );
+        self.declare_exit(name, format!("to_end({name})"), "is a task", pos)?;
+        let held = u8::from(counted(&ret));
+        let code = Self::owning(v, &Type::id());
+        if let Some(scope) = self.f.scopes.last_mut() {
+            scope.insert(name.to_owned(), (Type::Task(ret, work.throws), Ref::Strong));
+        }
+        Ok(format!(
+            "{ind}struct TOWork *{name} = to_start({code}, {run}, {size}, {held});\n{}",
+            self.flush(&ind)
+        ))
+    }
+
+    /// `await e`: waits for the task that `e` names, or sends messages to
+    /// actors.
+    fn await_expr(&mut self, e: &Expr, pos: Pos) -> Result<Val> {
+        let mut x = e;
+        while let ExprKind::Paren(inner) = &x.kind {
+            x = inner;
+        }
+        if let ExprKind::Ident(n) = &x.kind
+            && let Some(Type::Task(t, throws)) = self.local(n)
+        {
+            if self.captured(n) {
+                return Err(Diag::new(
+                    pos,
+                    format!(
+                        "a closure cannot wait for the task `{n}`, whose scope may be left before: await it outside"
+                    ),
+                ));
+            }
+            if throws {
+                self.mark_throwing(n, pos)?;
+            }
+            let c = t.c();
+            let mut v = if *t == Type::Void {
+                Val::new(format!("((void)to_await({n}))"), Type::Void)
+            } else if counted(&t) {
+                Val::owned(format!("to_retain(*(id *)to_await({n}))"), *t)
+            } else {
+                Val::new(format!("(*({c} *)to_await({n}))"), *t)
+            };
+            v.throws = throws;
+            return Ok(v);
+        }
+        let before = (self.f.awaiting, self.f.awaited);
+        self.f.awaiting = true;
+        self.f.awaited = 0;
+        let v = self.expr(e);
+        let count = self.f.awaited;
+        (self.f.awaiting, self.f.awaited) = before;
+        let v = v?;
+        if count == 0 {
+            return Err(Diag::new(
+                pos,
+                "nothing here is waited for: `await` takes the name of a task, or a message to an actor",
+            ));
+        }
+        Ok(v)
+    }
+
+    /// Checks the message `sel`, of type `sig`, that goes to the actor `class`
+    /// from outside it: it is awaited, and what goes in and out can be shared.
+    fn ask_actor(&mut self, class: &str, sel: &str, sig: &Sig, pos: Pos) -> Result<()> {
+        if !self.f.awaiting {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "`{sel}` goes to the actor `{class}`, which may be busy: write `await` before it"
+                ),
+            ));
+        }
+        self.f.awaited += 1;
+        self.crosses(class, sel, sig, true, pos)
+    }
+
+    /// An error if an argument, or the result, of `sel` could be changed by two
+    /// threads at once.
+    fn crosses(&self, class: &str, sel: &str, sig: &Sig, result: bool, pos: Pos) -> Result<()> {
+        let given = sig.params.iter().map(|t| (t, "takes"));
+        let given = given.chain(result.then_some((&sig.ret, "gives")));
+        for (t, verb) in given {
+            if !self.classes.shareable(t) {
+                return Err(Diag::new(
+                    pos,
+                    format!(
+                        "`{sel}` of the actor `{class}` {verb} a `{}`, which two threads could change at once: {SHAREABLE}",
+                        t.name()
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     // ---- statements ----
@@ -2109,6 +2339,7 @@ impl Gen {
                 format!("{l}:\n{}", self.stmt(s, depth)?)
             }
             Stmt::Defer(body, pos) => self.defer_stmt(body, *pos)?,
+            Stmt::Async { name, work, pos } => self.async_stmt(name, work, *pos, depth)?,
             Stmt::Throw(e, pos) => self.throw_stmt(e, *pos, depth)?,
             Stmt::DoCatch(body, clauses, pos) => self.do_catch(body, clauses, *pos, depth)?,
             Stmt::Block(_) => self.sub(s, depth)?,
@@ -2873,10 +3104,21 @@ impl Gen {
     /// The instance variable `name` of the current class or a superclass, as
     /// a C path from `self`.
     fn ivar(&self, name: &str) -> Option<(String, Type, Ref)> {
-        if self.f.weak_self {
+        if self.f.weak_self || self.outside_actor() {
             return None;
         }
         self.ivar_of_class(name)
+    }
+
+    /// Whether `self` is an actor that others may use now: in an `async`
+    /// closure of one of its methods (ADR-0115).
+    fn outside_actor(&self) -> bool {
+        self.f.apart
+            && self
+                .f
+                .class
+                .as_deref()
+                .is_some_and(|c| self.classes.is_actor(c))
     }
 
     /// As [`Gen::ivar`], even in a closure whose `self` is weak.
@@ -2970,6 +3212,24 @@ impl Gen {
     /// (ADR-0052).
     fn check_captured(&self, e: &Expr) -> Result<()> {
         match &e.kind {
+            ExprKind::Ident(n)
+                if (self.f.kind != Some(MethodKind::Init) || self.f.closure)
+                    && self.local(n).is_none()
+                    && self.ivar(n).is_some()
+                    && self.f.class.as_deref().is_some_and(|c| {
+                        self.classes
+                            .chain(c)
+                            .iter()
+                            .any(|c| c.sharing == Sharing::Frozen)
+                    }) =>
+            {
+                Err(Diag::new(
+                    e.pos,
+                    format!(
+                        "`{n}` belongs to a frozen class, so only an initializer sets it (ADR-0115)"
+                    ),
+                ))
+            }
             ExprKind::Ident(n) if self.captured(n) => Err(Diag::new(
                 e.pos,
                 format!(
@@ -3017,6 +3277,8 @@ impl Gen {
             scopes: vec![visible.clone(), HashMap::new()],
             closure: true,
             weak_self,
+            apart: self.f.apart || c.apart,
+            throws: c.throws,
             ..FnCtx::default()
         };
         let outer = std::mem::replace(&mut self.f, inner);
@@ -3035,6 +3297,9 @@ impl Gen {
             ));
         }
         let captures = self.captures(used, &visible, weak_self, c.pos)?;
+        if c.apart {
+            self.check_shared(&captures, c.pos)?;
+        }
         let mut actuals = Vec::new();
         for x in &captures {
             let kind = if x.name == "self" {
@@ -3061,7 +3326,7 @@ impl Gen {
             closure_head(&name, &captures),
             inner.head(),
         );
-        let ty = Type::Closure(params, Box::new(ret));
+        let ty = Type::Closure(params, Box::new(ret), c.apart);
         if captures.is_empty() {
             let _ = writeln!(
                 self.closures,
@@ -3075,6 +3340,29 @@ impl Gen {
             format!("{name}_new({})", actuals.join(", ")),
             ty,
         ))
+    }
+
+    /// An error if an `async` closure captures what two threads cannot have at
+    /// once (ADR-0115).
+    fn check_shared(&self, captures: &[Capture], pos: Pos) -> Result<()> {
+        for x in captures {
+            let t = if x.name == "self" && self.f.kind != Some(MethodKind::Class) {
+                Type::of(self.f.class.as_deref().unwrap_or(ROOT))
+            } else {
+                x.ty.clone()
+            };
+            if !self.classes.shareable(&t) {
+                return Err(Diag::new(
+                    pos,
+                    format!(
+                        "`{}` is a `{}`, which this task and the code around it could change at once: {SHAREABLE}",
+                        x.name,
+                        t.name()
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The captures of a closure that uses the names `used`, of the
@@ -3174,7 +3462,7 @@ impl Gen {
                 ),
             ));
         }
-        let Type::Closure(params, ret) = v.ty.clone() else {
+        let Type::Closure(params, ret, _) = v.ty.clone() else {
             unreachable!("the caller checked the type");
         };
         if args.len() != params.len() {
@@ -3232,6 +3520,12 @@ impl Gen {
         Ok(match &e.kind {
             ExprKind::Ident(n) => {
                 if let Some((place, t, r)) = self.place(n) {
+                    if let Type::Task(..) = t {
+                        return Err(Diag::new(
+                            e.pos,
+                            format!("`{n}` is a task: `await {n}` gives its result (ADR-0115)"),
+                        ));
+                    }
                     // A read of a weak reference retains what it finds.
                     if r == Ref::Weak {
                         Val::owned(format!("to_weak_load(&{place})"), t)
@@ -3243,6 +3537,24 @@ impl Gen {
                         e.pos,
                         format!(
                             "`{n}` is an instance variable of `self`, which is weak here: bind it with `guard let me = self`, and use a property of `me`"
+                        ),
+                    ));
+                } else if self.outside_actor() && self.ivar_of_class(n).is_some() {
+                    return Err(Diag::new(
+                        e.pos,
+                        format!(
+                            "`{n}` belongs to the actor, and this closure runs outside it: send `self` a message, with `await`"
+                        ),
+                    ));
+                } else if self.f.apart
+                    && !self.funcs.contains_key(n)
+                    && let Some(t) = self.globals.get(n)
+                    && !matches!(t, Type::C(c) if c.starts_with("const ") && !c.contains('*'))
+                {
+                    return Err(Diag::new(
+                        e.pos,
+                        format!(
+                            "`{n}` is a variable of the module, which this task and other code could change at once: copy it into a local variable before"
                         ),
                     ));
                 } else if let Some(t) = self.globals.get(n) {
@@ -3417,6 +3729,7 @@ impl Gen {
                 )
             }
             ExprKind::Interp(parts) => self.interpolation(parts)?,
+            ExprKind::Await(x) => self.await_expr(x, e.pos)?,
             ExprKind::Try(kind, _) => match self.tried.take() {
                 Some(v) => v,
                 None => {
@@ -3764,6 +4077,9 @@ impl Gen {
                 format!("`{}` has no initializer `{init_sel}`", class.name),
             ));
         };
+        if class.sharing == Sharing::Actor {
+            self.crosses(&class.name, init_sel, &sig, false, pos)?;
+        }
         let alloc = format!(
             "((id (*)(id, SEL))to_msgSend)((id)&{}, {})",
             class.cls_symbol(),
@@ -3918,6 +4234,14 @@ impl Gen {
                         ));
                     }
                 };
+                let inside = matches!(recv.kind, ExprKind::SelfRef) && !self.f.apart;
+                if let Type::Obj(Some(c), _) = t.nonnull()
+                    && self.classes.is_actor(c)
+                    && !inside
+                    && self.classes.instance_method(ROOT, sel).is_none()
+                {
+                    self.ask_actor(c, sel, &sig, pos)?;
+                }
                 // Without type arguments, a parameter is `id`.
                 if !matches!(t.nonnull(), Type::Obj(Some(_), _)) {
                     sig = sig.substitute(&[], &[]);
@@ -4248,6 +4572,7 @@ fn stmt_pos(s: &Stmt) -> Option<Pos> {
         | Stmt::Return(_, p)
         | Stmt::Guard(.., p)
         | Stmt::Defer(_, p)
+        | Stmt::Async { pos: p, .. }
         | Stmt::Throw(_, p)
         | Stmt::DoCatch(.., p) => Some(*p),
         Stmt::For(Some(init), None, ..) => stmt_pos(init),

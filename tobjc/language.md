@@ -1,6 +1,6 @@
 # Triune Objective-C
 
-**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation), [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12), [ADR-0052](../docs/adr/0052-tobjc-closures.md) (closures) and [ADR-0095](../docs/adr/0095-floating-point-in-software.md) (real numbers).
+**Status:** Draft. Decided in [ADR-0030](../docs/adr/0030-triune-objective-c.md) (language and scope), [ADR-0031](../docs/adr/0031-tobjc-runtime-abi.md) (runtime ABI), [ADR-0032](../docs/adr/0032-tobjc-modules-and-types.md) (modules and types), [ADR-0034](../docs/adr/0034-tobjc-arc.md) (ARC), [ADR-0035](../docs/adr/0035-tobjc-ternary-control-and-foundation.md) (ternary control flow, Foundation, generics) and [ADR-0036](../docs/adr/0036-tobjc-system-layer.md) (the methods M6 adds to the Foundation), [ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md) (errors and `defer`), [ADR-0038](../docs/adr/0038-tobjc-string-interpolation.md) (string interpolation), [ADR-0051](../docs/adr/0051-tobjc-small-fixes.md) (fixes of M12), [ADR-0052](../docs/adr/0052-tobjc-closures.md) (closures), [ADR-0095](../docs/adr/0095-floating-point-in-software.md) (real numbers) and [ADR-0115](../docs/adr/0115-tasks-and-actors.md) (tasks and actors).
 
 Triune Objective-C (TObjC) is an object-oriented language for programs on Triune OS. It keeps Objective-C's model:
 
@@ -20,6 +20,7 @@ This document is normative for TObjC. MUST, SHOULD and MAY are used as in [spec/
 | F5 | ternary control flow, literals of numbers and collections, the Foundation classes, generics |
 | M7 | `defer`; errors with `throws`, `try` and `do`/`catch` ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md)) |
 | M12 | closures ([ADR-0052](../docs/adr/0052-tobjc-closures.md)) |
+| M29 | `async`, `await`, actors and frozen classes ([ADR-0115](../docs/adr/0115-tasks-and-actors.md)) |
 
 A feature marked *Later* is outside the first version.
 
@@ -324,6 +325,7 @@ lines.sort(by: { (a: Line, b: Line) -> trit in
 - **A capture list**, `{ [weak self, weak x] (…) in … }`, captures objects weakly: inside, `x` is a `T?`, which becomes `nil` when the object is freed. With a weak `self`, instance variables MUST be reached through a strong reference: `guard let me = self else { … }`.
 - **Types**: a closure may be stored where its own type or `id` is expected. `id` matches any object type in its parameters and result.
 - **Errors**: a closure cannot throw yet.
+- **M29.** `async { (…) -> R in … }` is a closure that any thread may run (§6.1). Its type is `async (A, B) -> R`. It MAY be stored where the same type without `async` is expected, but not the other way.
 
 ## 6. Statements
 
@@ -399,6 +401,63 @@ do {
 - The clauses of `do` are tried in order: `catch let e as C` takes an error of class `C` or a subclass, and binds it as a `C`; `catch let e` takes any error, and `catch` any without a name. A clause after one that takes any error MUST NOT be written. The body of a `do` MUST hold a `try` or `throw` whose error reaches its clauses. An error that no clause takes goes on as from a `try` at the `do`.
 - An error with nowhere to go is a compile-time error: a `try` or `throw` outside a `do` that takes it, in a function not declared `throws`.
 
+### 6.1 Tasks and actors
+
+**M29.** ([ADR-0115](../docs/adr/0115-tasks-and-actors.md)) A task computes something in a thread of its own, and ends with the scope that began it:
+
+```
+async int low = a.primes();
+async TOString page = try load(name);
+int n = await low + 1;
+TOString text = try await page;
+```
+
+- `async T x = e;` starts a task. `T` is the type of `e`, or `void` for a task without a result. `x` is not a variable of type `T`: it MUST be used only after `await`, any number of times, and not in a closure.
+- If `e` may throw, `e` MUST begin with `try`, and each `await x` is then a call that may throw (§6).
+- When the scope of `x` is left, a task that nobody awaited is cancelled, and in any case waited for. An error that nobody awaited is dropped.
+- `TOTask.isCancelled()` is `true` in a task that was cancelled, or that belongs to one that was. A long task SHOULD ask, and return early.
+- `await` is a prefix operator, and binds as `!` does. What follows it MUST be the name of a task, or hold a message to an actor.
+- `TOTaskGroup<T>` (§8) holds tasks whose number is not known before.
+
+An **actor** is a class whose objects threads may share:
+
+```
+actor Account {
+    private int money;
+    func add(_ n: int) { money += n; }
+    func balance() -> int { return money; }
+}
+
+await account.add(5);
+int now = await account.balance();
+```
+
+- One method of an actor runs at a time in each object.
+- A message to an actor MUST be in an `await`, unless it is sent to `self` or it is one that every object answers (§8). A message to a value of type `id` or of a protocol needs no `await`, but waits as well.
+- While a method awaits a task or another actor, other methods of its actor may run. What it read before SHOULD be read again.
+- An actor MUST NOT name a superclass, and no class may inherit from one. It MAY adopt protocols.
+
+A **frozen class** has objects that never change:
+
+```
+frozen class Range {
+    readonly int from;
+    readonly int to;
+    init(from: int, to: int) { super.init(); _from = from; _to = to; }
+}
+```
+
+- Each field MUST be `readonly` or `private`, hold a shareable type, and be set only in initializers.
+- A frozen class inherits only from a frozen class or directly from `TOObject`, and a class that inherits from a frozen class MUST be frozen.
+
+A type is **shareable** if two threads may have the same value: numbers, `bool`, `trit` and `tribool`, `Class`, `TOString`, frozen classes such as `TONumber`, `TOFrozenArray<T>` of a shareable `T`, actors, and `async` closures; and `T?` if `T` is. C pointers, structures, `id`, protocols and all other classes are not.
+
+- An `async` closure, and the `e` of an `async` declaration, MUST capture only values of shareable types. They MUST NOT name a variable of the module, unless it is `const` and not a pointer. In a method of an actor they are outside the actor: they send `self` messages with `await`, and MUST NOT name its fields.
+- The arguments of a message to an actor from outside, those of its initializers, and the result of the message MUST be of shareable types.
+- The result of a task may be of any type.
+
+> **Note.** The compiler checks what a task names, and not what the functions that it calls do. A function that a task calls SHOULD NOT change variables of a module, unless with a lock of `<pthread.h>`.
+
 ## 7. Memory
 
 An object is freed when its reference count reaches 0. Classes and string literals are never freed. In phase F2, programs sent `retain` and `release` themselves; from F4 on, the compiler does it (ARC, [ADR-0034](../docs/adr/0034-tobjc-arc.md)).
@@ -443,7 +502,9 @@ A program MUST NOT:
 - **M12.** A `dealloc` may use `self` as any object: it is not freed a second time. A weak reference made to it there is `nil` ([ADR-0053](../docs/adr/0053-faster-tobjc-runtime.md)).
 - **M12.** A closure owns the objects it captures. If an object holds a closure that captures it, neither is freed: `[weak self]` breaks the cycle (§5.6).
 
-**Later.** `autoreleasepool`, actors and `async`/`await`.
+**M29.** Threads may retain and release the same object at once. That does not make its fields safe: what threads share follows §6.1.
+
+**Later.** `autoreleasepool`.
 
 ## 8. The Foundation classes
 
@@ -469,6 +530,9 @@ A program MUST NOT:
 | `TOArray<Element>` | `count() -> int`; `at(_ i: int) -> Element`, which aborts outside the array; `add(_ x: Element)`; `removeLast()`; `contains(_ x: Element) -> bool`; `joined(separator: TOString) -> TOString`; `description()`, as `[a, b]`; **M6**: `sorted() -> TOArray<Element>`, a copy sorted by the elements' `compare:`; **M12** ([ADR-0052](../docs/adr/0052-tobjc-closures.md)): `sort(by order: (Element, Element) -> trit)`, which sorts the array, and `sorted(by:)`, a copy. Equal elements keep their order; **M13** ([ADR-0054](../docs/adr/0054-tui-kit.md)): `insert(_ x: Element, at i: int)`, `remove(at i: int)` and `index(of x: Element) -> int`, the index of `x` itself or −1 |
 | `TODictionary<Key, Value>` | `set(_ value: Value, forKey key: Key)`; `object(forKey key: Key) -> Value?`; `remove(forKey key: Key)`, which does nothing if the key is not there; `count() -> int`; `keys() -> TOArray<Key>` |
 | `TOError` | **M7** ([ADR-0037](../docs/adr/0037-tobjc-errors-and-defer.md#2-errors-are-toerror-objects)): `init(message: TOString)`; `message() -> TOString`; `description()`, the message, which subclasses extend; `report(program: TOString)`, which flushes standard output and writes `program: description` and a newline to standard error |
+| `TOFrozenArray<Element>` | **M29** ([ADR-0115](../docs/adr/0115-tasks-and-actors.md)): `init(_ from: TOArray<Element>)`, which copies the array; `count() -> int`; `at(_ i: int) -> Element`; `array() -> TOArray<Element>`, a copy; `description()` |
+| `TOTask` | **M29**: `class func isCancelled() -> bool` |
+| `TOTaskGroup<Element>` | **M29**: `add(_ work: async () -> Element)`, which starts a task; `results() -> TOArray<Element>`, which waits for all, in the order in which they were added; `cancel()`. When the group is freed, tasks whose results nobody asked for are cancelled and waited for |
 
 - Lengths, counts and indices are `int` ([ADR-0053](../docs/adr/0053-faster-tobjc-runtime.md)).
 - Arrays and dictionaries are mutable. They retain what they hold and release it when they are freed.

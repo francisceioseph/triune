@@ -1,0 +1,200 @@
+// Tasks and actors (ADR-0115): results, errors, what a scope leaves behind, and
+// objects that several threads use at once.
+module Main;
+
+import Foundation;
+cimport "stdio.h";
+cimport "sched.h";
+cimport "tobjc.h";
+
+frozen class Range {
+    readonly int from;
+    readonly int to;
+    readonly TOString name;
+
+    init(_ name: TOString, from: int, to: int) {
+        super.init();
+        _name = name;
+        _from = from;
+        _to = to;
+    }
+
+    func primes() -> int {
+        int found = 0;
+        for (int n = _from; n < _to; n++) {
+            int d = 2;
+            while (d * d <= n && n % d != 0) {
+                d++;
+            }
+            if (n > 1 && d * d > n) {
+                found++;
+            }
+        }
+        return found;
+    }
+}
+
+protocol Named {
+    func name() -> TOString;
+}
+
+actor Account : Named {
+    private int money;
+    private int moves;
+    readonly TOString owner;
+
+    init(owner: TOString, money start: int) {
+        super.init();
+        _owner = owner;
+        money = start;
+    }
+
+    // Two steps, between which another thread would see the wrong sum.
+    func add(_ n: int) {
+        int before = money;
+        for (int i = 0; i < 20; i++) {
+            moves += i;
+        }
+        money = before + n;
+    }
+
+    func balance() -> int { return money; }
+    func name() -> TOString { return "account of \(_owner)"; }
+
+    func take(_ n: int) throws -> int {
+        if (n > money) {
+            throw TOError(message: "\(_owner) has only \(money)");
+        }
+        money -= n;
+        return n;
+    }
+
+    // Each sends to the other, both at once.
+    func give(_ n: int, to other: Account) {
+        for (int i = 0; i < n; i++) {
+            self.add(-1);
+            await other.add(1);
+        }
+    }
+}
+
+private func slow(_ n: int) throws -> TOString {
+    if (n < 0) {
+        throw TOError(message: "a negative number");
+    }
+    return "number \(n)";
+}
+
+private func until_cancelled(_ log: Account) {
+    while (!TOTask.isCancelled()) {
+        sched_yield();
+    }
+    await log.add(1000);
+}
+
+private func early(_ log: Account) -> int {
+    async void forever = until_cancelled(log);
+    return 7;
+}
+
+private func results() {
+    Range a = Range("low", from: 0, to: 700);
+    Range b = Range("high", from: 700, to: 1100);
+    async int low = a.primes();
+    async int high = b.primes();
+    async TOString text = "\(a.name) and \(b.name)";
+    async double half = 0.5;
+    async trit sign = a.from <=> b.from;
+    printf(c"%d %d ", await low, await high);
+    printf(c"%s %g %d\n", (await text).cString(), await half, (int)(await sign));
+    printf(c"%d again\n", await low + 1);
+}
+
+private func errors() {
+    async TOString good = try slow(3);
+    async TOString bad = try slow(-3);
+    do {
+        TOString s = try await good;
+        s.print();
+        s = try await bad;
+        s.print();
+    } catch let e {
+        e.message().print();
+    }
+    TOString? gone = try? await bad;
+    printf(c"%s\n", gone == nil ? c"nothing" : c"something");
+}
+
+private func accounts() {
+    Account x = Account(owner: "Ana", money: 100);
+    Account y = Account(owner: "Rui", money: 100);
+    if (true) {
+        async void one = await x.give(60, to: y);
+        async void two = await y.give(40, to: x);
+        async void three = await x.give(10, to: y);
+        await one;
+        await two;
+        await three;
+    }
+    printf(c"%d %d\n", await x.balance(), await y.balance());
+    do {
+        int n = try await x.take(1000);
+        printf(c"%d\n", n);
+    } catch let e {
+        e.message().print();
+    }
+    Named n = y;
+    n.name().print();
+    id any = x;
+    printf(c"%s\n", any.owner.cString());
+    printf(c"%d ", early(x));
+    printf(c"%d\n", await x.balance());
+}
+
+private func groups() {
+    TOArray<Range> parts = TOArray();
+    for (int i = 0; i < 5; i++) {
+        parts.add(Range("part \(i)", from: 100 * i, to: 100 * i + 100));
+    }
+    TOFrozenArray<Range> list = TOFrozenArray(parts);
+    TOTaskGroup<TOString> group = TOTaskGroup();
+    for (int i = 0; i < list.count(); i++) {
+        group.add(async { () -> TOString in
+            Range r = list.at(i);
+            return "\(r.name): \(r.primes())";
+        });
+    }
+    group.results().description().print();
+}
+
+// Weak references to objects that another thread is freeing, and one object that
+// all retain and release at once.
+private func references() {
+    TOString shared = "s".appending("hared");
+    TOTaskGroup<TONumber> group = TOTaskGroup();
+    for (int i = 0; i < 3; i++) {
+        group.add(async { () -> TONumber in
+            long seen = 0;
+            for (int k = 0; k < 200; k++) {
+                TOString mine = shared;
+                weak TOString? w = mine;
+                guard let still = w else {
+                    return #0;
+                }
+                seen += still.length();
+            }
+            return TONumber(long: seen);
+        });
+    }
+    group.results().description().print();
+}
+
+func main() -> int {
+    results();
+    errors();
+    accounts();
+    groups();
+    references();
+    printf(c"%ld objects alive\n", to_live_objects());
+    return 0;
+}

@@ -7,7 +7,7 @@
 
 use crate::ast::{
     Arg, Catch, Class, Declarator, Expr, ExprKind, Extension, Field, Func, Import, Init, Item,
-    Method, MethodKind, Module, Param, Part, Protocol, Ref, Stmt, TryKind, Ty, VarDecl,
+    Method, MethodKind, Module, Param, Part, Protocol, Ref, Sharing, Stmt, TryKind, Ty, VarDecl,
 };
 use crate::diag::{Diag, Pos};
 use crate::lex::{Kind, Token};
@@ -105,7 +105,9 @@ pub fn imports(tokens: &[Token]) -> Vec<(String, Pos)> {
 fn parse_as(tokens: Vec<Token>, classes: &[&str], interface: bool) -> Result<Module> {
     let mut known: Vec<String> = classes.iter().map(|s| (*s).to_owned()).collect();
     for w in tokens.windows(2) {
-        if (w[0].kind == Kind::Ident("class".into()) || w[0].kind == Kind::Ident("protocol".into()))
+        if ["class", "protocol", "actor"]
+            .iter()
+            .any(|&k| w[0].kind == Kind::Ident(k.into()))
             && let Kind::Ident(name) = &w[1].kind
             && name != "func"
         {
@@ -275,8 +277,20 @@ impl Parser {
                 continue;
             }
             let (public, private) = self.visibility();
-            if self.is_word("class") {
+            let named = |k: &Kind| matches!(k, Kind::Ident(_));
+            let sharing = if self.is_word("actor") && named(self.peek_at(1)) {
+                Sharing::Actor
+            } else if self.is_word("frozen")
+                && matches!(self.peek_at(1), Kind::Ident(w) if w == "class")
+            {
+                self.bump();
+                Sharing::Frozen
+            } else {
+                Sharing::None
+            };
+            if sharing == Sharing::Actor || self.is_word("class") {
                 let mut c = self.class()?;
+                c.sharing = sharing;
                 c.public = public;
                 m.items.push(Item::Class(c));
             } else if self.is_word("protocol") {
@@ -402,6 +416,7 @@ impl Parser {
         self.expect_punct("{")?;
         let mut c = Class {
             name,
+            sharing: Sharing::None,
             params,
             superclass,
             protocols,
@@ -601,7 +616,7 @@ impl Parser {
 
     /// Whether a declaration starts here (see the module's comment).
     fn is_type_start(&self) -> bool {
-        if self.is_function_type_start() {
+        if self.is_function_type_start() || self.is_async_type_start() {
             return true;
         }
         // A class name followed by `.` or `(` is a receiver or a creation.
@@ -632,6 +647,15 @@ impl Parser {
     fn ty(&mut self) -> Result<Ty> {
         if self.is_punct("(") {
             return self.function_ty();
+        }
+        if self.is_async_type_start() {
+            self.bump();
+            let mut t = self.function_ty()?;
+            if t.words != [crate::ast::FUNCTION_TYPE] {
+                return Err(Diag::new(t.pos, "`async` precedes a function type here"));
+            }
+            t.words = vec![crate::ast::ASYNC_TYPE.to_owned()];
+            return Ok(t);
         }
         let pos = self.pos();
         let mut words = Vec::new();
@@ -748,6 +772,43 @@ impl Parser {
                 && matches!(self.peek_at(k + 2), Kind::Punct("=" | ";" | ",")))
     }
 
+    /// Whether `async (…) -> R` starts here (ADR-0115).
+    fn is_async_type_start(&self) -> bool {
+        self.is_word("async") && matches!(self.peek_at(1), Kind::Punct("("))
+    }
+
+    /// `async T x = e;` (ADR-0115).
+    fn async_decl(&mut self) -> Result<Stmt> {
+        self.bump();
+        let ty = self.ty()?;
+        let pos = self.pos();
+        let name = self.ident()?;
+        self.expect_punct("=")?;
+        let e = self.expr()?;
+        self.expect_punct(";")?;
+        let throws = matches!(e.kind, ExprKind::Try(crate::ast::TryKind::Plain, _));
+        let void = ty.words == ["void"] && ty.stars == 0;
+        let at = e.pos;
+        let body = if void {
+            Stmt::Expr(e)
+        } else {
+            Stmt::Return(Some(e), at)
+        };
+        Ok(Stmt::Async {
+            name,
+            work: Box::new(crate::ast::Closure {
+                params: Vec::new(),
+                ret: (!void).then_some(ty),
+                body: vec![body],
+                weak: Vec::new(),
+                apart: true,
+                throws,
+                pos: at,
+            }),
+            pos,
+        })
+    }
+
     /// Whether a closure starts here: `{ (…) ->`, `{ (…) in`, or `{ [`.
     fn is_closure_start(&self) -> bool {
         if !self.is_punct("{") {
@@ -804,6 +865,8 @@ impl Parser {
             ret,
             body,
             weak,
+            apart: false,
+            throws: false,
             pos,
         })))
     }
@@ -1078,6 +1141,9 @@ impl Parser {
                     self.expect_punct(";")?;
                     return Ok(Stmt::Throw(e, pos));
                 }
+                "async" if matches!(self.peek_at(1), Kind::Ident(_)) => {
+                    return self.async_decl();
+                }
                 "defer" if matches!(self.peek_at(1), Kind::Punct("{")) => {
                     self.bump();
                     return Ok(Stmt::Defer(self.block()?, pos));
@@ -1102,14 +1168,15 @@ impl Parser {
                 return Ok(Stmt::Label(w, Box::new(self.stmt()?)));
             }
         }
-        // `try f(x);` is not a declaration of `f` of type `try`.
-        if !self.is_word("try") && self.is_reference_start() {
+        // `try f(x);` is not a declaration of `f` of type `try`, nor `await x;`.
+        let marked = self.is_word("try") || self.is_word("await");
+        if !marked && self.is_reference_start() {
             let reference = self.reference();
             let mut d = self.var_decl()?;
             d.reference = reference;
             return Ok(Stmt::Decl(d));
         }
-        if !self.is_word("try") && self.is_type_start() {
+        if !marked && self.is_type_start() {
             return Ok(Stmt::Decl(self.var_decl()?));
         }
         let e = self.expr()?;
@@ -1212,6 +1279,14 @@ impl Parser {
             return self.assign();
         }
         let pos = self.pos();
+        if self.is_word("await") && matches!(self.peek_at(1), Kind::Ident(_) | Kind::Punct("(")) {
+            self.bump();
+            let e = self.unary()?;
+            return Ok(Expr {
+                kind: ExprKind::Await(Box::new(e)),
+                pos,
+            });
+        }
         if let Kind::Punct(p) = *self.peek()
             && ["-", "+", "!", "~", "~~~", "*", "&", "++", "--"].contains(&p)
         {
@@ -1440,6 +1515,7 @@ impl Parser {
         Ok(ExprKind::Interp(parts))
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each form")]
     fn primary(&mut self) -> Result<Expr> {
         let pos = self.pos();
         let kind = match self.peek().clone() {
@@ -1498,6 +1574,16 @@ impl Parser {
                 ExprKind::Selector(crate::classes::selector(&base, &labels))
             }
             Kind::Punct("{") if self.is_closure_start() => self.closure()?,
+            Kind::Ident(s) if s == "async" && matches!(self.peek_at(1), Kind::Punct("{")) => {
+                self.bump();
+                match self.closure()? {
+                    ExprKind::Closure(mut c) => {
+                        c.apart = true;
+                        ExprKind::Closure(c)
+                    }
+                    other => other,
+                }
+            }
             Kind::Punct("[") => {
                 self.bump();
                 if let Some(kind) = self.collection()? {

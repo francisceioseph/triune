@@ -178,7 +178,7 @@ pub const START: &str = "start.s";
 
 /// The files of `libtobjc`, in [`runtime_dir`]: the trampolines that send
 /// messages, the lookup and reference counts, and the Foundation classes.
-pub const RUNTIME: &[&str] = &["msgsend.s", "runtime.c", "foundation.c"];
+pub const RUNTIME: &[&str] = &["msgsend.s", "runtime.c", "foundation.c", "tasks.c"];
 
 /// The selectors that `libtobjc` itself uses, which it defines
 /// too.

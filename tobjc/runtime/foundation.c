@@ -189,6 +189,30 @@ struct TOClass TO_cls_Foundation_TOString = {
     NULL,
 };
 
+/* ---- TOActor (ADR-0115), the superclass of every actor ---- */
+
+struct TOClass TO_meta_Foundation_TOActor = {
+    &TO_meta_Foundation_TOObject,
+    -0t1,
+    &TO_meta_Foundation_TOObject,
+    "TOActor",
+    sizeof(struct TOClass),
+    0,
+    NULL,
+    NULL,
+};
+
+struct TOClass TO_cls_Foundation_TOActor = {
+    &TO_meta_Foundation_TOActor,
+    -0t1,
+    &TO_cls_Foundation_TOObject,
+    "TOActor",
+    sizeof(struct TOActor),
+    0,
+    NULL,
+    NULL,
+};
+
 /* ---- TOClosure (ADR-0052) ---- */
 
 /* Releases what the closure captured, then frees it as TOObject does. */

@@ -9,6 +9,8 @@ typedef __tword word;
 
 struct __thread {
     int err;                      /* errno: must come first, see __errno */
+    word many;                    /* not 0 once there may be another thread */
+    void *objects[3];             /* for the runtime of TObjC: struct TOThread */
     word tid;                     /* the kernel makes it 0 and wakes who waits when the
                                      thread has ended; 0 until asked if it is the only one */
     word state;                   /* of these: */

@@ -788,6 +788,22 @@ fn asm(src: &str) -> String {
         .text
 }
 
+/// `__builtin_thread_pointer()` is `tp`, and costs one instruction (spec §11.7).
+#[test]
+fn the_thread_pointer() {
+    let s = asm("void *self(void) { return __builtin_thread_pointer(); }");
+    assert!(
+        s.contains("MV a0, tp") || s.contains("ADDI a0, tp, 0"),
+        "{s}"
+    );
+    assert_eq!(
+        output(
+            "int main(void) { return __builtin_thread_pointer() != __builtin_thread_pointer(); }"
+        ),
+        ""
+    );
+}
+
 #[test]
 fn values_travel_in_the_registers_that_pass_them() {
     let s = asm("int g(int a, int b);\nint f(int a, int b) { return g(a, b); }\n");

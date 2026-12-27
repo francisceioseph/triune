@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{Method, Ty};
+use crate::ast::{Method, Sharing, Ty};
 use crate::diag::Diag;
 
 /// The type of a value, as far as the compiler follows it.
@@ -28,9 +28,13 @@ pub enum Type {
     Tribool,
     /// Any C type, spelled as in C.
     C(String),
-    /// A closure: the types of its parameters and its result (ADR-0052).
-    /// It is an object, an `id` in C.
-    Closure(Vec<Type>, Box<Type>),
+    /// A closure: the types of its parameters and its result (ADR-0052), and
+    /// whether it is `async`, so that any thread may run it (ADR-0115). It is
+    /// an object, an `id` in C.
+    Closure(Vec<Type>, Box<Type>, bool),
+    /// The task of an `async` declaration: the type of its result, and
+    /// whether it may throw (ADR-0115). Only `await` takes it.
+    Task(Box<Type>, bool),
 }
 
 impl Type {
@@ -43,6 +47,7 @@ impl Type {
             Type::Class => "Class".into(),
             Type::Nullable(t) => t.c(),
             Type::Tribool => "__trit".into(),
+            Type::Task(..) => "struct TOWork *".into(),
             Type::C(s) => s.clone(),
         }
     }
@@ -94,10 +99,12 @@ impl Type {
             Type::C(s) if s == "__trit" => "trit".into(),
             Type::C(s) if s == "_Bool" => "bool".into(),
             Type::C(s) => s.clone(),
-            Type::Closure(params, ret) => {
+            Type::Closure(params, ret, apart) => {
                 let params: Vec<String> = params.iter().map(Type::name).collect();
-                format!("({}) -> {}", params.join(", "), ret.name())
+                let word = if *apart { "async " } else { "" };
+                format!("{word}({}) -> {}", params.join(", "), ret.name())
             }
+            Type::Task(t, _) => format!("async {}", t.name()),
         }
     }
 
@@ -140,9 +147,10 @@ impl Type {
                 a.iter().map(|t| t.substitute(params, args)).collect(),
             ),
             Type::Nullable(t) => t.substitute(params, args).nullable(),
-            Type::Closure(p, r) => Type::Closure(
+            Type::Closure(p, r, apart) => Type::Closure(
                 p.iter().map(|t| t.substitute(params, args)).collect(),
                 Box::new(r.substitute(params, args)),
+                *apart,
             ),
             t => t.clone(),
         }
@@ -233,6 +241,8 @@ pub struct ClassInfo {
     pub protocols: Vec<String>,
     /// Its type parameters, as `Element` in `TOArray<Element>` (ADR-0035).
     pub params: Vec<String>,
+    /// `frozen class` or `actor` (ADR-0115).
+    pub sharing: Sharing,
 }
 
 /// A protocol the compiler knows (ADR-0032).
@@ -269,6 +279,13 @@ impl ClassInfo {
 
 /// The root class.
 pub const ROOT: &str = "TOObject";
+
+/// The superclass of every actor (ADR-0115).
+pub const ACTOR: &str = "TOActor";
+
+/// Classes of the Foundation that never change, though the compiler could not
+/// tell it from how they are written.
+const FROZEN: &[&str] = &["TOFrozenArray"];
 
 /// Every class the compiler knows, the Foundation's first.
 #[derive(Clone, Debug)]
@@ -320,6 +337,7 @@ impl Classes {
             visible: true,
             protocols: Vec::new(),
             params: Vec::new(),
+            sharing: Sharing::None,
         };
         let string = ClassInfo {
             name: "TOString".into(),
@@ -351,9 +369,19 @@ impl Classes {
             visible: true,
             protocols: Vec::new(),
             params: Vec::new(),
+            sharing: Sharing::Frozen,
+        };
+        let actor = ClassInfo {
+            name: ACTOR.into(),
+            struct_name: "struct TOActor".into(),
+            superclass: Some(ROOT.into()),
+            methods: BTreeMap::new(),
+            class_methods: BTreeMap::new(),
+            sharing: Sharing::Actor,
+            ..object.clone()
         };
         Classes {
-            list: vec![object, string],
+            list: vec![object, string, actor],
             protocols: Vec::new(),
             scope: Vec::new(),
             coming: Vec::new(),
@@ -465,7 +493,9 @@ impl Classes {
         let fits = match (to.nonnull(), from.nonnull()) {
             (Type::Obj(None, _), _) | (_, Type::Obj(None, _)) | (Type::Class, Type::Class) => true,
             (Type::Param(p), Type::Param(q)) => p == q,
-            (Type::Closure(p, r), Type::Closure(q, s)) => {
+            // Any thread may run an `async` closure, so also this one.
+            (Type::Closure(.., true), Type::Closure(.., false)) => false,
+            (Type::Closure(p, r, _), Type::Closure(q, s, _)) => {
                 // Equal types; `id` matches any object that may be nil or
                 // not as it does.
                 let same = |a: &Type, b: &Type| {
@@ -500,6 +530,36 @@ impl Classes {
                 to.name()
             )
         })
+    }
+
+    /// Whether class `name` is an actor (ADR-0115).
+    #[must_use]
+    pub fn is_actor(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|c| c.sharing == Sharing::Actor)
+    }
+
+    /// Whether two threads may have a value of type `t` at once (ADR-0115): a
+    /// number, a class, an object that never changes, an actor or an `async`
+    /// closure. What a C pointer points to may change, so it is none.
+    #[must_use]
+    pub fn shareable(&self, t: &Type) -> bool {
+        match t {
+            Type::Void | Type::Tribool | Type::Class => true,
+            Type::Nullable(t) => self.shareable(t),
+            Type::Closure(.., apart) => *apart,
+            Type::C(c) => {
+                !c.trim().is_empty()
+                    && !c.contains('*')
+                    && !c.split_whitespace().any(|w| w == "struct" || w == "union")
+            }
+            Type::Obj(Some(c), args) => {
+                let frozen = FROZEN.contains(&c.as_str())
+                    || self.get(c).is_some_and(|c| c.sharing != Sharing::None);
+                let params = self.get(c).map_or(0, |c| c.params.len());
+                frozen && args.len() == params && args.iter().all(|a| self.shareable(a))
+            }
+            Type::Obj(None, _) | Type::Proto(_) | Type::Param(_) | Type::Task(..) => false,
+        }
     }
 
     /// The class named `name`, to change.
@@ -579,7 +639,7 @@ impl Classes {
     /// As [`Classes::resolve`].
     pub fn resolve_in(&self, ty: &Ty, any: bool) -> Result<Type, Diag> {
         let words: Vec<&str> = ty.words.iter().map(String::as_str).collect();
-        if words == [crate::ast::FUNCTION_TYPE] {
+        if words == [crate::ast::FUNCTION_TYPE] || words == [crate::ast::ASYNC_TYPE] {
             let mut types = Vec::new();
             for a in &ty.args {
                 types.push(self.resolve_in(a, any)?);
@@ -588,7 +648,7 @@ impl Classes {
             if types.contains(&Type::Void) {
                 return Err(Diag::new(ty.pos, "a parameter cannot be `void`"));
             }
-            let t = Type::Closure(types, Box::new(ret));
+            let t = Type::Closure(types, Box::new(ret), words == [crate::ast::ASYNC_TYPE]);
             return Ok(if ty.optional { t.nullable() } else { t });
         }
         if let [name] = words.as_slice() {

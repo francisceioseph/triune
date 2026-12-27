@@ -92,14 +92,27 @@ to_msgSendSuper:
         .section .text.to_retain
         .global to_retain
 
+; The count is changed as if at once if the program may have a second thread,
+; which `many` in the record of the thread, at 6(tp), says (ADR-0115).
+
 ; id to_retain(id obj): one more reference, which counts 3.
 to_retain:
         BEQ     a0, zero, retained
         LW      t0, 9(a0)
         BLE     t0, zero, retained      ; never freed, or being freed
+        LW      t1, 6(tp)
+        BNE     t1, zero, retain_shared
         ADDI    t0, t0, 3
         SW      t0, 9(a0)
 retained:
+        RET
+retain_shared:
+        ADDI    t1, a0, 9
+retain_again:
+        LR.W    t0, (t1)
+        ADDI    t0, t0, 3
+        SC.W    t2, t0, (t1)
+        BNE     t2, zero, retain_again
         RET
 
         .section .text.to_release
@@ -110,12 +123,32 @@ to_release:
         BEQ     a0, zero, released
         LW      t0, 9(a0)
         BLE     t0, zero, released
+        LW      t1, 6(tp)
+        BNE     t1, zero, release_shared
         ADDI    t0, t0, -3
         SW      t0, 9(a0)
         BGT     t0, zero, released
         J       to_dead
 released:
         RET
+; With other threads the count becomes 0 at once and never −1, which another
+; would take for that of an object that lives for ever.
+release_shared:
+        ADDI    t1, a0, 9
+release_again:
+        LR.W    t0, (t1)
+        ADDI    t0, t0, -3
+        MV      t3, t0
+        BGT     t0, zero, release_put
+        LI      t3, 0
+release_put:
+        SC.W    t2, t3, (t1)
+        BNE     t2, zero, release_again
+        BGT     t0, zero, released
+        BEQ     t0, zero, release_last
+        J       to_dead_weak
+release_last:
+        J       to_dead
 
         .section .text.to_clear
         .global to_clear
@@ -153,14 +186,18 @@ to_swap:
         BEQ     a1, zero, swapped
         LW      t0, 9(a1)
         BLE     t0, zero, swapped
+        LW      t1, 6(tp)
+        BNE     t1, zero, swap_last     ; to_release does it all
         ADDI    t0, t0, -3
+        BLE     t0, zero, swap_last
         SW      t0, 9(a1)
-        BGT     t0, zero, swapped
+        RET
+swap_last:
         ADDI    sp, sp, -24
         SW      a0, 0(sp)
         SW      ra, 3(sp)
         MV      a0, a1
-        CALL    to_dead
+        CALL    to_release
         LW      a0, 0(sp)
         LW      ra, 3(sp)
         ADDI    sp, sp, 24

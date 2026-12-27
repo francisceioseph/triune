@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use crate::ast::{Item, Method, MethodKind, Module, Param, Ty};
+use crate::ast::{Item, Method, MethodKind, Module, Param, Sharing, Ty};
 use crate::diag::Pos;
 use crate::lex;
 use crate::parse::{imports, parse_interface};
@@ -50,7 +50,12 @@ pub fn write(m: &Module) -> String {
     for item in &m.items {
         match item {
             Item::Class(c) if c.public => {
-                let _ = write!(out, "\npublic class {}", c.name);
+                let word = match c.sharing {
+                    Sharing::None => "class",
+                    Sharing::Frozen => "frozen class",
+                    Sharing::Actor => "actor",
+                };
+                let _ = write!(out, "\npublic {word} {}", c.name);
                 if !c.params.is_empty() {
                     let _ = write!(out, "<{}>", c.params.join(", "));
                 }
@@ -169,10 +174,12 @@ fn methods(out: &mut String, list: &[Method]) {
 }
 
 fn ty(t: &Ty) -> String {
-    if t.words == [crate::ast::FUNCTION_TYPE] {
+    let apart = t.words == [crate::ast::ASYNC_TYPE];
+    if apart || t.words == [crate::ast::FUNCTION_TYPE] {
         let (ret, params) = t.args.split_last().expect("a result type");
         let params: Vec<String> = params.iter().map(ty).collect();
-        let f = format!("({}) -> {}", params.join(", "), ty(ret));
+        let word = if apart { "async " } else { "" };
+        let f = format!("{word}({}) -> {}", params.join(", "), ty(ret));
         return if t.optional { format!("({f})?") } else { f };
     }
     let mut s = t.words.join(" ");

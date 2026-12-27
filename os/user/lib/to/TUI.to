@@ -1298,6 +1298,14 @@ public class TOKeyboard {
         _mouseColumn = column;
     }
 
+    // Forgets a source, and leaves the turn with the one that had it.
+    public func removeSource(at i: int) {
+        _sources.remove(at: i);
+        if (i < turn) {
+            turn--;
+        }
+    }
+
     // Writes the descriptors to watch at fds, which has room for them.
     public func watch(into fds: struct pollfd *) {
         for (int i = 0; i < _sources.count(); i++) {
@@ -3357,6 +3365,24 @@ public class TOAlert : TOWindow {
     }
 }
 
+// Work that a task does for the application, and what to do with its result.
+class TOErrand {
+    readonly int number;
+    private TOTaskGroup<id> group;
+    private (id) -> void done;
+
+    init(number n: int, group g: TOTaskGroup<id>, done act: (id) -> void) {
+        super.init();
+        _number = n;
+        group = g;
+        done = act;
+    }
+
+    func finish() {
+        done(group.results().at(0));
+    }
+}
+
 // A full-screen program: a screen, a keyboard, windows, and the loop that
 // draws them and gives them keys. The last window shown is the key
 // window, whose first responder gets each key first. A subclass overrides
@@ -3384,6 +3410,9 @@ public class TOApplication : TOResponder {
     private TOView? over;
     // What another program drags over the windows of this one.
     private TODrag? visitor;
+    // What tasks do for it, and the end of the pipe where they say that they end.
+    private TOArray<TOErrand> errands;
+    private int tellEnd;
 
     // A program in the terminal.
     public init() {
@@ -3409,6 +3438,7 @@ public class TOApplication : TOResponder {
         _screen = c;
         _keyboard = keys;
         _windows = TOArray();
+        errands = TOArray();
         _mainWindow = TOWindow(row: 0, column: 0, height: _screen.rows, width: _screen.columns);
         _mainWindow.autoresizingMask = resizeWidth + resizeHeight;
         self.show(_mainWindow);
@@ -3441,7 +3471,73 @@ public class TOApplication : TOResponder {
         TOArray<TOSource> all = _keyboard.sources;
         for (int i = all.count() - 1; i >= 0; i--) {
             if (all.at(i).descriptor == fd) {
-                all.remove(at: i);
+                _keyboard.removeSource(at: i);
+            }
+        }
+    }
+
+    // Runs work in a task of its own, while the program goes on answering, and then
+    // gives done its result, here, where views may be changed (ADR-0115). What it
+    // returns can cancel the work, which done hears of all the same. Without a pipe
+    // for the tasks to say that they end, the work runs at once.
+    public func perform(_ work: async () -> id, then done: (id) -> void) -> TOTaskGroup<id> {
+        TOTaskGroup<id> group = TOTaskGroup();
+        // An octet in the pipe says which errand has ended.
+        int number = 0;
+        while (self.errand(number) != nil) {
+            number++;
+        }
+        if (number > 255 || !self.listen()) {
+            done(work());
+            return group;
+        }
+        int tell = tellEnd;
+        group.add(async { () -> id in
+            id result = work();
+            char c = (char)number;
+            write(tell, &c, 1);
+            return result;
+        });
+        errands.add(TOErrand(number: number, group: group, done: done));
+        return group;
+    }
+
+    private func errand(_ number: int) -> TOErrand? {
+        for (int i = 0; i < errands.count(); i++) {
+            if (errands.at(i).number == number) {
+                return errands.at(i);
+            }
+        }
+        return nil;
+    }
+
+    // Makes the pipe of the errands, and watches it, the first time.
+    private func listen() -> bool {
+        int ends[2];
+        if (tellEnd > 0) {
+            return true;
+        }
+        if (_keyboard.sources.count() >= 14 || pipe2(ends, O_CLOEXEC) < 0) {
+            return false;
+        }
+        int ready = ends[0];
+        tellEnd = ends[1];
+        self.watch(ready, action: { [weak self] () in
+            unsigned char c = 0;
+            if (read(ready, &c, 1) == 1) {
+                self?.finish((int)c);
+            }
+        });
+        return true;
+    }
+
+    private func finish(_ number: int) {
+        for (int i = 0; i < errands.count(); i++) {
+            TOErrand e = errands.at(i);
+            if (e.number == number) {
+                errands.remove(at: i);
+                e.finish();
+                return;
             }
         }
     }

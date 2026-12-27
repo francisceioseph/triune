@@ -68,6 +68,7 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
         me->tid = __syscall(96, (word)&me->tid, 0, 0, 0, 0);
         __stdio_ready();
         __threaded = 1;
+        me->many = 1;
     }
     __lock(&threads);
     clear_away();
@@ -83,6 +84,7 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
     if (e == 0) {
         memset(t, 0, sizeof *t);
         t->state = attr != NULL && attr->detached ? DETACHED : JOINABLE;
+        t->many = 1;
         t->start = start;
         t->arg = arg;
         t->map = map;
@@ -253,8 +255,10 @@ pid_t fork(void) {
     }
     RELEASE(__heap_lock);
     RELEASE(threads);
-    if (r == 0)
+    if (r == 0) {
         __threaded = 0;
+        __self()->many = 0;
+    }
     for (int i = 0; i < at_forks; i++) {
         void (*f)(void) = r == 0 ? at_fork[i].child : at_fork[i].parent;
         if (f != NULL)

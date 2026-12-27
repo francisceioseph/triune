@@ -2861,7 +2861,7 @@ fn the_dock_keeps_windows_and_ends_programs() {
         settle_desk(system)?;
         send(system, &[press(60, 72), release(60, 72)])?;
         assert_eq!(at(system, 270, 120), look::SURFACE, "its menu is open");
-        system.run(Some(system.steps() + 60_000_000))?;
+        system.run(Some(system.steps() + 90_000_000))?;
         send(system, &[press(700, 700), release(700, 700)])?;
         assert_eq!(at(system, 270, 120), look::SURFACE, "it stopped");
         // The other button on its tile: Show, Quit and Force Quit, which asks.
@@ -3089,7 +3089,7 @@ fn the_desktop_by_keys() {
         "\nmenu \"Workspace\"\n  | File, has more\n",
         "\nwindow \"/\"\n  button \"Back\", off\n",
         "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
-        "  list \"apps/\": none of 10\n    | Calculator.app\n",
+        "  list \"apps/\": none of 11\n    | Calculator.app\n",
         "\nWorkspace: menu: Edit, has more, 3 of 8\n",
         "\nEdit: window \"Untitled\": changed; text area: Hello\n",
         "\nEdit: menu: Move by Keys, 3 of 5\n",
@@ -3131,6 +3131,42 @@ fn monitor_ends_a_process() {
     ] {
         assert!(output.contains(said), "{said}\nis not in\n{output}");
     }
+}
+
+/// Tasks draw a picture on all harts while a copy goes on and the window answers: the
+/// demo of milestone M29. The same input gives the same pictures, at the same step.
+#[test]
+fn a_picture_a_copy_and_a_desktop_on_three_harts() {
+    let demo = |harts: usize| {
+        HARTS.set(harts);
+        let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+        let session = b"cat >all <<'END'\n\
+            for i in 1 2 3; do cp /bin/sh copy$i; done && cmp /bin/sh copy3 && echo same &\n\
+            /apps/Fractal.app/Fractal & f=$!\nwait $!; echo fractal $?\nwait\nEND\n\
+            windows sh all >said; cat said; exit\n";
+        let mut pictures = Vec::new();
+        let (stop, output) = run_on(disk, 0, session, |system, input| {
+            for (n, typed) in [&b""[..], b"\r", b"\r\r\r", b"\x1bq"].iter().enumerate() {
+                input.type_in(typed);
+                system.run(Some(system.steps() + 90_000_000))?;
+                let picture = system.picture();
+                keep(&format!("fractal-{harts}-{n}"), &picture);
+                pictures.push(picture);
+            }
+            system.run(Some(system.steps() + LIMIT))
+        });
+        assert_eq!(stop, Stop::Exit(0), "{output}");
+        assert!(
+            output.contains("same") && output.contains("fractal 0"),
+            "{output}"
+        );
+        assert!(pictures[0] != pictures[1] && pictures[1] != pictures[2]);
+        (pictures, output)
+    };
+    let (first, told) = demo(3);
+    let (again, told_again) = demo(3);
+    assert!(first == again, "the pictures differ");
+    assert_eq!(told, told_again);
 }
 
 /// Interface Builder draws a window, writes what it does, and keeps it as a program

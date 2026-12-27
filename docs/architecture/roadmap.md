@@ -244,6 +244,7 @@ The terminal versions of `files`, `edit`, `calc` and `snake` exist today. *Statu
 | Edit | Edits text | `edit`, and in `workspace` (M19) |
 | Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
 | Preferences | Sets colors, the background and the clock | in `workspace` (M28) |
+| Fractal | Draws the Mandelbrot set with a task for each strip | in `workspace` (M29) |
 | Monitor | Shows processes and memory, and ends one | in `workspace` (M28) |
 | **Ternary** | | |
 | Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
@@ -415,9 +416,9 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] Threads: `pthread`, with the thread pointer `tp`, whose use [spec §11.4](../../spec/11-c-abi.md#114-registers) now names, and a call to wait on a word of memory ([ADR-0114](../adr/0114-threads.md))
 - [x] TVM with several harts, taking turns in a fixed order, so that runs still repeat exactly ([ADR-0112](../adr/0112-harts-that-take-turns.md))
 - [x] A kernel with a lock, so that programs run on all harts, and a scheduler that is fair and knows who is nice ([ADR-0113](../adr/0113-one-lock-and-a-fair-scheduler.md))
-- [ ] TObjC: `async`/`await`, tasks that end with the scope that started them, and actors
+- [x] TObjC: `async`/`await`, tasks that end with the scope that started them, and actors ([ADR-0115](../adr/0115-tasks-and-actors.md))
 
-**Demo:** the window server, a long copy and a calculation run at once on three harts, and a run with the same input gives the same picture.
+**Demo:** the window server, a long copy and `Fractal`, which draws with nine tasks, run at once on three harts, and a run with the same input gives the same pictures. [Tutorial 2](../tutorial/02-work-for-three-harts.md) counts primes 2.7 times as fast with three harts as with one. Done.
 
 ### M30: A network
 

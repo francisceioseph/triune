@@ -1376,7 +1376,7 @@ fn ternary_errors() {
 fn the_foundation_is_written_in_tobjc() {
     let f = tobjc::foundation();
     for part in [
-        "public class TONumber {\n    public readonly long longValue;\n    public init(long value: long);",
+        "public frozen class TONumber {\n    public readonly long longValue;\n    public init(long value: long);",
         "public class TOArray<Element> {",
         "    public func at(_ i: int) -> Element;",
         "public class TODictionary<Key, Value> {",
@@ -1813,4 +1813,163 @@ func main() -> int {
         "{}",
         out.c
     );
+}
+
+/// An `async` declaration starts a task that leaving the scope ends; the methods of
+/// an actor are entered; both are in the interface (ADR-0115).
+#[test]
+fn tasks_and_actors_lower() {
+    let out = c_of(
+        "module T;
+public actor Counter {
+    private int n;
+    public func add(_ k: int) -> int { n += k; return n; }
+}
+public frozen class Point { public readonly int x; }
+public func each(_ f: async (int) -> void) { f(1); }
+private func risky(_ n: int) throws -> int { return n; }
+public func go(_ c: Counter) throws -> int {
+    async int a = await c.add(2);
+    async int b = try risky(3);
+    async TOString s = \"a\";
+    TOString t = await s;
+    if (t.length() > 1) { return 0; }
+    int n = try await b;
+    return n + await a;
+}
+",
+    );
+    for part in [
+        "id before = to_enter(self);\n    int r = TO_imp_T_Counter_add_(self, _cmd, a0);\n    to_leave(self, before);\n    return r;",
+        "struct TOWork *a = to_start(",
+        "*(int *)TO_r = ((int (*)(id))((struct TOClosure *)TO_c)->fn)(TO_c);",
+        "to_retain(*(id *)to_await(s))",
+        "TO_val_0 = (*(int *)to_await(b));\n    if (to_error)",
+        "to_end(s);\n        to_end(b);\n        to_end(a);",
+        "&TO_cls_Foundation_TOActor",
+    ] {
+        assert!(out.c.contains(part), "{part}\n{}", out.c);
+    }
+    for part in [
+        "public actor Counter {",
+        "public frozen class Point {",
+        "each(_ f: async (int) -> void);",
+    ] {
+        assert!(out.interface.contains(part), "{}", out.interface);
+    }
+    let tokens = tobjc::lex::tokens(&out.interface).unwrap();
+    let again = tobjc::parse::parse_interface(tokens, &["TOObject", "TOString"]).unwrap();
+    assert_eq!(tobjc::interface::write(&again), out.interface);
+}
+
+/// What two threads could change at once does not go from one to another.
+#[expect(clippy::too_many_lines, reason = "one case for each rule")]
+#[test]
+fn tasks_and_actors_are_checked() {
+    let actor = "actor A { private int n; func m() -> int { return n; } func k(_ s: TOArray) {} func l() -> char * { return c\"\"; } } class B { int x; }";
+    let cases = [
+        (
+            "func f(_ a: A) -> int { return a.m(); }",
+            "`m` goes to the actor `A`, which may be busy: write `await`",
+        ),
+        (
+            "func f(_ b: B) -> int { return await b.x; }",
+            "nothing here is waited for",
+        ),
+        (
+            "func f(_ a: A, b: TOArray) { await a.k(b); }",
+            "takes a `TOArray`, which two threads could change at once",
+        ),
+        (
+            "func f(_ a: A) { await a.l(); }",
+            "gives a `char *`, which two threads",
+        ),
+        (
+            "actor C { init(_ b: B) { super.init(); } } func f(_ b: B) { C c = C(b); }",
+            "takes a `B`",
+        ),
+        (
+            "func f(_ b: B) { async int n = b.x; }",
+            "`b` is a `B`, which this task and the code around it could change",
+        ),
+        (
+            "func f(_ x: id) { async () -> void g = async { () in x.hash(); }; }",
+            "`x` is a `id`",
+        ),
+        (
+            "func f(_ p: int *) { async int n = p[0]; }",
+            "`p` is a `int *`",
+        ),
+        (
+            "int n; func f() { async int m = n; }",
+            "`n` is a variable of the module",
+        ),
+        (
+            "int n; func f() { async () -> void g = async { () in () -> int h = { () -> int in return n; }; }; }",
+            "`n` is a variable of the module",
+        ),
+        (
+            "actor C { private int n; func f() { async int m = n; } }",
+            "`n` belongs to the actor",
+        ),
+        (
+            "actor C { private int n; func f() { n = 1; async int m = self.g(); } func g() -> int { return n; } }",
+            "write `await` before it",
+        ),
+        (
+            "class C { int n; func f() { async int m = _n; } }",
+            "`self` is a `C`",
+        ),
+        (
+            "func f() { async int m = 1; int k = m; }",
+            "`m` is a task: `await m` gives its result",
+        ),
+        (
+            "func f() { async int m = 1; () -> int g = { () -> int in return await m; }; }",
+            "a closure cannot wait for the task `m`",
+        ),
+        (
+            "func g() throws -> int { return 1; } func f() { async int m = try g(); int k = await m; }",
+            "`m` may throw: mark the call with `try`",
+        ),
+        (
+            "func g() throws -> int { return 1; } func f() { async int m = g(); }",
+            "`g` may throw",
+        ),
+        (
+            "func f() { () -> void g = { () in }; async () -> void h = g; }",
+            "a value of type `() -> void` is given where a `async () -> void` is expected",
+        ),
+        ("frozen class F { int n; }", "has a setter"),
+        (
+            "frozen class F { readonly B b; }",
+            "`b` of the frozen class `F` is a `B`, which may change",
+        ),
+        (
+            "frozen class F { readonly weak A? a; }",
+            "is `weak`, so it may change",
+        ),
+        (
+            "frozen class F { private int n; func f() { n = 1; } }",
+            "`n` belongs to a frozen class, so only an initializer sets it",
+        ),
+        (
+            "frozen class F { private int n; func f() { int *p = &n; } }",
+            "`n` belongs to a frozen class",
+        ),
+        (
+            "frozen class F {} class G : F {}",
+            "a class that inherits from a frozen class must be frozen",
+        ),
+        (
+            "frozen class G : B {}",
+            "a frozen class inherits only from a frozen class",
+        ),
+        ("actor C : B {}", "an actor has no superclass"),
+        ("class C : A {}", "a class cannot inherit from an actor"),
+    ];
+    for (text, want) in cases {
+        let e = error_of(&format!("module T;\n{actor}\n{text}\n"));
+        assert!(e.contains(want), "{text}\n{e}");
+    }
 }

@@ -8,8 +8,25 @@
 #include <unistd.h>
 #include <tobjc.h>
 
+/* From the C library (os/user/lib/thread.h). */
+void __lock(__tword *lock);
+void __unlock(__tword *lock);
+__tword __add(__tword *at, __tword n);
+__tword __replace(__tword *at, __tword old, __tword value);
+
+/* A lock is needed only once there may be another thread (ADR-0115). */
+#define HOLD(lock) do { if (TO_THREAD->many) __lock(&lock); } while (0)
+#define RELEASE(lock) do { if (TO_THREAD->many) __unlock(&lock); } while (0)
+
 /* Objects allocated and not yet freed. */
-static long live;
+static __tword live;
+
+static void count_live(__tword n) {
+    if (TO_THREAD->many)
+        __add(&live, n);
+    else
+        live += n;
+}
 
 /* Attaches the extensions of a list that ends with NULL to their classes. */
 void to_attach(struct TOExtension **extensions) {
@@ -47,28 +64,33 @@ static IMP search_class(Class cls, SEL sel) {
    slot sel mod size onwards, up to the entry of sel or an empty one. It
    has ROOM entries after the last slot, of which the last stays empty, so
    no search goes around. At most half of it is used. msgsend.s searches
-   it too. */
+   it too.
+
+   A search takes no lock, so what it may see of another thread's work must
+   always do (ADR-0115): an entry gets its implementation before its selector,
+   a larger table is full before the class names it, and the class names it
+   before its size. One that reads the old size and the new table starts at a
+   slot that is there, and at worst finds nothing. An old table stays. */
 #define ROOM 9
 
-/* Where the entry of sel is, or the empty one where it would go. */
-static struct TOCacheEntry *cache_slot(Class cls, SEL sel) {
-    __tword i = (__tword)sel % cls->cache_size;
+/* Where in the table the entry of sel is, or the empty one where it would go. */
+static struct TOCacheEntry *cache_slot(__tword table, __tword size, __tword sel) {
+    __tword i = sel % size;
     if (i < 0)
-        i += cls->cache_size;
-    struct TOCacheEntry *e = (struct TOCacheEntry *)cls->cache + i;
-    while (e->sel != 0 && e->sel != (__tword)sel)
+        i += size;
+    struct TOCacheEntry *e = (struct TOCacheEntry *)table + i;
+    while (e->sel != 0 && e->sel != sel)
         e++;
     return e;
 }
 
-/* Puts an entry that is not there. Returns 0 if the room ran out. */
-static int cache_add(Class cls, __tword sel, __tword imp) {
-    struct TOCacheEntry *e = cache_slot(cls, (SEL)sel);
-    if (e == (struct TOCacheEntry *)cls->cache + cls->cache_size + ROOM - 1)
+/* Puts an entry. Returns 0 if the room ran out. */
+static int cache_add(__tword table, __tword size, __tword sel, __tword imp) {
+    struct TOCacheEntry *e = cache_slot(table, size, sel);
+    if (e == (struct TOCacheEntry *)table + size + ROOM - 1)
         return 0;
-    e->sel = sel;
     e->imp = imp;
-    cls->cache_used++;
+    e->sel = sel;
     return 1;
 }
 
@@ -83,33 +105,36 @@ static int cache_grow(Class cls) {
         if (table == NULL)
             return 0;
         memset(table, 0, bytes);
-        struct TOCacheEntry *before = (struct TOCacheEntry *)cls->cache;
-        cls->cache = (__tword)table;
-        cls->cache_size = size;
-        cls->cache_used = 0;
-        if (before != old)
-            free(before);
         int fits = 1;
         for (__tword i = 0; old != NULL && i < old_size + ROOM; i++)
-            if (old[i].sel != 0 && !cache_add(cls, old[i].sel, old[i].imp))
+            if (old[i].sel != 0 && !cache_add((__tword)table, size, old[i].sel, old[i].imp))
                 fits = 0;
         if (fits) {
-            free(old);
+            cls->cache = (__tword)table;
+            cls->cache_size = size;
+            if (!TO_THREAD->many)
+                free(old);
             return 1;
         }
+        free(table);
     }
 }
 
+static __tword cache_lock;
+
 static void cache_put(Class cls, SEL sel, IMP imp) {
-    if (2 * (cls->cache_used + 1) > cls->cache_size && !cache_grow(cls))
-        return;
-    while (!cache_add(cls, (__tword)sel, (__tword)imp))
-        if (!cache_grow(cls))
-            return;
+    HOLD(cache_lock);
+    int room = 2 * (cls->cache_used + 1) <= cls->cache_size || cache_grow(cls);
+    while (room && !cache_add(cls->cache, cls->cache_size, (__tword)sel, (__tword)imp))
+        room = cache_grow(cls);
+    if (room)
+        cls->cache_used++;
+    RELEASE(cache_lock);
 }
 
 static IMP cache_get(Class cls, SEL sel) {
-    return cls->cache_size == 0 ? NULL : (IMP)cache_slot(cls, sel)->imp;
+    __tword size = cls->cache_size;
+    return size == 0 ? NULL : (IMP)cache_slot(cls->cache, size, (__tword)sel)->imp;
 }
 
 static void say(const char *s) {
@@ -149,7 +174,8 @@ struct TOSuper *to_super(struct TOSuper *s, id receiver, Class cls) {
 
 /* Lays out cls, after its superclass, unless it is laid out already: its
    instance variables start at the superclass's size, rounded up to 24, the
-   largest alignment (spec §11.6). */
+   largest alignment (spec §11.6). Two threads that do it at once write the same,
+   and the size, which says that it is done, last. */
 static void layout(Class cls) {
     if (cls->instance_size != 0)
         return;
@@ -167,7 +193,7 @@ id to_alloc(Class cls) {
     memset(obj, 0, (size_t)cls->instance_size);
     obj->isa = cls;
     obj->refcount = 3;
-    live++;
+    count_live(1);
     return obj;
 }
 
@@ -183,17 +209,17 @@ id to_closure(void *fn, void (*drop)(id closure), size_t size) {
     c->base.refcount = 3;
     c->fn = fn;
     c->drop = drop;
-    live++;
+    count_live(1);
     return (id)c;
 }
 
 void to_free(id obj) {
-    live--;
+    count_live(-1);
     free(obj);
 }
 
 long to_live_objects(void) {
-    return live;
+    return (long)live;
 }
 
 /* The side table of weak references: for each object, the addresses of
@@ -207,6 +233,9 @@ struct TOWeak {
 };
 
 static struct TOWeak *weak_table[WEAK_BUCKETS];
+/* Held to change the table, and to read or change any weak reference: so the
+   object that one names is not freed while it is being retained. */
+static __tword weak_lock;
 
 static __tword weak_bucket(id obj) {
     __tword h = (__tword)obj % WEAK_BUCKETS;
@@ -243,14 +272,21 @@ static void weak_zero(id obj) {
 }
 
 id to_weak_store(id *slot, id obj) {
+    HOLD(weak_lock);
     weak_unregister(slot);
     /* An object that is being freed is gone already. */
     *slot = obj != NULL && obj->refcount == 0 ? NULL : obj;
     /* An object that is never freed needs no entry. */
-    if (*slot == NULL || obj->refcount == -0t1)
+    if (*slot == NULL || obj->refcount == -0t1) {
+        RELEASE(weak_lock);
         return obj;
-    if (obj->refcount % 3 == 0)
-        obj->refcount -= 1;
+    }
+    if (obj->refcount % 3 == 0) {
+        if (TO_THREAD->many)
+            __add(&obj->refcount, -1);
+        else
+            obj->refcount -= 1;
+    }
     struct TOWeak *w = malloc(sizeof(struct TOWeak));
     if (w == NULL) {
         fflush(stdout);
@@ -262,14 +298,40 @@ id to_weak_store(id *slot, id obj) {
     __tword b = weak_bucket(obj);
     w->next = weak_table[b];
     weak_table[b] = w;
+    RELEASE(weak_lock);
     return obj;
 }
 
-id to_weak_load(id *slot) {
-    return to_retain(*slot);
+/* Retains obj unless its last reference is gone, though another thread may be
+   taking it away. Returns whether it did. */
+static int retain_alive(id obj) {
+    for (;;) {
+        __tword count = obj->refcount;
+        if (count <= 0)
+            return count != 0;
+        if (__replace(&obj->refcount, count, count + 3) == count)
+            return 1;
+    }
 }
 
-id to_error = NULL;
+id to_weak_load(id *slot) {
+    if (!TO_THREAD->many)
+        return to_retain(*slot);
+    __lock(&weak_lock);
+    id obj = *slot;
+    if (obj != NULL && !retain_alive(obj))
+        obj = NULL;
+    __unlock(&weak_lock);
+    return obj;
+}
+
+/* As to_dead, for an object with a count of 0 already that may have weak references. */
+void to_dead_weak(id obj) {
+    HOLD(weak_lock);
+    weak_zero(obj);
+    RELEASE(weak_lock);
+    to_dead(obj);
+}
 
 /* Frees obj, whose last reference to_release has just taken away. The
    count stays 0 meanwhile, so that what dealloc does with self does not

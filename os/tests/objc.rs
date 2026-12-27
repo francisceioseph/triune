@@ -44,6 +44,15 @@ fn run_to_with(name: &str, input: &[u8]) -> (Stop, String) {
     boot_with(&program, input)
 }
 
+/// Runs `os/tests/objc/NAME.to` as `run_to` does, on a machine with `harts` harts.
+fn run_to_on(name: &str, harts: usize) -> (Stop, String) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/objc")
+        .join(format!("{name}.to"));
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    boot_on(&program, b"", LIMIT, harts)
+}
+
 /// Boots Triune OS with `program` as the shell that `init` starts.
 fn boot(program: &tisa::exec::Executable) -> (Stop, String) {
     boot_with(program, b"")
@@ -56,6 +65,16 @@ fn boot_with(program: &tisa::exec::Executable, input: &[u8]) -> (Stop, String) {
 
 /// Boots as `boot_with` does, for at most `limit` instructions.
 fn boot_until(program: &tisa::exec::Executable, input: &[u8], limit: u64) -> (Stop, String) {
+    boot_on(program, input, limit, 1)
+}
+
+/// Boots as `boot_until` does, on a machine with `harts` harts.
+fn boot_on(
+    program: &tisa::exec::Executable,
+    input: &[u8],
+    limit: u64,
+    harts: usize,
+) -> (Stop, String) {
     let init = tos::program("init").unwrap();
     let mut fs = Fs::new(1500, 100);
     fs.add_device("/dev/console", 1).unwrap();
@@ -72,6 +91,7 @@ fn boot_until(program: &tisa::exec::Executable, input: &[u8], limit: u64) -> (St
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input, Vec::new()).expect("boots");
     system.attach_disk(Disk::new(Box::new(disk)).expect("a disk"));
+    system.set_harts(harts);
     let stop = system.run(Some(limit)).expect("no host I/O error");
     let output = String::from_utf8_lossy(&system.into_output()).into_owned();
     // The kernel's two lines of boot messages give sizes that depend on
@@ -291,6 +311,34 @@ fn closures_capture_and_let_go() {
          few calls\n\
          0 objects alive\n"
     );
+}
+
+/// Tasks end with their scopes, actors have one method running at a time, and counts
+/// and weak references hold when threads share objects (ADR-0115), with one hart
+/// and with three.
+#[test]
+fn tasks_and_actors() {
+    for harts in [1, 3] {
+        let (stop, output) = run_to_on("tasks", harts);
+        assert_eq!(stop, Stop::Exit(0), "{output}");
+        assert_eq!(
+            output,
+            "125 59 low and high 0.5 -1\n\
+             126 again\n\
+             number 3\n\
+             a negative number\n\
+             nothing\n\
+             70 130\n\
+             Ana has only 70\n\
+             account of Rui\n\
+             Ana\n\
+             7 1070\n\
+             [part 0: 25, part 1: 21, part 2: 16, part 3: 16, part 4: 17]\n\
+             [1200, 1200, 1200]\n\
+             0 objects alive\n",
+            "{harts} harts"
+        );
+    }
 }
 
 /// Keys that leave a dictionary, among others that hash alike (tobjc/language.md §8).

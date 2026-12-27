@@ -15,6 +15,7 @@ A self-contained introduction to the ideas TRIUNE is built on. No prior knowledg
 Each makes something with the system, and grows with it.
 
 1. [A program with a window](tutorial/01-a-program-with-a-window.md)
+2. [Work for three harts](tutorial/02-work-for-three-harts.md)
 
 ## Architecture
 

@@ -74,6 +74,17 @@ struct TOSuper {
     Class cls;
 };
 
+/* What the runtime keeps for each thread (ADR-0115): the start of the record that
+   tp points to, which the C library makes (os/user/lib/thread.h). */
+struct TOThread {
+    int err;                      /* errno */
+    __tword many;                 /* not 0 once there may be another thread */
+    id error;                     /* being thrown */
+    id actor;                     /* whose method runs, or nil */
+    struct TOWork *task;          /* that runs, or NULL outside every task */
+};
+#define TO_THREAD ((struct TOThread *)__builtin_thread_pointer())
+
 /* An immortal or allocated string of octets. */
 struct TOString {
     struct TOObject base;
@@ -102,6 +113,7 @@ id to_alloc(Class cls);
 id to_retain(id obj);
 void to_release(id obj);
 void to_dead(id obj);
+void to_dead_weak(id obj);
 /* Frees an object that to_alloc made: TOObject's dealloc calls it. */
 void to_free(id obj);
 
@@ -124,13 +136,13 @@ id to_weak_load(id *slot);
 Class to_class_of(id obj);
 _Bool to_responds(id obj, SEL sel);
 
-/* Errors (ADR-0037). to_error holds the error being thrown, owned, or
+/* Errors (ADR-0037). to_error holds the error being thrown in this thread, owned, or
    nil; a call that may throw is followed by a test of it. to_throw puts
    err, owned, into it. to_caught takes the error out of it, owned, and
    leaves nil. to_is_kind tells whether obj is an instance of cls or of a
    subclass. to_fatal_error writes "fatal error: " and the description of
    the error in to_error to stderr, and aborts: try! calls it. */
-extern id to_error;
+#define to_error (TO_THREAD->error)
 void to_throw(id err);
 id to_caught(void);
 _Bool to_is_kind(id obj, Class cls);
@@ -154,6 +166,9 @@ extern struct TOClass TO_cls_Foundation_TONumber, TO_meta_Foundation_TONumber;
 extern struct TOClass TO_cls_Foundation_TOArray, TO_meta_Foundation_TOArray;
 extern struct TOClass TO_cls_Foundation_TODictionary, TO_meta_Foundation_TODictionary;
 extern struct TOClass TO_cls_Foundation_TOError, TO_meta_Foundation_TOError;
+extern struct TOClass TO_cls_Foundation_TOFrozenArray, TO_meta_Foundation_TOFrozenArray;
+extern struct TOClass TO_cls_Foundation_TOTask, TO_meta_Foundation_TOTask;
+extern struct TOClass TO_cls_Foundation_TOTaskGroup, TO_meta_Foundation_TOTaskGroup;
 
 /* Closures (ADR-0052). A closure is an object of class TOClosure followed
    by the values it captured. fn is its C function, whose first parameter
@@ -167,6 +182,34 @@ struct TOClosure {
 };
 id to_closure(void *fn, void (*drop)(id closure), size_t size);
 extern struct TOClass TO_cls_Foundation_TOClosure, TO_meta_Foundation_TOClosure;
+
+/* Tasks (ADR-0115). to_start runs a closure in a thread of its own: run calls it and
+   puts its result, of size trytes, where it is told; counted says that the result
+   is an object. If no thread can be made it has run when to_start returns.
+   to_await waits for it, throws the error that it threw, and returns where the
+   result is. to_end cancels the task if nobody waited for it, waits, and frees what
+   it holds: the compiler calls it when the scope of the task ends. to_cancelled
+   tells whether the task that runs, or one that waits for it, was cancelled. */
+struct TOWork;
+struct TOWork *to_start(id closure, void (*run)(id closure, void *result), size_t size, _Bool counted);
+void *to_await(struct TOWork *w);
+void to_cancel(struct TOWork *w);
+void to_end(struct TOWork *w);
+_Bool to_cancelled(void);
+/* The same for a closure whose result is an object, for the Foundation. */
+struct TOWork *to_start_object(id closure);
+id to_await_object(struct TOWork *w);
+
+/* Actors (ADR-0115): an object whose methods run one at a time. A method calls
+   to_enter first, which lets go of the actor whose method runs in this thread and
+   returns it, and to_leave last, which takes that one again. */
+struct TOActor {
+    struct TOObject base;
+    __tword lock;
+};
+id to_enter(id actor);
+void to_leave(id actor, id before);
+extern struct TOClass TO_cls_Foundation_TOActor, TO_meta_Foundation_TOActor;
 
 /* Collection literals (ADR-0035): a new TOArray of the n objects that
    follow, and a new TODictionary of the n pairs of key and value that
