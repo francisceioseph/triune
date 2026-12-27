@@ -30,5 +30,6 @@ pub mod syntax;
 
 pub use assembler::{
     Assembly, Diagnostic, ORIGIN, assemble, assemble_at, assemble_in, assemble_object,
+    assemble_object_debug,
 };
 pub use disasm::disassemble;

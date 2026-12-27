@@ -76,6 +76,8 @@ pub enum Stage {
 pub struct Options {
     /// Directories searched by `#include` after the including file's own.
     pub include_dirs: Vec<PathBuf>,
+    /// Whether the assembly tells the source line of each instruction.
+    pub debug: bool,
 }
 
 /// The text a stage produced, and the warnings found on the way.
@@ -115,13 +117,13 @@ pub fn compile_with(
         sources.explain(&mut d, read);
         d
     };
-    let mut out = stages(toks, name, stop).map_err(explain)?;
+    let mut out = stages(toks, name, options.debug, stop).map_err(explain)?;
     out.warnings = out.warnings.into_iter().map(explain).collect();
     Ok(out)
 }
 
 /// The stages after preprocessing.
-fn stages(toks: Vec<Token>, name: &str, stop: Stage) -> Result<Output> {
+fn stages(toks: Vec<Token>, name: &str, debug: bool, stop: Stage) -> Result<Output> {
     match stop {
         Stage::Preprocessed => return Ok(plain(text_of(&toks))),
         Stage::Tokens => return Ok(plain(dump_tokens(&toks))),
@@ -153,7 +155,7 @@ fn stages(toks: Vec<Token>, name: &str, stop: Stage) -> Result<Output> {
         opt::duplicate_tests(f);
         opt::sink(f);
     }
-    done(codegen::emit(&module, name)?)
+    done(codegen::emit(&module, name, debug)?)
 }
 
 fn plain(text: String) -> Output {
@@ -283,9 +285,20 @@ pub fn build(
 /// Returns the assembler's messages.
 pub fn assemble(name: &str, text: &str) -> core::result::Result<Object, Vec<String>> {
     let dir = Path::new(name).parent().unwrap_or_else(|| Path::new("."));
-    tas::assemble_object(text, dir).map_err(|es| {
-        es.iter()
-            .map(|e| format!("{name}: {e}"))
-            .collect::<Vec<_>>()
-    })
+    tas::assemble_object(text, dir).map_err(|es| messages(name, &es))
+}
+
+/// As [`assemble`], with the source line of every instruction: those that
+/// [`Options::debug`] put in the text, or else the lines of `text`.
+///
+/// # Errors
+///
+/// Returns the assembler's messages.
+pub fn assemble_debug(name: &str, text: &str) -> core::result::Result<Object, Vec<String>> {
+    let dir = Path::new(name).parent().unwrap_or_else(|| Path::new("."));
+    tas::assemble_object_debug(text, name, dir).map_err(|es| messages(name, &es))
+}
+
+fn messages(name: &str, errors: &[tas::Diagnostic]) -> Vec<String> {
+    errors.iter().map(|e| format!("{name}: {e}")).collect()
 }

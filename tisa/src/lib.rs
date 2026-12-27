@@ -35,6 +35,7 @@ pub mod codec;
 pub mod exec;
 pub mod image;
 pub mod instruction;
+pub mod map;
 pub mod notation;
 pub mod object;
 pub mod opcode;

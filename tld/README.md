@@ -21,6 +21,7 @@ cargo run -p tvm -- prog.tim
 | `tld --library NAME --text ADDRESS OBJECT.tob… -o FILE` | write the shared library `NAME`; with `--symbols FILE`, also what `--uses` reads: its name, stamp and symbols |
 | `tld --exec --uses SYMBOLS OBJECT.tob… -o FILE` | link with a shared library; `--uses` is given once for each |
 | `tld --gc-sections OBJECT.tob…` | leave out the sections the entry point cannot reach ([§12.4](../spec/12-objects-and-linking.md#124-linking)) |
+| `tld --debug-map FILE OBJECT.tob…` | also write to `FILE` the address of each label and source line ([spec §12.8](../spec/12-objects-and-linking.md#128-maps)) |
 | `tld --map FILE OBJECT.tob…` | also write to `FILE` how many trytes each object and each section takes, the largest first |
 
 The objects' sections are placed by kind, in the order the objects are given and, within an object, in file order ([§12.4](../spec/12-objects-and-linking.md#124-linking)). Errors are reported as `error: file: message`, all of them at once. The exit status is 0 on success, 1 for errors in the input, 64 for a usage error and 74 for an I/O error.

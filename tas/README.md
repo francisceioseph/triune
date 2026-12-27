@@ -13,6 +13,7 @@ cargo run -p tvm -- fib.tim
 |---------|--------|
 | `tas SOURCE.s` | assemble, writing the image to standard output |
 | `tas SOURCE.s -o FILE` | assemble into `FILE` |
+| `tas -c -g SOURCE.s -o FILE.tob` | the same, with the source line of each instruction, for a debugger |
 | `tas -c SOURCE.s -o FILE.tob` | assemble into an object, to be linked with `tld` |
 | `tas -d IMAGE` | disassemble an image into source that reassembles to the same memory contents |
 

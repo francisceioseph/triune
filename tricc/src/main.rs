@@ -20,6 +20,7 @@ Options:
   -c                stop after assembling: write objects
   -E                stop after preprocessing: write the C text
   --emit=STAGE      write one stage: tokens, ast, ir, ir-opt or asm
+  -g                tell the source line of each instruction, for a debugger
   -I DIR            search DIR for #include files
   -h, --help        print this help
 ";
@@ -34,6 +35,7 @@ struct Args {
     output: Option<String>,
     stop: Option<Stop>,
     include_dirs: Vec<PathBuf>,
+    debug: bool,
 }
 
 /// Where the driver stops.
@@ -59,6 +61,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "-S" => set(&mut a, Stop::Stage(Stage::Asm))?,
             "-c" => set(&mut a, Stop::Object)?,
             "-E" => set(&mut a, Stop::Stage(Stage::Preprocessed))?,
+            "-g" => a.debug = true,
             "-I" => a
                 .include_dirs
                 .push(it.next().ok_or("-I needs a directory")?.into()),
@@ -112,6 +115,7 @@ fn derived(input: &str, ext: &str) -> String {
 fn run(a: &Args) -> Result<(), (u8, String)> {
     let options = Options {
         include_dirs: a.include_dirs.clone(),
+        debug: a.debug,
     };
     let per_file = matches!(a.stop, Some(Stop::Object | Stop::Stage(_)));
     if per_file && a.output.is_some() && a.files.len() > 1 {
@@ -146,7 +150,12 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
                 } else {
                     text
                 };
-                let obj = tricc::assemble(f, &asm).map_err(|e| input_error(&e))?;
+                let obj = if a.debug {
+                    tricc::assemble_debug(f, &asm)
+                } else {
+                    tricc::assemble(f, &asm)
+                }
+                .map_err(|e| input_error(&e))?;
                 let name = Path::new(f)
                     .file_name()
                     .map_or(f.clone(), |n| n.to_string_lossy().into_owned());

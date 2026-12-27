@@ -10,7 +10,7 @@ use tisa::object::Object;
 use tld::{Input, Stub, link_at, link_exec_with, link_library};
 
 const USAGE: &str = "\
-Usage: tld [--exec] [--uses SYMBOLS]... [--gc-sections] [--map FILE] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
+Usage: tld [--exec] [--uses SYMBOLS]... [--gc-sections] [--map FILE] [--debug-map FILE] [--text ADDRESS] [-o OUTPUT] OBJECT.tob...
        tld --library NAME [--symbols FILE] [--uses SYMBOLS]... --text ADDRESS [-o OUTPUT] OBJECT.tob...
 
 Links TRIUNE-OBJECT 1 files (spec chapter 12) into a TRIUNE-IMAGE 1 file,
@@ -31,6 +31,8 @@ Options:
                         reach (spec §12.4)
   --map <FILE>          write to FILE how many trytes each object and each
                         section takes, the largest first
+  --debug-map <FILE>    write to FILE the address of every label and source
+                        line, for a debugger (spec §12.8)
   -o, --output <FILE>   write the result to FILE instead of standard output
   --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
                         example 0h2000 for a kernel of the full platform
@@ -50,6 +52,7 @@ struct Options {
     exec: bool,
     gc: bool,
     map: Option<String>,
+    debug_map: Option<String>,
     library: Option<String>,
     symbols: Option<String>,
     uses: Vec<String>,
@@ -61,6 +64,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     let mut exec = false;
     let mut gc = false;
     let mut map = None;
+    let mut debug_map = None;
     let (mut library, mut symbols, mut uses) = (None, None, Vec::new());
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -78,6 +82,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             "--symbols" => symbols = Some(args.next().ok_or("--symbols needs a file name")?),
             "--uses" => uses.push(args.next().ok_or("--uses needs a file name")?),
             "--map" => map = Some(args.next().ok_or("--map needs a file name")?),
+            "--debug-map" => {
+                debug_map = Some(args.next().ok_or("--debug-map needs a file name")?);
+            }
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "--text" => {
                 let value = args.next().ok_or("--text needs an address")?;
@@ -107,6 +114,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
         exec,
         gc,
         map,
+        debug_map,
         library,
         symbols,
         uses,
@@ -139,7 +147,13 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
         let lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
         (EXIT_INPUT, lines.join("\n"))
     };
+    let write_map = |bases: &tld::Bases| match &options.debug_map {
+        Some(path) => fs::write(path, tld::debug_map(&inputs, bases).to_string())
+            .map_err(|e| (EXIT_IO, format!("{path}: {e}"))),
+        None => Ok(()),
+    };
     if options.exec || options.library.is_some() {
+        write_map(&tld::layout_exec(&inputs, options.text).0)?;
         let file = if let Some(name) = &options.library {
             let lib = link_library(name, &inputs, options.text, &uses).map_err(report)?;
             if let Some(path) = &options.symbols {
@@ -163,6 +177,7 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
         });
     }
     let linked = link_at(&inputs, options.text).map_err(report)?;
+    write_map(&linked.bases)?;
     let names: Vec<String> = options
         .inputs
         .iter()

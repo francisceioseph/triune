@@ -307,6 +307,19 @@ pub enum Entry {
     Abs(i128),
 }
 
+/// Where in a section the code of a source line begins (spec §12.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceLine {
+    /// The section.
+    pub section: SectionName,
+    /// The offset of the first instruction.
+    pub offset: usize,
+    /// The index of the file in [`Object::files`].
+    pub file: usize,
+    /// The line, from 1, or 0 for code without a known source.
+    pub line: u32,
+}
+
 /// A parsed object (spec §12.1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Object {
@@ -320,6 +333,10 @@ pub struct Object {
     pub relocs: Vec<Reloc>,
     /// The entry point, if it has one.
     pub entry: Option<Entry>,
+    /// The source files, for a debugger.
+    pub files: Vec<String>,
+    /// The source lines, in order within each section.
+    pub lines: Vec<SourceLine>,
 }
 
 /// An error in the text of an object, with its line number (from 1).
@@ -509,6 +526,20 @@ impl Object {
                     return Err("a second entry line".to_owned());
                 }
             }
+            "file" => {
+                arity(2)?;
+                self.files.push(crate::map::file_name(words[1])?);
+            }
+            "line" => {
+                arity(5)?;
+                self.lines.push(SourceLine {
+                    section: section_name(words[1])?,
+                    offset: size(words[2])?,
+                    file: size(words[3])?,
+                    line: u32::try_from(num(words[4])?)
+                        .map_err(|_| format!("{:?} is not a line", words[4]))?,
+                });
+            }
             k => return Err(format!("unknown keyword {k:?}")),
         }
         Ok(())
@@ -571,6 +602,14 @@ impl Object {
                 return Err(format!("relocation target {} is not declared", r.target));
             }
         }
+        for l in &self.lines {
+            if !in_section(&l.section, l.offset, 0) {
+                return Err(format!("a line lies outside {}", l.section));
+            }
+            if l.file >= self.files.len() {
+                return Err(format!("a line names file {}, which is not there", l.file));
+            }
+        }
         if let Some(Entry::Target(t, _)) = &self.entry {
             if !known(t) {
                 return Err(format!("entry target {t} is not declared"));
@@ -624,6 +663,12 @@ impl Object {
             Some(Entry::Target(t, addend)) => writeln!(out, "entry {t} {addend}").unwrap(),
             Some(Entry::Abs(v)) => writeln!(out, "entry abs {}", Hept(*v)).unwrap(),
             None => {}
+        }
+        for name in &self.files {
+            writeln!(out, "file {}", crate::map::file_word(name)).unwrap();
+        }
+        for l in &self.lines {
+            writeln!(out, "line {} {} {} {}", l.section, l.offset, l.file, l.line).unwrap();
         }
         out
     }

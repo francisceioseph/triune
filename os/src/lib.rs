@@ -26,6 +26,7 @@ use std::sync::OnceLock;
 
 use tisa::exec::Executable;
 use tisa::image::Image;
+use tisa::map::Map;
 use tricc::{Options, Stage};
 
 /// The first address of the kernel region (spec §9.7).
@@ -79,6 +80,7 @@ fn object_from(name: &str, text: &str, include: &[PathBuf]) -> Result<tld::Input
     let asm = if Path::new(&name).extension().is_some_and(|e| e == "c") {
         let options = Options {
             include_dirs: include.to_vec(),
+            debug: true,
         };
         let out =
             tricc::compile(&name, &text, &options, Stage::Asm).map_err(|e| vec![e.to_string()])?;
@@ -89,7 +91,7 @@ fn object_from(name: &str, text: &str, include: &[PathBuf]) -> Result<tld::Input
     } else {
         text
     };
-    let object = tricc::assemble(&name, &asm)?;
+    let object = tricc::assemble_debug(&name, &asm)?;
     Ok(tld::Input { name, object })
 }
 
@@ -142,35 +144,15 @@ pub fn firmware() -> Result<Image, Vec<String>> {
 ///
 /// Returns the compiler's, assembler's or linker's messages.
 pub fn kernel() -> Result<Image, Vec<String>> {
-    kernel_with_symbols().map(|(image, _)| image)
+    kernel_with_map().map(|(image, _)| image)
 }
 
-/// The labels of linked objects and their addresses, sorted by address: a
-/// map for reading traces and samples of `pc`.
-pub type Symbols = Vec<(i128, String)>;
-
-fn symbols(inputs: &[tld::Input], bases: &tld::Bases) -> Symbols {
-    let mut out: Symbols = Vec::new();
-    for (input, base) in inputs.iter().zip(bases) {
-        for sym in &input.object.symbols {
-            if sym.name.starts_with("__B") {
-                continue; // the compiler's labels of basic blocks
-            }
-            if let tisa::object::SymbolValue::Section(section, offset) = &sym.value {
-                out.push((base[section] + *offset as i128, sym.name.clone()));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-/// As [`kernel`], with the kernel's symbols.
+/// As [`kernel`], with the names and the source lines of its code.
 ///
 /// # Errors
 ///
 /// As [`kernel`].
-pub fn kernel_with_symbols() -> Result<(Image, Symbols), Vec<String>> {
+pub fn kernel_with_map() -> Result<(Image, Map), Vec<String>> {
     let dir = os_dir().join("kernel");
     let mut inputs = vec![object(&dir.join("start.s"), &[])?];
     for c in files(&dir, "c")? {
@@ -180,15 +162,8 @@ pub fn kernel_with_symbols() -> Result<(Image, Symbols), Vec<String>> {
     inputs.push(runtime("rt.s")?);
     inputs.push(object(&dir.join("end.s"), &[])?);
     let linked = tld::link_at(&inputs, KERNEL_BASE).map_err(link_errors)?;
-    let syms = symbols(&inputs, &linked.bases);
-    Ok((linked.image, syms))
-}
-
-/// The symbol at or below `addr`.
-#[must_use]
-pub fn symbol_at(symbols: &Symbols, addr: i128) -> Option<&str> {
-    let i = symbols.partition_point(|(a, _)| *a <= addr);
-    i.checked_sub(1).map(|i| symbols[i].1.as_str())
+    let map = tld::debug_map(&inputs, &linked.bases);
+    Ok((linked.image, map))
 }
 
 /// What `make` gives, made once in a process and cloned after: the
@@ -243,7 +218,7 @@ fn objc_runtime() -> Result<Vec<tld::Input>, Vec<String>> {
             .collect::<Result<_, _>>()?;
         inputs.push(object_from(
             "Foundation.c",
-            &tobjc::foundation().c,
+            &tobjc::joined_lines(&tobjc::foundation().c),
             &objc_include(),
         )?);
         Ok(inputs)
@@ -262,8 +237,8 @@ fn runtime_selectors() -> BTreeSet<String> {
 pub struct Shared {
     /// Its file and its symbols.
     pub library: tld::Library,
-    /// Its labels, for a profile.
-    pub symbols: Symbols,
+    /// The names and the source lines of its code.
+    pub map: Map,
     /// The selectors it defines.
     selectors: BTreeSet<String>,
     /// Its extensions, which the program module lists.
@@ -298,7 +273,7 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
         let (bases, _) = tld::layout_exec(inputs, base);
         Ok::<_, Vec<String>>(Shared {
             library,
-            symbols: symbols(inputs, &bases),
+            map: tld::debug_map(inputs, &bases),
             selectors,
             extensions,
         })
@@ -404,7 +379,11 @@ struct ObjcModule {
 impl ObjcModule {
     /// The C of `out`, what `tobjc` made of the module, as an object.
     fn object(&self, out: &tobjc::Output) -> Result<tld::Input, Vec<String>> {
-        object_from(&format!("{}.c", self.name), &out.c, &objc_include())
+        object_from(
+            &format!("{}.c", self.name),
+            &tobjc::joined_lines(&out.c),
+            &objc_include(),
+        )
     }
 }
 
@@ -547,7 +526,11 @@ pub fn app_names() -> Result<Vec<String>, Vec<String>> {
 ///
 /// As [`program`].
 pub fn app(name: &str) -> Result<Executable, Vec<String>> {
-    objc_program(&os_dir().join(format!("user/apps/{name}.app/{name}.to")))
+    objc_program(&app_source(name))
+}
+
+fn app_source(name: &str) -> PathBuf {
+    os_dir().join(format!("user/apps/{name}.app/{name}.to"))
 }
 
 /// The objects of a program and the shared libraries it uses.
@@ -568,6 +551,12 @@ impl Parts {
     fn link(&self) -> Result<Executable, Vec<String>> {
         let stubs: Vec<&tld::Stub> = self.uses.iter().map(|l| &l.library.stub).collect();
         tld::link_exec_with(&self.inputs, USER_BASE, &stubs).map_err(link_errors)
+    }
+
+    /// The names and the source lines of the program's own code.
+    fn map(&self) -> Map {
+        let (bases, _) = tld::layout_exec(&self.inputs, USER_BASE);
+        tld::debug_map(&self.inputs, &bases)
     }
 }
 
@@ -633,16 +622,14 @@ pub fn program_inputs(name: &str) -> Result<Vec<tld::Input>, Vec<String>> {
     Ok(program_parts(name)?.inputs)
 }
 
-/// The symbols of program `name`, without those of the shared libraries, for
-/// a profile.
+/// The names and the source lines of program `name`, without those of the
+/// shared libraries.
 ///
 /// # Errors
 ///
 /// As [`program`].
-pub fn program_symbols(name: &str) -> Result<Symbols, Vec<String>> {
-    let inputs = program_inputs(name)?;
-    let (bases, _) = tld::layout_exec(&inputs, USER_BASE);
-    Ok(symbols(&inputs, &bases))
+pub fn program_map(name: &str) -> Result<Map, Vec<String>> {
+    Ok(program_parts(name)?.map())
 }
 
 /// The Triune Objective-C module at `path`, as an executable: compiled by
@@ -741,6 +728,38 @@ pub fn system_disk() -> Result<Vec<u8>, Vec<String>> {
 ///
 /// As [`system_disk`].
 pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
+    make_disk(seconds, None)
+}
+
+/// The maps of programs, each with the path of its file on the disk.
+pub type Maps = Vec<(String, Map)>;
+
+/// As [`system_disk_at`], with the maps of the programs and libraries on it.
+///
+/// # Errors
+///
+/// As [`system_disk`].
+pub fn system_disk_with_maps(seconds: i64) -> Result<(Vec<u8>, Maps), Vec<String>> {
+    let mut maps = Maps::new();
+    for l in libraries()? {
+        maps.push((format!("/lib/{}", l.library.stub.name), l.map));
+    }
+    let disk = make_disk(seconds, Some(&mut maps))?;
+    Ok((disk, maps))
+}
+
+fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<String>> {
+    // What is built, and its map if that is asked for.
+    let mut build = |path: &str,
+                     executable: &dyn Fn() -> Result<Executable, Vec<String>>,
+                     parts: &dyn Fn() -> Result<Parts, Vec<String>>| {
+        let Some(maps) = &mut maps else {
+            return executable();
+        };
+        let parts = parts()?;
+        maps.push((path.to_owned(), parts.map()));
+        parts.link()
+    };
     let mut fs = mkfs::Fs::new(DISK_BLOCKS, DISK_INODES);
     fs.set_time(seconds);
     let err = |e: mkfs::FsError| vec![e.to_string()];
@@ -760,13 +779,13 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.set_owner(home, 1000, 1000);
     add_libraries(&mut fs)?;
     for name in program_names()? {
-        let exec = program(&name).map_err(|mut e| {
-            e.insert(0, format!("program {name}:"));
-            e
-        })?;
-        let file = fs
-            .add_file(&format!("/bin/{name}"), &exec.to_octets())
-            .map_err(err)?;
+        let path = format!("/bin/{name}");
+        let exec =
+            build(&path, &|| program(&name), &|| program_parts(&name)).map_err(|mut e| {
+                e.insert(0, format!("program {name}:"));
+                e
+            })?;
+        let file = fs.add_file(&path, &exec.to_octets()).map_err(err)?;
         if name == "su" || name == "passwd" {
             fs.set_mode(file, 0o4755);
         }
@@ -776,13 +795,14 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
         }
     }
     for name in app_names()? {
-        let exec = app(&name).map_err(|mut e| {
+        let bundle = format!("/apps/{name}.app");
+        let path = format!("{bundle}/{name}");
+        let parts = || objc_program_parts(&app_source(&name));
+        let exec = build(&path, &|| app(&name), &parts).map_err(|mut e| {
             e.insert(0, format!("program {name}:"));
             e
         })?;
-        let bundle = format!("/apps/{name}.app");
-        fs.add_file(&format!("{bundle}/{name}"), &exec.to_octets())
-            .map_err(err)?;
+        fs.add_file(&path, &exec.to_octets()).map_err(err)?;
         for part in ["Info", "Icon"] {
             let path = os_dir().join(format!("user{bundle}/{part}"));
             let data =

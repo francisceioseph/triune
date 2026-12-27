@@ -26,6 +26,7 @@ Usage: tos [DIR]
 
 Builds Triune OS (ADR-0028) into DIR, by default os/build: the firmware
 (firmware.tim), the kernel (kernel.tim) and the system disk (disk.img).
+The names and source lines of all of them are in maps/, for a debugger.
 
 tos run builds the firmware and the kernel the same way, then boots the
 system on TVM, with the console in this terminal. It keeps the disk of
@@ -159,11 +160,19 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
 /// `out`, stamping the disk's files with `seconds`.
 fn build(out: &Path, fresh: bool, seconds: i64) -> Result<(Image, Image), Vec<String>> {
     let firmware = tos::firmware()?;
-    let kernel = tos::kernel()?;
+    let (kernel, kernel_map) = tos::kernel_with_map()?;
     let io = |e: io::Error| vec![format!("{}: {e}", out.display())];
     fs::create_dir_all(out).map_err(io)?;
     fs::write(out.join("firmware.tim"), firmware.to_string()).map_err(io)?;
     fs::write(out.join("kernel.tim"), kernel.to_string()).map_err(io)?;
+    let maps = out.join("maps");
+    let write_map = |path: &str, map: &tisa::map::Map| {
+        let path = maps.join(format!("{}.map", path.trim_start_matches('/')));
+        fs::create_dir_all(path.parent().expect("it is in maps/"))
+            .and_then(|()| fs::write(&path, map.to_string()))
+            .map_err(io)
+    };
+    write_map("kernel", &kernel_map)?;
     let path = out.join("disk.img");
     let blocks = fs::File::open(&path).ok().and_then(|mut f| {
         let mut start = vec![0; tos::mkfs::SIZE_END];
@@ -194,8 +203,11 @@ fn build(out: &Path, fresh: bool, seconds: i64) -> Result<(Image, Image), Vec<St
         );
     }
     if fresh || !current {
-        let disk = tos::system_disk_at(seconds)?;
+        let (disk, programs) = tos::system_disk_with_maps(seconds)?;
         fs::write(out.join("disk.img"), disk).map_err(io)?;
+        for (path, map) in &programs {
+            write_map(path, map)?;
+        }
     }
     Ok((firmware, kernel))
 }

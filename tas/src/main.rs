@@ -8,7 +8,7 @@ use std::{env, fs};
 use tisa::image::Image;
 
 const USAGE: &str = "\
-Usage: tas [-c] [--text ADDRESS] [-o OUTPUT] SOURCE.s
+Usage: tas [-c [-g]] [--text ADDRESS] [-o OUTPUT] SOURCE.s
        tas -d IMAGE
 
 Assembles TRIUNE assembly (spec chapter 10) into a TRIUNE-IMAGE 1 file, or
@@ -18,6 +18,8 @@ memory contents.
 
 Options:
   -c, --compile         write an object instead of an image
+  -g, --debug           with -c, write the source line of each instruction
+                        into the object, for a debugger
   --text <ADDRESS>      start .text at ADDRESS instead of 0h1000, for
                         example 0h2000 for a kernel of the full platform
   -o, --output <FILE>   write the result to FILE instead of standard output
@@ -36,11 +38,13 @@ struct Options {
     output: Option<String>,
     disassemble: bool,
     object: bool,
+    debug: bool,
     text: i128,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let (mut input, mut output, mut disassemble, mut object) = (None, None, false, false);
+    let mut debug = false;
     let mut text = i128::from(tas::ORIGIN);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -55,6 +59,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             "-o" | "--output" => output = Some(args.next().ok_or("-o needs a file name")?),
             "-d" | "--disassemble" => disassemble = true,
             "-c" | "--compile" => object = true,
+            "-g" | "--debug" => debug = true,
             "--text" => {
                 let value = args.next().ok_or("--text needs an address")?;
                 text = tisa::notation::parse_int(&value)
@@ -69,11 +74,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     if disassemble && object {
         return Err("-c and -d cannot be used together".into());
     }
+    if debug && !object {
+        return Err("-g is for -c".into());
+    }
     Ok(Some(Options {
         input,
         output,
         disassemble,
         object,
+        debug,
         text,
     }))
 }
@@ -92,8 +101,12 @@ fn run(options: &Options) -> Result<(), (u8, String)> {
         let dir = Path::new(&options.input).parent().unwrap_or(Path::new(""));
         let read = |p: &Path| fs::read_to_string(p);
         let result = if options.object {
-            tas::assemble_object(&text, dir)
-                .map(|o| o.to_text(&format!("Assembled by tas from {name}.")))
+            let made = if options.debug {
+                tas::assemble_object_debug(&text, &options.input, dir)
+            } else {
+                tas::assemble_object(&text, dir)
+            };
+            made.map(|o| o.to_text(&format!("Assembled by tas from {name}.")))
         } else {
             tas::assemble_at(&text, dir, &read, options.text)
                 .map(|program| program.image_text(&name))

@@ -142,16 +142,10 @@ fn sizes() {
 #[ignore = "a tool: prints a profile"]
 fn profile() {
     let disk = tos::system_disk().unwrap();
-    let (kernel, kernel_symbols) = tos::kernel_with_symbols().unwrap();
+    let (kernel, kernel_map) = tos::kernel_with_map().unwrap();
     let programs: Vec<_> = ["sh", "ls", "wc", "sort", "echo", "awk"]
         .into_iter()
-        .map(|n| {
-            (
-                n,
-                tos::program(n).unwrap(),
-                tos::program_symbols(n).unwrap(),
-            )
-        })
+        .map(|n| (n, tos::program(n).unwrap(), tos::program_map(n).unwrap()))
         .collect();
     let libraries = tos::libraries().unwrap();
     let typed = std::env::var("TOS_PROFILE").unwrap_or_else(|_| {
@@ -181,15 +175,13 @@ fn profile() {
         let hart = system.hart();
         let pc = i128::from(hart.pc());
         let name = if pc < tos::USER_BASE {
-            tos::symbol_at(&kernel_symbols, pc)
-                .unwrap_or("?")
-                .to_owned()
+            kernel_map.symbol(pc).map_or("?", |s| s.0).to_owned()
         } else if let Some(l) = libraries
             .iter()
             .rev()
             .find(|l| i128::from(l.library.file.text_base) <= pc)
         {
-            let symbol = tos::symbol_at(&l.symbols, pc).unwrap_or("?");
+            let symbol = l.map.symbol(pc).map_or("?", |s| s.0);
             format!("{}: {symbol}", l.library.stub.name)
         } else {
             let word = hart.fetch(system.board()).ok().map(|(w, _)| w);
@@ -212,7 +204,7 @@ fn profile() {
             }
             if agrees(current) {
                 let (n, _, symbols) = &programs[current];
-                format!("{n}: {}", tos::symbol_at(symbols, pc).unwrap_or("?"))
+                format!("{n}: {}", symbols.symbol(pc).map_or("?", |s| s.0))
             } else {
                 "(another program)".to_owned()
             }
@@ -250,14 +242,9 @@ fn desktop() {
     use tvm::screen::PointerEvent;
     const MOVES: i64 = 20;
     let disk = tos::system_disk().unwrap();
-    let (kernel, kernel_symbols) = tos::kernel_with_symbols().unwrap();
-    let programs = ["windows", "workspace"].map(|n| {
-        (
-            n,
-            tos::program(n).unwrap(),
-            tos::program_symbols(n).unwrap(),
-        )
-    });
+    let (kernel, kernel_map) = tos::kernel_with_map().unwrap();
+    let programs = ["windows", "workspace"]
+        .map(|n| (n, tos::program(n).unwrap(), tos::program_map(n).unwrap()));
     let libraries = tos::libraries().unwrap();
     let mut system = System::boot(
         Config { ram_size: RAM },
@@ -290,14 +277,14 @@ fn desktop() {
             let hart = system.hart();
             let pc = i128::from(hart.pc());
             let name = if pc < tos::USER_BASE {
-                let symbol = tos::symbol_at(&kernel_symbols, pc).unwrap_or("?");
+                let symbol = kernel_map.symbol(pc).map_or("?", |s| s.0);
                 format!("kernel: {symbol}")
             } else if let Some(l) = libraries
                 .iter()
                 .rev()
                 .find(|l| i128::from(l.library.file.text_base) <= pc)
             {
-                let symbol = tos::symbol_at(&l.symbols, pc).unwrap_or("?");
+                let symbol = l.map.symbol(pc).map_or("?", |s| s.0);
                 format!("{current}: {}: {symbol}", l.library.stub.name)
             } else {
                 let word = hart.fetch(system.board()).ok().map(|(w, _)| w);
@@ -314,7 +301,7 @@ fn desktop() {
                 match found {
                     Some((n, _, symbols)) => {
                         current = n;
-                        format!("{n}: {}", tos::symbol_at(symbols, pc).unwrap_or("?"))
+                        format!("{n}: {}", symbols.symbol(pc).map_or("?", |s| s.0))
                     }
                     None => "(another program)".to_owned(),
                 }

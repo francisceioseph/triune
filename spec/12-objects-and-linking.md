@@ -11,7 +11,8 @@ An object holds:
 - **sections**, each with a name, a size in trytes, an alignment and, except in `.bss`, its contents;
 - **symbols**: the labels it defines, local or global, and the external symbols it uses;
 - **relocations**: fields whose value depends on an address that is known only after linking;
-- optionally, an **entry point**.
+- optionally, an **entry point**;
+- optionally, **source lines**: which line of which file the instructions come from.
 
 A section's name is its **kind**, one of `.text`, `.rodata`, `.data` and `.bss`, optionally followed by `.` and a **suffix** spelled like a label ([§10.2](10-assembly-language.md#102-tokens)): `.text` and `.text.main` are both sections of kind `.text`. The kind says what the old four names said: whether the section has contents, and where it is placed (§12.4). "In `.bss`" means in a section of kind `.bss`.
 
@@ -33,6 +34,10 @@ An object is ASCII text, read line by line. Files use the extension `.tob`. A `#
 | `extern` *name* | a symbol used but not defined here |
 | `reloc` *section* *offset* *kind* *target* *addend* | a relocation (§12.3) |
 | `entry` *target* *addend*, or `entry abs` *value* | the entry point |
+| `file` *path* | a source file; files are numbered from 0 in the order of these lines |
+| `line` *section* *offset* *file* *line* | the instructions from *offset* to the next `line` of the section come from this line of this file; line 0 says that their source is not known |
+
+A *path* is one word: a blank, `#`, `%`, and every octet that is not printable ASCII is written as `%` and two hexadecimal digits, so `a b.c` is `a%20b.c`. The `line` lines of a section are in order of their offsets.
 
 A *target* is a symbol name, or a section name for an address in this object's own section. Section names begin with `.` and labels cannot, so the two never clash.
 
@@ -44,7 +49,8 @@ A reader MUST reject an object if:
 - `t`, `w` or `z` lines appear before the first `section`, or in `.bss`;
 - a section's contents are longer than its size (shorter contents are padded with zeros);
 - a symbol is defined twice, or is both defined and `extern`;
-- a relocation or a symbol names a section the object does not have, or an offset outside it;
+- a relocation, a symbol or a `line` names a section the object does not have, or an offset outside it;
+- a `line` names a file the object does not have;
 - it has two `entry` lines.
 
 ## 12.3 Relocations
@@ -222,3 +228,20 @@ The header holds `text_base` 19 683, `text_size` 30, `rodata_base` 21 870, `roda
 
 - A linker script, or an equivalent, to place a kernel at chosen addresses (milestone M3).
 - Symbols defined by the linker, such as the end of `.bss` for a heap.
+
+## 12.8 Maps
+
+A **map** says which names and source lines the addresses of a linked program have. A linker writes one beside the program when asked. It is for a debugger: neither the machine nor Triune OS reads it, and a program is the same with and without one.
+
+A map is ASCII text. Files use the extension `.map`. Addresses are those where the program was linked.
+
+| Line | Meaning |
+|------|---------|
+| `TRIUNE-MAP 1` | the header; it MUST be the first line |
+| `symbol` *address* *name* | a label, local or global |
+| `file` *path* | a source file, numbered and written as in an object (§12.2) |
+| `line` *address* *file* *line* | the instructions from *address* to that of the next `line` come from this line of this file; line 0 says that their source is not known |
+
+The lines of each kind are in order of their addresses. A linker MAY leave out labels that a compiler made for its own use.
+
+> **Rationale.** A map apart keeps executables small: the maps of the programs of Triune OS are about as large as the programs. Who debugs runs the machine from outside, and has the files that made it ([ADR-0119](../docs/adr/0119-names-and-lines-for-a-debugger.md)).

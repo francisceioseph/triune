@@ -22,7 +22,7 @@ use tisa::instruction::{DivMode, Imm15, RealOp, RegOp, StoreOp};
 use tisa::real::{self, F54};
 use tisa::semantics;
 
-use crate::ir::{Alu, B, Block, Callee, Function, Inst, Operand, Phi, Term, V};
+use crate::ir::{Alu, At, B, Block, Callee, Function, Inst, Operand, Phi, Term, V};
 
 /// Runs every pass until none changes the function.
 pub fn optimize(f: &mut Function) {
@@ -443,6 +443,7 @@ pub fn duplicate_tests(f: &mut Function) {
         {
             block.insts.extend(test.insts.iter().cloned());
             block.term = test.term.clone();
+            block.at = test.at;
         }
     }
 }
@@ -550,6 +551,7 @@ pub fn prune(f: &mut Function) -> bool {
                 phis: Vec::new(),
                 insts: Vec::new(),
                 term: Term::Ret(Vec::new()),
+                at: At::default(),
             };
             changed = true;
         }
@@ -585,6 +587,7 @@ pub fn leave_ssa(f: &mut Function) {
                     phis: Vec::new(),
                     insts: Vec::new(),
                     term: Term::Jump(b),
+                    at: f.blocks[p].at,
                 });
                 f.blocks[p].term.retarget(b, n);
                 for phi in &mut f.blocks[b].phis {
@@ -661,6 +664,8 @@ mod tests {
             slots: Vec::new(),
             values: 2,
             reals: HashSet::new(),
+            places: Vec::new(),
+            lines: HashMap::new(),
         };
         let seq = sequentialize(&mut f, vec![(0, Operand::V(1)), (1, Operand::V(0))]);
         assert_eq!(

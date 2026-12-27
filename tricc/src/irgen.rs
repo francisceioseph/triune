@@ -16,15 +16,16 @@
 //! class of the registers for them.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use tisa::instruction::{DivMode, LoadOp, RealOp, RegOp, StoreOp, Width};
 use tisa::real::{F54, Format};
 
 use crate::ast::{BinOp, Const, Expr, ExprKind, FuncDef, Init, Stmt, Storage, UnOp, Unit};
-use crate::diag::{Diagnostic, Result};
+use crate::diag::{Diagnostic, Pos, Result};
 use crate::ir::{
-    Alu, B, Block, Callee, Data, Function, Inst, Module, Operand, Phi, RealPlace, Slot, StackArg,
-    Term, V,
+    Alu, At, B, Block, Callee, Data, Function, Inst, Module, Operand, Phi, RealPlace, Slot,
+    StackArg, Term, V,
 };
 use crate::parse::string_label;
 use crate::types::{Bits, Ty, Type, all_binary};
@@ -266,6 +267,8 @@ struct Gen {
     hidden: Option<Operand>,
     /// Where the first variadic argument is, from the saved `a0`, in words.
     named_words: usize,
+    /// The source line of what is lowered now.
+    at: At,
 }
 
 impl Gen {
@@ -280,7 +283,10 @@ impl Gen {
                 slots: Vec::new(),
                 values: 0,
                 reals: HashSet::new(),
+                places: Vec::new(),
+                lines: HashMap::new(),
             },
+            at: At::default(),
             cur: 0,
             done: Vec::new(),
             sealed: Vec::new(),
@@ -298,6 +304,7 @@ impl Gen {
             hidden: None,
             named_words: 0,
         };
+        g.go_to(&fd.pos);
         let entry = g.new_block();
         g.seal(entry);
         g.cur = entry;
@@ -334,6 +341,7 @@ impl Gen {
             phis: Vec::new(),
             insts: Vec::new(),
             term: Term::Ret(Vec::new()),
+            at: At::default(),
         });
         self.done.push(false);
         self.sealed.push(false);
@@ -383,6 +391,7 @@ impl Gen {
             }
         }
         self.f.blocks[self.cur].term = t;
+        self.f.blocks[self.cur].at = self.at;
         self.done[self.cur] = true;
         let dead = self.new_block();
         self.seal(dead);
@@ -465,7 +474,24 @@ impl Gen {
 
     // ----- instructions -----
 
+    /// Lowers what is at `pos` from now on. Returns where it was before.
+    fn go_to(&mut self, pos: &Pos) -> At {
+        let before = self.at;
+        let same = |(file, line): &(Rc<str>, u32)| *line == pos.line && *file == pos.file;
+        let places = &mut self.f.places;
+        // Most often the last one, or one of those before it.
+        let n = places.iter().rposition(same).unwrap_or_else(|| {
+            places.push((pos.file.clone(), pos.line));
+            places.len() - 1
+        });
+        self.at = At(n + 1);
+        before
+    }
+
     fn emit(&mut self, i: Inst) {
+        if let Some(v) = i.dst() {
+            self.f.lines.insert(v, self.at);
+        }
         self.f.blocks[self.cur].insts.push(i);
     }
 
@@ -509,7 +535,14 @@ impl Gen {
     }
 
     fn store(&mut self, op: StoreOp, val: Operand, base: Operand, off: i64) {
-        self.emit(Inst::Store { op, val, base, off });
+        let at = self.at;
+        self.emit(Inst::Store {
+            op,
+            val,
+            base,
+            off,
+            at,
+        });
     }
 
     fn frame(&mut self, slot: usize) -> Operand {
@@ -526,12 +559,14 @@ impl Gen {
     }
 
     fn call_placed(&mut self, callee: Callee, args: Args, dsts: Vec<V>) -> Vec<Operand> {
+        let at = self.at;
         self.emit(Inst::Call {
             dsts: dsts.clone(),
             callee,
             args: args.words,
             reals: args.reals,
             stack: args.stack,
+            at,
         });
         dsts.into_iter().map(Operand::V).collect()
     }
@@ -884,11 +919,13 @@ impl Gen {
 
     fn store_scalar(&mut self, a: Operand, off: i64, ty: &Type, v: Val) {
         if let Some(format) = ty.real_format() {
+            let at = self.at;
             self.emit(Inst::StoreReal {
                 format,
                 val: v.w(),
                 base: a,
                 off,
+                at,
             });
             return;
         }
@@ -1222,8 +1259,15 @@ impl Gen {
 
     // ----- expressions -----
 
-    #[allow(clippy::too_many_lines)]
     fn expr(&mut self, e: &Expr) -> Result<Val> {
+        let before = self.go_to(&e.pos);
+        let v = self.expr_here(e);
+        self.at = before;
+        v
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one match arm per expression")]
+    fn expr_here(&mut self, e: &Expr) -> Result<Val> {
         let ty = &e.ty;
         Ok(match &e.kind {
             ExprKind::Int(v) => {
@@ -1854,6 +1898,13 @@ impl Gen {
 
     /// Branches to `t` if `e` is true, else to `f`.
     fn cond_branch(&mut self, e: &Expr, t: B, f: B) -> Result<()> {
+        let before = self.go_to(&e.pos);
+        let done = self.cond_branch_here(e, t, f);
+        self.at = before;
+        done
+    }
+
+    fn cond_branch_here(&mut self, e: &Expr, t: B, f: B) -> Result<()> {
         match &e.kind {
             ExprKind::Int(v) => {
                 self.terminate(Term::Jump(if *v != 0 { t } else { f }));
@@ -1997,14 +2048,19 @@ impl Gen {
     fn stmt(&mut self, s: &Stmt) -> Result<()> {
         match s {
             Stmt::Expr(e) => {
+                self.go_to(&e.pos);
                 self.expr(e)?;
             }
             Stmt::Decl(v, init) => {
                 if let Some(init) = init {
+                    if let Some(first) = init.items.first() {
+                        self.go_to(&first.value.pos);
+                    }
                     self.init(v, init)?;
                 }
             }
             Stmt::If(c, a, b) => {
+                self.go_to(&c.pos);
                 let (t, join) = (self.new_block(), self.new_block());
                 let f = if b.is_some() { self.new_block() } else { join };
                 self.cond_branch(c, t, f)?;
@@ -2021,12 +2077,14 @@ impl Gen {
                 self.seal(join);
             }
             Stmt::While(c, body) => {
+                self.go_to(&c.pos);
                 let (head, inner, exit) = (self.new_block(), self.new_block(), self.new_block());
                 self.jump_to(head);
                 self.cond_branch(c, inner, exit)?;
                 self.seal(inner);
                 self.cur = inner;
                 self.loop_body(body, exit, head)?;
+                self.go_to(&c.pos);
                 self.jump_to(head);
                 self.seal(head);
                 self.seal(exit);
@@ -2076,7 +2134,8 @@ impl Gen {
                     self.stmt(s)?;
                 }
             }
-            Stmt::Return(e, _) => {
+            Stmt::Return(e, pos) => {
+                self.go_to(pos);
                 let words = match e {
                     None => self.zeros(),
                     Some(e) => {
@@ -2107,7 +2166,8 @@ impl Gen {
                 let b = *self.continues.last().expect("checked by the parser");
                 self.terminate(Term::Jump(b));
             }
-            Stmt::Goto(l, _) => {
+            Stmt::Goto(l, pos) => {
+                self.go_to(pos);
                 let b = self.label_block(l);
                 self.terminate(Term::Jump(b));
             }
@@ -2122,6 +2182,7 @@ impl Gen {
                 cases,
                 default,
             } => {
+                self.go_to(&value.pos);
                 let v = self.expr(value)?;
                 let exit = self.new_block();
                 let mut blocks = HashMap::new();

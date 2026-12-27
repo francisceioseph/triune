@@ -105,6 +105,56 @@ pub fn compile_keeping(
     lower::lower_keeping(&module, file, &interfaces, keep).map_err(render)
 }
 
+/// The C of [`Output`], with all that `tobjc` made of one line of the source on
+/// one line, so that the compiler reports its errors, and a debugger shows its
+/// instructions, at that line.
+#[must_use]
+pub fn joined_lines(c: &str) -> String {
+    let mut out = String::with_capacity(c.len());
+    // The directive that holds, once there is one.
+    let mut line = "";
+    let mut open = false;
+    for text in c.lines() {
+        if text.trim_start().starts_with('#') {
+            if open {
+                out.push('\n');
+                open = false;
+            }
+            if text.trim_start().starts_with("#line ") {
+                line = text;
+            } else if !line.is_empty() {
+                // Another directive takes a line of its own.
+                out.push_str(text);
+                out.push('\n');
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            out.push_str(text);
+            out.push('\n');
+        } else if line.is_empty() {
+            out.push_str(text);
+            out.push('\n');
+        } else {
+            out.push_str(text);
+            if text.contains("//") {
+                // It may be a comment, which ends with its line.
+                out.push('\n');
+                out.push_str(line);
+                out.push('\n');
+                open = false;
+            } else {
+                out.push(' ');
+                open = true;
+            }
+        }
+    }
+    if open {
+        out.push('\n');
+    }
+    out
+}
+
 /// The name of the Foundation module.
 const FOUNDATION: &str = "Foundation";
 
@@ -122,7 +172,8 @@ pub const FOUNDATION_SOURCE: &str = include_str!("../runtime/Foundation.to");
 pub fn foundation() -> &'static Output {
     static OUT: std::sync::OnceLock<Output> = std::sync::OnceLock::new();
     OUT.get_or_init(|| {
-        compile("Foundation.to", FOUNDATION_SOURCE, &no_imports)
+        let file = runtime_dir().join("Foundation.to");
+        compile(&file.display().to_string(), FOUNDATION_SOURCE, &no_imports)
             .unwrap_or_else(|e| panic!("the Foundation does not compile: {e}"))
     })
 }
@@ -355,6 +406,15 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|&s| s.to_owned()).collect()
+    }
+
+    #[test]
+    fn all_c_of_a_line_is_on_one() {
+        let c =
+            "a;\nb;\n#line 3 \"x\"\nc;\nd;\n#line 4 \"x\"\ne = \"http://f\";\ng;\n#undef h\ni;\n";
+        let joined = "a;\nb;\n#line 3 \"x\"\nc; d; \n#line 4 \"x\"\ne = \"http://f\";\n\
+                      #line 4 \"x\"\ng; \n#undef h\n#line 4 \"x\"\ni; \n";
+        assert_eq!(joined_lines(c), joined);
     }
 
     #[test]

@@ -1081,3 +1081,71 @@ int main(void) {
 }";
     assert_eq!(status(src), 0);
 }
+
+/// Every instruction knows its source line, and knowing it changes no code.
+#[test]
+fn source_lines() {
+    const SOURCE: &str = "\
+int seen;
+int twice(int x)
+{
+    int y = x * 2;
+    seen = y;
+    return y;
+}
+int main(void)
+{
+    int total = 0;
+    for (int i = 0;
+         i < 4;
+         i++) {
+        total +=
+            twice(i);
+    }
+#line 100 \"other.c\"
+    while (total > 3)
+        total -= 5;
+    return total + seen;
+}
+";
+    let compile = |debug| {
+        let options = Options {
+            debug,
+            ..Options::default()
+        };
+        tricc::compile("t.c", SOURCE, &options, tricc::Stage::Asm)
+            .unwrap()
+            .text
+    };
+    let (with, without) = (compile(true), compile(false));
+    let stripped: String = with
+        .lines()
+        .filter(|l| !l.trim_start().starts_with(".loc"))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    assert_eq!(stripped, without);
+
+    let object = tricc::assemble_debug("t.c", &with).unwrap();
+    assert_eq!(object.files, ["t.c", "other.c"]);
+    let lines = |section: &str| -> Vec<(usize, u32)> {
+        let of_it = object
+            .lines
+            .iter()
+            .filter(|l| l.section.to_string() == section);
+        of_it.map(|l| (l.file, l.line)).collect()
+    };
+    assert_eq!(lines(".text.twice"), [(0, 4), (0, 5), (0, 6)]);
+    let main = lines(".text.main");
+    for line in [
+        (0, 8),
+        (0, 12),
+        (0, 13),
+        (0, 14),
+        (0, 15),
+        (1, 100),
+        (1, 101),
+        (1, 102),
+    ] {
+        assert!(main.contains(&line), "{line:?} in {main:?}");
+    }
+}

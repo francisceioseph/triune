@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tisa::exec::{Executable, MAX_USES, PAGE, Uses};
 use tisa::image::{Image, Segment};
+use tisa::map::{Line, Map};
 use tisa::notation::Hept;
 use tisa::object::{
     Binding, Entry, MAX_ALIGN, Object, SectionKind, SectionName, SymbolValue, Target, apply,
@@ -434,10 +435,80 @@ pub fn collect_with(inputs: &[Input], uses: &[&Stub]) -> Vec<Input> {
                     externs: o.externs.iter().filter(|n| referred(n)).cloned().collect(),
                     relocs,
                     entry: o.entry.clone(),
+                    files: o.files.clone(),
+                    lines: o
+                        .lines
+                        .iter()
+                        .filter(|l| kept(&l.section))
+                        .cloned()
+                        .collect(),
                 },
             }
         })
         .collect()
+}
+
+/// The address of every label and source line of a linked program (spec
+/// §12.8), given where its sections are.
+#[must_use]
+pub fn debug_map(inputs: &[Input], bases: &Bases) -> Map {
+    let mut map = Map::default();
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    for (input, bases) in inputs.iter().zip(bases) {
+        let o = &input.object;
+        for sym in &o.symbols {
+            // The labels of the compiler's basic blocks say nothing.
+            let block = sym.name.strip_prefix("__B");
+            if block.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
+                continue;
+            }
+            if let SymbolValue::Section(section, offset) = &sym.value
+                && let Some(base) = bases.get(section)
+            {
+                map.symbols.push((base + *offset as i128, sym.name.clone()));
+            }
+        }
+        let numbers: Vec<usize> = o
+            .files
+            .iter()
+            .map(|name| {
+                *files.entry(name).or_insert_with(|| {
+                    map.files.push(name.clone());
+                    map.files.len() - 1
+                })
+            })
+            .collect();
+        // Code without lines does not get those of the code before it.
+        for s in &o.sections {
+            let first = o.lines.iter().find(|l| l.section == s.name);
+            if s.name.kind == SectionKind::Text
+                && s.size > 0
+                && first.is_none_or(|l| l.offset > 0)
+                && let Some(base) = bases.get(&s.name)
+            {
+                map.lines.push(Line {
+                    addr: *base,
+                    file: 0,
+                    line: 0,
+                });
+            }
+        }
+        for l in &o.lines {
+            if let Some(base) = bases.get(&l.section) {
+                map.lines.push(Line {
+                    addr: base + l.offset as i128,
+                    file: numbers[l.file],
+                    line: l.line,
+                });
+            }
+        }
+    }
+    if map.files.is_empty() {
+        map.lines.clear();
+    }
+    map.symbols.sort();
+    map.lines.sort();
+    map
 }
 
 /// What each input puts in the result, and what each of its sections does,

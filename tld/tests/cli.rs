@@ -122,3 +122,40 @@ fn links_a_library_and_a_program_that_uses_it() {
     assert_eq!(out.status.code(), Some(64), "an image uses no library");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A map says where each name and line is, and code without lines has none.
+#[test]
+fn writes_a_map_for_a_debugger() {
+    let dir = std::env::temp_dir().join(format!("tld-cli-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.tob");
+    std::fs::write(
+        &main,
+        "TRIUNE-OBJECT 1\nsection .text 9 3\nw 0h91 0h91 0h91\nsymbol _start local .text 0\nsymbol __B12 local .text 3\nentry .text 0\nfile a%20b.c\nline .text 0 0 4\nline .text 6 0 5\n",
+    )
+    .unwrap();
+    let other = dir.join("other.tob");
+    std::fs::write(
+        &other,
+        "TRIUNE-OBJECT 1\nsection .text 3 3\nw 0h91\nsymbol f global .text 0\n",
+    )
+    .unwrap();
+    let map = dir.join("map");
+    let files = [main.to_str().unwrap(), other.to_str().unwrap()];
+    let expected = "TRIUNE-MAP 1
+symbol 19683 _start
+symbol 19692 f
+file a%20b.c
+line 19683 0 4
+line 19689 0 5
+line 19692 0 0
+";
+    for exec in [&["--exec"][..], &[]] {
+        let mut args = vec!["--debug-map", map.to_str().unwrap()];
+        args.extend(exec);
+        args.extend(files);
+        assert_eq!(tld(&args).status.code(), Some(0));
+        assert_eq!(std::fs::read_to_string(&map).unwrap(), expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -29,7 +29,7 @@ use tisa::instruction::{Imm15, RegOp};
 use tisa::real::{self, F54, Format};
 
 use crate::diag::{Diagnostic, Result};
-use crate::ir::{Alu, B, Callee, Data, Function, Inst, Module, Operand, RealPlace, Term, V};
+use crate::ir::{Alu, At, B, Callee, Data, Function, Inst, Module, Operand, RealPlace, Term, V};
 use crate::types::align_to;
 
 const SAVED: [&str; 10] = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
@@ -64,12 +64,13 @@ const LI_ONE: i128 = 7_174_453;
 /// The farthest a `B3` offset reaches, in instructions (spec §10.4).
 const B3_REACH: i64 = 121;
 
-/// Writes the module as TAS assembly.
+/// Writes the module as TAS assembly, with the source line of each instruction
+/// if `debug` (`.loc`, spec §10.7).
 ///
 /// # Errors
 ///
 /// Returns an error if a frame is too large for the immediates of TISA.
-pub fn emit(m: &Module, source: &str) -> Result<String> {
+pub fn emit(m: &Module, source: &str, debug: bool) -> Result<String> {
     let mut out = format!("; Compiled by tricc from {source}.\n");
     let mut labels = 0;
     let mut constants = Constants::new();
@@ -78,7 +79,7 @@ pub fn emit(m: &Module, source: &str) -> Result<String> {
     // ADR-0040).
     for f in &m.funcs {
         let _ = write!(out, "\n        .section .text.{}", f.name);
-        out.push_str(&function(f, &mut labels, &mut constants)?);
+        out.push_str(&function(f, &mut labels, &mut constants, debug)?);
     }
     let mut constants: Vec<(F54, usize)> = constants.into_iter().collect();
     constants.sort_by_key(|c| c.1);
@@ -469,6 +470,9 @@ struct Emitter<'f> {
     /// The label of the epilogue, once it is written.
     exit: Option<String>,
     constants: &'f mut Constants,
+    /// Whether to tell the source lines, and the last one told.
+    debug: bool,
+    at: At,
 }
 
 /// The trytes a register takes when it is saved, and what saves and loads it.
@@ -480,7 +484,12 @@ fn saving(r: &str) -> (i64, &'static str, &'static str) {
     }
 }
 
-fn function(f: &Function, counter: &mut usize, constants: &mut Constants) -> Result<String> {
+fn function(
+    f: &Function,
+    counter: &mut usize,
+    constants: &mut Constants,
+    debug: bool,
+) -> Result<String> {
     let order = f.reverse_postorder();
     let iv = liveness(f, &order);
     let (alloc, spills) = allocate(&iv, &WORDS, |v| !f.reals.contains(&v));
@@ -562,6 +571,8 @@ fn function(f: &Function, counter: &mut usize, constants: &mut Constants) -> Res
         labels,
         exit: None,
         constants,
+        debug,
+        at: At::default(),
     };
     e.prologue();
     for (i, &b) in order.iter().enumerate() {
@@ -570,14 +581,33 @@ fn function(f: &Function, counter: &mut usize, constants: &mut Constants) -> Res
             e.items.push(Item::Label(e.labels[&b].clone()));
         }
         for inst in &f.blocks[b].insts {
+            e.locate(f.line_of(inst));
             e.inst(inst);
         }
+        e.locate(f.blocks[b].at);
         e.term(&f.blocks[b].term, next);
     }
     Ok(e.finish())
 }
 
 impl Emitter<'_> {
+    /// Says that what follows comes from the source line `at`, if it is known.
+    fn locate(&mut self, at: At) {
+        if !self.debug || at == At(0) || at == self.at {
+            return;
+        }
+        let (file, line) = &self.f.places[at.0 - 1];
+        let known = self.at.0 > 0 && self.f.places[self.at.0 - 1].0 == *file;
+        let file = if known {
+            String::new()
+        } else {
+            format!(", {}", crate::lex::quote(file.as_bytes()))
+        };
+        self.items
+            .push(Item::Raw(format!("        .loc    {line}{file}\n")));
+        self.at = at;
+    }
+
     fn line(&mut self, text: impl Into<String>) {
         let text = text.into();
         let words = if let Some(rest) = text.strip_prefix("LI ") {
@@ -605,6 +635,8 @@ impl Emitter<'_> {
         }
         self.items.push(Item::Raw(head));
         self.items.push(Item::Label(name));
+        // The first place is that of the function.
+        self.locate(At(self.f.places.len().min(1)));
         if self.frame > 0 {
             self.line(format!("ADDI sp, sp, {}", -self.frame));
         }
@@ -841,7 +873,9 @@ impl Emitter<'_> {
                 self.line(format!("{} {rd}, {at}", op.opcode().mnemonic()));
                 self.written(*dst);
             }
-            Inst::Store { op, val, base, off } => {
+            Inst::Store {
+                op, val, base, off, ..
+            } => {
                 let rv = self.read(*val, "t4");
                 let at = self.place(*base, *off);
                 self.line(format!("{} {rv}, {at}", op.opcode().mnemonic()));
@@ -881,6 +915,7 @@ impl Emitter<'_> {
                 args,
                 reals,
                 stack,
+                ..
             } => {
                 for s in stack {
                     let at = 3 * s.word;
@@ -979,6 +1014,7 @@ impl Emitter<'_> {
                 val,
                 base,
                 off,
+                ..
             } => {
                 let rv = self.read_real(*val, "f12");
                 let at = self.place(*base, *off);

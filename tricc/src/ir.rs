@@ -12,7 +12,8 @@
 //! printed by `--emit=ir` is described in `tricc/README.md`.
 
 use core::fmt::{self, Write as _};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use tisa::instruction::{DivMode, LoadOp, RealOp, RegOp, StoreOp, Width};
 use tisa::real::{F54, Format};
@@ -200,6 +201,8 @@ pub enum Inst {
         base: Operand,
         /// Offset in trytes.
         off: i64,
+        /// Its source line.
+        at: At,
     },
     /// A call: the arguments go to `a0` … `a5`, `f1` … `f6` and the stack (spec
     /// §11.5); the results come from `a0` and `a1`, or from `f1`.
@@ -214,6 +217,8 @@ pub enum Inst {
         reals: Vec<Operand>,
         /// The stack arguments.
         stack: Vec<StackArg>,
+        /// Its source line.
+        at: At,
     },
     /// `dst ←` incoming argument word `index`.
     Param {
@@ -292,6 +297,8 @@ pub enum Inst {
         base: Operand,
         /// Offset in trytes.
         off: i64,
+        /// Its source line.
+        at: At,
     },
     /// `dst ←` an incoming real argument.
     ParamReal {
@@ -418,6 +425,11 @@ pub struct Phi {
     pub args: Vec<(B, Operand)>,
 }
 
+/// A source line: a number from 1 into [`Function::places`], or 0 if it is
+/// not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct At(pub usize);
+
 /// How a block ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Term {
@@ -490,6 +502,8 @@ pub struct Block {
     pub insts: Vec<Inst>,
     /// The terminator.
     pub term: Term,
+    /// The source line of the terminator.
+    pub at: At,
 }
 
 /// A stack slot of a function: a local object in memory.
@@ -518,9 +532,27 @@ pub struct Function {
     pub values: V,
     /// The values that are reals.
     pub reals: HashSet<V>,
+    /// The source lines, each a file and a line, that an [`At`] names.
+    pub places: Vec<(Rc<str>, u32)>,
+    /// The source line of the instruction that defines a value.
+    pub lines: HashMap<V, At>,
 }
 
 impl Function {
+    /// The source line of an instruction, as far as it is known: what the
+    /// optimizer makes has none.
+    #[must_use]
+    pub fn line_of(&self, inst: &Inst) -> At {
+        match inst {
+            Inst::Store { at, .. } | Inst::StoreReal { at, .. } | Inst::Call { at, .. } => *at,
+            _ => inst
+                .dst()
+                .and_then(|v| self.lines.get(&v))
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
     /// A new value.
     pub fn new_value(&mut self) -> V {
         self.values += 1;
@@ -668,7 +700,9 @@ pub fn inst_text(inst: &Inst) -> String {
             "%{dst} = {} {off}({base})",
             op.opcode().mnemonic().to_ascii_lowercase()
         ),
-        Inst::Store { op, val, base, off } => format!(
+        Inst::Store {
+            op, val, base, off, ..
+        } => format!(
             "{} {val}, {off}({base})",
             op.opcode().mnemonic().to_ascii_lowercase()
         ),
@@ -678,6 +712,7 @@ pub fn inst_text(inst: &Inst) -> String {
             args,
             reals,
             stack,
+            ..
         } => {
             let d: Vec<String> = dsts.iter().map(|v| format!("%{v}")).collect();
             let a: Vec<String> = args
@@ -726,6 +761,7 @@ pub fn inst_text(inst: &Inst) -> String {
             val,
             base,
             off,
+            ..
         } => format!("fs{} {val}, {off}({base})", letter(*format)),
         Inst::ParamReal { dst, place } => match place {
             RealPlace::Register(i) => format!("%{dst} = param real {i}"),

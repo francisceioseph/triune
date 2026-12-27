@@ -103,3 +103,37 @@ fn tos_run_boots_the_system_and_keeps_its_disk() {
     assert_eq!(bad.status.code(), Some(64));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The maps lead from a name to its source, in C, assembly and `TObjC`
+/// (ADR-0119).
+#[test]
+fn maps_lead_to_the_sources() {
+    let source = |map: &tisa::map::Map, name: &str| -> (String, String) {
+        let (file, line) = map.line(map.address(name).unwrap()).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let line = text.lines().nth(line as usize - 1).unwrap().to_owned();
+        let file = std::path::Path::new(file).file_name().unwrap();
+        (file.to_string_lossy().into_owned(), line)
+    };
+    let (_, kernel) = tos::kernel_with_map().unwrap();
+    let (file, line) = source(&kernel, "panic");
+    assert!(
+        file == "printf.c" && line.contains("panic("),
+        "{file}: {line}"
+    );
+    let (file, line) = source(&kernel, "_start");
+    assert!(file == "start.s" && !line.is_empty(), "{file}: {line}");
+    let ls = tos::program_map("ls").unwrap();
+    let (first, last) = ("import ", "}");
+    let text = std::fs::read_to_string(tos::os_dir().join("user/bin/ls.to")).unwrap();
+    let lines = |t: &str| text.lines().position(|l| l.starts_with(t)).unwrap();
+    let from = lines(first);
+    let to = text.lines().count() - text.lines().rev().position(|l| l == last).unwrap();
+    let of_it: Vec<usize> = ls
+        .lines
+        .iter()
+        .filter(|l| l.line > 0 && ls.files[l.file].ends_with("ls.to"))
+        .map(|l| l.line as usize)
+        .collect();
+    assert!(of_it.len() > 50 && of_it.iter().all(|&l| l > from && l <= to));
+}

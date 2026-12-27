@@ -16,6 +16,7 @@ cargo run -p tvm -- demo.tim
 | `tricc FILE… [-o OUT]` | compile, assemble and link into `OUT` (default `a.tim`) |
 | `tricc -S FILE.c [-o OUT]` | stop after compiling: write `FILE.s` |
 | `tricc -c FILE [-o OUT]` | stop after assembling: write `FILE.tob` |
+| `tricc -g …` | write the source line of each instruction, for a debugger; the code is the same |
 | `tricc -E FILE.c` | stop after preprocessing: write the C text |
 | `tricc --emit=STAGE FILE.c` | write one stage: `tokens`, `ast`, `ir`, `ir-opt` or `asm` |
 | `tricc -I DIR …` | search `DIR` for `#include` files |

@@ -69,6 +69,7 @@ fn a_module_lowers_to_c_that_tricc_compiles() {
     let out = c_of(ZOO);
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("zoo.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);
@@ -83,6 +84,7 @@ fn tricc_reports_at_the_tobjc_source() {
     let out = tobjc::compile("m.to", text, &tobjc::no_imports).unwrap_or_else(|e| panic!("{e}"));
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     let read = |p: &std::path::Path| {
         if p == std::path::Path::new("m.to") {
@@ -328,6 +330,7 @@ fn an_imported_class_is_subclassed_and_extended() {
     let libc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../os/user/include");
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), libc],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("main.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);
@@ -741,6 +744,7 @@ fn arc_retains_releases_and_stores() {
     );
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("arc.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -839,6 +843,7 @@ fn defer_runs_at_every_exit() {
     }
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("defer.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -945,6 +950,7 @@ fn errors_travel_in_a_slot() {
     }
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("errors.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -1255,6 +1261,7 @@ fn weak_and_unowned_references() {
     assert!(toi.contains("    public weak A? up;"), "{toi}");
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("weak.c", c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -1321,6 +1328,7 @@ fn ternary_control_flow() {
     }
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("ternary.c", &c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{c}");
@@ -1397,6 +1405,7 @@ fn the_foundation_is_written_in_tobjc() {
     );
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("Foundation.c", &f.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", f.c);
@@ -1632,6 +1641,7 @@ fn functions_have_names_of_their_own_in_c() {
     }
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("m.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);
@@ -1686,6 +1696,7 @@ fn a_closure_lowers_to_an_object_with_its_captures() {
     }
     let options = tricc::Options {
         include_dirs: vec![tobjc::runtime_dir(), "../os/user/include".into()],
+        ..tricc::Options::default()
     };
     if let Err(e) = tricc::compile("m.c", &out.c, &options, tricc::Stage::Asm) {
         panic!("{e}\n{}", out.c);

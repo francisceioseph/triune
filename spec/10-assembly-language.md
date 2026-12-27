@@ -156,9 +156,10 @@ In `CALL L` and `J L`, *L* is a target (§10.4). In the branch pseudo-instructio
 | `.ascii` "*s*", … | Emit the octets of each string. |
 | `.asciz` "*s*", … | As `.ascii`, followed by a 0 octet after each string. |
 | `.entry` *v* | Make *v* the entry point. At most one `.entry` is allowed. |
+| `.loc` *n*, "*s*" | The instructions that follow come from line *n* of the source file *s*. Without *s*, the file stays the same; the first `.loc` MUST have one. With *n* = 0, their source is not known. It emits nothing, and is for a debugger ([§12.8](12-objects-and-linking.md#128-maps)). |
 | `.macro`, `.endm`, `.include` | See §10.8. |
 
-The operands of `.org`, `.align`, `.space` and `.equ`, the number of `LI` and the widths of chapter 6 MUST be absolute expressions whose constants are defined on earlier lines, so that the assembler knows them when it reads the line. Constants MUST NOT be defined twice or share a name with a label.
+The operands of `.org`, `.align`, `.space`, `.equ` and `.loc`, the number of `LI` and the widths of chapter 6 MUST be absolute expressions whose constants are defined on earlier lines, so that the assembler knows them when it reads the line. Constants MUST NOT be defined twice or share a name with a label.
 
 An operand *r* is a number or a real number, `inf` or `nan`, with an optional sign. It is cut to the format ([§13.2](13-ternary-reals.md#132-results)) from its exact value.
 
@@ -241,4 +242,3 @@ done:   MV      a0, t0
 ## 10.11 Open questions
 
 - Conditional assembly (`.if`, `.ifdef`).
-- Debugging information: source lines and symbols for a debugger.

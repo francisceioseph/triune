@@ -31,8 +31,8 @@ use tisa::instruction::{
 };
 use tisa::notation::Hept;
 use tisa::object::{
-    Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionKind, SectionName, Symbol,
-    SymbolValue, Target,
+    self, Binding, Entry, MAX_ALIGN, Object, Reloc, RelocKind, Section, SectionKind, SectionName,
+    Symbol, SymbolValue, Target,
 };
 use tisa::privileged::Csr;
 use tisa::real::{self, F54, Format};
@@ -191,6 +191,8 @@ struct Pending {
     /// Index of the source line.
     at: usize,
     content: Content,
+    /// The line that a `.loc` said: a file and a number, 0 for none.
+    place: Option<(usize, u32)>,
 }
 
 /// What a name stands for.
@@ -947,6 +949,9 @@ struct Pass1 {
     symbols: HashMap<String, Sym>,
     globals: Vec<(String, usize)>,
     entry: Option<(Expr, usize)>,
+    /// The files that `.loc` named, and the line that holds now.
+    files: Vec<String>,
+    place: Option<(usize, u32)>,
 }
 
 impl Pass1 {
@@ -966,12 +971,14 @@ impl Pass1 {
     }
 
     fn emit(&mut self, at: usize, content: Content, size: usize) {
+        let place = self.place;
         let s = self.section();
         s.used = true;
         s.pending.push(Pending {
             offset: s.lc,
             at,
             content,
+            place,
         });
         s.lc += size as i128;
     }
@@ -988,6 +995,15 @@ impl Pass1 {
         } else {
             self.emit(at, Content::Trytes(vec![Tryte::ZERO; n]), n);
         }
+    }
+
+    /// The number of a source file.
+    fn file(&mut self, name: &str) -> usize {
+        let known = self.files.iter().rposition(|f| f == name);
+        known.unwrap_or_else(|| {
+            self.files.push(name.to_owned());
+            self.files.len() - 1
+        })
     }
 
     fn define(&mut self, name: &str, sym: Sym) -> Result<(), String> {
@@ -1165,6 +1181,24 @@ impl Pass1 {
                 }
                 let n = trytes.len();
                 self.emit(at, Content::Trytes(trytes), n);
+            }
+            ".LOC" => {
+                if o.operands.len() != 1 {
+                    o.arity("line, file")?;
+                }
+                let line = u32::try_from(o.number(0)?)
+                    .map_err(|_| "the line must be a non-negative number".to_owned())?;
+                let file = match (stmt.operands.get(1), self.place) {
+                    (Some(Operand::Str(name)), _) => {
+                        let name = String::from_utf8(name.clone())
+                            .map_err(|_| "the name of the file is not UTF-8".to_owned())?;
+                        self.file(&name)
+                    }
+                    (Some(_), _) => return Err(o.wrong(1, "a string")),
+                    (None, Some((file, _))) => file,
+                    (None, None) => return Err("the first .loc needs a file".to_owned()),
+                };
+                self.place = Some((file, line));
             }
             ".ENTRY" => {
                 o.arity("address")?;
@@ -1487,6 +1521,8 @@ fn pass1(lines: &[SourceLine], errors: &mut Vec<Diagnostic>) -> Pass1 {
         symbols: HashMap::new(),
         globals: Vec::new(),
         entry: None,
+        files: Vec::new(),
+        place: None,
     };
     for kind in SectionKind::ALL {
         p1.switch(kind.into());
@@ -1525,9 +1561,23 @@ fn pass2(
     p1: &Pass1,
     lines: &[SourceLine],
     image: bool,
+    debug: Option<&str>,
     errors: &mut Vec<Diagnostic>,
 ) -> (Object, Vec<Listed>) {
-    let mut object = Object::default();
+    let mut object = Object {
+        files: p1.files.clone(),
+        ..Object::default()
+    };
+    // The line of a statement in the files that were read, if that is asked for.
+    let mut own_line = |i: usize| {
+        let name = lines[i].file.as_deref().unwrap_or(debug?);
+        let known = object.files.iter().rposition(|f| f == name);
+        let file = known.unwrap_or_else(|| {
+            object.files.push(name.to_owned());
+            object.files.len() - 1
+        });
+        Some((file, u32::try_from(lines[i].line).unwrap_or(0)))
+    };
     let mut listed = Vec::new();
     // Each kind's sections together, in the order they first appear.
     let names = SectionKind::ALL
@@ -1541,7 +1591,20 @@ fn pass2(
             image,
         };
         let mut contents = Vec::new();
+        let mut told = None;
         for p in &state.pending {
+            if let Content::Instruction(_) = p.content {
+                let place = p.place.or_else(|| own_line(p.at));
+                if let Some((file, line)) = place.filter(|_| place != told) {
+                    object.lines.push(object::SourceLine {
+                        section: name.clone(),
+                        offset: p.offset as usize,
+                        file,
+                        line,
+                    });
+                }
+                told = place;
+            }
             let encoded = match &p.content {
                 Content::Instruction(proto) => resolve(proto, p.offset, &p2)
                     .map(|(i, r)| (i.encode().to_trytes().to_vec(), r, true)),
@@ -1688,11 +1751,12 @@ fn translate(
     dir: &Path,
     read: Reader<'_>,
     image: bool,
+    debug: Option<&str>,
 ) -> Result<Translation, Vec<Diagnostic>> {
     let lines = source::expand(source, dir, read)?;
     let mut errors = Vec::new();
     let p1 = pass1(&lines, &mut errors);
-    let (mut object, listed) = pass2(&p1, &lines, image, &mut errors);
+    let (mut object, listed) = pass2(&p1, &lines, image, debug, &mut errors);
     symbols(&p1, &lines, image, &mut object, &mut errors);
     if image && object.entry.is_none() && errors.is_empty() {
         errors.push(Diagnostic {
@@ -1728,7 +1792,21 @@ impl Pending {
 ///
 /// Returns every error found, in line order.
 pub fn assemble_object(source: &str, dir: &Path) -> Result<Object, Vec<Diagnostic>> {
-    translate(source, dir, &read_file, false).map(|t| t.object)
+    translate(source, dir, &read_file, false, None).map(|t| t.object)
+}
+
+/// As [`assemble_object`], with the source line of every instruction: `name`
+/// is the file of `source`. What a `.loc` says goes before it.
+///
+/// # Errors
+///
+/// Returns every error found, in line order.
+pub fn assemble_object_debug(
+    source: &str,
+    name: &str,
+    dir: &Path,
+) -> Result<Object, Vec<Diagnostic>> {
+    translate(source, dir, &read_file, false, Some(name)).map(|t| t.object)
 }
 
 /// Assembles a source file into a program image: its object linked alone
@@ -1766,7 +1844,7 @@ pub fn assemble_at(
     read: Reader<'_>,
     origin: i128,
 ) -> Result<Assembly, Vec<Diagnostic>> {
-    let t = translate(source, dir, read, true)?;
+    let t = translate(source, dir, read, true, None)?;
     let input = tld::Input {
         name: String::new(),
         object: t.object,
@@ -1875,6 +1953,54 @@ mod tests {
 
     fn object(source: &str) -> Object {
         assemble_object(source, Path::new("")).unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    #[test]
+    fn lines_of_the_source() {
+        let source = "\
+f:      NOP
+        .loc 7, \"a b.c\"
+        NOP
+        NOP
+        .loc 8
+        LI a0, 100000000
+        .word 1
+        .data
+        .word 2
+        .text
+        .loc 7
+        .loc 9, \"d.c\"
+        NOP
+        .loc 0
+        NOP
+";
+        let lines = |o: &Object| -> Vec<(usize, usize, u32)> {
+            o.lines.iter().map(|l| (l.offset, l.file, l.line)).collect()
+        };
+        let o = object(source);
+        assert_eq!(o.files, ["a b.c", "d.c"]);
+        assert_eq!(lines(&o), [(3, 0, 7), (9, 0, 8), (18, 1, 9), (21, 1, 0)]);
+        assert_eq!(Object::parse(&o.to_text("")).unwrap(), o);
+        // With the lines of the file itself, until a `.loc` says others.
+        let o = assemble_object_debug(source, "x.s", Path::new("")).unwrap();
+        assert_eq!(o.files, ["a b.c", "d.c", "x.s"]);
+        assert_eq!(lines(&o)[..2], [(0, 2, 1), (3, 0, 7)]);
+        // Lines change nothing else.
+        let plain: Vec<&str> = source.lines().filter(|l| !l.contains(".loc")).collect();
+        assert_eq!(o.sections, object(&plain.join("\n")).sections);
+    }
+
+    #[test]
+    fn lines_that_are_wrong() {
+        for (line, message) in [
+            (".loc 7", "the first .loc needs a file"),
+            (".loc -1, \"a\"", "the line must be a non-negative number"),
+            (".loc 1, a", "a string"),
+            (".loc", "operands"),
+        ] {
+            let found = errors(&format!("_start: NOP\n{line}\n"));
+            assert!(found[0].contains(message), "{line}: {found:?}");
+        }
     }
 
     #[test]
