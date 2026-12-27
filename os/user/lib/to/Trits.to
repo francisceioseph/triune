@@ -130,7 +130,7 @@ public class TOTritInspector : TOScene {
         return TOVStack([
             TOText("tryte \(k), t\(high) to t\(low)").quiet(),
             TOTrits(v, count: 9, changed: { [weak self] (n: tword) in self?.setTryte(k, n); })
-                .moved({ [weak self] (i: int) in self?.setAt(low + i); }),
+                .moved({ [weak self] (i: int) in self?.setAt(low + i); }).called("tryte \(k)"),
             TOGrid(columns: 3, under).fillAcross()
         ]).spacing(1).key("tryte \(k)");
     }
@@ -166,7 +166,7 @@ public class TOTritInspector : TOScene {
                 TOSpacer(),
                 TOChoice(["Word", "Tryte"], selected: word ? 0 : 1, changed: { [weak self] (i: int) in
                     self?.setWord(i == 0);
-                })
+                }).called("Size")
             ]),
             TOText(problem.length() > 0 ? problem : worth).quiet().fillAcross()
         ]).spacing(4);

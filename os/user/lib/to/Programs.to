@@ -93,6 +93,9 @@ public class TOProgram : TOApplication {
     // The window that the menu is for.
     private weak TOWindow? shown;
     private TOWindowCanvas canvas;
+    // Whether a reader of the screen listens, and what it was told last (ADR-0109).
+    private bool heard;
+    private TOString saidLast;
     // The services, read when the menu is first opened.
     private TOArray<TOService>? services;
 
@@ -102,6 +105,8 @@ public class TOProgram : TOApplication {
         super.init(context: c, keyboard: TOWindowKeyboard(link: l));
         canvas = c;
         awayNow = "";
+        heard = false;
+        saidLast = "";
         _name = l.name.length() > 0 ? l.name : n;
         _link = l;
         opened = (int)l.words[4];
@@ -231,14 +236,53 @@ public class TOProgram : TOApplication {
                              _ titles: TOArray<TOString>) {
     }
 
-    // Shows the window with number n that was put away, or the last one.
+    // Shows the window with number n, or the last one that was put away.
     private func bringBack(_ n: int) {
         TOArray<TOWindow> mine = self.ownWindows();
         for (int i = mine.count() - 1; i >= 0; i--) {
-            if (mine.at(i).hidden && (n == 0 || mine.at(i).number == n)) {
+            if (n == 0 && mine.at(i).hidden || mine.at(i).number == n) {
                 self.show(mine.at(i));
                 return;
             }
+        }
+    }
+
+    // The reader of the screen.
+
+    private func tell(reader text: TOString, all: bool) {
+        // A message holds this much for sure.
+        int most = 8000;
+        _link.begin(linkSay);
+        _link.add(all ? 1 : 0);
+        _link.add(text: text.length() > most ? text.substring(from: 0, to: text.index(before: most))
+                                             : text);
+        _link.end();
+    }
+
+    // Every window, that in front first, then the menu.
+    private func describeAll() {
+        TOArray<TOString> lines = TOArray();
+        for (int i = self.windows.count() - 1; i >= 0; i--) {
+            TOWindow w = self.windows.at(i);
+            if (w != self.mainWindow || w.isDesk) {
+                w.describe(into: lines, after: "");
+            }
+        }
+        self.tell(reader: lines.joined(separator: "\n"), all: true);
+    }
+
+    // What the keys go to now, after its window.
+    private func sayFocus() {
+        TOWindow? w = self.keyWindow();
+        if (!heard || !self.inFront && !w?.stays) {
+            return;
+        }
+        TOString window = w?.part()?.length() > 0 ? w?.spoken() ?? "" : "";
+        TOString focus = w?.firstResponder?.spoken() ?? "";
+        TOString now = "\(_name): \(window)\(focus.length() > 0 && window.length() > 0 ? "; " : "")\(focus)";
+        if (!now.isEqual(saidLast)) {
+            saidLast = now;
+            self.tell(reader: now, all: false);
         }
     }
 
@@ -310,8 +354,16 @@ public class TOProgram : TOApplication {
     public func notice() {
         const tword *w = _link.words;
         tword kind = w[0];
-        if (kind == linkActive && _link.count == 2) {
+        if (kind == linkListening && _link.count == 2) {
+            if (heard != (w[1] != 0)) {
+                heard = !heard;
+                saidLast = "";
+            }
+        } else if (kind == linkDescribe) {
+            self.describeAll();
+        } else if (kind == linkActive && _link.count == 2) {
             self.inFront = w[1] != 0;
+            saidLast = "";
             shown = nil;
         } else if (kind == linkNight && _link.count == 2) {
             canvas.setNight(w[1] != 0);
@@ -412,6 +464,14 @@ public class TOProgram : TOApplication {
             self?.activeWindow()?.putAway();
         }));
         others.at(1).enabled = !none;
+        others.add(TOMenuItem(title: "Move by Keys", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.arrange();
+        }));
+        others.at(2).enabled = !none;
+        others.add(TOMenuItem(title: "Next Window", key: keyAlt + 'j', action: { [weak self] (item: TOMenuItem) in
+            self?.showNext();
+        }));
+        others.at(3).enabled = self.ownWindows().count() > 1;
         TOArray<TOWindow> mine = self.ownWindows();
         for (int i = 0; i < mine.count(); i++) {
             TOWindow w = mine.at(i);
@@ -464,6 +524,45 @@ public class TOProgram : TOApplication {
         }
         super.draw();
         self.tellAway();
+        self.sayFocus();
+    }
+
+    private func arrange() {
+        guard let w = self.activeWindow() else {
+            return;
+        }
+        w.arranging = true;
+    }
+
+    // The window of the program that is furthest behind; Alt J, which the server
+    // sees first, goes through those of all programs.
+    private func showNext() {
+        TOArray<TOWindow> mine = self.ownWindows();
+        for (int i = 0; i < mine.count(); i++) {
+            if (!mine.at(i).hidden) {
+                self.show(mine.at(i));
+                return;
+            }
+        }
+    }
+
+    // Alt U opens the menu, whatever view has the keys, and a window that is
+    // arranged gets them all.
+    public func send(key k: int) {
+        TOWindow? w = self.keyWindow();
+        if (w?.arranging && k != keyMouse && k != keyWheelUp && k != keyWheelDown) {
+            w?.arrange(key: k);
+            return;
+        }
+        if (w?.arranging) {
+            // The mouse ends it.
+            w?.arrange(key: keyNone);
+        }
+        if (k == keyAlt + 'u' && !w?.modal && !w?.popup) {
+            _menu.popUp();
+            return;
+        }
+        super.send(key: k);
     }
 
     public func handle(key k: int) -> bool {

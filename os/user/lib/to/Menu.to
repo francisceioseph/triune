@@ -6,11 +6,32 @@ import Controls;
 import System;
 import TUI;
 
+// What a reader of the screen says of an item, and of all.
+private func says(_ item: TOMenuItem) -> TOString {
+    TOString s = item.title;
+    s = item.key.length() > 0 ? "\(s), \(item.key)" : s;
+    s = item.checked ? s.appending(", on") : s;
+    s = item.items != nil ? s.appending(", has more") : s;
+    return item.enabled ? s : s.appending(", off");
+}
+
+private func linesOf(_ items: TOArray<TOMenuItem>) -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    for (int i = 0; i < items.count(); i++) {
+        out.add(says(items.at(i)));
+    }
+    return out;
+}
+
 // The items of a menu that popped up.
 class MenuList : TOControl {
     private TOArray<TOMenuItem> items;
     private int selected;
     ((TOMenuItem) -> void)? chosen;
+    // Shows the menu of an item, by its number, and closes this one, if another
+    // showed it.
+    ((int) -> void)? opened;
+    (() -> void)? closed;
 
     init(_ list: TOArray<TOMenuItem>, row r: int, column c: int, width w: int) {
         super.init(row: r, column: c, height: list.count() * drawingContext().menuItemHeight(),
@@ -34,12 +55,45 @@ class MenuList : TOControl {
     }
 
     private func choose(_ i: int) {
+        if (i < 0 || i >= items.count() || !items.at(i).enabled) {
+            return;
+        }
+        if (items.at(i).action == nil && items.at(i).items != nil) {
+            self.showMore(i);
+            return;
+        }
         guard let done = _chosen else {
             return;
         }
-        if (i >= 0 && i < items.count() && items.at(i).enabled) {
-            done(items.at(i));
+        done(items.at(i));
+    }
+
+    private func showMore(_ i: int) {
+        if (i < 0 || items.at(i).items == nil || !items.at(i).enabled) {
+            return;
         }
+        selected = i;
+        guard let show = _opened else {
+            return;
+        }
+        show(i);
+    }
+
+    public func part() -> TOString {
+        return "menu";
+    }
+
+    public func spokenName() -> TOString {
+        return "";
+    }
+
+    public func spokenValue() -> TOString {
+        return selected < 0 ? "nothing"
+                            : "\(says(items.at(selected))), \(selected + 1) of \(items.count())";
+    }
+
+    public func spokenLines() -> TOArray<TOString> {
+        return linesOf(items);
     }
 
     public func draw(on screen: TOContext) {
@@ -48,7 +102,7 @@ class MenuList : TOControl {
             TOMenuItem item = items.at(i);
             screen.drawMenuItem(item.title, key: item.key, row: i * h, width: self.width,
                                 selected: i == selected, enabled: item.enabled,
-                                checked: item.checked, more: false);
+                                checked: item.checked, more: item.items != nil);
             if (item.startsGroup) {
                 screen.drawRule(row: i * h, width: self.width);
             }
@@ -64,6 +118,17 @@ class MenuList : TOControl {
             self.choose(selected);
             return true;
         }
+        if (k == keyRight) {
+            self.showMore(selected);
+            return true;
+        }
+        if (k == keyLeft) {
+            guard let end = _closed else {
+                return true;
+            }
+            end();
+            return true;
+        }
         return false;
     }
 
@@ -75,13 +140,18 @@ class MenuList : TOControl {
 
 // A window that pops up with items, for another window, its opener: the first
 // item at row, and its left edge at left, or its right edge at right if it does
-// not fit there. A click or Enter on one gives it to chosen.
+// not fit there; it is no narrower than least. A click or Enter on one gives it to chosen. Right, or a click, shows
+// the menu of an item that has one, and Left goes back.
 public class TOMenuPopup : TOPopup {
+    private TOArray<TOMenuItem> items;
+    private (TOMenuItem) -> void choice;
+    private TOMenuPopup? child;
+
     public init(items list: TOArray<TOMenuItem>, opener: TOWindow, row r: int, left: int,
-                right: int, chosen: (TOMenuItem) -> void) {
+                right: int, least: int, chosen: (TOMenuItem) -> void) {
         TOContext x = drawingContext();
         int edge = x.popupEdge();
-        int w = 0;
+        int w = least;
         for (int j = 0; j < list.count(); j++) {
             int need = x.menuItemWidth(list.at(j).title, key: list.at(j).key);
             w = need > w ? need : w;
@@ -98,8 +168,43 @@ public class TOMenuPopup : TOPopup {
         self.opener = opener;
         MenuList view = MenuList(list, row: edge, column: 0, width: w);
         view.chosen = chosen;
+        items = list;
+        choice = chosen;
+        view.opened = { [weak self] (i: int) in
+            self?.showMenu(of: i);
+        };
+        if (opener.popup) {
+            view.closed = { [weak self] () in
+                self?.close();
+            };
+        }
         self.contentView.addSubview(view);
         self.makeFirstResponder(view);
+    }
+
+    private func showMenu(of i: int) {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return;
+        }
+        guard let list = items.at(i).items else {
+            return;
+        }
+        TOContext x = drawingContext();
+        child?.close();
+        TOMenuPopup p = TOMenuPopup(items: list, opener: self,
+                                    row: self.row + x.popupEdge() + i * x.menuItemHeight(),
+                                    left: self.column + self.width + x.popupGap(),
+                                    right: self.column - x.popupGap(), least: 0, chosen: choice);
+        p.stays = self.stays;
+        child = p;
+        a.show(p);
+    }
+
+    public func close() {
+        child?.close();
+        child = nil;
+        super.close();
     }
 }
 
@@ -153,13 +258,46 @@ public class TOMenu : TOWindow {
         TOMenuPopup p = TOMenuPopup(items: list, opener: self,
                               row: self.row + x.menuTop() + i * x.menuItemHeight(),
                               left: self.column + self.width + x.popupGap(),
-                              right: self.column - x.popupGap(),
+                              right: self.column - x.popupGap(), least: 0,
                               chosen: { [weak self] (item: TOMenuItem) in
             self?.run(item);
         });
         shown = p;
         open = i;
         a.show(p);
+    }
+
+    // Shows the items as a menu that has the keys, in the place of this one.
+    public func popUp() {
+        TOApplication? app = (TOApplication?)self.application;
+        guard let a = app else {
+            return;
+        }
+        shown?.close();
+        (() -> void)? before = _willOpen;
+        if (before != nil) {
+            guard let prepare = before else {
+                return;
+            }
+            prepare();
+        }
+        TOMenuPopup p = TOMenuPopup(items: items, opener: self, row: self.row + drawingContext().menuTop(),
+                                    left: self.column, right: self.column + self.width,
+                                    least: self.width,
+                                    chosen: { [weak self] (item: TOMenuItem) in
+            self?.run(item);
+        });
+        shown = p;
+        open = -1;
+        a.show(p);
+    }
+
+    public func part() -> TOString {
+        return "menu";
+    }
+
+    public func spokenLines() -> TOArray<TOString> {
+        return linesOf(items);
     }
 
     private func run(_ item: TOMenuItem) {

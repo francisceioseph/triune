@@ -763,6 +763,23 @@ fn arc_errors() {
             "`alloc` is sent by `C(…)`",
         ),
         ("module M; func f(a: id) { a = a; }", "`a` is a parameter"),
+        // An object that the inner `return` could not release (ADR-0110).
+        (
+            "module M; class A { } func f() { A a = A(); { A a = A(); return; } }",
+            "`a` would hide a variable that is still needed",
+        ),
+        (
+            "module M; class A { } func f() { A a = A(); { int a = 1; } }",
+            "`a` would hide a variable that is still needed",
+        ),
+        (
+            "module M; class A { } func f(b: A?) { guard let a = b else { return; } { guard let a = b else { return; } } }",
+            "`a` would hide a variable that is still needed",
+        ),
+        (
+            "module M; func g(n: int) { } func f() { int n = 1; defer { g(n); } { int n = 2; } }",
+            "`n` would hide a variable that is still needed",
+        ),
         (
             "module M; func f(a: id) { id b = a; goto out; out: return; }",
             "`goto` cannot be used",

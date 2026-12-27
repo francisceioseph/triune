@@ -298,7 +298,7 @@ fn a_block_that_cannot_be_read() {
     use tos::mkfs::BLOCK;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/badblock.c");
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let mut fs = Fs::new(1500, 100);
+    let mut fs = Fs::new(1000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_file("/bin/init", &tos::program("init").unwrap().to_octets())
         .unwrap();
@@ -878,7 +878,8 @@ fn others_run_while_the_disk_works() {
 /// directory counts its entry, its `.` and the `..` of each in it (ADR-0029).
 #[test]
 fn a_full_disk_refuses_a_directory() {
-    let (stop, output) = run("full");
+    // Filling the disk takes longer than most programs run.
+    let (stop, output) = run_with("full", 0, |system| system.run(Some(3 * LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(
         output,
@@ -1601,6 +1602,11 @@ fn paint_draws_with_the_mouse() {
         }
         let drawn = before - whites(system);
         assert!(drawn > 200, "{drawn} pixels drawn");
+        // And with the keys (ADR-0109): down, five steps of ten pixels, and up.
+        input.type_in(b" \x1b[1;2A\x1b[1;2A\x1b[1;2A\x1b[1;2A\x1b[1;2A ");
+        settle(system)?;
+        let more = before - whites(system) - drawn;
+        assert!(more > 80, "{more} pixels drawn by keys");
         input.type_in(b"\x1bq");
         let stop = system.run(Some(system.steps() + LIMIT));
         after = Some(system.picture());
@@ -2978,6 +2984,100 @@ fn services_take_what_is_selected() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let output = output.replace('\r', "");
     assert!(output.contains("exit 3\n0\n25\n"), "{output}");
+}
+
+/// The desktop without the mouse (ADR-0109): the menu, the Dock, the next window,
+/// moving one, drawing in Paint, and what a reader of the screen is told.
+#[test]
+fn the_desktop_by_keys() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        let keys: [(&str, &[u8]); 14] = [
+            ("the Dock", b"\x1bl"),
+            ("the system", b"\x1b[C"),
+            ("back", b"\x1b[D"),
+            ("a terminal", b"\x1b[A\r"),
+            (
+                "a reader",
+                b"describe -f >said & sleep 1; describe Workspace >all\r",
+            ),
+            ("the Dock again", b"\x1bl"),
+            ("Edit", b"\x1b[B\x1b[B\r"),
+            ("the menu", b"Hello\x1bu"),
+            ("its windows", b"\x1b[B\x1b[B\x1b[C\x1b[B\x1b[B"),
+            ("moved", b"\r\x1b[B\x1b[B\x1b[C\x1b[1;2C\r"),
+            ("saved", b"\x1bs\r"),
+            ("the window behind", b"\x1bj"),
+            ("the one behind that", b"\x1bj"),
+            ("logged out", b"\x1bl\x1b[C\x1b[A\r"),
+        ];
+        for (n, (_, typed)) in keys.iter().enumerate() {
+            input.type_in(typed);
+            settle_desk(system)?;
+            keep(&format!("keys-{n}"), &system.picture());
+        }
+        input.type_in(b"cat all said; exit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    for said in [
+        // What `describe` says of Files, and then what the keys went to.
+        "\nmenu \"Workspace\"\n  | File, has more\n",
+        "\nwindow \"/\"\n  button \"Back\", off\n",
+        "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
+        "  list \"apps/\": none of 7\n    | Calculator.app\n",
+        "\nWorkspace: menu: Edit, has more, 3 of 8\n",
+        "\nEdit: window \"Untitled\": changed; text area: Hello\n",
+        "\nEdit: menu: Move by Keys, 3 of 5\n",
+        "\nEdit: window \"Untitled\": at 124, 224, size 514 by 626; text area: Hello\n",
+        "\nWorkspace: menu: Log Out, 4 of 4\n",
+    ] {
+        assert!(output.contains(said), "{said}\nis not in\n{output}");
+    }
+}
+
+/// Whatever the programs show for the keys has a name for a reader of the screen
+/// (ADR-0109), unless there is only one of its kind and what it holds says it.
+#[test]
+fn every_control_has_a_name() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    // The server has the keyboard, so the programs come from a script.
+    let session = b"cat >all <<'END'\n\
+        for a in Calculator Gallery Paint Preferences 'Trit Inspector'; do\n\
+        \"/apps/$a.app/$a\" & sleep 2; describe \"$a\"; kill $!; wait\ndone >said\nEND\n\
+        windows sh all; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, _| system.run(Some(LIMIT)));
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    assert_eq!(output.matches("\nwindow \"").count(), 5, "{output}");
+    let kinds = [
+        "button",
+        "check box",
+        "text field",
+        "choice",
+        "control",
+        "trits",
+        "tabs",
+    ];
+    for line in output.lines() {
+        let line = line.trim_start();
+        let nameless = kinds.iter().any(|k| {
+            line.strip_prefix(k)
+                .is_some_and(|rest| !rest.starts_with(" \""))
+        });
+        assert!(!nameless, "{line}\nhas no name in\n{output}");
+    }
 }
 
 /// What goes from one program to another (ADR-0100): a file that the mouse drags

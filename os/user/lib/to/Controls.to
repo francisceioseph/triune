@@ -83,6 +83,14 @@ public class TOSelect : TOControl {
         }
     }
 
+    public func part() -> TOString {
+        return "choice";
+    }
+
+    public func spokenValue() -> TOString {
+        return "\(self.selectedItem() ?? "nothing"), \(_selected + 1) of \(_items.count())";
+    }
+
     public func draw(on screen: TOContext) {
         screen.drawSelect(text: self.selectedItem() ?? "", height: self.height,
                           width: self.width, focused: self.isFocused());
@@ -177,6 +185,15 @@ public class TOSegments : TOControl {
             w = w + drawingContext().tabWidth(_titles.at(i));
         }
         return w;
+    }
+
+    public func part() -> TOString {
+        return "tabs";
+    }
+
+    public func spokenValue() -> TOString {
+        TOString now = _selected >= 0 && _selected < _titles.count() ? _titles.at(_selected) : "nothing";
+        return "\(now), \(_selected + 1) of \(_titles.count())";
     }
 
     public func draw(on screen: TOContext) {
@@ -369,6 +386,43 @@ public class TOTable : TOList {
         return rest;
     }
 
+    public func part() -> TOString {
+        return "table";
+    }
+
+    public func spokenLine(_ i: int) -> TOString {
+        TOString out = "";
+        for (int c = 0; c < _columns.count(); c++) {
+            TOString cell = _cells.at(i).at(c);
+            if (cell.length() > 0) {
+                out = out.length() > 0 ? "\(out), \(cell)" : cell;
+            }
+        }
+        return out;
+    }
+
+    // Left and Right with Shift go to the column to sort by, and Up and Down with
+    // Shift sort up or down by it.
+    public func handle(key k: int) -> bool {
+        guard let tell = _headerClicked else {
+            return super.handle(key: k);
+        }
+        int to = _sortedColumn + (k == keyShift + keyRight ? 1 : -1);
+        if (k == keyShift + keyLeft || k == keyShift + keyRight) {
+            if (to >= 0 && to < _columns.count()) {
+                tell(self, to);
+            }
+            return true;
+        }
+        if (k == keyShift + keyUp || k == keyShift + keyDown) {
+            if (_order != (k == keyShift + keyUp ? 1 : -1)) {
+                tell(self, _sortedColumn);
+            }
+            return true;
+        }
+        return super.handle(key: k);
+    }
+
     public func draw(on screen: TOContext) {
         bool focused = self.isFocused();
         int shown = self.lines();
@@ -514,6 +568,20 @@ public class TOTritField : TOControl {
             return;
         }
         say(i);
+    }
+
+    public func part() -> TOString {
+        return "trits";
+    }
+
+    // The digits, the highest first, and the one that the keys change.
+    public func spokenValue() -> TOString {
+        TOString out = "";
+        for (int i = _count - 1; i >= 0; i--) {
+            int t = (int)self.trit(i);
+            out = out.appending(t > 0 ? "1" : t < 0 ? "T" : "0");
+        }
+        return "\(out), at t\(_at)";
     }
 
     public func draw(on screen: TOContext) {

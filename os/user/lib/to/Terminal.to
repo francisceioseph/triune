@@ -875,6 +875,49 @@ public class TOCellsView : TOView {
         self.type("'\(word)' ");
     }
 
+    public func part() -> TOString {
+        return "terminal";
+    }
+
+    public func spokenName() -> TOString {
+        return "";
+    }
+
+    // Row r as text, without the blanks at its end.
+    private func text(of r: int) -> TOString {
+        const tword *s = _cells.letters(of: r);
+        int end = _cells.columns;
+        while (end > 0 && s[end - 1] == ' ') {
+            end--;
+        }
+        char *all = (char *)malloc(4 * end + 1);
+        int n = 0;
+        for (int i = 0; i < end; i++) {
+            if (s[i] != 0) {
+                n = n + utf8_put(all + n, (int)s[i]);
+            }
+        }
+        all[n] = 0;
+        TOString out = TOString(cString: all);
+        free(all);
+        return out;
+    }
+
+    public func spokenValue() -> TOString {
+        return self.text(of: _cells.row);
+    }
+
+    public func spokenLines() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < _cells.rows; i++) {
+            TOString line = self.text(of: i - back);
+            if (line.length() > 0) {
+                out.add(line);
+            }
+        }
+        return out;
+    }
+
     public func scrollWheel(_ lines: int) -> bool {
         int most = _cells.linesAbove();
         if (_cells.onOther) {

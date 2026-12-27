@@ -122,7 +122,7 @@ public class TODock : TOWindow {
         }
         int edge = drawingContext().popupEdge();
         shown = TOMenuPopup(items: list, opener: self, row: self.row + i * tileStep + edge, left: a.screen.columns,
-                          right: self.column - drawingContext().popupGap(),
+                          right: self.column - drawingContext().popupGap(), least: 0,
                           chosen: { [weak self] (item: TOMenuItem) in
             self?.choose(item);
         });
@@ -132,6 +132,52 @@ public class TODock : TOWindow {
         // It shows also while another program is in front.
         p.stays = true;
         a.show(p);
+    }
+
+    // Shows all that is in the Dock as a menu that has the keys. Enter launches, and
+    // Right shows what the other button of the mouse does.
+    public func popUp() {
+        shown?.close();
+        TOArray<TOMenuItem> list = TOArray();
+        if (_systemItems != nil) {
+            guard let ask = _systemItems else {
+                return;
+            }
+            list.add(TOMenuItem(title: "System", items: ask()));
+        }
+        for (int i = 0; i < items.count(); i++) {
+            TODockItem one = items.at(i);
+            (TOMenuItem) -> void start = { (item: TOMenuItem) in
+                one.launch();
+            };
+            TOString title = one.caption ?? one.title;
+            TOArray<TOMenuItem> more = TOArray();
+            if (one.options != nil) {
+                guard let ask = one.options else {
+                    return;
+                }
+                more = ask();
+            }
+            TOMenuItem line = more.count() > 0 ? TOMenuItem(title: title, items: more, action: start)
+                                               : TOMenuItem(title: title, key: 0, action: start);
+            line.checked = one.running;
+            line.startsGroup = i == 0 || i == programs;
+            list.add(line);
+        }
+        self.pop(list, beside: 0);
+    }
+
+    public func part() -> TOString {
+        return "Dock";
+    }
+
+    public func spokenLines() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < items.count(); i++) {
+            TODockItem one = items.at(i);
+            out.add(one.caption ?? (one.running ? "\(one.title), runs" : one.title));
+        }
+        return out;
     }
 
     private func choose(_ item: TOMenuItem) {

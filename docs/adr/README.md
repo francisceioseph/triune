@@ -118,3 +118,5 @@ Rules:
 | [0106](0106-programs-as-bundles-and-preferences.md) | Keep a program with its icon and its file types in a folder, and choices in files by subject | Proposed |
 | [0107](0107-documents.md) | Give the kit documents, which lose nothing | Proposed |
 | [0108](0108-services.md) | Let commands and programs serve the text that is selected in any other | Proposed |
+| [0109](0109-keys-and-names.md) | Reach every control by keyboard, and say in text what the screen shows | Proposed |
+| [0110](0110-names-that-hide-what-is-released.md) | Refuse a variable that hides one still to be released | Proposed |

@@ -107,6 +107,8 @@ class Program {
     // When it was asked whether it listens, if it has not answered yet, or -1.
     long asked;
     bool active;
+    // Whether it is a reader of the screen (ADR-0109).
+    bool listens;
 
     init(link l: TOLink, process p: int) {
         super.init();
@@ -119,6 +121,7 @@ class Program {
         _awayTitles = TOArray();
         _asked = -1;
         _active = false;
+        _listens = false;
     }
 
     func hangs() -> bool {
@@ -198,6 +201,9 @@ class Server {
     // the mouse is over with it.
     private TOArray<TOString>? dragged;
     private weak Program? visited;
+    // The one that a key brings to the front, or whose menu it opens: it gets the
+    // keys that follow, though it does not show yet.
+    private Program? next;
     private int listener;
     private int child;
     private bool stale;
@@ -273,9 +279,15 @@ class Server {
         if (active == p) {
             active = nil;
         }
+        if (next == p) {
+            next = nil;
+        }
         stale = true;
         self.chooseActive();
         self.tellPrograms();
+        if (p.listens) {
+            self.tellListening();
+        }
         if (p.away.count() > 0) {
             self.tellShelf();
         }
@@ -361,6 +373,51 @@ class Server {
         self.leave(p);
     }
 
+    private func isHeard() -> bool {
+        for (int i = 0; i < programs.count(); i++) {
+            if (programs.at(i).listens) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private func tellListening() {
+        tword heard = self.isHeard() ? 1 : 0;
+        for (int i = 0; i < programs.count(); i++) {
+            programs.at(i).say(linkListening, heard);
+        }
+    }
+
+    // Brings the window that is furthest behind to the front, so that all have their
+    // turn. A program that hangs has none.
+    private func showNext() {
+        for (int i = 0; i < windows.count(); i++) {
+            Window w = windows.at(i);
+            if (w.layer() == 1 && !w.program.hangs()) {
+                w.program.say(linkBack, (tword)w.number);
+                self.wait(for: w.program);
+                return;
+            }
+        }
+    }
+
+    private func wait(for p: Program?) {
+        guard let program = p else {
+            return;
+        }
+        next = program;
+        self.ask(program);
+    }
+
+    // One that does not answer hangs.
+    private func ask(_ p: Program) {
+        if (p.asked < 0) {
+            p.asked = secondsNow();
+            p.say(linkAsk);
+        }
+    }
+
     // Tells every program which run.
     private func tellPrograms() {
         for (int i = 0; i < programs.count(); i++) {
@@ -410,6 +467,13 @@ class Server {
         }
     }
 
+    private func pass(_ text: TOString, _ all: tword, to p: Program) {
+        p.link.begin(linkSaid);
+        p.link.add(all);
+        p.link.add(text: text);
+        p.link.end();
+    }
+
     // Does what the message of p asks. Returns false if it makes no sense.
     private func obey(_ p: Program) -> bool {
         TOLink link = p.link;
@@ -430,6 +494,9 @@ class Server {
             link.add((tword)opened);
             link.end();
             self.tellPrograms();
+            if (self.isHeard()) {
+                p.say(linkListening, 1);
+            }
             return true;
         }
         if (p.name == nil) {
@@ -464,10 +531,38 @@ class Server {
         }
         if (kind == linkHere) {
             p.asked = -1;
+            // It has sent what the key before the question changed.
+            if (next == p) {
+                next = nil;
+            }
             return true;
         }
         if (link.count > mostPassed) {
             return false;
+        }
+        if (kind == linkListen) {
+            guard let name = link.text(at: 1) else {
+                return false;
+            }
+            p.listens = true;
+            self.tellListening();
+            Program? there = name.length() > 0 ? self.find(name) : active;
+            if (there == nil) {
+                self.pass("", 1, to: p);
+            }
+            there?.say(linkDescribe);
+            return true;
+        }
+        if (kind == linkSay) {
+            guard let text = link.text(at: 2) else {
+                return false;
+            }
+            for (int i = 0; i < programs.count(); i++) {
+                if (programs.at(i).listens) {
+                    self.pass(text, w[1], to: programs.at(i));
+                }
+            }
+            return true;
         }
         if (kind == linkAway) {
             return self.take(away: w + 1, link.count - 1, of: p);
@@ -787,6 +882,9 @@ class Server {
     // The program that gets the keys: the active one, or that of a menu of the Dock,
     // which shows over the windows of another.
     private func reader() -> Program? {
+        if (next != nil && !next?.hangs()) {
+            return next;
+        }
         for (int i = windows.count() - 1; i >= 0 && windows.at(i).layer() == 3; i--) {
             Window w = windows.at(i);
             if (w.kind < frameGhost && w.kind / frameStays % 3 == 1 && !w.program.hangs()) {
@@ -853,9 +951,8 @@ class Server {
             return;
         }
         // One whose menu is open gets every press, so it has to show that it listens.
-        if (press && p.asked < 0) {
-            p.asked = secondsNow();
-            p.say(linkAsk);
+        if (press) {
+            self.ask(p);
         }
         p.link.begin(linkMouse);
         p.link.add((tword)k);
@@ -897,6 +994,11 @@ class Server {
                 self.send(mouse: k);
             } else if (k == keyEndOfInput) {
                 break;
+            } else if (k == keyAlt + 'j') {
+                self.showNext();
+            } else if (k == keyAlt + 'l' && self.desk() != nil) {
+                self.desk()?.say(linkKey, (tword)k);
+                self.wait(for: self.desk());
             } else if (k != keyNone) {
                 self.reader()?.say(linkKey, (tword)k);
             }

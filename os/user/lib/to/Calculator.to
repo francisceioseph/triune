@@ -159,6 +159,9 @@ public class TOCalculator : TOScene {
             TOPush key = TOPush(keyNames.substring(from: i, to: i + 1),
                                 action: { [weak self] () in self?.press(c); });
             keys.add(c == '=' ? key.primary() : key);
+            if (c == 'C' || c == '<') {
+                key.called(c == 'C' ? "Clear" : "Erase");
+            }
         }
         TONode all = TOGrid(columns: 4, keys).fillAcross();
         keypad = all;
@@ -174,7 +177,7 @@ public class TOCalculator : TOScene {
         if (small) {
             trits = TOTrits(value, count: shownTrits, changed: { [weak self] (v: tword) in
                 self?.setValue(v);
-            });
+            }).called("Trits");
         }
         TOString first = problem.length() > 0 ? problem : last;
         return TOVStack([TOText(first).quiet().align(1).width(20).fillAcross(),
@@ -187,10 +190,11 @@ public class TOCalculator : TOScene {
     public func body() -> TONode {
         TOArray<TONode> all = [
             TOField(line, changed: { [weak self] (t: TOString) in self?.setLine(t); })
-                .hint("12*(3+0t1T)").submit({ [weak self] () in self?.evaluate(); }),
+                .hint("12*(3+0t1T)").submit({ [weak self] () in self?.evaluate(); })
+                .called("Expression"),
             TOWell(self.answer()),
             TOChoice(["Decimal", "Ternary", "Base 27"], selected: base,
-                     changed: { [weak self] (i: int) in self?.setBase(i); })
+                     changed: { [weak self] (i: int) in self?.setBase(i); }).called("Base")
         ];
         if (showsKeys) {
             all.add(keypad ?? self.pad());
@@ -198,7 +202,7 @@ public class TOCalculator : TOScene {
         if (showsHistory) {
             all.add(TORows(results, selected: results.count() - 1).lines(4).open({ [weak self] (i: int) in
                 self?.again(i);
-            }));
+            }).called("Results"));
         }
         return TOVStack(all).spacing(showsKeys ? 3 : 4);
     }

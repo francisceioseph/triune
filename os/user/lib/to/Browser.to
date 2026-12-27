@@ -219,6 +219,7 @@ public class TOBrowser : TOScene {
             shelf = s;
         }
         table = TOTable(columns: self.columnsFor(0), row: 0, column: 0, height: 0, width: 0);
+        table.label = "Names";
         tableWidth = 0;
         table.signOf = { (name: TOString) -> int in
             return signFor(name);
@@ -309,7 +310,7 @@ public class TOBrowser : TOScene {
                 TOPush("Forward", action: { [weak self] () in self?.goForward(); })
                     .sign(signRight).enabled(canForward),
                 TOChoice(["Columns", "Table"], selected: _showsColumns ? 0 : 1,
-                         changed: { [weak self] (i: int) in self?.show(inColumns: i == 0); }),
+                         changed: { [weak self] (i: int) in self?.show(inColumns: i == 0); }).called("View"),
                 TOSpacer(),
                 TOPush("Inspector", action: { [weak self] () in self?.toggleInspector(); })
                     .sign(signInfo).down(showsInspector)
@@ -340,7 +341,7 @@ public class TOBrowser : TOScene {
         } else {
             TONode field = TOField(typedName, changed: { [weak self] (t: TOString) in
                 self?.typeName(t);
-            }).hint(name).submit({ [weak self] () in self?.rename(); }).key("name");
+            }).hint(name).submit({ [weak self] () in self?.rename(); }).key("name").called("Name");
             nameField = field;
             all.add(field);
         }

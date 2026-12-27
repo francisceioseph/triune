@@ -1147,6 +1147,9 @@ impl Exit {
 struct Frame {
     kind: FrameKind,
     exits: Vec<Exit>,
+    /// The locals that the exits name: what is declared inside must not hide
+    /// them (ADR-0110).
+    needs: Vec<String>,
 }
 
 /// The method being lowered.
@@ -1875,6 +1878,25 @@ impl Gen {
         })
     }
 
+    /// Refuses a local `name` that would hide one that leaving an outer scope
+    /// still needs: a `return` in between names both in C (ADR-0110).
+    fn check_hides(&self, name: &str, pos: Pos) -> Result<()> {
+        if self
+            .f
+            .frames
+            .iter()
+            .any(|f| f.needs.iter().any(|n| n == name))
+        {
+            return Err(Diag::new(
+                pos,
+                format!(
+                    "`{name}` would hide a variable that is still needed when its scope is left: give it another name"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Records the local `name`, of kind `r`, which leaving its scope lets
     /// go of.
     fn declare_held(&mut self, name: &str, r: Ref, pos: Pos) -> Result<()> {
@@ -1896,6 +1918,7 @@ impl Gen {
         self.f.strong = true;
         if let Some(f) = self.f.frames.last_mut() {
             f.exits.push(Exit::Release(c));
+            f.needs.push(name.to_owned());
         }
         Ok(())
     }
@@ -1916,12 +1939,19 @@ impl Gen {
         self.f.frames.push(Frame {
             kind: FrameKind::Defer(pos),
             exits: Vec::new(),
+            needs: Vec::new(),
         });
         let text = self.stmts(body, 1);
         self.f.frames.pop();
         let text = text?;
         self.f.strong = true;
+        let needs: Vec<String> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| self.f.scopes.iter().any(|s| s.contains_key(*w)))
+            .map(str::to_owned)
+            .collect();
         if let Some(f) = self.f.frames.last_mut() {
+            f.needs.extend(needs);
             f.exits.push(Exit::Defer(text));
         }
         Ok(String::new())
@@ -1943,6 +1973,7 @@ impl Gen {
     ) -> Result<String> {
         let mut scope = HashMap::new();
         let mut exits = Vec::new();
+        let bind_name = bind.as_ref().map(|(name, _)| (*name).to_owned());
         if let Some((name, t)) = bind {
             scope.insert(name.to_owned(), (t, Ref::Strong));
             exits.push(Exit::Release(format!("to_release({name})")));
@@ -1952,6 +1983,7 @@ impl Gen {
         self.f.frames.push(Frame {
             kind: FrameKind::Block,
             exits,
+            needs: bind_name.into_iter().collect(),
         });
         let mut out = String::new();
         for s in stmts {
@@ -1982,6 +2014,7 @@ impl Gen {
         self.f.frames.push(Frame {
             kind,
             exits: Vec::new(),
+            needs: Vec::new(),
         });
         let out = self.sub(s, depth);
         self.f.frames.pop();
@@ -2094,6 +2127,7 @@ impl Gen {
                 let t = v.ty.clone();
                 let init = Self::owning(v, &t);
                 let clears = self.flush(&ind);
+                self.check_hides(name, *pos)?;
                 if counted(&t) {
                     self.declare_held(name, Ref::Strong, *pos)?;
                 }
@@ -2321,6 +2355,7 @@ impl Gen {
         self.f.frames.push(Frame {
             kind: FrameKind::Do(n),
             exits: Vec::new(),
+            needs: Vec::new(),
         });
         let body_c = self.stmts(body, depth + 1);
         self.f.frames.pop();
@@ -2362,6 +2397,9 @@ impl Gen {
             }
             let t = Type::of(class.as_ref().map_or("TOError", |info| info.name.as_str()));
             let deeper = format!("{inner}    ");
+            if let Some(name) = &c.name {
+                self.check_hides(name, c.pos)?;
+            }
             let (head, bind) = match &c.name {
                 Some(name) => (
                     format!("{deeper}{} {name} = TO_err;\n", t.c()),
@@ -2549,6 +2587,7 @@ impl Gen {
         self.f.frames.push(Frame {
             kind: FrameKind::Branch(pos),
             exits: Vec::new(),
+            needs: Vec::new(),
         });
         for ((_, body), value) in cases.iter().zip(&seen) {
             let text = self.stmts(body, depth + 2);
@@ -2585,6 +2624,7 @@ impl Gen {
         self.f.frames.push(Frame {
             kind: FrameKind::Block,
             exits: Vec::new(),
+            needs: Vec::new(),
         });
         let init = match init {
             None => String::new(),
@@ -2712,6 +2752,7 @@ impl Gen {
         for v in &d.vars {
             let t = declared_type(&base, v)?;
             check_reference(r, &t, &v.name, v.pos)?;
+            self.check_hides(&v.name, v.pos)?;
             if r != Ref::Strong && !local {
                 return Err(Diag::new(
                     v.pos,

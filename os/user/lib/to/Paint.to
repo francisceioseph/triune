@@ -338,6 +338,28 @@ class Stroke : TOChange {
     }
 }
 
+// The arms of the cross that shows where the keys are: dark, with a light edge.
+private TOImage? across = nil;
+private TOImage? upright = nil;
+
+private func arm(_ w: int, _ h: int) -> TOImage {
+    TOImage i = TOImage(width: w, height: h, color: paper);
+    i.fill(x: 1, y: 1, width: w - 2, height: h - 2, color: pixel(-13, -13, -13));
+    return i;
+}
+
+private func crossAcross() -> TOImage {
+    TOImage i = across ?? arm(8, 3);
+    across = i;
+    return i;
+}
+
+private func crossDown() -> TOImage {
+    TOImage i = upright ?? arm(3, 8);
+    upright = i;
+    return i;
+}
+
 // The part of the window that shows the picture, and that the mouse draws on.
 class Sheet : TOView {
     private weak TOPainter? painter;
@@ -345,6 +367,12 @@ class Sheet : TOView {
     // The pixel of the picture at the top left corner of the view.
     private int left;
     private int top;
+    // The pixel that the keys are at, whether they are used, and whether they hold
+    // the pen down.
+    private int atX;
+    private int atY;
+    private bool byKeys;
+    private bool down;
 
     init(image i: TOImage, painter p: TOPainter) {
         super.init(row: 0, column: 0, height: i.height, width: i.width);
@@ -359,11 +387,71 @@ class Sheet : TOView {
         image = i;
         left = 0;
         top = 0;
+        atX = 0;
+        atY = 0;
+        down = false;
     }
 
     func draw(on screen: TOContext) {
         screen.drawWell(height: self.height, width: self.width);
         screen.drawImage(image, row: -top, column: -left);
+        if (byKeys && self.isFocused()) {
+            // Four lines around the pixel, which stays in sight.
+            int r = atY - top;
+            int c = atX - left;
+            screen.drawImage(crossAcross(), row: r - 1, column: c - 11);
+            screen.drawImage(crossAcross(), row: r - 1, column: c + 4);
+            screen.drawImage(crossDown(), row: r - 11, column: c - 1);
+            screen.drawImage(crossDown(), row: r + 4, column: c - 1);
+        }
+    }
+
+    func acceptsFirstResponder() -> bool {
+        return true;
+    }
+
+    func part() -> TOString {
+        return "picture";
+    }
+
+    func spokenName() -> TOString {
+        return "";
+    }
+
+    func spokenValue() -> TOString {
+        return "at \(atX), \(atY) of \(image.width) by \(image.height)\(down ? ", drawing" : "")";
+    }
+
+    // The arrows move by a pixel, or with Shift by ten. A blank or Enter does what
+    // the button of the mouse does: down, and at the next one up.
+    func handle(key k: int) -> bool {
+        int step = k > keyShift ? 10 : 1;
+        int key = k > keyShift ? k - keyShift : k;
+        int x = atX + (key == keyRight ? step : key == keyLeft ? -step : 0);
+        int y = atY + (key == keyDown ? step : key == keyUp ? -step : 0);
+        bool moves = x != atX || y != atY;
+        if (!moves && k != ' ' && k != 13 && k != 10) {
+            return false;
+        }
+        byKeys = true;
+        if (!moves) {
+            down = !down;
+            if (down) {
+                painter?.press(x: atX, y: atY);
+            } else {
+                painter?.release(x: atX, y: atY);
+            }
+            return true;
+        }
+        atX = x < 0 ? 0 : x < image.width ? x : image.width - 1;
+        atY = y < 0 ? 0 : y < image.height ? y : image.height - 1;
+        left = atX < left ? atX : atX >= left + self.width ? atX - self.width + 1 : left;
+        top = atY < top ? atY : atY >= top + self.height ? atY - self.height + 1 : top;
+        self.keepInside();
+        if (down) {
+            painter?.drag(x: atX, y: atY);
+        }
+        return true;
     }
 
     // Keeps what shows inside the picture.
@@ -377,6 +465,10 @@ class Sheet : TOView {
     }
 
     func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        byKeys = false;
+        down = false;
+        atX = c + left;
+        atY = r + top;
         painter?.press(x: c + left, y: r + top);
         return true;
     }
@@ -398,10 +490,11 @@ class Sheet : TOView {
     }
 }
 
-// The 27 colors: a click picks one.
+// The 27 colors: a click picks one, and so do Left and Right.
 class Swatches : TOView {
     private weak TOPainter? painter;
     private TOImage image;
+    private int at;
 
     init(painter p: TOPainter) {
         TOImage i = TOImage(width: 27 * swatchStep - 2, height: swatchSide, color: 0);
@@ -418,6 +511,7 @@ class Swatches : TOView {
                        color: 0);
             image.fill(x: n * swatchStep, y: 0, width: swatchSide, height: swatchSide, color: c);
             if (c == color) {
+                at = n;
                 // A ring that shows on light colors and on dark.
                 image.frame(x: n * swatchStep, y: 0, width: swatchSide, height: swatchSide, pen: 2,
                             color: pixel(-13, -13, -13));
@@ -429,6 +523,40 @@ class Swatches : TOView {
 
     func draw(on screen: TOContext) {
         screen.drawImage(image, row: 0, column: 0);
+    }
+
+    func drawBehind(on screen: TOContext) {
+        if (self.isFocused()) {
+            screen.drawFocus(row: self.row, column: self.column, height: self.height,
+                             width: self.width);
+        }
+    }
+
+    func acceptsFirstResponder() -> bool {
+        return true;
+    }
+
+    func part() -> TOString {
+        return "colors";
+    }
+
+    func spokenName() -> TOString {
+        return "";
+    }
+
+    func spokenValue() -> TOString {
+        return "\(at + 1) of 27";
+    }
+
+    func handle(key k: int) -> bool {
+        if (k != keyLeft && k != keyRight) {
+            return false;
+        }
+        int to = at + (k == keyLeft ? -1 : 1);
+        if (to >= 0 && to < 27) {
+            painter?.choose(paletteColor(to));
+        }
+        return true;
     }
 
     func mouseDown(row r: int, column c: int, clicks n: int) -> bool {

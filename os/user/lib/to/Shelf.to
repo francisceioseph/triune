@@ -42,6 +42,8 @@ public class TOShelf : TOView {
     // The path that the window shows.
     public TOString here;
     private int target;
+    // The place that the keys are at.
+    private int at;
 
     public init() {
         super.init(row: 0, column: 0, height: 64, width: 0);
@@ -88,12 +90,52 @@ public class TOShelf : TOView {
         return out;
     }
 
+    public func acceptsFirstResponder() -> bool {
+        return true;
+    }
+
+    public func part() -> TOString {
+        return "places";
+    }
+
+    private func title(_ i: int, _ all: TOArray<TOString>) -> TOString {
+        return i == 0 ? "Home" : i == all.count() - 1 ? "Bin" : TOTransfer.name(of: all.at(i));
+    }
+
+    public func spokenValue() -> TOString {
+        TOArray<TOString> all = self.paths();
+        int i = at < all.count() ? at : all.count() - 1;
+        return "\(self.title(i, all)), \(i + 1) of \(all.count())";
+    }
+
+    public func handle(key k: int) -> bool {
+        TOArray<TOString> all = self.paths();
+        at = at < all.count() ? at : all.count() - 1;
+        if (k == keyLeft || k == keyRight) {
+            int to = at + (k == keyLeft ? -1 : 1);
+            at = to < 0 || to >= all.count() ? at : to;
+            return true;
+        }
+        if (k != 13 && k != 10 && k != ' ') {
+            return false;
+        }
+        guard let tell = _chosen else {
+            return true;
+        }
+        tell(all.at(at));
+        return true;
+    }
+
     public func draw(on screen: TOContext) {
         TOArray<TOString> all = self.paths();
         int last = all.count() - 1;
+        if (self.isFocused()) {
+            screen.drawFocus(row: 4, column: 8 + (at < last ? at : last) * placeWidth,
+                             height: self.height - 8, width: placeWidth - 4);
+        }
         for (int i = 0; i <= last; i++) {
             TOString path = all.at(i);
-            TOString title = i == 0 ? "Home" : i == last ? "Bin" : TOTransfer.name(of: path);
+            TOString title = self.title(i, all);
             int place = i == 0 ? placeHome : i == last ? placeBin : plain(path);
             screen.push(row: 4, column: 8 + i * placeWidth, height: self.height - 8,
                         width: placeWidth - 4);
@@ -118,6 +160,7 @@ public class TOShelf : TOView {
             return true;
         }
         if (i >= 0) {
+            at = i;
             tell(self.paths().at(i));
         }
         return true;

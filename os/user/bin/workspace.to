@@ -548,6 +548,16 @@ class Workspace : TOProgram {
         super.draw();
     }
 
+    // The server sends Alt L here, whatever program is in front.
+    func send(key k: int) {
+        TOWindow? w = self.keyWindow();
+        if (k == keyAlt + 'l' && !w?.modal && !w?.popup) {
+            dock.popUp();
+            return;
+        }
+        super.send(key: k);
+    }
+
     // Only the menu and Ctrl-C leave: Alt Q closes the folders.
     func handle(key k: int) -> bool {
         if (k == 3) {

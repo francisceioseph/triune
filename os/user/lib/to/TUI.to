@@ -1610,6 +1610,8 @@ public class TOView : TOResponder {
     public int height;
     public int width;
     public bool hidden;
+    // What a reader of the screen calls the view, if no text beside it says that.
+    public TOString? label;
     // The sum of the resize… values for the parts that follow the
     // superview's size.
     public int autoresizingMask;
@@ -1759,9 +1761,81 @@ public class TOView : TOResponder {
         return f == self;
     }
 
+    // Shows a view that is somewhere inside, if it scrolls.
+    public func reveal(_ v: TOView) {
+    }
+
     // Places the subviews for the view's size, beyond what their masks
     // do; called after a change of size. A subclass overrides it.
     public func layout() {
+    }
+
+    // What a reader of the screen says of the view (ADR-0109): what it is, such as
+    // "button", or "" for one that only holds others; its name; and what it holds
+    // or shows now. A subclass overrides them.
+    public func part() -> TOString {
+        return "";
+    }
+
+    // The label that the program gave it, or else the text beside it.
+    public func spokenName() -> TOString {
+        return _label ?? self.textBeside();
+    }
+
+    public func spokenValue() -> TOString {
+        return "";
+    }
+
+    // The lines that it shows, if it has lines.
+    public func spokenLines() -> TOArray<TOString> {
+        return TOArray();
+    }
+
+    // All of that in one line: button "Save", text field "Name": Ada.
+    public func spoken() -> TOString {
+        TOString name = self.spokenName();
+        TOString value = self.spokenValue();
+        TOString out = name.length() > 0 ? "\(self.part()) \"\(name)\"" : self.part();
+        return value.length() > 0 ? "\(out): \(value)" : out;
+    }
+
+    // Adds a line for the view and for each inside, two blanks further in.
+    public func describe(into out: TOArray<TOString>, after start: TOString) {
+        if (_hidden) {
+            return;
+        }
+        TOString inner = start;
+        if (self.part().length() > 0) {
+            out.add("\(start)\(self.spoken())\(self.isFocused() ? ", has the keys" : "")");
+            inner = start.appending("  ");
+            TOArray<TOString> lines = self.spokenLines();
+            for (int i = 0; i < lines.count(); i++) {
+                out.add("\(inner)| \(lines.at(i))");
+            }
+        }
+        for (int i = 0; i < _subviews.count(); i++) {
+            _subviews.at(i).describe(into: out, after: inner);
+        }
+    }
+
+    // The last text before the view in its superview that is on the same rows, or
+    // "": a form puts the name of a field there.
+    private func textBeside() -> TOString {
+        TOString out = "";
+        guard let p = parent else {
+            return out;
+        }
+        for (int i = 0; i < p.subviews.count(); i++) {
+            TOView v = p.subviews.at(i);
+            if (v == self) {
+                break;
+            }
+            if (v.part().isEqual("text") && !v.hidden && v.column < _column
+                && v.row < _row + _height && v.row + v.height > _row) {
+                out = v.spokenValue();
+            }
+        }
+        return out;
     }
 
     // Draws the view itself, from its own top left corner; a subclass
@@ -1803,6 +1877,18 @@ public class TOLabel : TOView {
         _atRight = false;
     }
 
+    public func part() -> TOString {
+        return _text.length() > 0 ? "text" : "";
+    }
+
+    public func spokenName() -> TOString {
+        return "";
+    }
+
+    public func spokenValue() -> TOString {
+        return _text;
+    }
+
     public func draw(on screen: TOContext) {
         screen.fill(row: 0, column: 0, height: self.height, width: self.width, octet: ' ',
                     style: _style);
@@ -1831,6 +1917,14 @@ public class TOBox : TOView {
                               drawingContext().boxSide());
         _contentView.autoresizingMask = resizeWidth + resizeHeight;
         self.addSubview(_contentView);
+    }
+
+    public func part() -> TOString {
+        return "group";
+    }
+
+    public func spokenName() -> TOString {
+        return _title;
     }
 
     public func draw(on screen: TOContext) {
@@ -1897,6 +1991,13 @@ public class TOMenuItem {
         _action = act;
         _enabled = true;
         _checked = false;
+    }
+
+    // One that does something, and has a menu of its own with more.
+    public init(title t: TOString, items list: TOArray<TOMenuItem>, action act: (TOMenuItem) -> void) {
+        self.init(title: t, items: list);
+        _action = act;
+        _enabled = true;
     }
 
     public init(title t: TOString, items list: TOArray<TOMenuItem>) {
@@ -1986,6 +2087,8 @@ public class TOWindow : TOView {
     public int leastWidth;
     // Whether it has changes that are in no file yet, which its title marks.
     public bool edited;
+    // Whether the arrows move it, and with Shift change its size.
+    public bool arranging;
     // Where the button went down on the title, while it drags the window,
     // or −1; and whether it went down on the box that closes it.
     private int dragRow;
@@ -2028,6 +2131,19 @@ public class TOWindow : TOView {
 
     public func window() -> TOView? {
         return self;
+    }
+
+    public func part() -> TOString {
+        return _bordered ? "window" : "";
+    }
+
+    public func spokenName() -> TOString {
+        return _title;
+    }
+
+    public func spokenValue() -> TOString {
+        return _arranging ? "at \(self.row), \(self.column), size \(self.height) by \(self.width)"
+                          : _edited ? "changed" : "";
     }
 
     // The text that is selected in it, for the services (ADR-0108), or nil. And
@@ -2138,15 +2254,38 @@ public class TOWindow : TOView {
             self.size(toHeight: r + dragRow, width: c + dragColumn);
             return true;
         }
+        self.move(toRow: self.row + r - dragRow, column: self.column + c - dragColumn);
+        return true;
+    }
+
+    private func move(toRow row: int, column: int) {
         TOContext x = drawingContext();
-        int row = self.row + r - dragRow;
-        int column = self.column + c - dragColumn;
         int lowest = x.rows - x.frameTop();
         int left = x.cell(6) - self.width;
         int right = x.columns - x.cell(6);
         self.row = row < 0 ? 0 : (row > lowest ? lowest : row);
         self.column = column < left ? left : (column > right ? right : column);
-        return true;
+    }
+
+    // A key while the window is arranged: an arrow moves it, or with Shift moves
+    // its corner. Any other ends that.
+    public func arrange(key k: int) {
+        bool sizes = k > keyShift;
+        int key = sizes ? k - keyShift : k;
+        int down = key == keyDown ? 1 : key == keyUp ? -1 : 0;
+        int across = key == keyRight ? 1 : key == keyLeft ? -1 : 0;
+        if (down == 0 && across == 0) {
+            _arranging = false;
+            return;
+        }
+        TOContext x = drawingContext();
+        down = x.line(down);
+        across = x.cell(2 * across);
+        if (!sizes) {
+            self.move(toRow: self.row + down, column: self.column + across);
+        } else if (_resizable) {
+            self.size(toHeight: self.height + down, width: self.width + across);
+        }
     }
 
     public func mouseUp(row r: int, column c: int) -> bool {
@@ -2216,7 +2355,17 @@ public class TOWindow : TOView {
         if (i < 0) {
             i = step > 0 ? n - 1 : 0;
         }
-        self.makeFirstResponder(views.at((i + step + n) % n));
+        TOView next = views.at((i + step + n) % n);
+        self.makeFirstResponder(next);
+        // What scrolls shows it.
+        TOView? at = next.superview();
+        while (true) {
+            guard let holder = at else {
+                return;
+            }
+            holder.reveal(next);
+            at = holder.superview();
+        }
     }
 
     public func handle(key k: int) -> bool {
@@ -2245,6 +2394,10 @@ public class TOWindow : TOView {
         if (_bordered) {
             screen.drawShadow(row: self.row, column: self.column, height: self.height,
                               width: self.width);
+        }
+        if (_arranging) {
+            screen.drawFocus(row: self.row, column: self.column, height: self.height,
+                             width: self.width);
         }
     }
 
@@ -2285,6 +2438,14 @@ public class TOControl : TOView {
         return _enabled;
     }
 
+    public func part() -> TOString {
+        return "control";
+    }
+
+    public func spoken() -> TOString {
+        return _enabled ? super.spoken() : super.spoken().appending(", off");
+    }
+
     // Calls the action, if there is one.
     public func sendAction() {
         guard let act = _action else {
@@ -2320,6 +2481,18 @@ public class TOButton : TOControl {
         _sign = -1;
         _down = false;
         pressed = false;
+    }
+
+    public func part() -> TOString {
+        return "button";
+    }
+
+    public func spokenName() -> TOString {
+        return self.label ?? _title;
+    }
+
+    public func spokenValue() -> TOString {
+        return _down ? "on" : "";
     }
 
     // Makes the button as wide as its title and its kind need.
@@ -2397,6 +2570,18 @@ public class TOCheckbox : TOControl {
         _checked = false;
     }
 
+    public func part() -> TOString {
+        return "check box";
+    }
+
+    public func spokenName() -> TOString {
+        return self.label ?? _title;
+    }
+
+    public func spokenValue() -> TOString {
+        return _checked ? "on" : "not on";
+    }
+
     public func draw(on screen: TOContext) {
         screen.drawCheckbox(title: _title, checked: _checked, height: self.height,
                             width: self.width, focused: self.isFocused());
@@ -2455,6 +2640,19 @@ public class TOTextField : TOControl {
             screen.drawFocus(row: self.row, column: self.column, height: self.height,
                              width: self.width);
         }
+    }
+
+    public func part() -> TOString {
+        return "text field";
+    }
+
+    public func spokenName() -> TOString {
+        TOString name = super.spokenName();
+        return name.length() > 0 ? name : _hint ?? "";
+    }
+
+    public func spokenValue() -> TOString {
+        return _text;
     }
 
     public func draw(on screen: TOContext) {
@@ -2581,6 +2779,33 @@ public class TOList : TOControl {
         _items = list;
         _top = 0;
         _selected = list.count() > 0 ? 0 : -1;
+    }
+
+    public func part() -> TOString {
+        return "list";
+    }
+
+    // What a line says, as the reader of the screen says it.
+    public func spokenLine(_ i: int) -> TOString {
+        return _items.at(i);
+    }
+
+    public func spokenValue() -> TOString {
+        if (_items.count() == 0) {
+            return _emptyText ?? "nothing";
+        }
+        if (_selected < 0) {
+            return "none of \(_items.count())";
+        }
+        return "\(self.spokenLine(_selected)), \(_selected + 1) of \(_items.count())";
+    }
+
+    public func spokenLines() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = _top; i < _items.count() && i < _top + self.lines(); i++) {
+            out.add(self.spokenLine(i));
+        }
+        return out;
     }
 
     // Leaves no line selected.
@@ -2845,6 +3070,21 @@ public class TOScrollView : TOView {
         return true;
     }
 
+    public func part() -> TOString {
+        return "scrolled part";
+    }
+
+    public func reveal(_ v: TOView) {
+        int r = v.rowOnScreen() - _documentView.rowOnScreen();
+        int h = v.height;
+        if (r + h > _top + inside.height) {
+            self.scroll(to: r + h - inside.height);
+        }
+        if (r < _top) {
+            self.scroll(to: r);
+        }
+    }
+
     // The last row that may be the first shown.
     public func lastTop() -> int {
         int last = _documentView.height - inside.height;
@@ -2986,6 +3226,15 @@ public class TOAlert : TOWindow {
         self.fit(widest);
     }
 
+    // The message.
+    public func spokenValue() -> TOString {
+        TOString out = "";
+        for (int i = 0; i < lines.count(); i++) {
+            out = i > 0 ? "\(out) \(lines.at(i).text)" : lines.at(i).text;
+        }
+        return out;
+    }
+
     // Makes button i of a kind; the first is primary unless this says.
     public func setKind(_ kind: int, of i: int) {
         buttons.at(i).kind = kind;
@@ -3004,6 +3253,7 @@ public class TOAlert : TOWindow {
             self?.choose(0);
         };
         _field = f;
+        f.label = self.title;
         self.contentView.addSubview(f);
         self.fit(inner);
         self.makeFirstResponder(f);
@@ -3310,6 +3560,10 @@ public class TOApplication : TOResponder {
                 }
                 if (k == keyMouse) {
                     self.close(_windows.at(i));
+                    // The menu that it came out of goes too.
+                    if (((TOWindow?)opener)?.popup) {
+                        continue;
+                    }
                 }
                 return;
             }

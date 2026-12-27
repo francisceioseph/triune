@@ -404,7 +404,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] Services: a program, or a command of the shell, offers what it does to the selection of any other ([ADR-0108](../adr/0108-services.md))
 - [x] One system of defaults for every program, and **Preferences**
 - [x] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint did each in their own way ([ADR-0107](../adr/0107-documents.md))
-- [ ] Every control reached by keyboard and named for a reader of the screen
+- [x] Every control reached by keyboard and named for a reader of the screen ([ADR-0109](../adr/0109-keys-and-names.md))
 - [ ] **Monitor** and **Librarian**
 - [ ] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md)
 

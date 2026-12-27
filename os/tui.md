@@ -389,6 +389,12 @@ func main(argc: int, argv: char **) -> int {
 - A window whose text can be selected says so with `selectedText()`, and takes another in its place with `canReplace()` and `replaceSelection(with:)`. The kit does the rest ([ADR-0108](../docs/adr/0108-services.md)).
 - A program whose `Info` has `takes TITLE` gets the text in `given(text:)`. A line `filter TITLE: COMMAND`, there or in `~/.preferences/Services`, needs no program.
 
+### Keys and names
+
+- What the mouse can do, the keys can ([ADR-0109](../docs/adr/0109-keys-and-names.md)). A view that uses the mouse returns true from `acceptsFirstResponder()`, does the same from `handle(key:)`, and draws where the keys are.
+- A view says what it is to a reader of the screen with `part()`, `spokenName()`, `spokenValue()` and, if it shows lines, `spokenLines()`. The name of a control is its title or the text beside it. If it has neither, set `label`, or in a description `.called("Size")`.
+- `describe NAME` prints what the program shows in this way.
+
 ### Bundles and choices
 
 - **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.

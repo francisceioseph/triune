@@ -70,6 +70,20 @@ public class TOTextView : TOView {
         return true;
     }
 
+    public func part() -> TOString {
+        return "text area";
+    }
+
+    public func spokenName() -> TOString {
+        return "";
+    }
+
+    // The line of the cursor, or what is selected.
+    public func spokenValue() -> TOString {
+        TOString s = self.selected();
+        return s.length() > 0 ? "selected \(s)" : _text.string(_line, 0, to: _line, _text.length(_line));
+    }
+
     private func tell() {
         guard let say = _changed else {
             return;

@@ -1,0 +1,69 @@
+// describe: says in text what a program of the desktop shows, for a reader of the
+// screen or for a script (milestone M28, ADR-0109). With -f it goes on, and says
+// what gets the keys each time that this changes.
+module Describe;
+
+import Link;
+import System;
+
+private TOString how = "usage: describe [-f] [program]\n";
+
+private func fail(_ why: TOString) -> int {
+    try? TOFile.standardError().write(why);
+    return 1;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    int at = 1;
+    bool follows = arguments.count() > 1 && arguments.at(1).isEqual("-f");
+    if (follows) {
+        at++;
+    }
+    if (arguments.count() > at + 1 || arguments.count() > at && arguments.at(at).hasPrefix("-")) {
+        fail(how);
+        return 2;
+    }
+    TOString program = arguments.count() > at ? arguments.at(at) : "";
+    guard let path = TOProcess.variable(named: linkVariable) else {
+        return fail("describe: there is no desktop here\n");
+    }
+    guard let link = TOLink.connected(to: path) else {
+        return fail("describe: no window server answers\n");
+    }
+    link.begin(linkHello);
+    link.add(linkVersion);
+    link.add(text: "describe");
+    link.end();
+    link.begin(linkListen);
+    link.add(text: program);
+    link.end();
+    link.flush(waiting: true);
+    bool described = false;
+    while (true) {
+        while (!link.next(waiting: true) && !link.ended) {
+        }
+        if (link.ended) {
+            return described ? 0 : fail("describe: the window server refused\n");
+        }
+        if (link.words[0] == linkQuit) {
+            return 0;
+        }
+        if (link.words[0] != linkSaid) {
+            continue;
+        }
+        bool all = link.words[1] != 0;
+        TOString text = link.text(at: 2) ?? "";
+        if (all && !described && text.length() == 0) {
+            return fail("describe: nothing to describe\n");
+        }
+        // The rest comes after all of it.
+        if (all && !described || !all && described) {
+            try? TOFile.standardOutput().write("\(text)\n");
+        }
+        described = described || all;
+        if (described && !follows) {
+            return 0;
+        }
+    }
+}

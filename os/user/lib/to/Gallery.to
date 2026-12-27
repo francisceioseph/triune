@@ -22,6 +22,7 @@ public class TOGallery : TOWindow {
         self.fillButtons(tabs.addTab("Buttons"));
         self.fillFields(tabs.addTab("Fields"));
         self.fillTable(tabs.addTab("Table"));
+        tabs.control().label = "Pages";
         all.addSubview(tabs);
         self.makeFirstResponder(tabs.control());
     }

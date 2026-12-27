@@ -24,6 +24,7 @@ public class TONode {
     public readonly TOView? view;
     // What tells it from others of its kind when its place changes.
     private TOString? name;
+    private TOString? label;
     // The size it wants, set by measure().
     public int wantHeight;
     public int wantWidth;
@@ -57,6 +58,13 @@ public class TONode {
     // Names the node, so that its view goes with it when it moves.
     public func key(_ n: TOString) -> TONode {
         name = n;
+        return self;
+    }
+
+    // What a reader of the screen calls its view, if no text beside it says that
+    // (ADR-0109).
+    public func called(_ n: TOString) -> TONode {
+        label = n;
         return self;
     }
 
@@ -226,12 +234,22 @@ public class TONode {
         self.enter(before, in: parent, order);
     }
 
+    private func nameView() {
+        guard let v = _view else {
+            return;
+        }
+        if (label != nil) {
+            v.label = label;
+        }
+    }
+
     private func enter(_ before: TOArray<TONode>, in parent: TOView, _ order: TOArray<TOView>) {
         entered = true;
         if (_view == nil) {
             _view = self.make();
         }
         self.update();
+        self.nameView();
         TOView host = parent;
         TOArray<TOView> list = order;
         if (_view != nil) {
@@ -809,6 +827,18 @@ class TextView : TOView {
     init() {
         super.init(row: 0, column: 0, height: 0, width: 0);
         _text = "";
+    }
+
+    func part() -> TOString {
+        return _text.length() > 0 ? "text" : "";
+    }
+
+    func spokenName() -> TOString {
+        return "";
+    }
+
+    func spokenValue() -> TOString {
+        return _text;
     }
 
     func draw(on screen: TOContext) {

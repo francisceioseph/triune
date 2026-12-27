@@ -425,7 +425,8 @@ A program MUST NOT:
 - send `alloc`: `C(args)` creates objects;
 - assign to a parameter of an object type;
 - use `goto` in a function with a local variable of an object type;
-- declare a variable of an object type directly in the body of a `switch`, outside a block of its own.
+- declare a variable of an object type directly in the body of a `switch`, outside a block of its own;
+- declare a variable with the name of one in an outer scope of the same function that holds an object, or that a `defer` there names ([ADR-0110](../docs/adr/0110-names-that-hide-what-is-released.md)).
 
 **F4.** A property, a field or a local variable may hold its object without counting it:
 

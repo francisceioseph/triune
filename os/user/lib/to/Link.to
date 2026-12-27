@@ -68,7 +68,18 @@ public tword linkShelf = 29;      // to that of the desk, the windows put away: 
 public tword linkBack = 30;       // a window put away comes back: its number, or 0 for the last
 public tword linkAsk = 31;        // whether it still listens
 
-public tword linkVersion = 2;
+// Of what a reader of the screen says (ADR-0109). To the server:
+public tword linkListen = 32;     // from the reader: tell it what gets the keys, and first all that
+                                  // the program with this name shows, or the one in front if it is
+                                  // empty
+public tword linkSay = 33;        // to the readers: 1 for all that a program shows, or 0 for what
+                                  // changed, and the text
+// To the program:
+public tword linkListening = 34;  // 1 if a reader is there, else 0
+public tword linkDescribe = 35;   // to say all that it shows
+public tword linkSaid = 36;       // to the reader, a linkSay
+
+public tword linkVersion = 3;
 // The most words of a message, which holds a picture as large as the screen.
 public tword linkLargest = 531441;
 

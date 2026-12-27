@@ -8,6 +8,10 @@ one put away, without a desk: believed
 an end without a name: refused
 the end of nobody: believed
 an answer to nothing: believed
+a reader without a name to read: refused
+a reader of nobody: believed
+a word to the readers without a text: refused
+a word to the readers, when there are none: believed
 a size of 0: refused
 a size below 0: refused
 a size too large: refused

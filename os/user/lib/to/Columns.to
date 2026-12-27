@@ -146,6 +146,8 @@ public class TOColumns : TOView {
         c.dropped = { [weak self] (d: TODrag, line: int) in
             self?.put(d, l, line);
         };
+        // It holds what the line before it names.
+        c.label = columns.count() > 0 ? columns.at(columns.count() - 1).selectedItem() : nil;
         columns.add(c);
         self.addSubview(c);
         self.layout();
