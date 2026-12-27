@@ -57,7 +57,7 @@ fn boot_with(program: &tisa::exec::Executable, input: &[u8]) -> (Stop, String) {
 /// Boots as `boot_with` does, for at most `limit` instructions.
 fn boot_until(program: &tisa::exec::Executable, input: &[u8], limit: u64) -> (Stop, String) {
     let init = tos::program("init").unwrap();
-    let mut fs = Fs::new(1000, 100);
+    let mut fs = Fs::new(1500, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();

@@ -109,6 +109,15 @@ public class TONode {
     public func update() {
     }
 
+    // Where it was placed last: its row, its column, its height and its width. They
+    // count from the corner of the view that it is in.
+    public func frame(into out: int *) {
+        out[0] = oldRow;
+        out[1] = oldColumn;
+        out[2] = oldHeight;
+        out[3] = oldWidth;
+    }
+
     // Whether the views of its children go inside its own.
     public func holds() -> bool {
         return false;
@@ -435,6 +444,31 @@ public class TOScene : TOWindow {
     public func display(on screen: TOContext) {
         self.prepare();
         super.display(on: screen);
+    }
+}
+
+// A view that shows nodes inside a window that is made in another way, as Interface
+// Builder shows the window that it draws. Its program says when they change.
+public class TOBody : TOView {
+    private TONode? shown;
+
+    public init() {
+        super.init(row: 0, column: 0, height: 0, width: 0);
+    }
+
+    // Shows a node in place of the last one, with the views of that where they are
+    // alike. Its size is then in wantHeight and wantWidth.
+    public func show(_ next: TONode) {
+        TOArray<TOView> order = TOArray();
+        next.join(shown, in: self, order);
+        arrange(self, order);
+        shown = next;
+        next.measureAll();
+        self.layout();
+    }
+
+    public func layout() {
+        shown?.put(row: 0, column: 0, height: self.height, width: self.width);
     }
 }
 
@@ -1200,6 +1234,46 @@ public class TOChoice : TONode {
     }
 }
 
+// One of a list of texts, of which only the chosen one shows until a click: for more
+// than fit beside each other in a TOChoice. It takes the room that is left across.
+public class TOPicker : TONode {
+    private TOArray<TOString> items;
+    private int selected;
+    private (int) -> void changed;
+
+    public init(_ list: TOArray<TOString>, selected i: int, changed c: (int) -> void) {
+        super.init(children: []);
+        items = list;
+        selected = i;
+        changed = c;
+    }
+
+    public func make() -> TOView? {
+        return TOSelect(items: items, row: 0, column: 0, width: 0);
+    }
+
+    public func update() {
+        TOSelect s = (TOSelect)self.view;
+        s.setItems(items);
+        s.select(selected);
+        (int) -> void say = changed;
+        s.action = { (sender: TOControl) in
+            TOSelect m = (TOSelect)sender;
+            say(m.selected);
+        };
+    }
+
+    public func growsAcross() -> bool {
+        return true;
+    }
+
+    public func measure() {
+        TOContext x = drawingContext();
+        self.wantHeight = x.fieldHeight();
+        self.wantWidth = x.cell(12);
+    }
+}
+
 // Lines to choose from. changed gets the line that was selected, and open the
 // one that Return or a double click was on. It takes the room that is left, and
 // wants that of a few lines.
@@ -1210,7 +1284,7 @@ public class TORows : TONode {
     private ((int) -> void)? open;
     private int lines;
 
-    // selected is −1 to leave the selection to the list.
+    // selected is −1 to leave the selection to the list, and −2 for none.
     public init(_ list: TOArray<TOString>, selected i: int) {
         super.init(children: []);
         items = list;
@@ -1267,6 +1341,8 @@ public class TORows : TONode {
         }
         if (selected >= 0 && selected != l.selected) {
             l.select(selected);
+        } else if (selected < -1) {
+            l.clearSelection();
         }
         ((int) -> void)? say = changed;
         l.selectionChanged = { (sender: TOControl) in
@@ -1304,7 +1380,9 @@ public class TORows : TONode {
     public func place(row r: int, column c: int, height h: int, width w: int) {
         super.place(row: r, column: c, height: h, width: w);
         TOList l = (TOList)self.view;
-        l.select(l.selected);
+        if (l.selected >= 0) {
+            l.select(l.selected);
+        }
     }
 }
 

@@ -78,6 +78,8 @@ public int styleLarge = 8;
 public int styleQuiet = 4096;
 // Text that is selected: a terminal shows it in reverse.
 public int styleSelected = 8192;
+// Letters of one width, as of a program. All those of a terminal are.
+public int styleFixed = 16384;
 public int colorBlack = 1;
 public int colorRed = 2;
 public int colorGreen = 3;
@@ -90,6 +92,14 @@ public int colorWhite = 8;
 // An attribute with foreground fg and background bg.
 public func colors(_ fg: int, _ bg: int) -> int {
     return fg * 16 + bg * 256;
+}
+
+// The style as a terminal can show it.
+private func plainStyle(_ style: int) -> int {
+    if (style >= styleFixed) {
+        style = style - styleFixed;
+    }
+    return style >= styleSelected ? style - styleSelected + styleReverse : style;
 }
 
 // How deep views may be nested.
@@ -693,6 +703,19 @@ public class TOContext {
                  style: selected ? styleReverse : 0);
     }
 
+    // How a graph of n readings of 0 to 1000 stands, the last at the right: a bar
+    // for each, as wide as graphStep() says.
+    public func drawGraph(_ values: const int *, count n: int, height: int, width: int) {
+        for (int i = 0; i < n && i < width; i++) {
+            int h = (values[n - 1 - i] * height + 500) / 1000;
+            self.fill(row: height - h, column: width - 1 - i, height: h, width: 1, octet: '#', style: 0);
+        }
+    }
+
+    public func graphStep() -> int {
+        return 1;
+    }
+
     // A line between two parts of a list.
     public func drawRule(row: int, width: int) {
     }
@@ -824,9 +847,7 @@ public class TOScreen : TOContext {
         if (r < clipTop || r >= clipBottom) {
             return;
         }
-        if (style >= styleSelected) {
-            style = style - styleSelected + styleReverse;
-        }
+        style = plainStyle(style);
         tword at = (tword)r * (tword)_columns;
         int c = originColumn + column;
         tword i = 0;
@@ -856,9 +877,7 @@ public class TOScreen : TOContext {
         if (r < clipTop || r >= clipBottom) {
             return;
         }
-        if (style >= styleSelected) {
-            style = style - styleSelected + styleReverse;
-        }
+        style = plainStyle(style);
         tword at = (tword)r * (tword)_columns + (tword)(originColumn + column);
         for (int i = 0; i < n; i++) {
             int c = originColumn + column + i;

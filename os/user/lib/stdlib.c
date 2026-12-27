@@ -3,10 +3,13 @@
    Blocks are multiples of 24 octets, a header of 24 included, so that a
    block can hold a __tword (3) and a long (8) at any multiple of 24. A
    freed block of up to SMALL octets goes to the list of its size, from
-   which malloc takes it again; larger ones go to one list, searched first
-   fit. New blocks are cut from the top of the heap, which sbrk grows.
-   Blocks are never merged: the lists by size keep programs that make and
-   free many small objects from cutting the heap into ever smaller pieces.
+   which malloc takes it again; larger ones go to one list, by address,
+   searched first fit. New blocks are cut from the top of the heap, which
+   sbrk grows. Small blocks are never merged: the lists by size keep
+   programs that make and free many small objects from cutting the heap into
+   ever smaller pieces. A larger one is merged with those beside it, and
+   goes back to the top if it is there: else a program that reads one file
+   after another would grow with each.
    Sizes are computed in words, which TRIUNE divides in one instruction,
    and not in size_t, which it divides in many (spec §11.1). */
 #include <ctype.h>
@@ -27,11 +30,11 @@ struct block {
 typedef __tword word;
 
 #define HEADER 24
-#define GROW 4374
+#define GROW 4392                 /* a multiple of 24, about two pages */
 #define SMALL 1536                /* the largest size kept by size */
 
 static struct block *bins[SMALL / 24 + 1];
-static struct block *free_list;   /* the larger free blocks */
+static struct block *free_list;   /* the larger free blocks, by address */
 static char *top;                 /* the unused space at the heap's end */
 static char *top_end;
 
@@ -41,9 +44,35 @@ static void put(struct block *b) {
     if (size <= SMALL) {
         b->next = bins[size / 24];
         bins[size / 24] = b;
+        return;
+    }
+    struct block **link = &free_list;
+    struct block *before = NULL;
+    while (*link != NULL && (word)*link < (word)b) {
+        before = *link;
+        link = &before->next;
+    }
+    struct block *after = *link;
+    if (after != NULL && (char *)b + size == (char *)after) {
+        size += (word)after->size;
+        after = after->next;
+    }
+    b->size = (unsigned long)size;
+    b->next = after;
+    if (before != NULL && (char *)before + (word)before->size == (char *)b) {
+        before->size += b->size;
+        before->next = after;
+        b = before;
     } else {
-        b->next = free_list;
-        free_list = b;
+        *link = b;
+    }
+    /* Only the last one can end where the top starts. */
+    if (after == NULL && (char *)b + (word)b->size == top) {
+        top = (char *)b;
+        link = &free_list;
+        while (*link != b)
+            link = &(*link)->next;
+        *link = NULL;
     }
 }
 
@@ -52,22 +81,25 @@ static void put(struct block *b) {
 static struct block *cut(word size) {
     word left = (word)(top_end - top);
     if (left < size) {
-        if (left >= 48) {
-            struct block *rest = (struct block *)top;
-            rest->size = (unsigned long)left;
-            put(rest);
+        char *end = sbrk(0);
+        if (end != top_end || top == NULL) {
+            /* The first time, or somebody else moved the end of the heap. */
+            char *rest = top;
+            /* The heap starts where bss ends: align it to 24 (spec §11.6). */
+            word misfit = (word)end % 24;
+            if (misfit != 0 && sbrk((long)(24 - misfit)) == (char *)-1)
+                return NULL;
+            top = top_end = sbrk(0);
+            if (left >= 48) {
+                ((struct block *)rest)->size = (unsigned long)left;
+                put((struct block *)rest);
+            }
+            left = 0;
         }
-        word grow = size < GROW ? GROW : size;
-        /* The heap starts where bss ends: align it to 24 (spec §11.6). */
-        word misfit = (word)sbrk(0) % 24;
-        if (misfit != 0 && sbrk((long)(24 - misfit)) == (char *)-1)
+        word grow = size - left < GROW ? GROW : size - left;
+        if (sbrk((long)grow) == (char *)-1)
             return NULL;
-        char *p = sbrk((long)grow);
-        if (p == (char *)-1)
-            return NULL;
-        if (p != top_end)
-            top = p;
-        top_end = p + grow;
+        top_end += grow;
     }
     struct block *b = (struct block *)top;
     b->size = (unsigned long)size;

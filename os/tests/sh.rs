@@ -27,7 +27,7 @@ const PROGRAMS: [&str; 17] = [
 /// Boots with `files` on the disk, types `input` at the shell, and returns how
 /// the machine stopped and what it wrote after the kernel's two lines.
 fn boot(files: &[(&str, &str)], input: &str) -> (Stop, String) {
-    let mut fs = Fs::new(1000, 100);
+    let mut fs = Fs::new(1500, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.mkdir("/tmp").unwrap();

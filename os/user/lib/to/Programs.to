@@ -519,8 +519,17 @@ public class TOProgram : TOApplication {
             self.stop();
             return;
         }
-        if (self.activeWindow() != shown) {
+        TOWindow? now = self.activeWindow();
+        if (now != shown) {
             self.fillMenu();
+        } else if (now != nil && now != self.mainWindow) {
+            // What an item does may have become possible, or not.
+            guard let w = now else {
+                return;
+            }
+            if (_menu.isOld(for: w.menuItems())) {
+                self.fillMenu();
+            }
         }
         super.draw();
         self.tellAway();

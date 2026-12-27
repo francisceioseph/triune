@@ -114,7 +114,7 @@ fn the_c_holds_classes_methods_and_messages() {
         "((void (*)(id, SEL, id, _Bool))to_msgSend)(rex, TO_sel_moveWithTo__, ((id)0), 1);",
         "((void (*)(id, SEL, id))to_msgSend)(rex, TO_sel_setName_, ((id)&TO_str_Zoo_",
         "to_super(&TO_super, (id)self, TO_cls_Zoo_Dog.superclass), TO_sel_speak)",
-        "static struct TOString TO_str_Zoo_0 = {{&TO_cls_Foundation_TOString, -0t1}, 3, \"...\"};",
+        "static const struct TOString TO_str_Zoo_0 = {{&TO_cls_Foundation_TOString, -0t1}, 3, \"...\"};",
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }

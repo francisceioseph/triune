@@ -52,6 +52,16 @@ fill M8 8h32q3 0 3 3v26q0 3-3 3h-32q-3 0-3-3v-26q0-3 3-3z
 line M12 17h24M12 24h24M12 31h24
 line M18 14.5v5M30 21.5v5M22 28.5v5
 
+app Librarian 2.5
+fill M8 8h9v32h-9z
+fill M17 12h8v28h-8z
+fill M26 11l8-2 7 29-8 2z
+line M8 15h9M8 33h9M17 19h8M28 18l8-2
+
+app Monitor 2.5
+fill M9 8h30q3 0 3 3v26q0 3-3 3h-30q-3 0-3-3v-26q0-3 3-3z
+line M11 26h6l4-10 6 18 4-8h6
+
 # What a program without an icon of its own shows.
 icon Program 2.5
 fill M24 6l17 9v18l-17 9l-17-9v-18z

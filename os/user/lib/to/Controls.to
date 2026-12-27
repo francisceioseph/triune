@@ -6,6 +6,8 @@ module Controls;
 import System;
 import TUI;
 
+cimport "stdlib.h";
+
 // A window without a title that shows over the others until something in it
 // is chosen. Escape, Tab and a click outside take it away. It keeps every key
 // but the control ones, which go on to the application.
@@ -67,6 +69,12 @@ public class TOSelect : TOControl {
             return nil;
         }
         return _items.at(_selected);
+    }
+
+    // Gives it other texts, of which the first is chosen.
+    public func setItems(_ list: TOArray<TOString>) {
+        _items = list;
+        _selected = list.count() > 0 ? 0 : -1;
     }
 
     // Chooses line i, without calling the action.
@@ -300,6 +308,61 @@ public class TOTabs : TOView {
     }
 }
 
+// The most readings that a graph keeps.
+private int mostReadings = 243;
+
+// How something went, such as the use of the processor: a bar for each reading
+// of 0 to 1000, the last at the right.
+public class TOGraph : TOView {
+    private int *values;
+    private int kept;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(row: r, column: c, height: h, width: w);
+        kept = 0;
+        values = (int *)malloc((size_t)mostReadings * sizeof(int));
+        if (values == NULL) {
+            abort();
+        }
+    }
+
+    func dealloc() {
+        free(values);
+    }
+
+    // Adds a reading, and forgets the oldest if there is no room.
+    public func add(_ v: int) {
+        if (kept == mostReadings) {
+            for (int i = 1; i < kept; i++) {
+                values[i - 1] = values[i];
+            }
+            kept--;
+        }
+        values[kept] = v < 0 ? 0 : v > 1000 ? 1000 : v;
+        kept++;
+    }
+
+    public func part() -> TOString {
+        return "graph";
+    }
+
+    public func spokenValue() -> TOString {
+        if (kept == 0) {
+            return "no readings";
+        }
+        int most = 0;
+        for (int i = 0; i < kept; i++) {
+            most = values[i] > most ? values[i] : most;
+        }
+        return "\((values[kept - 1] + 5) / 10)%, at most \((most + 5) / 10)%";
+    }
+
+    public func draw(on screen: TOContext) {
+        screen.drawWell(height: self.height, width: self.width);
+        screen.drawGraph(values, count: kept, height: self.height, width: self.width);
+    }
+}
+
 // A column of a table: its title, its width, or 0 for what the others leave,
 // and whether its text is at the right, as numbers are.
 public class TOColumn {
@@ -359,6 +422,24 @@ public class TOTable : TOList {
         }
         _cells = rows;
         self.setItems(names);
+    }
+
+    // Shows other rows in the place of those of now, as when what they say
+    // changed: row i is selected, and the table stays where it was scrolled.
+    // It does not call selectionChanged.
+    public func changeRows(_ rows: TOArray<TOArray<TOString>>, selected i: int) {
+        ((TOControl) -> void)? tell = self.selectionChanged;
+        int was = self.top;
+        self.selectionChanged = nil;
+        self.setRows(rows);
+        int last = rows.count() - self.lines();
+        self.top = was > last ? (last > 0 ? last : 0) : was;
+        if (i >= 0) {
+            self.select(i);
+        } else {
+            self.clearSelection();
+        }
+        self.selectionChanged = tell;
     }
 
     // How many lines show under the titles.

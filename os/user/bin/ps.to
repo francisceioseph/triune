@@ -17,64 +17,10 @@ module Ps;
 import System;
 
 cimport "stdlib.h";
-cimport "time.h";
 cimport "unistd.h";
-
-class Process {
-    // pid ppid pgid sid uid euid gid egid terminal
-    TOArray<TONumber> numbers;
-    TOString state;
-    long born;
-    long cpu;
-    long pages;
-    TOString name;
-
-    func number(_ i: int) -> int {
-        return (int)_numbers.at(i).longValue();
-    }
-}
 
 func terminal(_ n: int) -> TOString {
     return n < 0 ? "?" : n == 8 ? "console" : "pts/\(n)";
-}
-
-func processes() throws -> TOArray<Process> {
-    TOFile f = try TOFile.reading("/dev/processes");
-    TOArray<Process> out = TOArray();
-    for (;;) {
-        guard let whole = try f.readLine() else {
-            break;
-        }
-        TOString line = whole.withoutNewLine();
-        Process p = Process();
-        TOArray<TONumber> numbers = TOArray();
-        int from = 0;
-        int field = 0;
-        for (int i = 0; field < 13; i++) {
-            if (line.octet(at: i) != ' ') {
-                continue;
-            }
-            TOString one = line.substring(from: from, to: i);
-            if (field < 9) {
-                numbers.add(#(one.longValue()));
-            } else if (field == 9) {
-                p.state = one;
-            } else if (field == 10) {
-                p.born = one.longValue();
-            } else if (field == 11) {
-                p.cpu = one.longValue();
-            } else {
-                p.pages = one.longValue();
-            }
-            from = i + 1;
-            field++;
-        }
-        p.numbers = numbers;
-        p.name = from < line.length() ? line.substring(from: from) : "";
-        out.add(p);
-    }
-    f.close();
-    return out.sorted(by: { (a: Process, b: Process) -> trit in return a.number(0) <=> b.number(0); });
 }
 
 func twoDigits(_ n: long) -> TOString {
@@ -118,28 +64,28 @@ class Column {
         return nil;
     }
 
-    func value(_ p: Process) -> TOString {
+    func value(_ p: TOProcessInfo) -> TOString {
         TOString n = _name;
-        if (n.isEqual("pid")) { return "\(p.number(0))"; }
-        if (n.isEqual("ppid")) { return "\(p.number(1))"; }
-        if (n.isEqual("pgid")) { return "\(p.number(2))"; }
-        if (n.isEqual("sid")) { return "\(p.number(3))"; }
-        if (n.isEqual("ruid")) { return "\(p.number(4))"; }
-        if (n.isEqual("uid")) { return "\(p.number(5))"; }
-        if (n.isEqual("ruser")) { return TOUser.name(ofUser: p.number(4)); }
-        if (n.isEqual("user")) { return TOUser.name(ofUser: p.number(5)); }
-        if (n.isEqual("rgroup")) { return TOUser.name(ofGroup: p.number(6)); }
-        if (n.isEqual("group")) { return TOUser.name(ofGroup: p.number(7)); }
-        if (n.isEqual("tty")) { return terminal(p.number(8)); }
+        if (n.isEqual("pid")) { return "\(p.identifier)"; }
+        if (n.isEqual("ppid")) { return "\(p.parent)"; }
+        if (n.isEqual("pgid")) { return "\(p.group)"; }
+        if (n.isEqual("sid")) { return "\(p.session)"; }
+        if (n.isEqual("ruid")) { return "\(p.realUser)"; }
+        if (n.isEqual("uid")) { return "\(p.user)"; }
+        if (n.isEqual("ruser")) { return TOUser.name(ofUser: p.realUser); }
+        if (n.isEqual("user")) { return TOUser.name(ofUser: p.user); }
+        if (n.isEqual("rgroup")) { return TOUser.name(ofGroup: p.realGroup); }
+        if (n.isEqual("group")) { return TOUser.name(ofGroup: p.userGroup); }
+        if (n.isEqual("tty")) { return terminal(p.terminal); }
         if (n.isEqual("s")) { return p.state; }
-        if (n.isEqual("time")) { return duration(p.cpu, true); }
+        if (n.isEqual("time")) { return duration(p.ran, true); }
         if (n.isEqual("etime")) { return duration(now - p.born, false); }
         if (n.isEqual("pcpu")) {
-            long tenths = now > p.born ? p.cpu * 1000 / (now - p.born) : 0;
+            long tenths = now > p.born ? p.ran * 1000 / (now - p.born) : 0;
             return "\(tenths / 10).\(tenths % 10)";
         }
         // In units of 1024, as elsewhere; a page has 2187 trytes.
-        if (n.isEqual("vsz")) { return "\(p.pages * 2187 / 1024)"; }
+        if (n.isEqual("vsz")) { return "\(p.kilotrytes())"; }
         return p.state.isEqual("Z") ? p.name.appending(" <defunct>") : p.name;
     }
 }
@@ -223,25 +169,23 @@ func main(argc: int, argv: char **) -> int {
             try add(format, columns);
         }
         bool listed = pids.count() + terminals.count() + users.count() + sessions.count() > 0;
-        TOArray<Process> all = try processes();
-        struct timespec t;
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        now = t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        TOArray<TOProcessInfo> all = try TOProcessInfo.all();
+        now = TOProcessInfo.now();
         int mine = -2;
         for (int i = 0; i < all.count(); i++) {
-            if (all.at(i).number(0) == getpid()) {
-                mine = all.at(i).number(8);
+            if (all.at(i).identifier == getpid()) {
+                mine = all.at(i).terminal;
             }
         }
-        TOArray<Process> chosen = TOArray();
+        TOArray<TOProcessInfo> chosen = TOArray();
         for (int i = 0; i < all.count(); i++) {
-            Process p = all.at(i);
-            bool leads = p.number(0) == p.number(3);
-            TOString tty = terminal(p.number(8));
-            bool wanted = which == 'A' || (which == 'a' && !leads && p.number(8) >= 0) || (which == 'd' && !leads)
-                || has(pids, "\(p.number(0))") || has(terminals, tty) || has(terminals, "/dev/".appending(tty))
-                || has(users, "\(p.number(5))") || has(users, TOUser.name(ofUser: p.number(5))) || has(sessions, "\(p.number(3))")
-                || (which == 0 && !listed && p.number(5) == geteuid() && p.number(8) == mine);
+            TOProcessInfo p = all.at(i);
+            bool leads = p.identifier == p.session;
+            TOString tty = terminal(p.terminal);
+            bool wanted = which == 'A' || (which == 'a' && !leads && p.terminal >= 0) || (which == 'd' && !leads)
+                || has(pids, "\(p.identifier)") || has(terminals, tty) || has(terminals, "/dev/".appending(tty))
+                || has(users, "\(p.user)") || has(users, TOUser.name(ofUser: p.user)) || has(sessions, "\(p.session)")
+                || (which == 0 && !listed && p.user == geteuid() && p.terminal == mine);
             if (wanted) {
                 chosen.add(p);
             }

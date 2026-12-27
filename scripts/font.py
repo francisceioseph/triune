@@ -22,6 +22,12 @@ FACES = ["regular", "bold", "fixed", "fixed-bold", "display"]
 FIRST, LAST = 0xA0, 0x17F
 SIGNS = [
     *range(0x218, 0x21C),  # the Ș and Ț of Romanian
+    0x3A3,  # Σ and φ
+    0x3C6,
+    0x1D49,  # ᵉ, ᵏ, ᵢ and ᶠ, and other signs of powers and places
+    0x1D4F,
+    0x1D62,
+    0x1DA0,
     0x1E9E,
     *range(0x2010, 0x2016),
     *range(0x2018, 0x201F),
@@ -30,16 +36,32 @@ SIGNS = [
     0x2030,
     0x2039,
     0x203A,
+    0x2070,
+    0x2071,
+    *range(0x2074, 0x207A),
+    0x207B,
+    0x207F,
+    *range(0x2080, 0x208A),
+    0x208B,
+    0x2099,
     0x20AC,
     0x2122,
-    *range(0x2190, 0x2194),
+    *range(0x2190, 0x2195),
     0x2212,
+    0x221A,
     0x221E,
     0x2248,
     0x2260,
+    0x2261,
     0x2264,
     0x2265,
+    0x2295,
+    0x230A,
+    0x230B,
+    *(0x2500, 0x2502, 0x250C, 0x2510, 0x2514, 0x2518),  # the lines of a drawing
+    *(0x251C, 0x2524, 0x252C, 0x2534, 0x253C),
 ]
+assert SIGNS == sorted(SIGNS)  # the module looks for them by halves
 OTHERS = [*(c for c in range(FIRST, LAST + 1) if c not in (0xA0, 0xAD)), *SIGNS]
 ENTRIES = 95 + LAST - FIRST + 1 + len(SIGNS)
 LEVELS = ".123#"
@@ -99,7 +121,7 @@ def table(name, values, kind):
             line = "   "
         line += item
     lines.append(line)
-    return f"public {kind} {name}[{len(values)}] = {{\n" + "\n".join(lines) + "\n};\n"
+    return f"public const {kind} {name}[{len(values)}] = {{\n" + "\n".join(lines) + "\n};\n"
 
 
 def module(faces):
@@ -142,10 +164,15 @@ def module(faces):
         f"        if (c >= {FIRST} && c <= {LAST}) {{\n"
         f"            return c - {FIRST - 95} + face;\n"
         "        }\n"
-        f"        for (int i = 0; i < {len(SIGNS)}; i++) {{\n"
+        "        int low = 0;\n"
+        f"        int high = {len(SIGNS)};\n"
+        "        while (low < high) {\n"
+        "            int i = (low + high) / 2;\n"
         "            if ((int)signs[i] == c) {\n"
         f"                return i + {95 + LAST - FIRST + 1} + face;\n"
         "            }\n"
+        "            low = (int)signs[i] < c ? i + 1 : low;\n"
+        "            high = (int)signs[i] < c ? high : i;\n"
         "        }\n"
         "    }\n"
         "    return '?' - 32 + face;\n"

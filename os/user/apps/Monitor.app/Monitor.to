@@ -1,0 +1,306 @@
+// Monitor: the processes of the system, how much of the processor and of the memory
+// they use, and a way to end one (milestone M28).
+//
+// Every two seconds it reads /dev/processes (ADR-0092). The use of the processor is
+// how long a process ran since the last reading, as a part of the time that went by.
+module Main;
+
+import Controls;
+import Link;
+import Programs;
+import System;
+import TUI;
+import Views;
+
+cimport "signal.h";
+
+private int byName = 0;
+private int byNumber = 1;
+private int byUser = 2;
+private int byUse = 3;
+private int byMemory = 4;
+private int byState = 5;
+
+// The two graphs are this high and wide, in pixels.
+private int graphHeight = 60;
+private int graphWidth = 243;
+
+// A process in the table, and its use of the processor in thousandths.
+class Line {
+    readonly TOProcessInfo process;
+    readonly TOString user;
+    readonly int use;
+
+    init(_ p: TOProcessInfo, user u: TOString, use n: int) {
+        super.init();
+        _process = p;
+        _user = u;
+        _use = n;
+    }
+
+    func state() -> TOString {
+        switch (_process.state.octet(at: 0)) {
+        case 'R':
+            return "Running";
+        case 'D':
+            return "Disk";
+        case 'T':
+            return "Stopped";
+        case 'Z':
+            return "Ended";
+        default:
+            return "Waiting";
+        }
+    }
+
+    func cells() -> TOArray<TOString> {
+        return [_process.name, "\(_process.identifier)", _user, tenths(_use), size(_process.kilotrytes()),
+                self.state()];
+    }
+
+    // How it stands to another in a column: the numbers tell equal ones apart.
+    func compare(_ other: Line, by column: int) -> trit {
+        trit t = 0;
+        if (column == byName) {
+            t = _process.name.compare(other.process.name);
+        } else if (column == byUser) {
+            t = _user.compare(other.user);
+        } else if (column == byUse) {
+            t = _use <=> other.use;
+        } else if (column == byMemory) {
+            t = _process.pages <=> other.process.pages;
+        } else if (column == byState) {
+            t = self.state().compare(other.state());
+        }
+        return t != 0 ? t : _process.identifier <=> other.process.identifier;
+    }
+}
+
+// Thousandths as a percentage.
+private func tenths(_ n: int) -> TOString {
+    return "\(n / 10).\(n % 10)";
+}
+
+// Of units of 1024 trytes.
+private func size(_ k: long) -> TOString {
+    return k < 10240 ? "\(k) K" : "\((k + 512) / 1024) M";
+}
+
+class MonitorWindow : TOScene {
+    private weak MonitorProgram? owner;
+    private TOTable table;
+    private TOGraph useGraph;
+    private TOGraph memoryGraph;
+    private TOArray<Line> lines;
+    private TOArray<TOProcessInfo> before;
+    private long readAt;
+    private int use;
+    private int used;
+    private TOMemory memory;
+    private TOString problem;
+
+    init(for p: MonitorProgram) {
+        super.init(title: "Monitor");
+        owner = p;
+        TOContext x = drawingContext();
+        table = TOTable(columns: [
+            TOColumn(title: "Name", width: 0, right: false),
+            TOColumn(title: "Number", width: x.cell(9), right: true),
+            TOColumn(title: "User", width: x.cell(9), right: false),
+            TOColumn(title: "CPU %", width: x.cell(9), right: true),
+            TOColumn(title: "Memory", width: x.cell(10), right: true),
+            TOColumn(title: "State", width: x.cell(10), right: false)
+        ], row: 0, column: 0, height: 0, width: 0);
+        table.sortedColumn = byUse;
+        table.order = -1;
+        table.label = "Processes";
+        useGraph = TOGraph(row: 0, column: 0, height: graphHeight, width: graphWidth);
+        useGraph.label = "Processor";
+        memoryGraph = TOGraph(row: 0, column: 0, height: graphHeight, width: graphWidth);
+        memoryGraph.label = "Memory";
+        lines = TOArray();
+        before = TOArray();
+        readAt = 0;
+        problem = "";
+        memory = TOMemory();
+        table.headerClicked = { [weak self] (sender: TOControl, column: int) in
+            self?.sort(by: column);
+        };
+        table.selectionChanged = { [weak self] (sender: TOControl) in
+            self?.changed();
+        };
+        self.read();
+    }
+
+    // The one selected, or nil.
+    private func chosen() -> TOProcessInfo? {
+        int i = table.selected;
+        return i >= 0 && i < lines.count() ? lines.at(i).process : nil;
+    }
+
+    // Reads the processes again. The first time there is nothing to compare them
+    // with, so their use is that since they began.
+    func read() {
+        TOArray<TOProcessInfo> all = TOArray();
+        do {
+            all = try TOProcessInfo.all();
+        } catch let e {
+            problem = e.description();
+            self.changed();
+            return;
+        }
+        long now = TOProcessInfo.now();
+        int number = self.chosen()?.identifier;
+        int sum = 0;
+        int k = 0;
+        TOArray<Line> next = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            TOProcessInfo p = all.at(i);
+            // Both are in the order of the numbers.
+            while (k < before.count() && before.at(k).identifier < p.identifier) {
+                k++;
+            }
+            long ran = p.ran;
+            long time = now - p.born;
+            if (k < before.count() && before.at(k).identifier == p.identifier && before.at(k).born == p.born) {
+                ran = p.ran - before.at(k).ran;
+                time = now - readAt;
+            }
+            int part = time > 0 ? (int)(ran * 1000 / time) : 0;
+            part = part > 1000 ? 1000 : part;
+            sum = sum + part;
+            next.add(Line(p, user: TOUser.name(ofUser: p.user), use: part));
+        }
+        before = all;
+        lines = next;
+        if (readAt > 0) {
+            use = sum > 1000 ? 1000 : sum;
+            useGraph.add(use);
+        }
+        readAt = now;
+        memory = TOMemory();
+        used = memory.total > 0 ? (int)((memory.total - memory.free) * 1000 / memory.total) : 0;
+        memoryGraph.add(used);
+        self.show(selecting: number);
+    }
+
+    // Puts the lines in order, with that of process number selected.
+    private func show(selecting number: int) {
+        int column = table.sortedColumn;
+        trit order = table.order;
+        lines = lines.sorted(by: { (a: Line, b: Line) -> trit in
+            return a.compare(b, by: column) * order;
+        });
+        TOArray<TOArray<TOString>> rows = TOArray();
+        int at = -1;
+        for (int i = 0; i < lines.count(); i++) {
+            rows.add(lines.at(i).cells());
+            if (lines.at(i).process.identifier == number) {
+                at = i;
+            }
+        }
+        table.changeRows(rows, selected: at);
+        self.changed();
+    }
+
+    private func sort(by column: int) {
+        int number = self.chosen()?.identifier;
+        table.turn(by: column);
+        self.show(selecting: number);
+    }
+
+    // Asks the chosen process to end, or ends it whatever it does.
+    private func end(force: bool) {
+        guard let p = self.chosen() else {
+            return;
+        }
+        TOString title = force ? "Force to End" : "End";
+        TOString what = force ? "What it has not saved is lost." : "It may save its work first.";
+        TOAlert alert = TOAlert(title: title, message: "End \(p.name), process \(p.identifier)?\n\(what)",
+                                buttons: ["End It", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        if (owner?.runModal(alert) != 0) {
+            return;
+        }
+        problem = "";
+        do {
+            try TOProcess.kill(p.identifier, signal: force ? SIGKILL : SIGTERM);
+        } catch let e {
+            problem = "\(p.name): \(e.message())";
+        }
+        self.read();
+    }
+
+    func menuItems() -> TOArray<TOMenuItem> {
+        bool one = self.chosen() != nil;
+        TOMenuItem end = TOMenuItem(title: "End", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.end(force: false);
+        });
+        TOMenuItem force = TOMenuItem(title: "Force to End", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.end(force: true);
+        });
+        end.enabled = one;
+        force.enabled = one;
+        return [end, force];
+    }
+
+    func firstView() -> TOView? {
+        return table;
+    }
+
+    func body() -> TONode {
+        bool one = self.chosen() != nil;
+        return TOVStack([
+            TOHStack([
+                TOVStack([
+                    TOText("Processor \(tenths(use))%"),
+                    TOEmbed(useGraph).fillAcross()
+                ]).spacing(1).fillAcross(),
+                TOVStack([
+                    TOText("Memory \(tenths(used))% of \(size(memory.total))"),
+                    TOEmbed(memoryGraph).fillAcross()
+                ]).spacing(1).fillAcross()
+            ]).spacing(4),
+            TOEmbed(table).room(12, 70).fill(),
+            TOHStack([
+                TOText(problem.length() > 0 ? problem : "\(lines.count()) processes").quiet().fillAcross(),
+                TOPush("End", action: { [weak self] () in
+                    self?.end(force: false);
+                }).enabled(one),
+                TOPush("Force to End", action: { [weak self] () in
+                    self?.end(force: true);
+                }).danger().enabled(one)
+            ]).spacing(2)
+        ]).spacing(3);
+    }
+}
+
+class MonitorProgram : TOProgram {
+    private MonitorWindow? window;
+
+    // It has one window.
+    func open(path p: TOString?) {
+        guard let there = window else {
+            MonitorWindow w = MonitorWindow(for: self);
+            window = w;
+            self.interval = 20;
+            self.open(w);
+            return;
+        }
+        self.show(there);
+    }
+
+    func tick() {
+        window?.read();
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Monitor", arguments) else {
+        return 1;
+    }
+    MonitorProgram program = MonitorProgram(name: "Monitor", link: link);
+    program.run(arguments);
+    return 0;
+}

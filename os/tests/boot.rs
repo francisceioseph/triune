@@ -55,7 +55,7 @@ fn disk(programs: &[(&str, &str)]) -> SharedDisk {
 
 /// A disk as `disk` makes it, with the given files too, `(path, text)`.
 fn disk_with(programs: &[(&str, &str)], files: &[(&str, &str)]) -> SharedDisk {
-    let mut fs = Fs::new(1400, 100);
+    let mut fs = Fs::new(1800, 100);
     fs.add_device("/dev/console", 1).unwrap();
     tos::add_terminals(&mut fs).unwrap();
     fs.mkdir("/tmp").unwrap();

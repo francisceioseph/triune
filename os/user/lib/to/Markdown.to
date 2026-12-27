@@ -1,0 +1,567 @@
+// Markdown: the blocks of a page from text in Markdown (milestone M28).
+//
+// It knows what the documents of TRIUNE use: headings, paragraphs, lists, one in
+// another too, tables, quotations, code, lines across, and in the text bold, italic,
+// code, links and pictures, of which the words show. Of HTML it takes line breaks,
+// and leaves out comments and other tags. The link to a heading is its words in
+// lower case, with hyphens, as GitHub makes it.
+module Markdown;
+
+import Page;
+import System;
+import TUI;
+
+cimport "ctype.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "utf8.h";
+cimport "wctype.h";
+
+
+// Underlined, in the blue of the look.
+private func linked() -> int {
+    return styleUnderline + colors(colorBlue, 0);
+}
+
+// Leaves n blanks at the start of a line, or fewer if there are not as many.
+private func without(_ line: TOString, _ n: int) -> TOString {
+    int i = 0;
+    while (i < n && i < line.length() && line.octet(at: i) == ' ') {
+        i++;
+    }
+    return i > 0 ? line.substring(from: i) : line;
+}
+
+private func blanks(_ line: TOString) -> int {
+    int i = 0;
+    while (i < line.length() && line.octet(at: i) == ' ') {
+        i++;
+    }
+    return i;
+}
+
+private func trimmed(_ s: TOString) -> TOString {
+    int a = blanks(s);
+    int b = s.length();
+    while (b > a && (s.octet(at: b - 1) == ' ' || s.octet(at: b - 1) == '\t')) {
+        b--;
+    }
+    return s.substring(from: a, to: b);
+}
+
+// How many octets the marker of a list item takes, with the blank after it, or 0.
+private func markerLength(_ s: TOString) -> int {
+    int n = s.length();
+    if (n >= 2 && (s.octet(at: 0) == '-' || s.octet(at: 0) == '*' || s.octet(at: 0) == '+')
+        && s.octet(at: 1) == ' ') {
+        return 2;
+    }
+    int i = 0;
+    while (i < n && s.octet(at: i) >= '0' && s.octet(at: i) <= '9') {
+        i++;
+    }
+    return i > 0 && i + 1 < n && (s.octet(at: i) == '.' || s.octet(at: i) == ')') && s.octet(at: i + 1) == ' '
+        ? i + 2 : 0;
+}
+
+// The number of the heading that a line is, or 0.
+private func headingLevel(_ s: TOString) -> int {
+    int i = 0;
+    while (i < s.length() && s.octet(at: i) == '#') {
+        i++;
+    }
+    return i <= 6 && i < s.length() && s.octet(at: i) == ' ' ? i : 0;
+}
+
+private func isRule(_ s: TOString) -> bool {
+    int n = 0;
+    int c = s.length() > 0 ? s.octet(at: 0) : 0;
+    if (c != '-' && c != '*' && c != '_') {
+        return false;
+    }
+    for (int i = 0; i < s.length(); i++) {
+        if (s.octet(at: i) == c) {
+            n++;
+        } else if (s.octet(at: i) != ' ') {
+            return false;
+        }
+    }
+    return n >= 3;
+}
+
+// Whether a line is the one under the head of a table.
+private func isTableRule(_ s: TOString) -> bool {
+    bool dash = false;
+    for (int i = 0; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if (c != '|' && c != '-' && c != ':' && c != ' ') {
+            return false;
+        }
+        dash = dash || c == '-';
+    }
+    return dash && s.contains("|");
+}
+
+// What a link to a heading with these words names.
+public func markdownAnchor(_ words: TOString) -> TOString {
+    TOData out = TOData(string: "");
+    const char *s = trimmed(words).cString();
+    int n = (int)strlen(s);
+    int i = 0;
+    while (i < n) {
+        int c = (int)(unsigned char)s[i];
+        int length = c < 128 ? 1 : utf8_get(s + i, n - i, &c);
+        i = i + length;
+        if (c == ' ') {
+            c = '-';
+        } else if (c != '-' && c != '_' && !iswalnum((wint_t)c)) {
+            continue;
+        }
+        char one[4];
+        out.append(octets: one, count: utf8_put(one, (int)towlower((wint_t)c)));
+    }
+    return out.string();
+}
+
+private func isMark(_ c: int) -> bool {
+    return c == '\\' || c == '`' || c == '*' || c == '[' || c == '!' || c == '<' || c == '&';
+}
+
+// Reads the marks inside lines of text, and adds the words to a block.
+class Marks {
+    private TOPageBlock block;
+    private TOData waiting;
+    // How the words look without marks, and what the marks so far make of them.
+    // There are no slanted letters: words in italic are bold too.
+    private int plain;
+    private bool strong;
+    private bool slanted;
+    private bool code;
+    private TOString? link;
+
+    init(for b: TOPageBlock, style s: int) {
+        super.init();
+        block = b;
+        waiting = TOData(string: "");
+        plain = s;
+        strong = false;
+        slanted = false;
+        code = false;
+    }
+
+    private func style() -> int {
+        int out = plain + (code ? styleFixed : 0) + (link != nil ? linked() : 0);
+        return (strong || slanted) && plain == 0 ? out + styleBold : out;
+    }
+
+    private func flush() {
+        if (waiting.count() > 0) {
+            block.add(octets: (const char *)waiting.octets(), count: waiting.count(), style: self.style(), link: link);
+            waiting = TOData(string: "");
+        }
+    }
+
+    // Where the bracket at octet i of s, one of n, closes, or -1.
+    private func closing(_ s: const char *, _ i: int, _ n: int, _ open: int, _ close: int) -> int {
+        int deep = 0;
+        for (; i < n; i++) {
+            if ((int)s[i] == '\\') {
+                i++;
+            } else if ((int)s[i] == open) {
+                deep++;
+            } else if ((int)s[i] == close) {
+                deep--;
+                if (deep == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    func read(_ text: TOString) {
+        self.read(octets: text.cString(), text.length());
+        self.flush();
+    }
+
+    private func read(octets s: const char *, _ n: int) {
+        int i = 0;
+        while (i < n) {
+            int c = (int)(unsigned char)s[i];
+            if (c == '\\' && i + 1 < n && ispunct((int)(unsigned char)s[i + 1])) {
+                waiting.append(octets: s + i + 1, count: 1);
+                i = i + 2;
+            } else if (c == '`') {
+                i = self.code(s, i, n);
+            } else if (c == '*' && i + 1 < n && (int)s[i + 1] == '*') {
+                self.flush();
+                strong = !strong;
+                i = i + 2;
+            } else if (c == '*' && (slanted || i + 1 < n && (int)s[i + 1] != ' ')) {
+                self.flush();
+                slanted = !slanted;
+                i++;
+            } else if (c == '[' || c == '!' && i + 1 < n && (int)s[i + 1] == '[') {
+                i = self.reference(s, i, n);
+            } else if (c == '<') {
+                i = self.tag(s, i, n);
+            } else if (c == '&') {
+                i = self.entity(s, i, n);
+            } else {
+                int from = i;
+                do {
+                    i++;
+                } while (i < n && !isMark((int)s[i]));
+                waiting.append(octets: s + from, count: i - from);
+            }
+        }
+    }
+
+    // Code between as many back quotes as it starts with.
+    private func code(_ s: const char *, _ i: int, _ n: int) -> int {
+        int ticks = 0;
+        while (i + ticks < n && (int)s[i + ticks] == '`') {
+            ticks++;
+        }
+        int from = i + ticks;
+        int to = from;
+        int run = 0;
+        while (to < n) {
+            run = (int)s[to] == '`' ? run + 1 : 0;
+            to++;
+            if (run == ticks && (to == n || (int)s[to] != '`')) {
+                break;
+            }
+        }
+        if (run != ticks) {
+            waiting.append(octets: s + i, count: ticks);
+            return from;
+        }
+        int end = to - ticks;
+        if (end - from > 2 && (int)s[from] == ' ' && (int)s[end - 1] == ' ') {
+            from++;
+            end--;
+        }
+        self.flush();
+        waiting.append(octets: s + from, count: end - from);
+        code = true;
+        self.flush();
+        code = false;
+        return to;
+    }
+
+    // [words](place) or ![words](place).
+    private func reference(_ s: const char *, _ i: int, _ n: int) -> int {
+        bool picture = (int)s[i] == '!';
+        int from = picture ? i + 1 : i;
+        int end = self.closing(s, from, n, '[', ']');
+        if (end < 0 || end + 1 >= n || (int)s[end + 1] != '(' || link != nil) {
+            waiting.append(octets: s + i, count: 1);
+            return i + 1;
+        }
+        int last = self.closing(s, end + 1, n, '(', ')');
+        if (last < 0) {
+            waiting.append(octets: s + i, count: 1);
+            return i + 1;
+        }
+        self.flush();
+        if (!picture) {
+            // A title may follow the place.
+            int to = end + 2;
+            while (to < last && (int)s[to] != ' ') {
+                to++;
+            }
+            link = TOString(octets: s + end + 2, count: to - end - 2);
+        }
+        self.read(octets: s + from + 1, end - from - 1);
+        self.flush();
+        if (!picture) {
+            link = nil;
+        }
+        return last + 1;
+    }
+
+    // <br> ends a line, <http://…> is a link, and other tags are left out.
+    private func tag(_ s: const char *, _ i: int, _ n: int) -> int {
+        int end = i;
+        while (end < n && (int)s[end] != '>') {
+            end++;
+        }
+        int next = i + 1 < n ? (int)s[i + 1] : 0;
+        if (end == n || !isalpha(next) && next != '/' && next != '!') {
+            waiting.append(octets: s + i, count: 1);
+            return i + 1;
+        }
+        TOString name = TOString(octets: s + i + 1, count: end - i - 1);
+        if (name.hasPrefix("br")) {
+            waiting.append(string: "\n");
+        } else if (name.contains("://")) {
+            self.flush();
+            link = name;
+            waiting.append(string: name);
+            self.flush();
+            link = nil;
+        }
+        return end + 1;
+    }
+
+    private func entity(_ s: const char *, _ i: int, _ n: int) -> int {
+        const char *known[10] = {c"&lt;", c"<", c"&gt;", c">", c"&amp;", c"&", c"&quot;", c"\"", c"&nbsp;", c" "};
+        for (int k = 0; k < 10; k += 2) {
+            size_t length = strlen(known[k]);
+            if ((int)length <= n - i && strncmp(s + i, known[k], length) == 0) {
+                waiting.append(octets: known[k + 1], count: 1);
+                return i + (int)length;
+            }
+        }
+        waiting.append(string: "&");
+        return i + 1;
+    }
+}
+
+// The cells of a line of a table.
+private func cells(_ line: TOString) -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    TOString s = trimmed(line);
+    int i = s.hasPrefix("|") ? 1 : 0;
+    int from = i;
+    bool code = false;
+    for (; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if (c == '\\') {
+            i++;
+        } else if (c == '`') {
+            code = !code;
+        } else if (c == '|' && !code) {
+            out.add(trimmed(s.substring(from: from, to: i)));
+            from = i + 1;
+        }
+    }
+    if (from < s.length()) {
+        out.add(trimmed(s.substring(from: from)));
+    }
+    return out;
+}
+
+class Reader {
+    TOArray<TOPageBlock> out;
+    // The anchors so far: the second of a name has "-1" after it.
+    private TODictionary<TOString, TONumber> anchors;
+
+    init() {
+        super.init();
+        _out = TOArray();
+        anchors = TODictionary();
+    }
+
+    private func block(_ kind: int, _ indent: int, _ quotes: int) -> TOPageBlock {
+        TOPageBlock b = TOPageBlock(kind: kind);
+        b.indent = indent;
+        b.quotes = quotes;
+        _out.add(b);
+        return b;
+    }
+
+    private func words(_ text: TOString, _ indent: int, _ quotes: int, marker m: TOString?) {
+        TOPageBlock b = self.block(pageText, indent, quotes);
+        b.marker = m;
+        Marks(for: b, style: 0).read(text);
+    }
+
+    private func heading(_ line: TOString, _ level: int, _ quotes: int) {
+        TOPageBlock b = self.block(pageText, 0, quotes);
+        TOString text = trimmed(line.substring(from: level + 1));
+        bool large = level == 1;
+        // The large letters are only those of ASCII.
+        for (int i = 0; i < text.length(); i++) {
+            large = large && text.octet(at: i) < 128 && text.octet(at: i) != '`';
+        }
+        b.level = level;
+        Marks(for: b, style: large ? styleLarge : styleBold).read(text);
+        TOString a = markdownAnchor(b.plain());
+        TONumber? before = anchors.object(forKey: a);
+        int n = before != nil ? (int)before?.longValue() + 1 : 0;
+        anchors.set(#(n), forKey: a);
+        b.anchor = n > 0 ? "\(a)-\(n)" : a;
+    }
+
+    private func table(_ lines: TOArray<TOString>, _ from: int, _ to: int, _ indent: int, _ quotes: int) {
+        TOPageBlock b = self.block(pageTable, indent, quotes);
+        for (int i = from; i < to; i++) {
+            if (i == from + 1) {
+                continue;
+            }
+            TOArray<TOString> row = cells(lines.at(i));
+            TOArray<TOPageBlock> made = TOArray();
+            for (int c = 0; c < row.count(); c++) {
+                TOPageBlock cell = TOPageBlock(kind: pageText);
+                Marks(for: cell, style: i == from ? styleBold : 0).read(row.at(c));
+                made.add(cell);
+            }
+            b.rows.add(made);
+        }
+    }
+
+    // Whether a line starts something other than more words of a paragraph.
+    private func starts(_ s: TOString) -> bool {
+        return s.length() == 0 || headingLevel(s) > 0 || s.hasPrefix("```") || s.hasPrefix(">")
+            || s.hasPrefix("|") || markerLength(s) > 0 || isRule(s) || s.hasPrefix("<!--");
+    }
+
+    // Reads lines that are indent lists and quotes quotations deep.
+    func read(_ lines: TOArray<TOString>, _ indent: int, _ quotes: int) {
+        int n = lines.count();
+        int i = 0;
+        while (i < n) {
+            TOString s = without(lines.at(i), 3);
+            if (trimmed(s).length() == 0) {
+                i++;
+            } else if (s.hasPrefix("```")) {
+                int in = blanks(lines.at(i));
+                TOPageBlock b = self.block(pageCode, indent, quotes);
+                i++;
+                while (i < n && !without(lines.at(i), 3).hasPrefix("```")) {
+                    b.add(without(lines.at(i), in).components(separatedBy: "\t").joined(separator: "    "),
+                          style: styleFixed, link: nil);
+                    i++;
+                }
+                i++;
+            } else if (blanks(lines.at(i)) >= 4) {
+                i = self.indented(lines, i, indent, quotes);
+            } else if (s.hasPrefix("<!--")) {
+                while (i < n && !lines.at(i).contains("-->")) {
+                    i++;
+                }
+                i++;
+            } else if (headingLevel(s) > 0) {
+                self.heading(s, headingLevel(s), quotes);
+                i++;
+            } else if (isRule(s)) {
+                self.block(pageRule, indent, quotes);
+                i++;
+            } else if (s.hasPrefix(">")) {
+                TOArray<TOString> in = TOArray();
+                while (i < n && without(lines.at(i), 3).hasPrefix(">")) {
+                    in.add(without(without(lines.at(i), 3).substring(from: 1), 1));
+                    i++;
+                }
+                self.read(in, indent, quotes + 1);
+            } else if (s.contains("|") && i + 1 < n && isTableRule(lines.at(i + 1))) {
+                int from = i;
+                while (i < n && lines.at(i).contains("|")) {
+                    i++;
+                }
+                self.table(lines, from, i, indent, quotes);
+            } else if (markerLength(s) > 0) {
+                i = self.item(lines, i, indent, quotes);
+            } else {
+                i = self.paragraph(lines, i, indent, quotes, marker: nil, first: trimmed(s));
+            }
+        }
+    }
+
+    // Code whose lines have four blanks before them; returns the line after it.
+    private func indented(_ lines: TOArray<TOString>, _ i: int, _ indent: int, _ quotes: int) -> int {
+        TOPageBlock b = self.block(pageCode, indent, quotes);
+        int end = i;
+        for (int k = i; k < lines.count(); k++) {
+            bool empty = trimmed(lines.at(k)).length() == 0;
+            if (!empty && blanks(lines.at(k)) < 4) {
+                break;
+            }
+            end = empty ? end : k + 1;
+        }
+        for (; i < end; i++) {
+            b.add(without(lines.at(i), 4), style: styleFixed, link: nil);
+        }
+        return end;
+    }
+
+    // Reads a page of the manual: paragraphs, whose marks mean nothing, and code.
+    func readPlain(_ lines: TOArray<TOString>) {
+        int i = 0;
+        while (i < lines.count()) {
+            if (trimmed(lines.at(i)).length() == 0) {
+                i++;
+                continue;
+            }
+            if (blanks(lines.at(i)) >= 4) {
+                i = self.indented(lines, i, 0, 0);
+                continue;
+            }
+            TOData text = TOData(string: trimmed(lines.at(i)));
+            i++;
+            while (i < lines.count() && trimmed(lines.at(i)).length() > 0 && blanks(lines.at(i)) < 4) {
+                text.append(string: " ");
+                text.append(string: trimmed(lines.at(i)));
+                i++;
+            }
+            self.block(pageText, 0, 0).add(text.string(), style: 0, link: nil);
+        }
+    }
+
+    // A paragraph that starts with first, on line i; returns the line after it.
+    private func paragraph(_ lines: TOArray<TOString>, _ i: int, _ indent: int, _ quotes: int,
+                           marker m: TOString?, first s: TOString) -> int {
+        TOData text = TOData(string: s);
+        i++;
+        while (i < lines.count() && !self.starts(trimmed(lines.at(i)))) {
+            // Two blanks at the end of a line end it.
+            int n = lines.at(i - 1).length();
+            bool ends = n > 2 && lines.at(i - 1).octet(at: n - 1) == ' ' && lines.at(i - 1).octet(at: n - 2) == ' ';
+            text.append(string: ends ? "\n" : " ");
+            text.append(string: trimmed(lines.at(i)));
+            i++;
+        }
+        self.words(text.string(), indent, quotes, marker: m);
+        return i;
+    }
+
+    // An item, with what is under it, which has more blanks before it than its marker.
+    private func item(_ lines: TOArray<TOString>, _ i: int, _ indent: int, _ quotes: int) -> int {
+        TOString line = lines.at(i);
+        int start = blanks(line);
+        TOString s = line.substring(from: start);
+        int length = markerLength(s);
+        int deep = start + length;
+        bool bullet = length == 2 && !(s.octet(at: 0) >= '0' && s.octet(at: 0) <= '9');
+        TOString marker = bullet ? (indent % 2 == 0 ? "•" : "-") : s.substring(from: 0, to: length - 1);
+        TOString text = trimmed(s.substring(from: length));
+        if (text.hasPrefix("[ ] ") || text.hasPrefix("[x] ")) {
+            marker = text.substring(from: 0, to: 3);
+            text = text.substring(from: 4);
+        }
+        TOArray<TOString> in = TOArray();
+        int next = self.paragraph(lines, i, indent + 1, quotes, marker: marker, first: text);
+        while (next < lines.count()) {
+            TOString l = lines.at(next);
+            if (trimmed(l).length() > 0 && blanks(l) < deep && blanks(l) <= start) {
+                break;
+            }
+            in.add(without(l, blanks(l) < deep ? blanks(l) : deep));
+            next++;
+        }
+        if (in.count() > 0) {
+            self.read(in, indent + 1, quotes);
+        }
+        return next;
+    }
+}
+
+// The blocks of a text in Markdown.
+public func markdownBlocks(_ text: TOString) -> TOArray<TOPageBlock> {
+    Reader r = Reader();
+    r.read(text.components(separatedBy: "\n"), 0, 0);
+    return r.out;
+}
+
+// The blocks of a text without marks, such as a page of the manual, under a title.
+public func plainBlocks(_ text: TOString, _ title: TOString) -> TOArray<TOPageBlock> {
+    Reader r = Reader();
+    TOPageBlock head = TOPageBlock(kind: pageText);
+    head.level = 1;
+    head.add(title, style: styleLarge, link: nil);
+    r.out.add(head);
+    r.readPlain(text.components(separatedBy: "\n"));
+    return r.out;
+}

@@ -56,6 +56,9 @@ private int margin = 1;             // above and below a line of text
 
 // Where the letters of a style start in the tables of Font.
 private func faceOf(_ style: int) -> int {
+    if (style / styleFixed % 2 == 1) {
+        return fontFixed + (style % 2 == 1 ? fontBold : 0);
+    }
     return style / 8 % 2 == 1 ? fontDisplay : (style % 2 == 1 ? fontBold : 0);
 }
 
@@ -1306,6 +1309,27 @@ public class TOCanvas : TOContext {
 
     public func drawEdge(column: int, height: int) {
         self.paint(0, column, height, 1, divider);
+    }
+
+    public func drawGraph(_ values: const int *, count n: int, height: int, width: int) {
+        int e = self.wellEdge();
+        int step = self.graphStep();
+        int high = height - 2 * e;
+        for (int q = 1; q < 4; q++) {
+            self.paint(e + high * q / 4, e, 1, width - 2 * e, divider);
+        }
+        int right = width - e;
+        for (int i = n - 1; i >= 0 && right - step >= e; i--) {
+            int h = (values[i] * high + 500) / 1000;
+            if (h > 0) {
+                self.paint(height - e - h, right - step, h, step - 1, accent);
+            }
+            right = right - step;
+        }
+    }
+
+    public func graphStep() -> int {
+        return 4;
     }
 
     public func drawRule(row: int, width: int) {

@@ -244,10 +244,10 @@ The terminal versions of `files`, `edit`, `calc` and `snake` exist today. *Statu
 | Edit | Edits text | `edit`, and in `workspace` (M19) |
 | Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
 | Preferences | Sets colors, the background and the clock | in `workspace` (M28) |
-| Monitor | Shows processes and memory | M28 |
+| Monitor | Shows processes and memory, and ends one | in `workspace` (M28) |
 | **Ternary** | | |
 | Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
-| Librarian | Searches and reads the specification and the teaching material inside Triune OS | M28 |
+| Librarian | Searches and reads the specification and the teaching material inside Triune OS | in `workspace` (M28) |
 | Logic Lab | Connects ternary gates and shows their truth tables | idea |
 | TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
 | **Play** | | |
@@ -405,7 +405,7 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 - [x] One system of defaults for every program, and **Preferences**
 - [x] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint did each in their own way ([ADR-0107](../adr/0107-documents.md))
 - [x] Every control reached by keyboard and named for a reader of the screen ([ADR-0109](../adr/0109-keys-and-names.md))
-- [ ] **Monitor** and **Librarian**
+- [x] **Monitor** and **Librarian**
 - [ ] **Interface Builder**, which draws windows and writes the descriptions of [ADR-0066](../adr/0066-views-from-descriptions.md)
 
 **Demo:** a student draws a window in Interface Builder, writes its actions, and starts the bundle from the Dock.

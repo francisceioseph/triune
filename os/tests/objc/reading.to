@@ -1,0 +1,94 @@
+// Reads every document of the system disk as Librarian does (milestone M28), lays it
+// out for a terminal, and looks for the headings that its links name.
+module Main;
+
+import Foundation;
+import Markdown;
+import Page;
+import System;
+import TUI;
+
+cimport "stdio.h";
+
+private TOString documents = "/usr/share/doc/triune/";
+
+class Reading : TOApplication {
+    private TOArray<TOString> paths;
+    private TODictionary<TOString, TONumber> anchors;
+    private TOArray<TOString> wanted;
+
+    init() {
+        super.init();
+        paths = TOArray();
+        anchors = TODictionary();
+        wanted = TOArray();
+    }
+
+    // Of a block, and of the cells of a table.
+    private func gather(_ b: TOPageBlock, _ path: TOString) {
+        if (b.anchor != nil) {
+            anchors.set(#(1), forKey: "\(path)#\(b.anchor ?? "")");
+        }
+        for (int i = 0; i < b.links.count(); i++) {
+            TOString to = b.links.at(i);
+            if (to.contains("#") && !to.contains("://")) {
+                // Here, or in the same folder: what check.py sees of the others is enough.
+                if (to.hasPrefix("#")) {
+                    wanted.add("\(path)\(to)");
+                } else if (!to.contains("/")) {
+                    TOArray<TOString> parts = path.components(separatedBy: "/");
+                    parts.removeLast();
+                    parts.add(to);
+                    wanted.add(parts.joined(separator: "/"));
+                }
+            }
+        }
+        for (int r = 0; r < b.rows.count(); r++) {
+            for (int c = 0; c < b.rows.at(r).count(); c++) {
+                self.gather(b.rows.at(r).at(c), path);
+            }
+        }
+    }
+
+    func all() throws {
+        TOPage page = TOPage(row: 0, column: 0, height: 24, width: 80);
+        TOData list = try TOFile.contents(of: "\(documents)Contents");
+        TOArray<TOString> lines = list.string().components(separatedBy: "\n");
+        int empty = 0;
+        for (int i = 0; i < lines.count(); i++) {
+            TOArray<TOString> parts = lines.at(i).components(separatedBy: "\t");
+            if (parts.count() != 3 || parts.at(1).hasPrefix("/")) {
+                continue;
+            }
+            TOString path = parts.at(1);
+            TOData text = try TOFile.contents(of: "\(documents)\(path)");
+            page.show(TOArray());
+            TOArray<TOPageBlock> blocks = markdownBlocks(text.string());
+            page.show(blocks);
+            for (int k = 0; k < blocks.count(); k++) {
+                self.gather(blocks.at(k), path);
+            }
+            empty = page.spokenLines().count() > 0 ? empty : empty + 1;
+            paths.add(path);
+        }
+        printf(c"%s\n", paths.count() > 120 ? c"read" : c"few");
+        printf(c"%d empty\n", empty);
+        for (int i = 0; i < wanted.count(); i++) {
+            if (anchors.object(forKey: wanted.at(i)) == nil) {
+                printf(c"no %s\n", wanted.at(i).cString());
+            }
+        }
+        printf(c"%s\n", wanted.count() > 50 ? c"links" : c"few links");
+    }
+}
+
+func main() -> int {
+    Reading r = Reading();
+    do {
+        try r.all();
+    } catch let e {
+        e.report(program: "reading");
+        return 1;
+    }
+    return 0;
+}

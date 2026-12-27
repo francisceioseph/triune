@@ -1,0 +1,423 @@
+// Librarian: the documents of TRIUNE and the pages of the manual, to read and to
+// search (milestone M28). An argument is the path of a document to open.
+//
+// The documents are in /usr/share/doc/triune, and its file Contents lists them. A
+// click on a link goes to the document it names; Back returns. What is looked for
+// may have any case, and Enter again goes to the next place in the document.
+module Main;
+
+import Controls;
+import Icons;
+import Link;
+import Markdown;
+import Page;
+import Programs;
+import System;
+import TUI;
+import Views;
+
+private TOString documents = "/usr/share/doc/triune";
+private TOString everything = "Everything";
+
+// A line of Contents.
+class Document {
+    readonly TOString section;
+    // From the root.
+    readonly TOString path;
+    readonly TOString title;
+
+    init(section s: TOString, path p: TOString, title t: TOString) {
+        super.init();
+        _section = s;
+        _path = p;
+        _title = t;
+    }
+}
+
+// Where the reader was.
+class Place {
+    readonly TOString path;
+    readonly int top;
+
+    init(_ p: TOString, _ n: int) {
+        super.init();
+        _path = p;
+        _top = n;
+    }
+}
+
+// The path that a link names, from the folder of the document it is in.
+private func resolved(_ link: TOString, from path: TOString) -> TOString {
+    TOArray<TOString> parts = path.components(separatedBy: "/");
+    parts.removeLast();
+    if (link.hasPrefix("/")) {
+        parts = TOArray();
+        parts.add("");
+    }
+    TOArray<TOString> more = link.components(separatedBy: "/");
+    for (int i = 0; i < more.count(); i++) {
+        TOString m = more.at(i);
+        if (m.isEqual("..")) {
+            if (parts.count() > 1) {
+                parts.removeLast();
+            }
+        } else if (m.length() > 0 && !m.isEqual(".")) {
+            parts.add(m);
+        }
+    }
+    return parts.joined(separator: "/");
+}
+
+class LibrarianWindow : TOScene {
+    private TOArray<Document> all;
+    private TOArray<TOString> sections;
+    private int section;
+    // What the list shows, and the line selected.
+    private TOArray<Document> listed;
+    private TOArray<TOString> titles;
+    private int selected;
+    private TOPage page;
+    private TOString path;
+    private TOArray<Place> backs;
+    private TOArray<Place> forwards;
+    // What is typed, and what the list was last searched for.
+    private TOString words;
+    private TOString searched;
+    private TONode? field;
+    private TOString said;
+
+    init() {
+        super.init(title: "Librarian");
+        self.resizable = true;
+        self.leastHeight = 300;
+        self.leastWidth = 560;
+        all = TOArray();
+        sections = [everything];
+        listed = TOArray();
+        titles = TOArray();
+        section = 0;
+        selected = -2;
+        path = "";
+        backs = TOArray();
+        forwards = TOArray();
+        words = "";
+        searched = "";
+        said = "";
+        page = TOPage(row: 0, column: 0, height: 0, width: 0);
+        page.label = "Document";
+        page.followed = { [weak self] (link: TOString) in
+            self?.follow(link);
+        };
+        do {
+            TOData list = try TOFile.contents(of: "\(documents)/Contents");
+            TOArray<TOString> lines = list.string().components(separatedBy: "\n");
+            for (int i = 0; i < lines.count(); i++) {
+                TOArray<TOString> parts = lines.at(i).components(separatedBy: "\t");
+                if (parts.count() == 3) {
+                    TOString p = parts.at(1);
+                    all.add(Document(section: parts.at(0), path: p.hasPrefix("/") ? p : "\(documents)/\(p)",
+                                     title: parts.at(2)));
+                    if (!sections.contains(parts.at(0))) {
+                        sections.add(parts.at(0));
+                    }
+                }
+            }
+        } catch let e {
+            said = e.description();
+        }
+        self.list(section: 1);
+    }
+
+    // The list.
+
+    private func show(_ list: TOArray<Document>) {
+        listed = list;
+        titles = TOArray();
+        for (int i = 0; i < list.count(); i++) {
+            titles.add(list.at(i).title);
+        }
+        self.mark();
+    }
+
+    // Selects the line of the document that shows, if it is listed.
+    private func mark() {
+        selected = -2;
+        for (int i = 0; i < listed.count(); i++) {
+            if (listed.at(i).path.isEqual(path)) {
+                selected = i;
+            }
+        }
+        self.changed();
+    }
+
+    private func list(section n: int) {
+        section = n < sections.count() ? n : 0;
+        searched = "";
+        TOArray<Document> some = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            if (section == 0 || all.at(i).section.isEqual(sections.at(section))) {
+                some.add(all.at(i));
+            }
+        }
+        said = "\(some.count()) documents";
+        self.show(some);
+    }
+
+    // Lists the documents of the section that have the words: first those that have
+    // them in the title.
+    private func search(_ t: TOString) {
+        if (t.length() == 0) {
+            self.list(section: section);
+            return;
+        }
+        if (t.isEqual(searched)) {
+            page.find(t, again: true);
+            self.changed();
+            return;
+        }
+        TOArray<Document> some = TOArray();
+        TOArray<Document> others = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            Document d = all.at(i);
+            if (section != 0 && !d.section.isEqual(sections.at(section))) {
+                continue;
+            }
+            if (pageIndex(d.title.cString(), 0, d.title.length(), t) >= 0) {
+                some.add(d);
+                continue;
+            }
+            TOData? text = try? TOFile.contents(of: d.path);
+            if (text != nil && pageIndex((const char *)text?.octets(), 0, text?.count(), t) >= 0) {
+                others.add(d);
+            }
+        }
+        for (int i = 0; i < others.count(); i++) {
+            some.add(others.at(i));
+        }
+        searched = t;
+        said = some.count() == 1 ? "1 document has \"\(t)\"" : "\(some.count()) documents have \"\(t)\"";
+        self.show(some);
+        if (selected >= 0) {
+            page.find(t, again: false);
+        } else {
+            self.choose(0);
+        }
+    }
+
+    private func type(_ t: TOString) {
+        words = t;
+    }
+
+    private func searchTyped() {
+        self.search(words);
+    }
+
+    // Looks for what another program gave, in all documents, and opens the first.
+    func lookUp(_ t: TOString) {
+        section = 0;
+        words = t.components(separatedBy: "\n").at(0);
+        self.search(words);
+        if (path.length() == 0) {
+            self.go(to: "\(documents)/README.md", anchor: "");
+        }
+    }
+
+    // The page.
+
+    private func choose(_ i: int) {
+        if (i < 0 || i >= listed.count() || listed.at(i).path.isEqual(path)) {
+            return;
+        }
+        self.go(to: listed.at(i).path, anchor: "");
+        if (searched.length() > 0) {
+            page.find(searched, again: false);
+        }
+    }
+
+    // Opens a document as the next one after what shows.
+    func go(to p: TOString, anchor a: TOString) {
+        Place here = Place(path, page.top);
+        bool first = path.length() == 0;
+        if (!p.isEqual(path) && !self.load(p)) {
+            return;
+        }
+        if (!first) {
+            backs.add(here);
+        }
+        forwards = TOArray();
+        if (a.length() > 0 && !page.scroll(toAnchor: a)) {
+            said = "There is no heading #\(a)";
+        }
+        self.mark();
+    }
+
+    private func load(_ p: TOString) -> bool {
+        TOString text = "";
+        do {
+            TOData data = try TOFile.contents(of: p);
+            // Not both documents at once: they may be large.
+            page.show(TOArray());
+            text = data.string();
+        } catch let e {
+            said = e.description();
+            self.changed();
+            return false;
+        }
+        path = p;
+        bool manual = !p.contains(".md");
+        TOArray<TOString> parts = p.components(separatedBy: "/");
+        page.show(manual ? plainBlocks(text, parts.at(parts.count() - 1)) : markdownBlocks(text));
+        self.title = "Librarian";
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).path.isEqual(p)) {
+                self.title = all.at(i).title;
+            }
+        }
+        return true;
+    }
+
+    private func follow(_ link: TOString) {
+        if (link.contains("://") || link.hasPrefix("mailto:")) {
+            said = "\(link) is not on this machine";
+            self.changed();
+            return;
+        }
+        TOArray<TOString> parts = link.components(separatedBy: "#");
+        TOString to = parts.at(0).length() > 0 ? resolved(parts.at(0), path) : path;
+        if (TOFile.exists("\(to)/README.md")) {
+            to = "\(to)/README.md";
+        }
+        if (!to.contains(".md")) {
+            said = "\(parts.at(0)) is not one of the documents here";
+            self.changed();
+            return;
+        }
+        said = "";
+        self.go(to: to, anchor: parts.count() > 1 ? parts.at(1) : "");
+    }
+
+    // Goes to the last place of one list, and puts the present one in the other.
+    private func turn(from a: TOArray<Place>, to b: TOArray<Place>) {
+        if (a.count() == 0) {
+            return;
+        }
+        Place next = a.at(a.count() - 1);
+        Place here = Place(path, page.top);
+        a.removeLast();
+        if (next.path.isEqual(path) || self.load(next.path)) {
+            b.add(here);
+            page.scroll(to: next.top);
+        }
+        self.mark();
+    }
+
+    private func goBack() {
+        self.turn(from: backs, to: forwards);
+    }
+
+    private func goForward() {
+        self.turn(from: forwards, to: backs);
+    }
+
+    private func focusSearch() {
+        TOView? v = field?.view;
+        if (v != nil) {
+            self.makeFirstResponder(v);
+        }
+    }
+
+    func menuItems() -> TOArray<TOMenuItem> {
+        TOMenuItem back = TOMenuItem(title: "Back", key: keyAlt + 'b', action: { [weak self] (i: TOMenuItem) in
+            self?.goBack();
+        });
+        TOMenuItem ahead = TOMenuItem(title: "Forward", key: keyAlt + 'n', action: { [weak self] (i: TOMenuItem) in
+            self?.goForward();
+        });
+        TOMenuItem find = TOMenuItem(title: "Find", key: keyAlt + 'f', action: { [weak self] (i: TOMenuItem) in
+            self?.focusSearch();
+        });
+        TOMenuItem next = TOMenuItem(title: "Find Next", key: keyAlt + 'g', action: { [weak self] (i: TOMenuItem) in
+            self?.searchTyped();
+        });
+        back.enabled = backs.count() > 0;
+        ahead.enabled = forwards.count() > 0;
+        next.enabled = words.length() > 0;
+        return [back, ahead, find, next];
+    }
+
+    func firstView() -> TOView? {
+        return page;
+    }
+
+    func edge() -> int {
+        return 0;
+    }
+
+    func body() -> TONode {
+        TONode search = TOField(words, changed: { [weak self] (t: TOString) in
+            self?.type(t);
+        }).hint("Find in \(sections.at(section))").submit({ [weak self] () in
+            self?.searchTyped();
+        }).key("search").called("Find").width(28);
+        field = search;
+        return TOVStack([
+            TOStrip([
+                TOPush("Back", action: { [weak self] () in self?.goBack(); })
+                    .sign(signLeft).enabled(backs.count() > 0),
+                TOPush("Forward", action: { [weak self] () in self?.goForward(); })
+                    .sign(signRight).enabled(forwards.count() > 0),
+                TOSpacer(),
+                search
+            ], line: 1),
+            TOInset(TOHStack([
+                TOVStack([
+                    TOPicker(sections, selected: section, changed: { [weak self] (i: int) in
+                        self?.list(section: i);
+                    }).called("Section"),
+                    TORows(titles, selected: selected).changed({ [weak self] (i: int) in
+                        self?.choose(i);
+                    }).open({ [weak self] (i: int) in
+                        self?.choose(i);
+                    }).called("Documents").fillDown()
+                ]).spacing(2).width(26).fillDown(),
+                TOEmbed(page).room(22, 72).fill()
+            ]).spacing(3).fill(), 3).fill(),
+            TOInset(TOText(said).quiet().fillAcross(), 2)
+        ]).spacing(0);
+    }
+}
+
+class LibrarianProgram : TOProgram {
+    private LibrarianWindow? shown;
+
+    // It has one window.
+    private func window() -> LibrarianWindow {
+        guard let there = shown else {
+            LibrarianWindow w = LibrarianWindow();
+            shown = w;
+            self.open(w);
+            return w;
+        }
+        self.show(there);
+        return there;
+    }
+
+    func open(path p: TOString?) {
+        LibrarianWindow w = self.window();
+        w.go(to: p ?? "\(documents)/README.md", anchor: "");
+    }
+
+    func given(text s: TOString) {
+        self.window().lookUp(s);
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Librarian", arguments) else {
+        return 1;
+    }
+    LibrarianProgram program = LibrarianProgram(name: "Librarian", link: link);
+    program.run(arguments);
+    return 0;
+}

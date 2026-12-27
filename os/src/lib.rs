@@ -19,6 +19,7 @@
 pub mod mkfs;
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -795,6 +796,7 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
     fs.add_symlink("/bin/paint", "/apps/Paint.app/Paint")
         .map_err(err)?;
+    add_documents(&mut fs)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
     for name in port_names() {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
@@ -880,6 +882,82 @@ pub fn add_terminals(fs: &mut mkfs::Fs) -> Result<(), mkfs::FsError> {
     for n in 0..PTYS {
         fs.add_device_at(&format!("/dev/pts/{n}"), 7, n)?;
     }
+    Ok(())
+}
+
+/// Where the documents of the repository are on the system disk.
+const DOCUMENTS: &str = "/usr/share/doc/triune";
+
+/// Whether a path is that of a document in Markdown.
+fn is_markdown(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e == "md")
+}
+
+/// Adds the documents that Librarian shows, at the paths that they have in the
+/// repository, so that their links lead from one to another. `Contents` has a line
+/// for each, and for each page of the manual: a section, a path and a title, with
+/// tabs between them.
+///
+/// # Errors
+///
+/// Returns why a document cannot be read or has no room.
+pub fn add_documents(fs: &mut mkfs::Fs) -> Result<(), Vec<String>> {
+    let root = os_dir().join("..");
+    let sections: [(&str, &[&str]); 5] = [
+        (
+            "Learn",
+            &[
+                "README.md",
+                "docs/README.md",
+                "docs/foundations",
+                "docs/architecture",
+                "docs/glossary.md",
+                "CONTRIBUTING.md",
+            ],
+        ),
+        ("Specification", &["spec"]),
+        ("Triune OS", &["os"]),
+        ("Languages", &["tobjc", "tricc", "tas", "tld"]),
+        ("Decisions", &["docs/adr"]),
+    ];
+    let mut contents = String::new();
+    for (section, places) in sections {
+        for place in places {
+            let mut files = vec![(*place).to_owned()];
+            if !is_markdown(place) {
+                files = fs::read_dir(root.join(place))
+                    .map_err(|e| vec![format!("{place}: {e}")])?
+                    .filter_map(Result::ok)
+                    .map(|e| format!("{place}/{}", e.file_name().to_string_lossy()))
+                    .filter(|p| is_markdown(p))
+                    .collect();
+                // The one that says what is in a folder comes first.
+                files.sort_by_key(|p| (!p.ends_with("/README.md"), p.clone()));
+            }
+            for file in files {
+                let text = fs::read_to_string(root.join(&file))
+                    .map_err(|e| vec![format!("{file}: {e}")])?;
+                fs.add_file(&format!("{DOCUMENTS}/{file}"), text.as_bytes())
+                    .map_err(|e| vec![e.to_string()])?;
+                let title = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("# "))
+                    .unwrap_or(&file)
+                    .replace('`', "");
+                let _ = writeln!(contents, "{section}\t{file}\t{title}");
+            }
+        }
+    }
+    let mut names = program_names()?;
+    names.extend(app_names()?);
+    names.sort();
+    for name in names {
+        if manual_page(&name)?.is_some() {
+            let _ = writeln!(contents, "Manual\t/usr/share/man/{name}\t{name}");
+        }
+    }
+    fs.add_file(&format!("{DOCUMENTS}/Contents"), contents.as_bytes())
+        .map_err(|e| vec![e.to_string()])?;
     Ok(())
 }
 

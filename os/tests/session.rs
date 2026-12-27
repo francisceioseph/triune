@@ -219,6 +219,8 @@ fn what_the_table_says() {
             ("$ ", "kill -9 $$\n"),
         ],
     );
+    // The service and the program that starts again run at once: either may be first.
+    let output = output.replace("\n?\nsoon over\n", "\nsoon over\n?\n");
     assert_eq!(output, include_str!("session/what_the_table_says.out"));
     assert_eq!(status, 137);
 }

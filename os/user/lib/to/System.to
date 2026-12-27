@@ -20,6 +20,7 @@ cimport "sys/utsname.h";
 cimport "signal.h";
 cimport "spawn.h";
 cimport "sys/wait.h";
+cimport "sys/sysinfo.h";
 cimport "time.h";
 cimport "termios.h";
 cimport "sys/ioctl.h";
@@ -161,6 +162,17 @@ public class TOData {
         self.append(octets: (const char *)other.octets(), count: other.count());
     }
 
+    // Makes room for n octets in all, so that adding them moves nothing.
+    public func reserve(_ n: int) {
+        if (n > capacity) {
+            capacity = n;
+            store = (char *)realloc(store, capacity);
+            if (!store) {
+                abort();
+            }
+        }
+    }
+
     // The octets as a string; a string ends at its first zero octet.
     public func string() -> TOString {
         self.append(octets: c"", count: 1);
@@ -216,6 +228,25 @@ public class TOFile {
         fd = d;
         path = p;
         closes = c;
+    }
+
+    // What the file at path holds.
+    public class func contents(of path: TOString) throws -> TOData {
+        TOFile f = try TOFile.reading(path);
+        defer { f.close(); }
+        TOData all = TOData(string: "");
+        struct stat st;
+        if (stat(path.cString(), &st) == 0 && S_ISREG(st.st_mode)) {
+            // One more for the end of a string.
+            all.reserve((int)st.st_size + 1);
+        }
+        for (;;) {
+            TOData part = try f.read(max: 8192);
+            if (part.count() == 0) {
+                return all;
+            }
+            all.append(part);
+        }
     }
 
     // Opens path for reading.
@@ -779,6 +810,106 @@ public class TOUser {
     public class func group(named name: TOString) -> int {
         struct group *g = getgrnam(name.cString());
         return g ? (int)g->gr_gid : -1;
+    }
+}
+
+// A process, as /dev/processes gives it (ADR-0092).
+public class TOProcessInfo {
+    public readonly int identifier;
+    public readonly int parent;
+    public readonly int group;
+    public readonly int session;
+    public readonly int realUser;
+    public readonly int user;
+    public readonly int realGroup;
+    public readonly int userGroup;
+    // n for /dev/pts/n, 8 for the console and -1 for none.
+    public readonly int terminal;
+    // R when it runs or could, S when it waits, D when it waits for the disk, T
+    // when it is stopped and Z when it ended and its parent does not know yet.
+    public readonly TOString state;
+    // When it began and how long it ran, in milliseconds.
+    public readonly long born;
+    public readonly long ran;
+    public readonly long pages;
+    // Of its program, at most 15 octets.
+    public readonly TOString name;
+
+    init(line: TOString) {
+        super.init();
+        long numbers[13] = {0};
+        int from = 0;
+        int field = 0;
+        _state = "";
+        for (int i = 0; field < 13 && i < line.length(); i++) {
+            if (line.octet(at: i) != ' ') {
+                continue;
+            }
+            TOString one = line.substring(from: from, to: i);
+            if (field == 9) {
+                _state = one;
+            }
+            numbers[field] = one.longValue();
+            from = i + 1;
+            field++;
+        }
+        _identifier = (int)numbers[0];
+        _parent = (int)numbers[1];
+        _group = (int)numbers[2];
+        _session = (int)numbers[3];
+        _realUser = (int)numbers[4];
+        _user = (int)numbers[5];
+        _realGroup = (int)numbers[6];
+        _userGroup = (int)numbers[7];
+        _terminal = (int)numbers[8];
+        _born = numbers[10];
+        _ran = numbers[11];
+        _pages = numbers[12];
+        _name = line.substring(from: from);
+    }
+
+    // The processes of the system, by their numbers.
+    public class func all() throws -> TOArray<TOProcessInfo> {
+        TOFile f = try TOFile.reading("/dev/processes");
+        defer { f.close(); }
+        TOArray<TOProcessInfo> out = TOArray();
+        for (;;) {
+            guard let line = try f.readLine() else {
+                break;
+            }
+            out.add(TOProcessInfo(line: line.withoutNewLine()));
+        }
+        return out.sorted(by: { (a: TOProcessInfo, b: TOProcessInfo) -> trit in
+            return a.identifier <=> b.identifier;
+        });
+    }
+
+    // Milliseconds since the machine started, as born counts them.
+    public class func now() -> long {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    }
+
+    // In units of 1024 trytes, as elsewhere; a page has 2187.
+    public func kilotrytes() -> long {
+        return _pages * 2187 / 1024;
+    }
+}
+
+// The memory of the machine, in units of 1024 trytes.
+public class TOMemory {
+    public readonly long total;
+    public readonly long free;
+
+    public init() {
+        super.init();
+        struct sysinfo s;
+        if (sysinfo(&s) == 0) {
+            _total = (long)s.totalram * (long)s.mem_unit / 1024;
+            // Programs that no process runs go when memory is wanted.
+            _free = (long)(s.freeram + s.bufferram) * (long)s.mem_unit / 1024;
+        }
     }
 }
 

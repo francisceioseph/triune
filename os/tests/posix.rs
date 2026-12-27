@@ -116,8 +116,13 @@ fn run_program(
 
 /// A disk with the devices, and `program` as the shell.
 fn disk_of(program: &tisa::exec::Executable) -> Fs {
+    disk_with(program, 1500, 100)
+}
+
+/// The same with this many blocks and inodes.
+fn disk_with(program: &tisa::exec::Executable, blocks: usize, inodes: usize) -> Fs {
     let init = tos::program("init").unwrap();
-    let mut fs = Fs::new(1500, 100);
+    let mut fs = Fs::new(blocks, inodes);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/screen", 2).unwrap();
     fs.add_device("/dev/pointer", 3).unwrap();
@@ -2973,7 +2978,7 @@ fn services_take_what_is_selected() {
         step(system, b"\x1bs", &[])?;
         // The Trit Inspector starts, and has the number.
         assert_eq!(at(system, 958, 325), look::RAISED);
-        step(system, b"\x1ba25\x1ba", &[(60, 120), (201, 288)])?;
+        step(system, b"\x1ba25\x1ba", &[(60, 120), (201, 312)])?;
         assert_eq!(at(system, 958, 325), look::ACCENT);
         // A filter leaves nothing behind.
         step(system, b"", &[(982, 40), (900, 96)])?;
@@ -3036,12 +3041,109 @@ fn the_desktop_by_keys() {
         "\nmenu \"Workspace\"\n  | File, has more\n",
         "\nwindow \"/\"\n  button \"Back\", off\n",
         "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
-        "  list \"apps/\": none of 7\n    | Calculator.app\n",
+        "  list \"apps/\": none of 9\n    | Calculator.app\n",
         "\nWorkspace: menu: Edit, has more, 3 of 8\n",
         "\nEdit: window \"Untitled\": changed; text area: Hello\n",
         "\nEdit: menu: Move by Keys, 3 of 5\n",
         "\nEdit: window \"Untitled\": at 124, 224, size 514 by 626; text area: Hello\n",
         "\nWorkspace: menu: Log Out, 4 of 4\n",
+    ] {
+        assert!(output.contains(said), "{said}\nis not in\n{output}");
+    }
+}
+
+/// Monitor lists the processes, those that use the processor most first, draws how
+/// much is used, and ends one (milestone M28).
+#[test]
+fn monitor_ends_a_process() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+        spin & s=$!\n/apps/Monitor.app/Monitor & m=$!\nwait $s; echo spin $?\n\
+        sleep 9; describe Monitor; kill $m; wait\nEND\n\
+        windows sh all >said; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        // It draws every other second, so the picture never settles.
+        let go = |system: &mut System<Typed, Vec<u8>>, n: u64| system.run(Some(system.steps() + n));
+        go(system, 70_000_000)?;
+        keep("monitor-0", &system.picture());
+        // The first line, which is `spin`; End, and yes.
+        for (n, typed) in [&b"\x1b[B"[..], b"\t\r", b"\r"].iter().enumerate() {
+            input.type_in(typed);
+            go(system, 20_000_000)?;
+            keep(&format!("monitor-{}", n + 1), &system.picture());
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    for said in [
+        "\nspin 143\n",
+        "\nwindow \"Monitor\"\n",
+        "graph \"Processor\": ",
+    ] {
+        assert!(output.contains(said), "{said}\nis not in\n{output}");
+    }
+}
+
+/// Every document of the system disk can be read and laid out, and a link to a
+/// heading finds it, also in the longest ones (milestone M28).
+#[test]
+fn every_document_can_be_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/reading.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_with(&program, 3000, 400);
+    tos::add_documents(&mut fs).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_on(fs.image().unwrap(), 0, b"", |system, _| {
+        system.run(Some(20 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, "read\n0 empty\nlinks\n");
+}
+
+/// Librarian shows the documents, follows a link and goes back, finds words, and
+/// looks up what another program gives it (milestone M28).
+#[test]
+fn librarian_finds_what_is_written() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+        /apps/Librarian.app/Librarian & sleep 250; describe Librarian; kill $!; wait\nEND\n\
+        windows sh all >said 2>&1; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        // Until the window is there.
+        while system.picture().pixels[300 * WIDTH_PIXELS as usize + 600].value() != 9841 {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        keep("librarian-0", &system.picture());
+        let keys: [&[u8]; 7] = [
+            // The second link, and what it leads to.
+            b"\x1b[C\x1b[C",
+            b"\r",
+            b"\x1b[6~\x1b[6~",
+            b"\x1bb",
+            b"\x1bfregister file\r",
+            b"\t\t\t\t\x1b[B",
+            b"\x1bg",
+        ];
+        for (n, typed) in keys.iter().enumerate() {
+            let before = system.picture();
+            input.type_in(typed);
+            settle_desk_changed(system, &before)?;
+            keep(&format!("librarian-{}", n + 1), &system.picture());
+        }
+        system.run(Some(system.steps() + 3 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    for said in [
+        "\nwindow \"System Overview\"\n",
+        "  choice \"Section\": Learn, 2 of 7\n  list \"Documents\": System Overview, 1 of 1\n",
+        "  page \"Document\": What TISA shares with RISC\n",
+        "    | A large register file | 27 general-purpose registers, with r0 hardwired to zero (§2.1)\n",
+        "  text: 1 document has \"register file\"\n",
     ] {
         assert!(output.contains(said), "{said}\nis not in\n{output}");
     }
@@ -3054,13 +3156,13 @@ fn every_control_has_a_name() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     // The server has the keyboard, so the programs come from a script.
     let session = b"cat >all <<'END'\n\
-        for a in Calculator Gallery Paint Preferences 'Trit Inspector'; do\n\
-        \"/apps/$a.app/$a\" & sleep 2; describe \"$a\"; kill $!; wait\ndone >said\nEND\n\
+        for a in Calculator Gallery Librarian Monitor Paint Preferences 'Trit Inspector'; do\n\
+        \"/apps/$a.app/$a\" & sleep 25; describe \"$a\"; kill $!; wait\ndone >said\nEND\n\
         windows sh all; cat said; exit\n";
-    let (stop, output) = run_on(disk, 0, session, |system, _| system.run(Some(LIMIT)));
+    let (stop, output) = run_on(disk, 0, session, |system, _| system.run(Some(4 * LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let output = output.replace('\r', "");
-    assert_eq!(output.matches("\nwindow \"").count(), 5, "{output}");
+    assert_eq!(output.matches("\nwindow \"").count(), 7, "{output}");
     let kinds = [
         "button",
         "check box",

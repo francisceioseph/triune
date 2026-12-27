@@ -109,6 +109,8 @@ class Program {
     bool active;
     // Whether it is a reader of the screen (ADR-0109).
     bool listens;
+    // The program that it wants to be described, until that is.
+    weak Program? describes;
 
     init(link l: TOLink, process p: int) {
         super.init();
@@ -287,6 +289,13 @@ class Server {
         self.tellPrograms();
         if (p.listens) {
             self.tellListening();
+        }
+        // Who waits to hear of it hears of nothing.
+        for (int i = 0; i < programs.count(); i++) {
+            if (programs.at(i).describes == p) {
+                programs.at(i).describes = nil;
+                self.pass("", 1, to: programs.at(i));
+            }
         }
         if (p.away.count() > 0) {
             self.tellShelf();
@@ -547,6 +556,7 @@ class Server {
             p.listens = true;
             self.tellListening();
             Program? there = name.length() > 0 ? self.find(name) : active;
+            p.describes = there;
             if (there == nil) {
                 self.pass("", 1, to: p);
             }
@@ -558,8 +568,13 @@ class Server {
                 return false;
             }
             for (int i = 0; i < programs.count(); i++) {
-                if (programs.at(i).listens) {
-                    self.pass(text, w[1], to: programs.at(i));
+                Program to = programs.at(i);
+                // All that a program shows is for those that asked for it.
+                if (to.listens && (w[1] == 0 || to.describes == p)) {
+                    self.pass(text, w[1], to: to);
+                    if (w[1] != 0) {
+                        to.describes = nil;
+                    }
                 }
             }
             return true;

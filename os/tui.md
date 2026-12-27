@@ -110,6 +110,8 @@ The module [Controls](user/lib/to/Controls.to) has three more. They are apart so
 | `TOTabs` | views that take turns in one place: `addTab(_:)` returns the one to fill | Left, Right and a click change the tab, and Tab goes on into its view |
 | `TOSelect` | one of `items`, the `selected` one | Enter, a blank, Down or a click show the list, under the control or over it if there is more room; the arrows and Enter, or a click, choose and call the action; Escape, Tab or a click outside leave it as it was |
 
+It also has `TOGraph`, a view that shows readings of 0 to 1000 as bars, the last at the right: `add(_:)` adds one. `changeRows(_:selected:)` of a `TOTable` shows other rows and keeps the place, for a table that is read again and again.
+
 `TOColumns`, of the module [Columns](user/lib/to/Columns.to), is a row of lists, as the folders of a file viewer: `add(_:selecting:)` adds one after the last, and `cut(from:)` takes away those from one on. `selectionChanged` is called when the selection changes in column `level`, or another gets the keys, for the program to add what comes after it.
 
 The list of a `TOSelect` is in a `TOPopup`, a window whose `popup` is true: the window under it still looks as the key window, and a click outside takes the popup away and does nothing else. It keeps every key but the control ones, such as Ctrl-C.
@@ -269,7 +271,8 @@ class Counter : TOScene {
 | `TOField(_:changed:)` | text to type: `hint(_:)` | `changed` after each key, `submit(_:)` by Return |
 | `TOToggle(_:_:changed:)` | a box to check | `changed` |
 | `TOChoice(_:selected:changed:)` | one of a few, all in sight | `changed` |
-| `TORows(_:selected:)` | a list: `lines(_:)` it wants; a selection of −1 leaves it to the list | `changed(_:)`, `open(_:)` |
+| `TOPicker(_:selected:changed:)` | one of more than fit side by side: only the chosen one shows until a click | `changed` |
+| `TORows(_:selected:)` | a list: `lines(_:)` it wants; a selection of −1 leaves it to the list, and −2 is none | `changed(_:)`, `open(_:)` |
 | `TOTrits(_:count:changed:)` | a number as trits: the arrows, `-`, `0`, `+` and clicks change it | `changed`, `moved(_:)` |
 
 | Node | Places |
@@ -314,6 +317,15 @@ The module [Terminal](user/lib/to/Terminal.to) has three classes ([ADR-0089](../
 - `TODrafts`, in [Drafts](user/lib/to/Drafts.to), keeps a text that was not saved in `.edit`, in the user's folder, with the path of its file and how the file was.
 
 A window that has changes in no file sets `edited`, and its title has a dot. `mayEnd()` of a window is asked before the program ends: there it keeps what it has to, and returning `false` stops the program from ending.
+
+## Pages
+
+A **`TOPage`**, of the module [Page](user/lib/to/Page.to), is a text to read, such as a document of Librarian. `show(_:)` takes its blocks.
+
+- A `TOPageBlock` is of kind `pageText`, `pageCode`, `pageRule` or `pageTable`. `add(_:style:link:)` adds words to it, and `rows` has the cells of a table, which are blocks too. `level` makes it a heading, and `indent`, `quotes` and `marker` put it in lists and quotations.
+- The page fills lines with the words, gives the columns of a table the room that they need, and lays itself out again when its width changes. `styleFixed` is for letters of one width.
+- Up and Down scroll. Left and Right select the next link and the one before, and Enter or a click calls `followed` with where it leads. `scroll(toAnchor:)` goes to the block with that `anchor`, and `find(_:again:)` to words.
+- `markdownBlocks(_:)`, of [Markdown](user/lib/to/Markdown.to), makes the blocks of a text in Markdown, with the anchors that GitHub gives headings. `plainBlocks(_:_:)` makes those of a page of the manual.
 
 ## Undo and the Bin
 

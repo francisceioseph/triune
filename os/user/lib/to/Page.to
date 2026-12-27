@@ -1,0 +1,894 @@
+// Page: a text to read, with headings, lists, tables, code and links (milestone M28).
+//
+// A page is a list of blocks, which something else makes, such as Markdown. TOPage
+// lays them out for its width and scrolls them. Up and Down scroll, Left and Right go
+// from link to link, and Enter follows the one that shows as selected.
+module Page;
+
+import System;
+import TUI;
+
+cimport "page.h";
+cimport "stdlib.h";
+cimport "string.h";
+
+// The kinds of blocks: words that fill lines; lines as they are, in letters of one
+// width; a line across; and rows of cells, the first of which is the head.
+public int pageText = 0;
+public int pageCode = 1;
+public int pageRule = 2;
+public int pageTable = 3;
+
+private int widestIndent = 8;
+
+// Room for one more thing of this size at the end of n of them.
+private func grown(_ p: void *, _ n: int, _ room: int *, _ size: size_t) -> void * {
+    if (n < *room) {
+        return p;
+    }
+    *room = *room == 0 ? 4 : *room * 2;
+    p = realloc(p, (size_t)*room * size);
+    if (p == NULL) {
+        abort();
+    }
+    return p;
+}
+
+// Its words are one string, and its runs and pieces are numbers in it: a document of
+// 50 000 octets has thousands of them, too many for objects.
+public class TOPageBlock {
+    public readonly int kind;
+    // Of a table: cells, which are blocks of words.
+    public readonly TOArray<TOArray<TOPageBlock>> rows;
+    // 1 to 6 for a heading, and 0 for others.
+    public int level;
+    // How many lists and quotations it is in.
+    public int indent;
+    public int quotes;
+    // What a list has before its item.
+    public TOString? marker;
+    // What a link to it names.
+    public TOString? anchor;
+    private TOData waiting;
+    private TOString? all;
+    readonly struct page_run *runs;
+    readonly int runCount;
+    private int runRoom;
+    // Where its links lead.
+    public readonly TOArray<TOString> links;
+    // Where it is in the page.
+    int top;
+    int height;
+    int markerColumn;
+    readonly struct page_piece *pieces;
+    readonly int pieceCount;
+    private int pieceRoom;
+    // Of a table: the row under each of its rows.
+    TOArray<TONumber> lines;
+
+    public init(kind k: int) {
+        super.init();
+        _kind = k;
+        _rows = TOArray();
+        _lines = TOArray();
+        _links = TOArray();
+        waiting = TOData(string: "");
+    }
+
+    func dealloc() {
+        free(_runs);
+        free(_pieces);
+    }
+
+    public func add(_ t: TOString, style s: int, link l: TOString?) {
+        self.add(octets: t.cString(), count: t.length(), style: s, link: l);
+    }
+
+    // Adds words in one style, which lead to l if it is not nil.
+    public func add(octets p: const char *, count n: int, style s: int, link l: TOString?) {
+        if (n == 0 && _kind != pageCode) {
+            return;
+        }
+        int at = -1;
+        if (l != nil) {
+            _links.add(l ?? "");
+            at = _links.count() - 1;
+        }
+        guard let done = all else {
+            self.put(octets: p, count: n, style: s, link: at);
+            return;
+        }
+        waiting.append(string: done);
+        all = nil;
+        self.put(octets: p, count: n, style: s, link: at);
+    }
+
+    private func put(octets p: const char *, count n: int, style s: int, link at: int) {
+        int from = waiting.count();
+        waiting.append(octets: p, count: n);
+        if (_runCount > 0 && _kind != pageCode && at < 0 && _runs[_runCount - 1].link < 0
+            && _runs[_runCount - 1].style == s) {
+            _runs[_runCount - 1].to = from + n;
+            return;
+        }
+        _runs = (struct page_run *)grown(_runs, _runCount, &runRoom, sizeof(struct page_run));
+        _runs[_runCount].from = from;
+        _runs[_runCount].to = from + n;
+        _runs[_runCount].style = s;
+        _runs[_runCount].link = at;
+        _runCount++;
+    }
+
+    // Its words, one after the other.
+    func text() -> TOString {
+        guard let done = all else {
+            TOString made = waiting.string();
+            all = made;
+            waiting = TOData(string: "");
+            return made;
+        }
+        return done;
+    }
+
+    func forgetPieces() {
+        _pieceCount = 0;
+    }
+
+    func add(piece p: const struct page_piece *) {
+        _pieces = (struct page_piece *)grown(_pieces, _pieceCount, &pieceRoom, sizeof(struct page_piece));
+        _pieces[_pieceCount] = *p;
+        _pieceCount++;
+    }
+
+    // Its words, without their looks: lines of code, and of a table, each a line.
+    public func plain() -> TOString {
+        TOData out = TOData(string: "");
+        for (int i = 0; i < _runCount; i++) {
+            if (_kind == pageCode && i > 0) {
+                out.append(string: "\n");
+            }
+            out.append(octets: self.text().cString() + _runs[i].from, count: _runs[i].to - _runs[i].from);
+        }
+        for (int r = 0; r < _rows.count(); r++) {
+            TOArray<TOPageBlock> row = _rows.at(r);
+            for (int c = 0; c < row.count(); c++) {
+                out.append(string: c > 0 ? " | " : r > 0 ? "\n" : "");
+                out.append(string: row.at(c).plain());
+            }
+        }
+        return out.string();
+    }
+}
+
+// Whether octet c is where a line may end.
+private func isBlank(_ c: int) -> bool {
+    return c == ' ' || c == '\t' || c == '\n';
+}
+
+// The end of the word at octet i of a run of s, or of the run.
+private func wordEnd(_ s: const char *, _ i: int, _ to: int) -> int {
+    while (i < to && !isBlank((int)s[i])) {
+        i++;
+    }
+    return i;
+}
+
+// The document of a page: its blocks, laid out for a width.
+class PageText : TOView {
+    TOArray<TOPageBlock> blocks;
+    // Where each link leads, and the block it is in.
+    TOArray<TOString> links;
+    TOArray<TOPageBlock> linkBlocks;
+    // The link selected, or -1.
+    int link;
+    // The blocks with words, those of the cells of tables too.
+    TOArray<TOPageBlock> written;
+    // What was found: its block and its octets.
+    TOPageBlock? foundBlock;
+    int foundFrom;
+    int foundTo;
+    // The width it was laid out for.
+    int laidOut;
+    // While words are placed: the block they are of, its place, and the present line.
+    private TOPageBlock? owner;
+    private int left;
+    private int room;
+    private int line;
+    private int step;
+    private int across;
+
+    init() {
+        super.init(row: 0, column: 0, height: 0, width: 0);
+        _blocks = TOArray();
+        _links = TOArray();
+        _linkBlocks = TOArray();
+        _written = TOArray();
+        self.forget();
+        _laidOut = -1;
+    }
+
+    func forget() {
+        _link = -1;
+        self.forgetFound();
+    }
+
+    private func forgetFound() {
+        _foundBlock = nil;
+        _foundFrom = 0;
+        _foundTo = 0;
+    }
+
+    // Lays out the blocks for width w, and returns the height they take.
+    func arrange(width w: int) -> int {
+        TOContext x = drawingContext();
+        int side = x.spaceAcross(4) + x.cell(1);
+        int row = 0;
+        _laidOut = w;
+        _links = TOArray();
+        _linkBlocks = TOArray();
+        _written = TOArray();
+        self.forgetFound();
+        for (int i = 0; i < _blocks.count(); i++) {
+            TOPageBlock b = _blocks.at(i);
+            int steps = b.level > 0 ? (b.level < 3 ? 6 : 4) : (b.marker != nil ? 1 : 3);
+            row = row + (i == 0 ? x.spaceDown(3) : x.spaceDown(steps));
+            // Lines tell parts from each other in a terminal, where steps are nothing.
+            if (i > 0 && b.marker == nil && x.spaceDown(steps) == 0) {
+                row = row + 1;
+            }
+            int in = side + inset(b);
+            b.top = row;
+            b.forgetPieces();
+            b.height = self.place(b, left: in, width: w - in - side, row: row);
+            row = row + b.height;
+        }
+        return row + x.spaceDown(4);
+    }
+
+    // Places one block, and returns its height.
+    private func place(_ b: TOPageBlock, left at: int, width w: int, row r: int) -> int {
+        TOContext x = drawingContext();
+        if (b.kind == pageRule) {
+            return x.spaceDown(2) + 1;
+        }
+        if (b.kind == pageTable) {
+            return self.placeTable(b, left: at, width: w, row: r);
+        }
+        if (b.kind == pageCode) {
+            return self.placeCode(b, left: at, width: w, row: r);
+        }
+        if (b.marker != nil) {
+            TOString m = b.marker ?? "";
+            b.markerColumn = at - x.cell(1) - x.width(of: m, from: 0, to: m.length(), style: 0);
+        }
+        int h = self.placeWords(b, left: at, width: w, row: r);
+        return b.level == 1 || b.level == 2 ? h + x.spaceDown(1) + 1 : h;
+    }
+
+    private func placeCode(_ b: TOPageBlock, left at: int, width w: int, row r: int) -> int {
+        TOContext x = drawingContext();
+        int down = x.spaceDown(2);
+        int in = x.spaceAcross(3);
+        int most = (w - 2 * in) / x.cellWidth();
+        most = most < 1 ? 1 : most;
+        int row = r + down;
+        TOString text = b.text();
+        _written.add(b);
+        struct page_piece p;
+        p.link = -1;
+        p.column = at + in;
+        for (int i = 0; i < b.runCount; i++) {
+            int from = b.runs[i].from;
+            int end = b.runs[i].to;
+            p.style = b.runs[i].style;
+            do {
+                // What is too wide goes on below.
+                int to = x.index(in: text, from: from, at: most * x.cellWidth(), style: p.style);
+                to = to <= from || to > end ? end : to;
+                p.from = from;
+                p.to = to;
+                p.row = row;
+                p.width = x.width(of: text, from: from, to: to, style: p.style);
+                b.add(piece: &p);
+                row = row + x.cellHeight();
+                from = to;
+            } while (from < end);
+        }
+        return row + down - r + (x.cellHeight() > 1 ? 2 : 0);
+    }
+
+    // Fills lines with the words of b, as its pieces. Returns their height.
+    private func placeWords(_ b: TOPageBlock, left at: int, width w: int, row r: int) -> int {
+        TOContext x = drawingContext();
+        owner = b;
+        b.forgetPieces();
+        b.top = r;
+        _written.add(b);
+        left = at;
+        room = w;
+        line = r;
+        step = x.lineHeight(style: b.runCount > 0 ? b.runs[0].style : 0);
+        across = 0;
+        TOString text = b.text();
+        const char *s = text.cString();
+        // The numbers of its links come after those of the page so far.
+        int base = _links.count();
+        for (int i = 0; i < b.links.count(); i++) {
+            _links.add(b.links.at(i));
+            _linkBlocks.add(b);
+        }
+        int run = 0;
+        int blank = 0;
+        int i = 0;
+        while (run < b.runCount) {
+            struct page_run *now = &b.runs[run];
+            if (i == now->to) {
+                run++;
+                continue;
+            }
+            int c = (int)s[i];
+            if (isBlank(c)) {
+                if (c == '\n') {
+                    self.nextLine();
+                    blank = 0;
+                } else if (across > 0) {
+                    blank = x.width(of: " ", from: 0, to: 1, style: now->style);
+                }
+                i++;
+                continue;
+            }
+            // The word may go on in the next runs.
+            int wide = 0;
+            int end = i;
+            int k = run;
+            while (k < b.runCount) {
+                int stop = wordEnd(s, end, b.runs[k].to);
+                wide = wide + x.width(of: text, from: end, to: stop, style: b.runs[k].style);
+                end = stop;
+                if (end < b.runs[k].to) {
+                    break;
+                }
+                k++;
+            }
+            if (across > 0 && across + blank + wide > room) {
+                self.nextLine();
+                blank = 0;
+            }
+            while (i < end) {
+                now = &b.runs[run];
+                int stop = end < now->to ? end : now->to;
+                self.put(text, from: i, to: stop, style: now->style, link: now->link < 0 ? -1 : base + now->link,
+                         after: blank);
+                blank = 0;
+                i = stop;
+                if (i == now->to) {
+                    run++;
+                }
+            }
+        }
+        b.height = line + step - r;
+        return b.height;
+    }
+
+    private func nextLine() {
+        line = line + step;
+        across = 0;
+    }
+
+    // Puts the octets a to b - 1 of a run on the line, with a blank of this width
+    // before them. A word wider than the page is cut where it must.
+    private func put(_ text: TOString, from a: int, to b: int, style: int, link n: int, after blank: int) {
+        TOContext x = drawingContext();
+        guard let holder = owner else {
+            return;
+        }
+        while (a < b) {
+            int to = b;
+            int w = x.width(of: text, from: a, to: b, style: style);
+            int rest = room - across - blank;
+            if (w > rest) {
+                to = x.index(in: text, from: a, at: rest, style: style);
+                to = to > b ? b : to;
+                if (to > a && x.width(of: text, from: a, to: to, style: style) > rest) {
+                    to--;
+                    while (to > a && text.octet(at: to) / 64 == 2) {
+                        to--;
+                    }
+                }
+                if (to <= a) {
+                    if (across > 0) {
+                        self.nextLine();
+                        blank = 0;
+                        continue;
+                    }
+                    to = b;
+                }
+                w = x.width(of: text, from: a, to: to, style: style);
+            }
+            struct page_piece *last = holder.pieceCount > 0 ? &holder.pieces[holder.pieceCount - 1] : NULL;
+            if (across > 0 && last != NULL && last->row == line && last->style == style && last->link == n
+                && last->to == a - (blank > 0 ? 1 : 0)) {
+                last->to = to;
+                last->width = last->width + blank + w;
+            } else {
+                struct page_piece p;
+                p.from = a;
+                p.to = to;
+                p.style = style;
+                p.link = n;
+                p.row = line;
+                p.column = left + across + blank;
+                p.width = w;
+                holder.add(piece: &p);
+            }
+            across = across + blank + w;
+            blank = 0;
+            a = to;
+            if (a < b) {
+                self.nextLine();
+            }
+        }
+    }
+
+    // A table gives each column what its widest cell wants, if all have room, or else
+    // its widest word and a part of what is left.
+    private func placeTable(_ b: TOPageBlock, left at: int, width w: int, row r: int) -> int {
+        TOContext x = drawingContext();
+        int columns = 0;
+        for (int i = 0; i < b.rows.count(); i++) {
+            columns = b.rows.at(i).count() > columns ? b.rows.at(i).count() : columns;
+        }
+        int gap = x.cell(2);
+        int wants[32];
+        int least[32];
+        int got[32];
+        columns = columns > 32 ? 32 : columns;
+        int want = 0;
+        int need = 0;
+        for (int c = 0; c < columns; c++) {
+            wants[c] = x.cell(1);
+            least[c] = x.cell(1);
+            for (int i = 0; i < b.rows.count(); i++) {
+                if (c < b.rows.at(i).count()) {
+                    widths(b.rows.at(i).at(c), &wants[c], &least[c]);
+                }
+            }
+            want = want + wants[c];
+            need = need + least[c];
+        }
+        int all = w - gap * (columns - 1);
+        for (int c = 0; c < columns; c++) {
+            if (want <= all) {
+                got[c] = wants[c];
+            } else if (need >= all) {
+                got[c] = least[c] * all / need;
+            } else {
+                got[c] = least[c] + (int)((long)(all - need) * (wants[c] - least[c]) / (want - need));
+            }
+        }
+        int pad = x.spaceDown(1);
+        int row = r;
+        b.lines = TOArray();
+        for (int i = 0; i < b.rows.count(); i++) {
+            int most = 0;
+            int column = at;
+            for (int c = 0; c < columns && c < b.rows.at(i).count(); c++) {
+                int h = self.placeWords(b.rows.at(i).at(c), left: column, width: got[c], row: row + pad);
+                most = h > most ? h : most;
+                column = column + got[c] + gap;
+            }
+            row = row + pad + most + pad + 1;
+            b.lines.add(#(row - 1));
+        }
+        return row - r;
+    }
+
+    func draw(on screen: TOContext) {
+        int region[6];
+        screen.region(into: region);
+        int from = region[2] - region[0];
+        int to = region[4] - region[0];
+        for (int i = 0; i < _blocks.count(); i++) {
+            TOPageBlock b = _blocks.at(i);
+            if (b.top + b.height < from) {
+                continue;
+            }
+            if (b.top >= to) {
+                break;
+            }
+            self.draw(b, from: from, to: to, on: screen);
+        }
+    }
+
+    private func draw(_ b: TOPageBlock, from first: int, to last: int, on screen: TOContext) {
+        int side = screen.spaceAcross(4) + screen.cell(1);
+        int in = side + inset(b);
+        int wide = self.width - in - side;
+        for (int q = 0; q < b.quotes; q++) {
+            screen.push(row: b.top, column: side + q * screen.cell(2), height: b.height, width: 1);
+            screen.drawEdge(column: 0, height: b.height);
+            screen.pop();
+        }
+        if (b.kind == pageCode && screen.drawsPixels()) {
+            screen.box(row: b.top, column: in, height: b.height, width: wide, style: styleQuiet);
+        }
+        // The canvas leaves 8 pixels on each side of a rule, as in a menu.
+        int out = screen.drawsPixels() ? 8 : 0;
+        wide = wide + 2 * out;
+        screen.push(row: 0, column: in - out, height: self.height, width: wide);
+        if (b.kind == pageRule || b.level == 1 || b.level == 2) {
+            screen.drawRule(row: b.top + b.height - 1, width: wide);
+        }
+        for (int i = 0; i < b.lines.count(); i++) {
+            screen.drawRule(row: (int)b.lines.at(i).longValue(), width: wide);
+        }
+        screen.pop();
+        if (b.marker != nil) {
+            screen.put(b.marker ?? "", row: b.top, column: b.markerColumn, style: 0);
+        }
+        self.drawWords(b, from: first, to: last, on: screen);
+        for (int i = 0; i < b.rows.count(); i++) {
+            int top = i > 0 ? (int)b.lines.at(i - 1).longValue() : b.top;
+            if (top < last && (int)b.lines.at(i).longValue() >= first) {
+                for (int c = 0; c < b.rows.at(i).count(); c++) {
+                    self.drawWords(b.rows.at(i).at(c), from: first, to: last, on: screen);
+                }
+            }
+        }
+    }
+
+    private func drawWords(_ b: TOPageBlock, from first: int, to last: int, on screen: TOContext) {
+        if (b.pieceCount == 0) {
+            return;
+        }
+        TOString text = b.text();
+        bool found = b == _foundBlock;
+        for (int i = 0; i < b.pieceCount; i++) {
+            struct page_piece p = b.pieces[i];
+            if (p.row + 2 * screen.lineHeight() < first || p.row >= last) {
+                continue;
+            }
+            int style = p.style;
+            if (p.link >= 0 && p.link == _link) {
+                screen.drawSelection(row: p.row, column: p.column, width: p.width, focused: true);
+                style = style + styleSelected;
+            }
+            screen.put(octets: text.cString() + p.from, count: (tword)(p.to - p.from), row: p.row,
+                       column: p.column, style: style);
+            int from = _foundFrom > p.from ? _foundFrom : p.from;
+            int to = _foundTo < p.to ? _foundTo : p.to;
+            if (found && from < to) {
+                int c = p.column + screen.width(of: text, from: p.from, to: from, style: p.style);
+                screen.drawSelection(row: p.row, column: c,
+                                     width: screen.width(of: text, from: from, to: to, style: p.style), focused: true);
+                screen.put(octets: text.cString() + from, count: (tword)(to - from), row: p.row, column: c,
+                           style: p.style + styleSelected);
+            }
+        }
+    }
+
+    // The link at row and column, or -1.
+    func link(atRow r: int, column c: int) -> int {
+        int line = drawingContext().lineHeight();
+        for (int i = 0; i < _written.count(); i++) {
+            TOPageBlock b = _written.at(i);
+            if (r < b.top || r >= b.top + b.height) {
+                continue;
+            }
+            for (int k = 0; k < b.pieceCount; k++) {
+                struct page_piece *p = &b.pieces[k];
+                if (p->link >= 0 && r >= p->row && r < p->row + line && c >= p->column && c < p->column + p->width) {
+                    return p->link;
+                }
+            }
+        }
+        return -1;
+    }
+
+    // The first row of link n.
+    func row(ofLink n: int) -> int {
+        TOPageBlock b = _linkBlocks.at(n);
+        for (int k = 0; k < b.pieceCount; k++) {
+            if (b.pieces[k].link == n) {
+                return b.pieces[k].row;
+            }
+        }
+        return b.top;
+    }
+
+    // The words of link n.
+    func words(ofLink n: int) -> TOString {
+        TOPageBlock b = _linkBlocks.at(n);
+        int at = 0;
+        while (at < n && _linkBlocks.at(n - at - 1) == b) {
+            at++;
+        }
+        TOString out = "";
+        for (int i = 0; i < b.runCount; i++) {
+            if (b.runs[i].link == at) {
+                out = b.text().substring(from: b.runs[i].from, to: b.runs[i].to);
+            }
+        }
+        return out;
+    }
+
+    // Finds words after what was found last, or, if again is false, from the start.
+    // Returns the row, or -1.
+    func find(_ words: TOString, again: bool) -> int {
+        int at = 0;
+        int from = 0;
+        if (again && _foundBlock != nil) {
+            while (at < _written.count() && _written.at(at) != _foundBlock) {
+                at++;
+            }
+            from = _foundTo;
+        }
+        self.forgetFound();
+        for (; at < _written.count(); at++) {
+            TOPageBlock b = _written.at(at);
+            TOString text = b.text();
+            int i = pageIndex(text.cString(), from, text.length(), words);
+            from = 0;
+            if (i >= 0) {
+                _foundBlock = b;
+                _foundFrom = i;
+                _foundTo = i + words.length();
+                for (int k = 0; k < b.pieceCount; k++) {
+                    if (b.pieces[k].to > i) {
+                        return b.pieces[k].row;
+                    }
+                }
+                return b.top;
+            }
+        }
+        return -1;
+    }
+}
+
+// How far in a block is.
+private func inset(_ b: TOPageBlock) -> int {
+    TOContext x = drawingContext();
+    int n = b.indent > widestIndent ? widestIndent : b.indent;
+    return x.cell(3) * n + x.cell(2) * b.quotes;
+}
+
+// The width that a cell wants, and that of its widest word, if more than those given.
+private func widths(_ b: TOPageBlock, _ wants: int *, _ least: int *) {
+    TOContext x = drawingContext();
+    int all = 0;
+    int word = 0;
+    TOString text = b.text();
+    const char *s = text.cString();
+    for (int r = 0; r < b.runCount; r++) {
+        struct page_run *run = &b.runs[r];
+        int i = run->from;
+        all = all + x.width(of: text, from: i, to: run->to, style: run->style);
+        while (i < run->to) {
+            if (isBlank((int)s[i])) {
+                word = 0;
+                i++;
+                continue;
+            }
+            int end = wordEnd(s, i, run->to);
+            word = word + x.width(of: text, from: i, to: end, style: run->style);
+            *least = word > *least ? word : *least;
+            i = end;
+        }
+    }
+    *wants = all > *wants ? all : *wants;
+}
+
+private func lower(_ c: int) -> int {
+    return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+// Where words are in the octets from a to b - 1 of s, whatever the case of ASCII
+// letters, or -1.
+public func pageIndex(_ s: const char *, _ a: int, _ b: int, _ words: TOString) -> int {
+    int n = words.length();
+    const char *w = words.cString();
+    if (n == 0) {
+        return -1;
+    }
+    int one = lower((int)w[0]);
+    for (int i = a; i + n <= b; i++) {
+        if (lower((int)s[i]) != one) {
+            continue;
+        }
+        int k = 1;
+        while (k < n && lower((int)s[i + k]) == lower((int)w[k])) {
+            k++;
+        }
+        if (k == n) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+public class TOPage : TOScrollView {
+    // A link was followed: what it names.
+    public ((TOString) -> void)? followed;
+
+    public init(row r: int, column c: int, height h: int, width w: int) {
+        super.init(document: PageText(), row: r, column: c, height: h, width: w);
+    }
+
+    private func text() -> PageText {
+        return (PageText)self.documentView;
+    }
+
+    // Shows another page, from its top.
+    public func show(_ blocks: TOArray<TOPageBlock>) {
+        PageText t = self.text();
+        t.blocks = blocks;
+        t.forget();
+        t.laidOut = -1;
+        self.scroll(to: 0);
+        self.layout();
+    }
+
+    public func layout() {
+        super.layout();
+        PageText t = self.text();
+        if (t.width <= 0 || t.width == t.laidOut) {
+            return;
+        }
+        // The block that is at the top stays there.
+        TOPageBlock? at = nil;
+        int in = 0;
+        for (int i = 0; i < t.blocks.count() && t.laidOut > 0; i++) {
+            if (t.blocks.at(i).top > self.top) {
+                break;
+            }
+            at = t.blocks.at(i);
+            in = self.top - t.blocks.at(i).top;
+        }
+        int h = t.arrange(width: t.width);
+        t.setFrame(row: t.row, column: 0, height: h, width: t.width);
+        if (at != nil && self.top > 0) {
+            self.scroll(to: at?.top + (in < at?.height ? in : 0));
+        } else {
+            self.scroll(to: self.top);
+        }
+    }
+
+    // Goes to the block that a link names; returns whether there is one.
+    public func scroll(toAnchor a: TOString) -> bool {
+        PageText t = self.text();
+        for (int i = 0; i < t.blocks.count(); i++) {
+            TOPageBlock b = t.blocks.at(i);
+            if (b.anchor != nil && a.isEqual(b.anchor ?? "")) {
+                self.scroll(to: b.top);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Shows the next place with words, or the first; returns whether there is one.
+    public func find(_ words: TOString, again: bool) -> bool {
+        PageText t = self.text();
+        int row = t.find(words, again: again);
+        if (row < 0 && again) {
+            row = t.find(words, again: false);
+        }
+        if (row >= 0) {
+            self.show(row: row);
+        }
+        return row >= 0;
+    }
+
+    // Scrolls if a row does not show, to have it below the top.
+    private func show(row r: int) {
+        TOContext x = drawingContext();
+        int high = self.height - 2 * x.wellEdge();
+        if (r < self.top || r + x.lineHeight() > self.top + high) {
+            self.scroll(to: r - high / 4);
+        }
+    }
+
+    // Selects the next link, or the one before it: from the top of what shows, if the
+    // one selected does not.
+    private func step(_ by: int) {
+        PageText t = self.text();
+        int n = t.links.count();
+        int high = self.height - 2 * drawingContext().wellEdge();
+        int at = t.link;
+        if (at >= 0) {
+            int r = t.row(ofLink: at);
+            if (r < self.top || r >= self.top + high) {
+                at = -1;
+            }
+        }
+        if (at >= 0) {
+            at = at + by;
+        } else {
+            at = by > 0 ? 0 : n - 1;
+            while (by > 0 && at < n && t.row(ofLink: at) < self.top) {
+                at++;
+            }
+            while (by < 0 && at >= 0 && t.row(ofLink: at) >= self.top + high) {
+                at--;
+            }
+        }
+        if (at >= 0 && at < n) {
+            t.link = at;
+            self.show(row: t.row(ofLink: at));
+        }
+    }
+
+    private func follow(_ n: int) {
+        PageText t = self.text();
+        guard let go = _followed else {
+            return;
+        }
+        if (n >= 0 && n < t.links.count()) {
+            t.link = n;
+            go(t.links.at(n));
+        }
+    }
+
+    public func handle(key k: int) -> bool {
+        if (k == keyRight || k == keyLeft) {
+            self.step(k == keyRight ? 1 : -1);
+            return true;
+        }
+        if (k == '\r' || k == '\n') {
+            self.follow(self.text().link);
+            return true;
+        }
+        if (k == ' ') {
+            return super.handle(key: keyPageDown);
+        }
+        return super.handle(key: k);
+    }
+
+    public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        if (super.mouseDown(row: r, column: c, clicks: n)) {
+            return true;
+        }
+        int e = drawingContext().wellEdge();
+        int at = self.text().link(atRow: r - e + self.top, column: c - e);
+        if (at >= 0) {
+            self.follow(at);
+        }
+        return at >= 0;
+    }
+
+    public func part() -> TOString {
+        return "page";
+    }
+
+    // The link selected, or else the heading above what shows.
+    public func spokenValue() -> TOString {
+        PageText t = self.text();
+        if (t.link >= 0 && t.link < t.links.count()) {
+            return "link: \(t.words(ofLink: t.link))";
+        }
+        TOString head = "";
+        for (int i = 0; i < t.blocks.count() && t.blocks.at(i).top <= self.top + self.height / 4; i++) {
+            if (t.blocks.at(i).level > 0) {
+                head = t.blocks.at(i).plain();
+            }
+        }
+        return head;
+    }
+
+    // The blocks that show, each a line or more.
+    public func spokenLines() -> TOArray<TOString> {
+        PageText t = self.text();
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < t.blocks.count(); i++) {
+            TOPageBlock b = t.blocks.at(i);
+            if (b.top + b.height <= self.top || b.top >= self.top + self.height || b.kind == pageRule) {
+                continue;
+            }
+            TOArray<TOString> lines = b.plain().components(separatedBy: "\n");
+            for (int k = 0; k < lines.count(); k++) {
+                out.add(k == 0 && b.marker != nil ? "\(b.marker ?? "") \(lines.at(k))" : lines.at(k));
+            }
+        }
+        return out;
+    }
+}

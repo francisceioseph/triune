@@ -234,6 +234,21 @@ public class TOMenu : TOWindow {
                       width: self.width);
     }
 
+    // Whether its first items are not as those of list are now.
+    public func isOld(for list: TOArray<TOMenuItem>) -> bool {
+        if (list.count() > items.count()) {
+            return true;
+        }
+        for (int i = 0; i < list.count(); i++) {
+            TOMenuItem a = items.at(i);
+            TOMenuItem b = list.at(i);
+            if (a.enabled != b.enabled || a.checked != b.checked || !a.title.isEqual(b.title)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Whether the menu of an item is on the screen.
     private func isOpen() -> bool {
         TOApplication? app = (TOApplication?)self.application;

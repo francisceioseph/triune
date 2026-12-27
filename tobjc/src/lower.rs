@@ -1409,7 +1409,7 @@ impl Gen {
         for (i, s) in self.strings.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "static struct TOString TO_str_{}_{i} = {{{{&TO_cls_Foundation_TOString, -0t1}}, {}, {s}}};",
+                "static const struct TOString TO_str_{}_{i} = {{{{&TO_cls_Foundation_TOString, -0t1}}, {}, {s}}};",
                 self.module,
                 literal_len(s)
             );
