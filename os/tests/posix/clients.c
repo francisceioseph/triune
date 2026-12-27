@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { HELLO = 1, PIXELS, FRAME, NIGHT, OPEN, ABSENT = 19 };
+enum { HELLO = 1, PIXELS, FRAME, NIGHT, OPEN, ABSENT = 19, AWAY = 25, END = 27, HERE };
 #define LARGEST 3812798742493
 
 static FILE *out;
@@ -46,7 +46,7 @@ static void rest(void) {
     nanosleep(&t, NULL);
 }
 
-static const __tword hello[] = { 4, HELLO, 1, 0 };
+static const __tword hello[] = { 4, HELLO, 2, 0 };
 
 /* What the server says, until it says kind or leaves. */
 static int hears(int fd, __tword kind) {
@@ -110,7 +110,14 @@ int main(int argc, char **argv) {
 
     TELLS("nothing", 2, NIGHT + 100);
     TELLS("a frame without windows", 4, FRAME, 0, 0);
-    TELLS("hello again", 4, HELLO, 1, 0);
+    TELLS("hello again", 4, HELLO, 2, 0);
+    TELLS("windows put away, -1 of them", 3, AWAY, -1);
+    TELLS("fewer put away than it says", 4, AWAY, 2, 1);
+    TELLS("one put away, and more", 6, AWAY, 1, 1, 0, 9);
+    TELLS("one put away, without a desk", 5, AWAY, 1, 1, 0);
+    TELLS("an end without a name", 3, END, 1);
+    TELLS("the end of nobody", 5, END, 1, 1, 'y');
+    TELLS("an answer to nothing", 2, HERE);
     TELLS("a size of 0", 0, 0);
     TELLS("a size below 0", -5, 0);
     TELLS("a size too large", 1000000000, 0);

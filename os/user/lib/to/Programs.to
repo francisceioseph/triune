@@ -69,6 +69,8 @@ public class TOProgram : TOApplication {
     public readonly TOString name;
     public readonly TOLink link;
     public readonly TOMenu menu;
+    // The windows put away that the server knows of.
+    private TOString awayNow;
     // How many windows were opened: each a little off the one before.
     private int opened;
     // The window that the menu is for.
@@ -80,6 +82,7 @@ public class TOProgram : TOApplication {
                                           night: l.words[3] != 0);
         super.init(context: c, keyboard: TOWindowKeyboard(link: l));
         canvas = c;
+        awayNow = "";
         _name = n;
         _link = l;
         opened = (int)l.words[4];
@@ -97,6 +100,7 @@ public class TOProgram : TOApplication {
         opened++;
         window.prepare();
         window.closable = true;
+        window.canPutAway = true;
         // The Dock must not hide the box that closes it.
         int right = self.screen.columns - 82 - window.width;
         int left = 160 + off;
@@ -119,6 +123,50 @@ public class TOProgram : TOApplication {
 
     // The program named n, which was asked for path p, does not run.
     public func programIsAbsent(_ n: TOString, path p: TOString) {
+    }
+
+    // To the program of the desk: these windows are put away. Each has a number and
+    // a title, and the name of its program.
+    public func shelfChanged(_ numbers: TOArray<TONumber>, _ programs: TOArray<TOString>,
+                             _ titles: TOArray<TOString>) {
+    }
+
+    // Shows the window with number n that was put away, or the last one.
+    private func bringBack(_ n: int) {
+        TOArray<TOWindow> mine = self.ownWindows();
+        for (int i = mine.count() - 1; i >= 0; i--) {
+            if (mine.at(i).hidden && (n == 0 || mine.at(i).number == n)) {
+                self.show(mine.at(i));
+                return;
+            }
+        }
+    }
+
+    // Tells the server which windows are put away, if that changed.
+    private func tellAway() {
+        TOArray<TOWindow> mine = self.ownWindows();
+        TOString now = "";
+        int n = 0;
+        for (int i = 0; i < mine.count(); i++) {
+            if (mine.at(i).hidden) {
+                now = "\(now)\(mine.at(i).number) \(mine.at(i).title)\n";
+                n++;
+            }
+        }
+        if (now.isEqual(awayNow)) {
+            return;
+        }
+        awayNow = now;
+        _link.begin(linkAway);
+        _link.add((tword)n);
+        for (int i = 0; i < mine.count(); i++) {
+            if (mine.at(i).hidden) {
+                _link.add((tword)mine.at(i).number);
+                _link.add(text: mine.at(i).title);
+            }
+        }
+        _link.end();
+        _link.flush(waiting: true);
     }
 
     // The server passes what the mouse drags to the program under it.
@@ -172,6 +220,10 @@ public class TOProgram : TOApplication {
             self.open(path: path.length() > 0 ? path : nil);
         } else if (kind == linkQuit) {
             self.stop();
+        } else if (kind == linkBack && _link.count == 2) {
+            self.bringBack((int)w[1]);
+        } else if (kind == linkShelf && _link.count > 1) {
+            self.readShelf();
         } else if (kind == linkFiles) {
             self.filesChanged();
         } else if (kind == linkEnter) {
@@ -197,6 +249,28 @@ public class TOProgram : TOApplication {
             }
             self.programsChanged(names);
         }
+    }
+
+    private func readShelf() {
+        const tword *w = _link.words;
+        TOArray<TONumber> numbers = TOArray();
+        TOArray<TOString> owners = TOArray();
+        TOArray<TOString> titles = TOArray();
+        tword at = 2;
+        for (tword i = 0; i < w[1] && at < _link.count; i++) {
+            guard let owner = _link.text(at: at + 1) else {
+                break;
+            }
+            tword next = at + 1 + textWordsOf((tword)owner.length());
+            guard let title = _link.text(at: next) else {
+                break;
+            }
+            numbers.add(#((long)w[at]));
+            owners.add(owner);
+            titles.add(title);
+            at = next + textWordsOf((tword)title.length());
+        }
+        self.shelfChanged(numbers, owners, titles);
     }
 
     // The windows of the program, without its menu.
@@ -234,6 +308,10 @@ public class TOProgram : TOApplication {
             self?.activeWindow()?.close();
         }));
         others.at(0).enabled = !none;
+        others.add(TOMenuItem(title: "Put Away", key: keyAlt + 'm', action: { [weak self] (item: TOMenuItem) in
+            self?.activeWindow()?.putAway();
+        }));
+        others.at(1).enabled = !none;
         TOArray<TOWindow> mine = self.ownWindows();
         for (int i = 0; i < mine.count(); i++) {
             TOWindow w = mine.at(i);
@@ -282,6 +360,7 @@ public class TOProgram : TOApplication {
             self.fillMenu();
         }
         super.draw();
+        self.tellAway();
     }
 
     public func handle(key k: int) -> bool {
@@ -289,6 +368,10 @@ public class TOProgram : TOApplication {
         if (k == keyEndOfInput) {
             try? TOFile.standardError().write("\(_name): the window server is gone\n");
             exit(1);
+        }
+        if (k == keyAlt + 'm') {
+            self.activeWindow()?.putAway();
+            return true;
         }
         if (k == keyAlt + 'q') {
             self.stop();

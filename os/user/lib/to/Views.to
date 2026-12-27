@@ -347,6 +347,12 @@ public class TOScene : TOWindow {
         stale = true;
     }
 
+    // What its user chose is its size from then on.
+    public func size(toHeight h: int, width w: int) {
+        fits = false;
+        super.size(toHeight: h, width: w);
+    }
+
     // Takes the size of what it holds at the next drawing, also if it is less.
     public func sizeToFit() {
         if (fits) {

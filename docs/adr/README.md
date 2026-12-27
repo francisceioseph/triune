@@ -114,3 +114,4 @@ Rules:
 | [0102](0102-ternary-real-numbers.md) | Write a real number as one balanced integer, with the exponent on top | Accepted |
 | [0103](0103-registers-and-instructions-for-real-numbers.md) | Give real numbers 27 registers of a doubleword, and thirteen instructions | Accepted |
 | [0104](0104-ternary-real-types.md) | Add `__tfloat` and `__tdouble` to Tri-C and TObjC | Accepted |
+| [0105](0105-windows-put-away-and-programs-that-hang.md) | Let the Dock keep windows and end programs, through the window server | Proposed |

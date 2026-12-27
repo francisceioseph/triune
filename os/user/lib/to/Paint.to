@@ -527,6 +527,9 @@ public class TOPaint : TOPainter {
     public init(path p: TOString?, row r: int, column c: int) {
         super.init(title: "Paint");
         self.setFrame(row: r, column: c, height: 0, width: 0);
+        self.resizable = true;
+        self.leastHeight = 360;
+        self.leastWidth = 440;
         TOString problem = "";
         _image = TOImage(width: paintWidth, height: paintHeight, color: paper);
         if (p != nil) {

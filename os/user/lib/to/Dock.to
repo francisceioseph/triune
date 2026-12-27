@@ -17,6 +17,10 @@ public class TODockItem {
     public bool running;
     // What to do with something dropped on it, if it takes that.
     public ((TODrag) -> void)? dropped;
+    // What the other button of the mouse shows, if it does something.
+    public (() -> TOArray<TOMenuItem>)? options;
+    // The title of a window that was put away, if the tile is one.
+    public TOString? caption;
 
     public init(title t: TOString, icon i: int, start s: () -> void) {
         super.init();
@@ -44,6 +48,8 @@ public class TODock : TOWindow {
     // What the menu of the system holds, asked for when it opens.
     public (() -> TOArray<TOMenuItem>)? systemItems;
     private TOPopup? shown;
+    // How many of the items are programs: the rest are windows put away.
+    private int programs;
     // The tile that takes what is over it, or -1.
     private int target;
 
@@ -55,7 +61,22 @@ public class TODock : TOWindow {
         self.stays = true;
         self.autoresizingMask = resizeMinColumn;
         items = list;
+        programs = list.count();
         target = -1;
+    }
+
+    // Shows these windows under the programs, the last ones if there is no room for
+    // all.
+    public func show(away list: TOArray<TODockItem>) {
+        for (int i = items.count() - 1; i >= programs; i--) {
+            items.remove(at: i);
+        }
+        int room = (drawingContext().rows - 2 * self.row) / tileStep - 1 - programs;
+        for (int i = list.count() > room ? list.count() - room : 0; i < list.count(); i++) {
+            items.add(list.at(i));
+        }
+        self.setFrame(row: self.row, column: self.column, height: (items.count() + 1) * tileStep + 1,
+                      width: self.width);
     }
 
     public func drawBehind(on screen: TOContext) {
@@ -74,20 +95,29 @@ public class TODock : TOWindow {
             TODockItem item = items.at(i);
             screen.drawTile(icon: iconMasks + item.icon * iconWords, row: 1 + (i + 1) * tileStep,
                             height: tileSide, width: self.width, running: item.running);
+            if (item.caption != nil) {
+                screen.drawTile(title: item.caption ?? "", row: 1 + (i + 1) * tileStep, height: tileSide,
+                                width: self.width);
+            }
         }
     }
 
-    // Opens the menu of the system at the left of its tile, or closes it.
+    // Opens the menu of the system at the left of its tile.
     private func showSystem() {
+        guard let ask = _systemItems else {
+            return;
+        }
+        self.pop(ask(), beside: 0);
+    }
+
+    // Shows a menu at the left of tile i, where 0 is that of the system.
+    private func pop(_ list: TOArray<TOMenuItem>, beside i: int) {
         TOApplication? app = (TOApplication?)self.application;
         guard let a = app else {
             return;
         }
-        guard let ask = _systemItems else {
-            return;
-        }
         int edge = drawingContext().popupEdge();
-        shown = TOMenuPopup(items: ask(), opener: self, row: self.row + edge, left: a.screen.columns,
+        shown = TOMenuPopup(items: list, opener: self, row: self.row + i * tileStep + edge, left: a.screen.columns,
                           right: self.column - drawingContext().popupGap(),
                           chosen: { [weak self] (item: TOMenuItem) in
             self?.choose(item);
@@ -95,6 +125,8 @@ public class TODock : TOWindow {
         guard let p = shown else {
             return;
         }
+        // It shows also while another program is in front.
+        p.stays = true;
         a.show(p);
     }
 
@@ -130,6 +162,16 @@ public class TODock : TOWindow {
             return true;
         }
         if (i >= items.count()) {
+            return true;
+        }
+        TOApplication? app = (TOApplication?)self.application;
+        guard let ask = items.at(i).options else {
+            items.at(i).launch();
+            return true;
+        }
+        TOArray<TOMenuItem> list = app?.keyboard?.mouseButton > 0 ? ask() : TOArray();
+        if (list.count() > 0) {
+            self.pop(list, beside: i + 1);
             return true;
         }
         items.at(i).launch();

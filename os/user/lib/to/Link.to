@@ -55,8 +55,20 @@ public tword linkEnter = 21;      // something dragged by another program came o
 public tword linkOver = 22;       // it is at this row and column
 public tword linkLeft = 23;       // it is there no more
 public tword linkDrop = 24;       // it was dropped at this row and column
+// Of the windows that were put away, and of a program that hangs (ADR-0105). To the
+// server:
+public tword linkAway = 25;       // the windows of the program that are put away: how many, and for
+                                  // each its number and its title
+public tword linkBring = 26;      // brings one back: its number, and the name of its program
+public tword linkEnd = 27;        // 0 to ask a program to end, 1 to end it now, and its name
+public tword linkHere = 28;       // the answer to linkAsk
+// To the program:
+public tword linkShelf = 29;      // to that of the desk, the windows put away: how many, and for each
+                                  // its number, the name of its program and its title
+public tword linkBack = 30;       // a window put away comes back: its number, or 0 for the last
+public tword linkAsk = 31;        // whether it still listens
 
-public tword linkVersion = 1;
+public tword linkVersion = 2;
 // The most words of a message, which holds a picture as large as the screen.
 public tword linkLargest = 531441;
 

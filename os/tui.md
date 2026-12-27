@@ -181,7 +181,7 @@ Since milestone M15 the same kit draws on the screen of the full platform ([ADR-
   - moves that arrive together count as one, the last.
 - **Pictures** ([ADR-0075](../docs/adr/0075-pictures-in-windows.md)) are `TOImage`s of the module [Image](user/lib/to/Image.to): a tryte for each pixel, and the shapes of `fill`, `frame`, `dot`, `line`, `ellipse`, `flood` and `stamp`, in integers. A view shows one with `drawImage(_:row:column:)` of its context. Each picture remembers what changed in it, and the canvas paints only that again, so a stroke costs its own pixels and not the picture's. A terminal draws nothing for a picture.
 - **Paint** is `TOPaint`, of the module [Paint](user/lib/to/Paint.to), a scene like Edit's. Its tools are at its left: pencil, eraser, line, rectangle, ellipse, fill and text, also as Alt 1 to Alt 7. The 27 colors under the picture are those whose channels are −13, 0 or 13; the trits of the chosen color's red, green and blue are under them, and a click on a trit changes it. A stroke draws on the picture, and Undo keeps the rectangle that it changed, before and after, up to 512 000 trytes for all. Pictures are kept in PPM files ([ADR-0076](../docs/adr/0076-pictures-in-ppm-files.md)), with New, Open, Save, Save As and Revert in its menu; Files opens a `.ppm` file in Paint.
-- **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`.
+- **Windows** are dragged by their title. One that is `closable` has an x at the right of its title that sends it `close()`. One that `canPutAway` has another sign beside it, for `putAway()`, and one that is `resizable` a corner that changes its size, to no less than `leastHeight` and `leastWidth` ([ADR-0105](../docs/adr/0105-windows-put-away-and-programs-that-hang.md)).
 - **Letters and icons** have edges of five levels ([ADR-0063](../docs/adr/0063-smooth-letters-and-icons.md)). Each is two masks that `GLYPH` draws one after the other: 1 and ½ of the color, then ¾ and ¼. The canvas computes these colors from what is behind, which is why every drawing of text says what that is.
 - **`Font`** is Noto Sans, drawn in [fonts/noto-sans.txt](fonts/noto-sans.txt) at 13 pixels, regular and bold, and at 28, and Noto Sans Mono at 13, regular and bold, for `drawCells`. The faces of 13 pixels have 356 characters, those of Latin letters and common signs; `fontEntry(_:_:)` finds one. It is under the [SIL Open Font License](fonts/OFL.txt). After a change there, `python3 scripts/font.py` packs it, and `python3 scripts/font.py --show TEXT` draws a text with it.
 
@@ -374,6 +374,9 @@ func main(argc: int, argv: char **) -> int {
 - `tellFilesChanged()` says that files changed, and `filesChanged()` hears it. `ask(_:toOpen:)` has another program open a path.
 - `inFront` says whether the program has the keys. Views need not look at it: a window's `key` counts it.
 - The messages are in [Link](user/lib/to/Link.to). The server closes the connection of a program that sends one that makes no sense.
+
+- Alt M, or the sign in the title, puts a window away. It stays in `ownWindows()`, with `hidden`, and `show(_:)` brings it back. The program of the desk hears of all that are away with `shelfChanged(_:_:_:)`.
+- The server asks a program whether it listens when the mouse presses on it, and the kit answers. A program with long work to do should do it in parts, from `tick()` or in a process of its own.
 
 A file in `os/user/apps/` is a program of `/apps`, and the Dock shows it.
 

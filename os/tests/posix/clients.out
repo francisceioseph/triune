@@ -1,6 +1,13 @@
 nothing: refused
 a frame without windows: believed
 hello again: refused
+windows put away, -1 of them: refused
+fewer put away than it says: refused
+one put away, and more: refused
+one put away, without a desk: believed
+an end without a name: refused
+the end of nobody: believed
+an answer to nothing: believed
 a size of 0: refused
 a size below 0: refused
 a size too large: refused

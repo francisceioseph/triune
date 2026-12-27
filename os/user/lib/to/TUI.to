@@ -513,6 +513,22 @@ public class TOContext {
                            key: bool, closable: bool) {
     }
 
+    // The box in the title that puts the window away, and the corner that changes
+    // its size. A terminal has neither.
+    public func drawAwayBox(width: int, key: bool) {
+    }
+
+    public func drawCorner(height: int, width: int) {
+    }
+
+    public func isAwayBox(row: int, column: int, width: int) -> bool {
+        return false;
+    }
+
+    public func isCorner(row: int, column: int, height: int, width: int) -> bool {
+        return false;
+    }
+
     // The mark in the title of a window that has changes which are in no file yet.
     public func drawEdited(key: bool) {
     }
@@ -683,6 +699,10 @@ public class TOContext {
 
     public func drawTile(icon mask: const tword *, row: int, height: int,
                          width: int, running: bool) {
+    }
+
+    // What names the tile of a window that was put away, over its bottom.
+    public func drawTile(title: TOString, row: int, height: int, width: int) {
     }
 
     // Sends what changed since the last refresh.
@@ -1953,6 +1973,12 @@ public class TOWindow : TOView {
     // Whether its frame has a box that closes it, where the context draws
     // one.
     public bool closable;
+    // Whether it can be put away, and whether its corner changes its size, to no
+    // less than this.
+    public bool canPutAway;
+    public bool resizable;
+    public int leastHeight;
+    public int leastWidth;
     // Whether it has changes that are in no file yet, which its title marks.
     public bool edited;
     // Where the button went down on the title, while it drags the window,
@@ -1960,7 +1986,10 @@ public class TOWindow : TOView {
     private int dragRow;
     private int dragColumn;
     private bool closing;
-
+    private bool puttingAway;
+    // Whether the mouse has its corner, and how far the bottom and the right edge
+    // were from it.
+    private bool sizing;
     // A window without a frame.
     // What gets Return when the view with the keys does not use it: the
     // primary button.
@@ -2033,8 +2062,45 @@ public class TOWindow : TOView {
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         TOContext x = drawingContext();
         closing = _bordered && _closable && x.isCloseBox(row: r, column: c, width: self.width);
-        self.grab(row: _bordered && !closing && r < x.frameTop() ? r : -1, column: c);
+        puttingAway = _bordered && _canPutAway && x.isAwayBox(row: r, column: c, width: self.width);
+        sizing = self.isCorner(r, c);
+        if (sizing) {
+            self.grab(row: self.height - r, column: self.width - c);
+            return true;
+        }
+        self.grab(row: _bordered && !closing && !puttingAway && r < x.frameTop() ? r : -1, column: c);
         return _bordered;
+    }
+
+    private func isCorner(_ r: int, _ c: int) -> bool {
+        return _bordered && _resizable
+               && drawingContext().isCorner(row: r, column: c, height: self.height, width: self.width);
+    }
+
+    // The corner is the window's, whatever view is under it.
+    public func hitTest(row r: int, column c: int) -> TOView? {
+        TOView? v = super.hitTest(row: r, column: c);
+        return v != nil && self.isCorner(r - self.row, c - self.column) ? self : v;
+    }
+
+    // Gives the window a size that its user asks for: at least the least one, and
+    // no more than there is of the screen.
+    public func size(toHeight h: int, width w: int) {
+        TOContext x = drawingContext();
+        int most = x.rows - self.row;
+        h = h > most ? most : h;
+        most = x.columns - self.column;
+        w = w > most ? most : w;
+        self.setFrame(row: self.row, column: self.column, height: h < _leastHeight ? _leastHeight : h,
+                      width: w < _leastWidth ? _leastWidth : w);
+    }
+
+    // Takes the window off the screen, but not from its program: show(_:) brings it
+    // back.
+    public func putAway() {
+        if (_canPutAway && !_modal) {
+            self.hidden = true;
+        }
     }
 
     // Lets the mouse drag the window by the point at row and column, or not
@@ -2050,6 +2116,10 @@ public class TOWindow : TOView {
         if (dragRow < 0) {
             return false;
         }
+        if (sizing) {
+            self.size(toHeight: r + dragRow, width: c + dragColumn);
+            return true;
+        }
         TOContext x = drawingContext();
         int row = self.row + r - dragRow;
         int column = self.column + c - dragColumn;
@@ -2063,6 +2133,13 @@ public class TOWindow : TOView {
 
     public func mouseUp(row r: int, column c: int) -> bool {
         dragRow = -1;
+        sizing = false;
+        if (puttingAway && drawingContext().isAwayBox(row: r, column: c, width: self.width)) {
+            puttingAway = false;
+            self.putAway();
+            return true;
+        }
+        puttingAway = false;
         if (closing && drawingContext().isCloseBox(row: r, column: c, width: self.width)) {
             closing = false;
             self.close();
@@ -2158,6 +2235,18 @@ public class TOWindow : TOView {
                           bordered: _bordered, key: _key, closable: _closable);
         if (_edited && _bordered) {
             screen.drawEdited(key: _key);
+        }
+        if (_canPutAway && _bordered) {
+            screen.drawAwayBox(width: self.width, key: _key);
+        }
+    }
+
+    public func display(on screen: TOContext) {
+        super.display(on: screen);
+        if (_bordered && _resizable && !self.hidden) {
+            screen.push(row: self.row, column: self.column, height: self.height, width: self.width);
+            screen.drawCorner(height: self.height, width: self.width);
+            screen.pop();
         }
     }
 }
@@ -3076,6 +3165,7 @@ public class TOApplication : TOResponder {
         window.prepare();
         self.close(window);
         window.application = self;
+        window.hidden = false;
         window.noteRaised();
         int i = _windows.count();
         while (i > 0 && self.layer(_windows.at(i - 1)) > self.layer(window)) {
@@ -3097,7 +3187,7 @@ public class TOApplication : TOResponder {
     // The window that gets the keys: the last one shown that does not float.
     public func keyWindow() -> TOWindow? {
         for (int i = _windows.count() - 1; i >= 0; i--) {
-            if (!_windows.at(i).floating) {
+            if (!_windows.at(i).floating && !_windows.at(i).hidden) {
                 return _windows.at(i);
             }
         }
@@ -3107,7 +3197,7 @@ public class TOApplication : TOResponder {
     // The same, but for those that pop up, which belong to another.
     public func activeWindow() -> TOWindow? {
         for (int i = _windows.count() - 1; i >= 0; i--) {
-            if (!_windows.at(i).floating && !_windows.at(i).popup) {
+            if (!_windows.at(i).floating && !_windows.at(i).popup && !_windows.at(i).hidden) {
                 return _windows.at(i);
             }
         }
@@ -3382,6 +3472,9 @@ public class TOApplication : TOResponder {
         for (int i = 0; i < _windows.count(); i++) {
             TOWindow w = _windows.at(i);
             w.key = _inFront && (w.popup || w == active);
+            if (w.hidden) {
+                continue;
+            }
             if (apart) {
                 if (w != _mainWindow || w.isDesk) {
                     _screen.begin(w);

@@ -919,9 +919,9 @@ public class TOCanvas : TOContext {
         tword behind = key ? titleKey : titleIdle;
         tword color = key ? onTitleKey : onTitleIdle;
         self.bar(top, width, behind);
-        int room = width - 2 * (closeEdge + closeSide + 4);
+        int room = width - 2 * (closeEdge + 2 * closeSide + 8);
         int w = self.width(of: title, from: 0, to: title.length(), style: styleBold);
-        int left = closeEdge + closeSide + 4;
+        int left = closeEdge + 2 * closeSide + 8;
         self.push(row: 0, column: left, height: top, width: room);
         self.write(title, row: 6, column: w < room ? (room - w) / 2 : 0, color: color,
                    behind: behind, bold: true);
@@ -929,6 +929,33 @@ public class TOCanvas : TOContext {
         if (closable) {
             self.sign(signClose, closeEdge, width - closeEdge - closeSide, color, behind);
         }
+    }
+
+    // The box that puts a window away is left of the one that closes it.
+    private func awayLeft(_ width: int) -> int {
+        return width - closeEdge - 2 * closeSide - 4;
+    }
+
+    public func drawAwayBox(width: int, key: bool) {
+        self.sign(signDown, closeEdge, self.awayLeft(width), key ? onTitleKey : onTitleIdle,
+                  key ? titleKey : titleIdle);
+    }
+
+    public func isAwayBox(row: int, column: int, width: int) -> bool {
+        int left = self.awayLeft(width);
+        return row >= closeEdge && row < closeEdge + closeSide && column >= left
+               && column < left + closeSide;
+    }
+
+    // Three points along the corner, inside its curve.
+    public func drawCorner(height: int, width: int) {
+        for (int i = 0; i < 3; i++) {
+            self.paint(height - 5 - 3 * i, width - 11 + 3 * i, 2, 2, inkSecondary);
+        }
+    }
+
+    public func isCorner(row: int, column: int, height: int, width: int) -> bool {
+        return row >= height - 14 && row < height && column >= width - 14 && column < width;
     }
 
     // Writes down the two masks at from, side pixels a side, in a color over
@@ -1348,6 +1375,16 @@ public class TOCanvas : TOContext {
         if (running) {
             self.round(row + height - 12, 5, 8, 8, controlRadius, accent);
         }
+    }
+
+    public func drawTile(title: TOString, row: int, height: int, width: int) {
+        int top = row + height - fontHeight - 2;
+        self.paint(top, 1, fontHeight + 2, width - 2, titleIdle);
+        int w = self.width(of: title, from: 0, to: title.length(), style: 0);
+        self.push(row: top, column: 4, height: fontHeight + 2, width: width - 8);
+        self.write(title, row: 1, column: w < width - 8 ? (width - 8 - w) / 2 : 0,
+                   color: onTitleIdle, behind: titleIdle, bold: false);
+        self.pop();
     }
 
     public func drawSelect(text: TOString, height: int, width: int, focused: bool) {
@@ -2334,6 +2371,12 @@ public class TOWindowKeyboard : TOKeyboard {
         while (true) {
             if (held || _link.next(waiting: false)) {
                 held = false;
+                if (_link.words[0] == linkAsk) {
+                    _link.begin(linkHere);
+                    _link.end();
+                    _link.flush(waiting: true);
+                    continue;
+                }
                 int k = self.key();
                 // Moves that have come already count as one.
                 while (k == keyMouseDragged && _link.next(waiting: false)) {

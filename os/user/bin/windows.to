@@ -15,6 +15,7 @@ cimport "sys/socket.h";
 cimport "sys/stat.h";
 cimport "sys/un.h";
 cimport "sys/wait.h";
+cimport "time.h";
 cimport "unistd.h";
 import Canvas;
 import Image;
@@ -35,10 +36,19 @@ private tword mostPassed = 3000;
 private tword mostPixels = 4782969;
 private tword mostWords = 531441;
 
+// How many seconds a program may take to answer before it is taken for one that hangs.
+private long mostSilence = 3;
+
 private volatile sig_atomic_t ended = 0;
 
 private func onEnd(_ s: int) {
     ended = s;
+}
+
+private func secondsNow() -> long {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec;
 }
 
 // A window of a program.
@@ -91,6 +101,11 @@ class Program {
     TOArray<Window> windows;
     TOArray<TOImage> pictures;
     tword *numbers;
+    // The windows that it put away: their numbers and titles.
+    TOArray<TONumber> away;
+    TOArray<TOString> awayTitles;
+    // When it was asked whether it listens, if it has not answered yet, or -1.
+    long asked;
     bool active;
 
     init(link l: TOLink, process p: int) {
@@ -100,7 +115,14 @@ class Program {
         _windows = TOArray();
         _pictures = TOArray();
         _numbers = (tword *)malloc((size_t)mostWindows * sizeof(tword));
+        _away = TOArray();
+        _awayTitles = TOArray();
+        _asked = -1;
         _active = false;
+    }
+
+    func hangs() -> bool {
+        return _asked >= 0 && secondsNow() - _asked > mostSilence;
     }
 
     func dealloc() {
@@ -254,6 +276,89 @@ class Server {
         stale = true;
         self.chooseActive();
         self.tellPrograms();
+        if (p.away.count() > 0) {
+            self.tellShelf();
+        }
+    }
+
+    // The program of the desk, which shows the windows that are put away.
+    private func desk() -> Program? {
+        for (int i = 0; i < windows.count(); i++) {
+            if (windows.at(i).layer() == 0) {
+                return windows.at(i).program;
+            }
+        }
+        return nil;
+    }
+
+    private func tellShelf() {
+        guard let link = self.desk()?.link else {
+            return;
+        }
+        tword n = 0;
+        for (int i = 0; i < programs.count(); i++) {
+            n = n + (tword)programs.at(i).away.count();
+        }
+        link.begin(linkShelf);
+        link.add(n);
+        for (int i = 0; i < programs.count(); i++) {
+            Program p = programs.at(i);
+            for (int j = 0; j < p.away.count(); j++) {
+                link.add((tword)p.away.at(j).longValue);
+                link.add(text: p.name ?? "");
+                link.add(text: p.awayTitles.at(j));
+            }
+        }
+        link.end();
+    }
+
+    // The windows of p that are put away. Without a desk they come back at once, as
+    // nothing would show them.
+    private func take(away w: const tword *, _ n: tword, of p: Program) -> bool {
+        if (n < 1 || w[0] < 0 || w[0] > (tword)mostWindows) {
+            return false;
+        }
+        TOArray<TONumber> numbers = TOArray();
+        TOArray<TOString> titles = TOArray();
+        tword at = 1;
+        for (tword i = 0; i < w[0]; i++) {
+            if (at >= n) {
+                return false;
+            }
+            // text(at:) counts from the kind of the message.
+            guard let title = p.link.text(at: at + 2) else {
+                return false;
+            }
+            numbers.add(#((long)w[at]));
+            titles.add(title);
+            at = at + 1 + textWordsOf((tword)title.length());
+        }
+        if (at != n) {
+            return false;
+        }
+        if (self.desk() == nil) {
+            for (int i = 0; i < numbers.count(); i++) {
+                p.say(linkBack, (tword)numbers.at(i).longValue);
+            }
+            return true;
+        }
+        p.away = numbers;
+        p.awayTitles = titles;
+        self.tellShelf();
+        return true;
+    }
+
+    // Asks a program to end, or ends it: one that hangs cannot answer. Its windows
+    // go at once, also if its process belongs to another user and stays.
+    private func end(_ p: Program, now: bool) {
+        if (!now) {
+            p.say(linkQuit);
+            return;
+        }
+        if (p.process > 1) {
+            kill(p.process, SIGKILL);
+        }
+        self.leave(p);
     }
 
     // Tells every program which run.
@@ -357,8 +462,30 @@ class Server {
             }
             return true;
         }
+        if (kind == linkHere) {
+            p.asked = -1;
+            return true;
+        }
         if (link.count > mostPassed) {
             return false;
+        }
+        if (kind == linkAway) {
+            return self.take(away: w + 1, link.count - 1, of: p);
+        }
+        if (kind == linkBring || kind == linkEnd) {
+            guard let name = link.text(at: 2) else {
+                return false;
+            }
+            tword value = w[1];
+            guard let there = self.find(name) else {
+                return true;
+            }
+            if (kind == linkBring) {
+                there.say(linkBack, value);
+            } else if (there != p) {
+                self.end(there, now: value != 0);
+            }
+            return true;
         }
         if (kind == linkDrag) {
             guard let title = link.text(at: 1) else {
@@ -585,8 +712,14 @@ class Server {
             Window w = windows.at(i);
             if (w.program == program && w.layer() == 1) {
                 self.raise(window: w);
-                break;
+                stale = true;
+                self.chooseActive();
+                return;
             }
+        }
+        // All that it has may be put away.
+        if (program.away.count() > 0) {
+            program.say(linkBack, 0);
         }
         stale = true;
         self.chooseActive();
@@ -638,7 +771,8 @@ class Server {
     // that of a window that popped up, wherever it is, or of the window there.
     private func program(row: int, column: int) -> Program? {
         for (int i = windows.count() - 1; i >= 0 && windows.at(i).layer() == 3; i--) {
-            if (self.isShown(windows.at(i)) && windows.at(i).kind < frameGhost) {
+            if (self.isShown(windows.at(i)) && windows.at(i).kind < frameGhost
+                && !windows.at(i).program.hangs()) {
                 return windows.at(i).program;
             }
         }
@@ -648,6 +782,18 @@ class Server {
             }
         }
         return nil;
+    }
+
+    // The program that gets the keys: the active one, or that of a menu of the Dock,
+    // which shows over the windows of another.
+    private func reader() -> Program? {
+        for (int i = windows.count() - 1; i >= 0 && windows.at(i).layer() == 3; i--) {
+            Window w = windows.at(i);
+            if (w.kind < frameGhost && w.kind / frameStays % 3 == 1 && !w.program.hangs()) {
+                return w.program;
+            }
+        }
+        return active;
     }
 
     // Nothing is dragged any more.
@@ -706,6 +852,11 @@ class Server {
         guard let p = to else {
             return;
         }
+        // One whose menu is open gets every press, so it has to show that it listens.
+        if (press && p.asked < 0) {
+            p.asked = secondsNow();
+            p.say(linkAsk);
+        }
         p.link.begin(linkMouse);
         p.link.add((tword)k);
         p.link.add((tword)keyboard.mouseRow);
@@ -747,7 +898,7 @@ class Server {
             } else if (k == keyEndOfInput) {
                 break;
             } else if (k != keyNone) {
-                active?.say(linkKey, (tword)k);
+                self.reader()?.say(linkKey, (tword)k);
             }
         }
         canvas.end();

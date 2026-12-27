@@ -1625,10 +1625,12 @@ fn settle_desk(system: &mut System<Typed, Vec<u8>>) -> std::io::Result<u64> {
 /// Runs `system` until its picture stays the same for `quiet` steps, and returns
 /// how many it took to get there.
 fn settle_after(system: &mut System<Typed, Vec<u8>>, quiet: u64) -> std::io::Result<u64> {
+    // A look copies the picture, so a long wait has fewer.
+    let look = (quiet / 150).max(20_000);
     let start = system.steps();
     let mut last = (system.picture(), start);
     while system.steps() < last.1 + quiet {
-        if system.run(Some(system.steps() + 20_000))? != Stop::StepLimit {
+        if system.run(Some(system.steps() + look))? != Stop::StepLimit {
             break;
         }
         let picture = system.picture();
@@ -2464,7 +2466,7 @@ fn the_gallery_paints_only_what_changed() {
                 assert_eq!(found, color, "{i}, {what}: at ({x}, {y})");
             }
             input.type_in(b"\x12");
-            let all = settle(system)?;
+            let all = settle_after(system, 2_000_000)?;
             assert!(system.picture().pixels == alone.pixels, "after {i}, {what}");
             assert!(all > 0, "{i}, {what}: everything was painted again");
             eprintln!("{what}: {took} instructions, all: {all}");
@@ -2699,7 +2701,7 @@ fn the_workspace_opens_programs_and_windows() {
         keep("work-9", &system.picture());
         assert_eq!(at(system, 300, 200), look::DESKTOP);
         // Log Out, and the shell has the terminal again.
-        click(system, 60, 96)?;
+        click(system, 60, 120)?;
         until(system, 300, 200, 0)?;
         left = Some(at(system, 300, 200));
         input.type_in(b"echo back\nexit\n");
@@ -2711,6 +2713,126 @@ fn the_workspace_opens_programs_and_windows() {
         output.ends_with("echo back\nback\n/home/me $ exit\n"),
         "{output}"
     );
+}
+
+/// Windows change size by their corner, are put away in the Dock and come back, and
+/// the Dock ends a program that hangs (ADR-0105).
+#[test]
+#[expect(clippy::too_many_lines, reason = "one session, step after step")]
+fn the_dock_keeps_windows_and_ends_programs() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        let press = |x, y| PointerEvent::Press { x, y, button: 1 };
+        let release = |x, y| PointerEvent::Release { x, y, button: 1 };
+        let moved = |x, y| PointerEvent::Move { x, y };
+        let mut n = 0;
+        let mut send = |system: &mut System<Typed, Vec<u8>>, events: &[PointerEvent]| {
+            for &event in events {
+                system.push_pointer(event);
+                settle_desk(system)?;
+            }
+            keep(&format!("away-{n}"), &system.picture());
+            n += 1;
+            std::io::Result::Ok(())
+        };
+        send(system, &[])?;
+        // Terminal.
+        send(system, &[press(982, 495), release(982, 495)])?;
+        // Its corner makes it larger, and the shell hears of it.
+        let corner = [
+            press(828, 486),
+            moved(860, 530),
+            moved(900, 600),
+            release(900, 600),
+        ];
+        send(system, &corner)?;
+        assert_eq!(at(system, 880, 580), look::SUNKEN);
+        input.type_in(b"clear; stty size | tee size\r");
+        settle_desk(system)?;
+        // The box beside the one that closes it puts it away: Files is in front, and
+        // the Dock has a tile more, which brings it back.
+        send(system, &[press(867, 77), release(867, 77)])?;
+        assert_eq!(
+            [at(system, 958, 587), at(system, 300, 50)],
+            [look::TITLE_IDLE, look::TITLE_KEY]
+        );
+        send(system, &[press(982, 561), release(982, 561)])?;
+        assert_eq!(
+            [at(system, 982, 587), at(system, 880, 580)],
+            [look::DESKTOP, look::SUNKEN]
+        );
+        // So does the tile of its program, after Alt M.
+        input.type_in(b"\x1bm");
+        settle_desk(system)?;
+        send(system, &[])?;
+        assert_eq!(at(system, 880, 580), look::DESKTOP);
+        send(system, &[press(982, 495), release(982, 495)])?;
+        // Files gets no smaller than its least size.
+        let corner = [
+            press(170, 300),
+            release(170, 300),
+            press(934, 552),
+            moved(300, 200),
+            release(300, 200),
+        ];
+        send(system, &corner)?;
+        assert_eq!(
+            [at(system, 630, 330), at(system, 650, 50)],
+            [look::SUNKEN, look::DESKTOP]
+        );
+        send(system, &[press(982, 495), release(982, 495)])?;
+        // Terminal stops with a menu open, which would get every press. The first
+        // press shows that it does not listen, and three seconds later the others
+        // have the mouse again.
+        input.type_in(b"(sleep 50; kill -STOP $PPID) &\r");
+        settle_desk(system)?;
+        send(system, &[press(60, 72), release(60, 72)])?;
+        assert_eq!(at(system, 270, 120), look::SURFACE, "its menu is open");
+        system.run(Some(system.steps() + 60_000_000))?;
+        send(system, &[press(700, 700), release(700, 700)])?;
+        assert_eq!(at(system, 270, 120), look::SURFACE, "it stopped");
+        // The other button on its tile: Show, Quit and Force Quit, which asks.
+        let (x, y, button) = (982, 495, 3);
+        let other = [
+            PointerEvent::Press { x, y, button },
+            PointerEvent::Release { x, y, button },
+        ];
+        send(system, &other)?;
+        send(system, &[press(884, 527), release(884, 527)])?;
+        assert_eq!(
+            at(system, 958, 520),
+            look::ACCENT,
+            "it runs until the answer"
+        );
+        input.type_in(b"\r");
+        settle_desk(system)?;
+        send(system, &[])?;
+        assert_eq!(
+            [at(system, 958, 520), at(system, 700, 400)],
+            [look::RAISED, look::DESKTOP],
+            "it is gone"
+        );
+        assert_eq!(at(system, 300, 50), look::TITLE_KEY, "Files has the keys");
+        // Log Out.
+        for event in [press(60, 216), release(60, 216)] {
+            system.push_pointer(event);
+        }
+        system.run(Some(system.steps() + 25_000_000))?;
+        input.type_in(b"exit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
 /// What goes from one program to another (ADR-0100): a file that the mouse drags
@@ -2882,7 +3004,7 @@ fn the_mouse_moves_files_between_folders() {
             "w is in the first window"
         );
         // Log Out.
-        for event in [press(60, 192), release(60, 192)] {
+        for event in [press(60, 216), release(60, 216)] {
             system.push_pointer(event);
         }
         system.run(Some(system.steps() + 25_000_000))?;

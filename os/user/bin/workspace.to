@@ -74,12 +74,15 @@ class Workspace : TOProgram {
     // Whether the user wants to leave, once the other programs have.
     private bool leaving;
     private int running;
+    // The windows that are put away, and the tiles for them.
+    private TOArray<TODockItem> away;
 
     init(link l: TOLink) {
         super.init(name: "Workspace", link: l);
         leaving = false;
         running = 1;
         starting = TOArray();
+        away = TOArray();
         self.mainWindow.isDesk = true;
         Backdrop back = Backdrop(row: 0, column: 0, height: self.screen.rows,
                                  width: self.screen.columns);
@@ -115,6 +118,9 @@ class Workspace : TOProgram {
         TODockItem item = TODockItem(title: name, icon: iconOf(name), start: { [weak self] () in
             self?.launch(name, path: "");
         });
+        item.options = { [weak self, weak item] () -> TOArray<TOMenuItem> in
+            return item?.running ? self?.options(of: name) ?? TOArray() : TOArray();
+        };
         if (name.isEqual("Edit") || name.isEqual("Paint")) {
             item.dropped = { [weak self] (d: TODrag) in
                 if (isFile(d)) {
@@ -123,6 +129,63 @@ class Workspace : TOProgram {
             };
         }
         programs.add(item);
+    }
+
+    // What the other button of the mouse offers on the tile of a program that runs.
+    private func options(of name: TOString) -> TOArray<TOMenuItem> {
+        TOMenuItem show = TOMenuItem(title: "Show", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.launch(name, path: "");
+        });
+        TOMenuItem quit = TOMenuItem(title: "Quit", key: 0, action: { [weak self] (item: TOMenuItem) in
+            self?.end(name, now: false);
+        });
+        TOMenuItem force = TOMenuItem(title: "Force Quit", key: 0,
+                                      action: { [weak self] (item: TOMenuItem) in
+            self?.force(name);
+        });
+        force.startsGroup = true;
+        return [show, quit, force];
+    }
+
+    private func end(_ name: TOString, now: bool) {
+        self.link.begin(linkEnd);
+        self.link.add(now ? 1 : 0);
+        self.link.add(text: name);
+        self.link.end();
+    }
+
+    // Ends a program that does not answer, after a question.
+    private func force(_ name: TOString) {
+        TOAlert alert = TOAlert(title: "Force Quit", message: "End \(name) now?\nWhat it has not saved is lost.",
+                                buttons: ["End It", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        if (self.runModal(alert) == 0) {
+            self.end(name, now: true);
+        }
+    }
+
+    // The windows put away have tiles under the programs.
+    func shelfChanged(_ numbers: TOArray<TONumber>, _ owners: TOArray<TOString>,
+                      _ titles: TOArray<TOString>) {
+        away = TOArray();
+        for (int i = 0; i < numbers.count(); i++) {
+            TOString owner = owners.at(i);
+            tword number = (tword)numbers.at(i).longValue;
+            int icon = owner.isEqual(self.name) ? iconFiles : iconOf(owner);
+            TODockItem item = TODockItem(title: titles.at(i), icon: icon, start: { [weak self] () in
+                self?.bring(number, of: owner);
+            });
+            item.caption = titles.at(i);
+            away.add(item);
+        }
+        dock.show(away: away);
+    }
+
+    private func bring(_ number: tword, of owner: TOString) {
+        self.link.begin(linkBring);
+        self.link.add(number);
+        self.link.add(text: owner);
+        self.link.end();
     }
 
     // Day, Night and Log Out.
@@ -307,7 +370,16 @@ class Workspace : TOProgram {
                 }
             }));
         }
-        return [TOMenuItem(title: "Open", items: starts)];
+        TOArray<TOMenuItem> ends = TOArray();
+        for (int i = 1; i < programs.count(); i++) {
+            TOString title = programs.at(i).title;
+            if (programs.at(i).running) {
+                ends.add(TOMenuItem(title: title, key: 0, action: { [weak self] (item: TOMenuItem) in
+                    self?.force(title);
+                }));
+            }
+        }
+        return [TOMenuItem(title: "Open", items: starts), TOMenuItem(title: "Force Quit", items: ends)];
     }
 
     func moreItems() -> TOArray<TOMenuItem> {

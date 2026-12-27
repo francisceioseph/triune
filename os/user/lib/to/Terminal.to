@@ -59,6 +59,27 @@ class TOPage {
         }
     }
 
+    // The lines of old in a page of another size: row r of it is row r − up of this.
+    init(from old: TOPage, rows r: int, columns c: int, up: int) {
+        self.init(rows: r, columns: c, above: old.above);
+        int some = c < old.columns ? c : old.columns;
+        for (int i = -old.kept; i < old.rows; i++) {
+            int to = i - up;
+            if (to < -_above || to >= r) {
+                continue;
+            }
+            self.clear(to, from: 0, to: c, 0);
+            memcpy(self.letters(of: to), old.letters(of: i), some * sizeof(tword));
+            memcpy(self.styles(of: to), old.styles(of: i), some * sizeof(tryte));
+            // Half of a letter does not stay.
+            if (some < old.columns && old.letters(of: i)[some] == 0) {
+                self.letters(of: to)[some - 1] = ' ';
+            }
+        }
+        int kept = old.kept + up;
+        _kept = kept < 0 ? 0 : (kept > _above ? _above : kept);
+    }
+
     func dealloc() {
         free(letters);
         free(styles);
@@ -190,6 +211,28 @@ public class TOCells {
         mark = 0;
         parts = 0;
         text = "";
+    }
+
+    // Takes another size. The line of the cursor stays on the screen, and what is
+    // over the top is kept.
+    public func resize(rows r: int, columns c: int) {
+        if (r == _rows && c == _columns) {
+            return;
+        }
+        int here = _onOther ? savedRow : _row;
+        int up = here < r ? 0 : here - r + 1;
+        int otherUp = _onOther && _row >= r ? _row - r + 1 : 0;
+        main = TOPage(from: main, rows: r, columns: c, up: up);
+        other = TOPage(from: other, rows: r, columns: c, up: otherUp);
+        savedRow = savedRow > up ? savedRow - up : 0;
+        savedRow = savedRow < r ? savedRow : r - 1;
+        savedColumn = savedColumn < c ? savedColumn : c - 1;
+        _row = _row - (_onOther ? otherUp : up);
+        _column = _column < c ? _column : c - 1;
+        _rows = r;
+        _columns = c;
+        top = 0;
+        bottom = r;
     }
 
     private func page() -> TOPage {
@@ -804,7 +847,7 @@ public class TOCellsView : TOView {
 
     public func handle(key k: int) -> bool {
         // The commands of the window and of the kit.
-        if (k == keyAlt + 'c' || k == keyAlt + 'v' || k == keyAlt + 'w' || k == keyAlt + 'q'
+        if (k == keyAlt + 'c' || k == keyAlt + 'v' || k == keyAlt + 'm' || k == keyAlt + 'w' || k == keyAlt + 'q'
             || k == keyEndOfInput) {
             return false;
         }
@@ -988,6 +1031,7 @@ private func reap(_ pid: int) {
 
 public class TOTerminalWindow : TOWindow {
     public readonly TOCellsView view;
+    private TOPaper? behind;
     private TOCells cells;
     private int master;
     private int pid;
@@ -1005,8 +1049,14 @@ public class TOTerminalWindow : TOWindow {
         cells = TOCells(rows: r, columns: c);
         _view = TOCellsView(cells: cells);
         _view.setFrame(row: edge, column: edge, height: r * x.cellHeight(), width: c * x.cellWidth());
-        self.contentView.addSubview(TOPaper(row: 0, column: 0, height: self.contentView.height,
-                                            width: self.contentView.width));
+        TOPaper paper = TOPaper(row: 0, column: 0, height: self.contentView.height,
+                                width: self.contentView.width);
+        paper.autoresizingMask = resizeWidth + resizeHeight;
+        behind = paper;
+        self.contentView.addSubview(paper);
+        self.resizable = true;
+        self.leastHeight = 4 * x.cellHeight() + 2 * edge + x.frameTop() + x.frameBottom();
+        self.leastWidth = 20 * x.cellWidth() + 2 * edge + 2 * x.frameSide();
         self.contentView.addSubview(_view);
         self.makeFirstResponder(_view);
         waiting = "";
@@ -1019,7 +1069,36 @@ public class TOTerminalWindow : TOWindow {
         cells.answer = { [weak self] (s: TOString) in
             self?.type(s);
         };
-        self.start(program, r, c);
+        self.start(program);
+    }
+
+    // The cells that fit now; the program hears of them with SIGWINCH.
+    public func layout() {
+        if (behind == nil) {
+            return;
+        }
+        TOContext x = drawingContext();
+        int edge = x.drawsPixels() ? 4 : 0;
+        int r = (self.contentView.height - 2 * edge) / x.cellHeight();
+        int c = (self.contentView.width - 2 * edge) / x.cellWidth();
+        if (r < 1 || c < 2 || r == cells.rows && c == cells.columns) {
+            return;
+        }
+        cells.resize(rows: r, columns: c);
+        _view.follow();
+        _view.setFrame(row: edge, column: edge, height: r * x.cellHeight(), width: c * x.cellWidth());
+        self.tellSize();
+    }
+
+    private func tellSize() {
+        if (master < 0) {
+            return;
+        }
+        struct winsize size;
+        memset(&size, 0, sizeof size);
+        size.ws_row = (unsigned short)cells.rows;
+        size.ws_col = (unsigned short)cells.columns;
+        ioctl(master, TIOCSWINSZ, &size);
     }
 
     func dealloc() {
@@ -1029,7 +1108,7 @@ public class TOTerminalWindow : TOWindow {
     }
 
     // Starts the program as the leader of a session on the slave's side.
-    private func start(_ program: TOArray<TOString>, _ r: int, _ c: int) {
+    private func start(_ program: TOArray<TOString>) {
         reap(0);
         master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
         char *name = master < 0 ? NULL : ptsname(master);
@@ -1037,11 +1116,7 @@ public class TOTerminalWindow : TOWindow {
             self.tell("There is no terminal for it: \(TOString(cString: strerror(errno)))\r\n");
             return;
         }
-        struct winsize size;
-        memset(&size, 0, sizeof size);
-        size.ws_row = (unsigned short)r;
-        size.ws_col = (unsigned short)c;
-        ioctl(master, TIOCSWINSZ, &size);
+        self.tellSize();
         int n = program.count();
         char **argv = (char **)malloc((n + 1) * sizeof(char *));
         for (int i = 0; i < n; i++) {

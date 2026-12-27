@@ -601,6 +601,9 @@ public class TOEditor : TOScene {
     public init(path p: TOString?, row r: int, column c: int) {
         super.init(title: "Untitled");
         self.setFrame(row: r, column: c, height: 0, width: 0);
+        self.resizable = true;
+        self.leastHeight = 200;
+        self.leastWidth = 320;
         self.build(p);
     }
 

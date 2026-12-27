@@ -173,6 +173,9 @@ public class TOBrowser : TOScene {
     public init(folder f: TOString, row r: int, column c: int) {
         super.init(title: "Files");
         self.setFrame(row: r, column: c, height: 0, width: 0);
+        self.resizable = true;
+        self.leastHeight = 300;
+        self.leastWidth = 480;
         self.build(folder: f);
         _showsColumns = true;
         self.load(selecting: nil);

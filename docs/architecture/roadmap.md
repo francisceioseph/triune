@@ -398,8 +398,8 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 
 ### M28: The kit grows up
 
-- [ ] The Dock can end a program that hangs ([ADR-0099](../adr/0099-window-server.md))
-- [ ] Windows that change size and are put away in the Dock
+- [x] The Dock can end a program that hangs ([ADR-0105](../adr/0105-windows-put-away-and-programs-that-hang.md))
+- [x] Windows that change size and are put away in the Dock
 - [ ] Programs as bundles, a folder with the program, its icon, its texts and what files it opens, so that Files needs no list built in
 - [ ] Services: a program offers what it does to the selection of any other
 - [ ] One system of defaults for every program, and **Preferences**

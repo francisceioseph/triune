@@ -181,6 +181,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Tri-C has `__tfloat` and `__tdouble` (spec §11.1, §11.4, §11.5, §11.7): literals as `0.1t`, `0.1tf` and `0t1.T`, operators that are instructions, and exact conversions to and from `float` and `double` by a cast. `tricc` gives registers to two classes of values, and its code for a program without these types is the same as before. `tisa::real` converts to and from the numbers of the host (M32d).
 - TObjC has `__tfloat` and `__tdouble` in properties, parameters, results and closures, `<=>` on them, and strings that describe them with the fewest digits that give them back. `<tmath.h>` in the C library writes and reads them in decimal and in balanced ternary, exactly rounded, with `tsqrt`, `tfma` and `tisnan`. `sums` adds 0.1 in each of the four types of real numbers (M32e).
 - TObjC: an operation, a `c ? a : b` and a `<=>` with an integer on the left and a real number on the right now have the type of the real number. Before, a string described `1 / x` without its fraction, and `1 <=> x` dropped that of `x`.
+- The windows of the desktop change size by a corner, and are put away in the Dock, which brings them back. The Dock and the menu of the Workspace can end a program that hangs, and a menu that such a program left open no longer gets every press (ADR-0105, proposed, M28a).
+- A menu of the Dock shows also while another program is in front. It was there before, and got the presses, but was not drawn.
 - `awk` in TObjC, in place of the one in Tri-C (ADR-0097), with a table of what both cost. TObjC has `TOString(octets:count:)`, `TOString(joining:with:)` and `remove(forKey:)` of `TODictionary`, which keeps the hashes of its keys.
 - ADR-0058 accepted as proposed.
 
