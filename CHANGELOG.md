@@ -193,6 +193,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - A menu of the Dock shows also while another program is in front. It was there before, and got the presses, but was not drawn.
 - `awk` in TObjC, in place of the one in Tri-C (ADR-0097), with a table of what both cost. TObjC has `TOString(octets:count:)`, `TOString(joining:with:)` and `remove(forKey:)` of `TODictionary`, which keeps the hashes of its keys.
 - ADR-0058 accepted as proposed.
+- Threads (ADR-0114, proposed): processes of Triune OS have threads, which run on all harts; `futex`, `tgkill`, `rt_sigtimedwait` and `gettid`; `<pthread.h>` but for cancellation, `<semaphore.h>`, `<sched.h>`, `sigwait`, `flockfile`, `getpwnam_r` and its relatives. `errno` is of each thread. Spec §11.4 says what `tp` holds.
 
 ### Changed
 

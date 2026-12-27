@@ -3,6 +3,8 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 #include <sys/types.h>
+#include <pthread.h>
+#include <time.h>
 #define SIGHUP 1
 #define SIGINT 2
 #define SIGQUIT 3
@@ -97,6 +99,13 @@ int sigsuspend(const sigset_t *set);
 int sig2str(int sig, char *name);
 int str2sig(const char *name, int *sig);
 int sigpending(sigset_t *set);
+/* These wait for a signal that is blocked, and take it. */
+int sigwait(const sigset_t *set, int *sig);
+int sigwaitinfo(const sigset_t *set, siginfo_t *info);
+int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *time);
+/* These are for one thread (<pthread.h>), and return an error number. */
+int pthread_kill(pthread_t t, int sig);
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *old);
 int siginterrupt(int sig, int flag);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);

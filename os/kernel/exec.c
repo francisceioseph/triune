@@ -234,32 +234,39 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
         return err;
     }
 
+    /* path is in a buffer that others use while this process waits. */
+    const char *last = path;
+    for (const char *s = path; *s; s++) {
+        if (*s == '/')
+            last = s + 1;
+    }
+    char name[16];
+    strncpy_k(name, last, 15);
+    name[15] = 0;
+    alone();
+    struct thread *t = mythread();
+    t->tid = p->pid;
+    t->clear = 0;
     struct space *old = p->space;
     p->space = space;
     w_satp(satp_of(space->root));
     if (old != NULL)
         space_put(old);
     give_back(p);
-    memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
-    reals_forget(p);
-    p->reals = 0;
+    memset_t((tryte *)&t->tf, 0, (word)sizeof(struct trapframe));
+    reals_forget(t);
+    t->reals = 0;
     p->euid = euid;
     p->suid = euid;
     p->egid = egid;
     p->sgid = egid;
-    p->tf.epc = entry;
-    p->tf.sp = sp;
-    p->tf.a0 = argc;
-    p->tf.a1 = sp;
-    p->tf.a2 = sp + 8 * (argc + 1);
+    t->tf.epc = entry;
+    t->tf.sp = sp;
+    t->tf.a0 = argc;
+    t->tf.a1 = sp;
+    t->tf.a2 = sp + 8 * (argc + 1);
     signal_exec(p);
     close_on_exec(p);
-    const char *last = path;
-    for (const char *s = path; *s; s++) {
-        if (*s == '/')
-            last = s + 1;
-    }
-    strncpy_k(p->name, last, 15);
-    p->name[15] = 0;
+    strncpy_k(p->name, name, 16);
     return argc;
 }

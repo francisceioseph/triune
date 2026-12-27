@@ -120,13 +120,14 @@ static void report_fault(struct proc *p, word cause, word address) {
    (ADR-0079). On the way back the process takes its signals. */
 void usertrap(void) {
     kernel_lock();
-    struct proc *p = myproc();
+    struct thread *t = mythread();
+    struct proc *p = t->proc;
     word cause = r_scause();
     word address = r_stval();     /* before another process traps; or the instruction */
     if (cause == CAUSE_ECALL_U) {
         enter_kernel();
-        p->tf.epc = p->tf.epc + 3;
-        p->first = p->tf.a0;
+        t->tf.epc = t->tf.epc + 3;
+        t->first = t->tf.a0;
         syscall();
         leave_kernel();
     } else if (cause < 0) {
@@ -137,7 +138,7 @@ void usertrap(void) {
         } else if (outranked()) {
             yield();
         }
-    } else if (cause != CAUSE_ILLEGAL || !reals_begin(p, address)) {
+    } else if (cause != CAUSE_ILLEGAL || !reals_begin(t, address)) {
         enter_kernel();
         word fault = -EFAULT;
         if (cause >= 14 && cause <= 16)
@@ -145,31 +146,31 @@ void usertrap(void) {
                                 cause == 14 ? ACCESS_FETCH : cause == 16 ? ACCESS_WRITE : ACCESS_READ);
         if (fault < 0) {
             word s = fault == -EIO ? SIGBUS : fault_signal(cause);
-            if (!signal_fault(p, s, address)) {
+            if (!signal_fault(t, s, address)) {
                 report_fault(p, cause, address);
                 kexit(s);
             }
         }
         leave_kernel();
     }
-    if (signal_waits(p)) {
-        enter_kernel();
-        signal_deliver(p);
-    }
-    usertrapret();
+    to_program();
 }
 
-/* Returns to the current process in U. */
-_Noreturn void usertrapret(void) {
-    struct proc *p = myproc();
+/* Goes on with the current thread in U, after its signals. */
+_Noreturn void to_program(void) {
+    struct thread *t = mythread();
+    if (signal_waits(t)) {
+        enter_kernel();
+        signal_deliver(t);
+    }
     w_stvec((word)uservec);
-    p->tf.kernel_sp = p->kstack_top;
-    p->tf.kernel_tp = (word)myhart();
-    w_sscratch((word)&p->tf);
-    w_sstatus(p->reals ? SSTATUS_TO_USER + reals_enter(p) : SSTATUS_TO_USER);
-    w_sepc(p->tf.epc);
+    t->tf.kernel_sp = t->kstack_top;
+    t->tf.kernel_tp = (word)myhart();
+    w_sscratch((word)&t->tf);
+    w_sstatus(t->reals ? SSTATUS_TO_USER + reals_enter(t) : SSTATUS_TO_USER);
+    w_sepc(t->tf.epc);
     kernel_unlock();
-    userret(&p->tf);
+    userret(&t->tf);
     panic("userret returned");
 }
 

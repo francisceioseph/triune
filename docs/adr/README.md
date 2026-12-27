@@ -123,3 +123,4 @@ Rules:
 | [0111](0111-windows-as-texts.md) | Keep a window of Interface Builder as a text that is a program, with actions for the shell | Proposed |
 | [0112](0112-harts-that-take-turns.md) | Give the platform up to nine harts, which TVM runs in turns | Proposed |
 | [0113](0113-one-lock-and-a-fair-scheduler.md) | One lock for the kernel, and a scheduler that is fair | Proposed |
+| [0114](0114-threads.md) | Threads share a process, and wait on words | Proposed |

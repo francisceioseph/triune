@@ -2,7 +2,8 @@
 
    Every address space shares the kernel half: root entry 0 is one leaf, a
    superpage that maps pages −265 720 … 265 720 to themselves (ADR-0028).
-   The rest of the root table belongs to the process. The kernel touches
+   Root entry −1 is a table of the kernel stacks, which all share too. The rest of
+   the root table belongs to the process. The kernel touches
    user memory only by walking these tables in software, so a bad user
    pointer becomes an error, never a fault in the kernel. */
 #include "kernel.h"
@@ -10,6 +11,7 @@
 #define LAST_PAGE 193710244       /* the largest page of a valid address (spec §8.3) */
 
 static word kernel_root;
+static word stack_table;          /* the level-0 table of the kernel stacks */
 
 /* The low n trits of x: the shift drops trits exactly, since the low trits
    of a balanced number are themselves balanced. */
@@ -49,7 +51,16 @@ word kvm_satp(void) {
 void kvminit(void) {
     kernel_root = kalloc();
     *entry(kernel_root, 0) = PTE_KERNEL;
+    word middle = kalloc();
+    stack_table = kalloc();
+    *entry(kernel_root, -1) = 9 * middle + PTE_V;
+    *entry(middle, 0) = 9 * stack_table + PTE_V;
     w_satp(kvm_satp());
+}
+
+/* The entry of the page at va among the kernel stacks. */
+word *kstack_entry(word va) {
+    return entry(stack_table, (va - KSTACKS) / PAGE - 364);
 }
 
 /* The level-0 entry for va, allocating tables on the way if alloc is not
@@ -84,6 +95,7 @@ word uvmcreate(void) {
         return 0;
     word root = kalloc();
     *entry(root, 0) = PTE_KERNEL;
+    *entry(root, -1) = *entry(kernel_root, -1);
     return root;
 }
 

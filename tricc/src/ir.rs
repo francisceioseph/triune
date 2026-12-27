@@ -228,6 +228,11 @@ pub enum Inst {
         /// Result.
         dst: V,
     },
+    /// `dst ← tp`, the thread pointer.
+    ThreadPointer {
+        /// Result.
+        dst: V,
+    },
     /// `dst ← a op b` on reals, cut to a format (spec §13.5).
     Real {
         /// Result.
@@ -319,6 +324,7 @@ impl Inst {
             | Self::Load { dst, .. }
             | Self::Param { dst, .. }
             | Self::VaBase { dst }
+            | Self::ThreadPointer { dst }
             | Self::Real { dst, .. }
             | Self::Fcmp { dst, .. }
             | Self::Ftow { dst, .. }
@@ -369,7 +375,8 @@ impl Inst {
             | Self::Frame { .. }
             | Self::Param { .. }
             | Self::ParamReal { .. }
-            | Self::VaBase { .. } => Vec::new(),
+            | Self::VaBase { .. }
+            | Self::ThreadPointer { .. } => Vec::new(),
         }
     }
 
@@ -691,6 +698,7 @@ pub fn inst_text(inst: &Inst) -> String {
         }
         Inst::Param { dst, index } => format!("%{dst} = param {index}"),
         Inst::VaBase { dst } => format!("%{dst} = vabase"),
+        Inst::ThreadPointer { dst } => format!("%{dst} = tp"),
         Inst::Real {
             dst,
             op,

@@ -14,7 +14,7 @@
 #define STATUS ((volatile word *)(word)-10926)
 #define COUNT ((volatile word *)(word)-10923)
 
-struct proc *disk_waiter;         /* the process that waits for the disk */
+struct thread *disk_waiter;       /* the thread that waits for the disk */
 static word finished;             /* what STATUS was at the end of its transfer */
 
 word disk_blocks(void) {
@@ -45,7 +45,7 @@ word disk_rw(word block, word pa, word write) {
     word status = *STATUS;
     if (status == 0 && myproc() != NULL) {
         finished = 0;
-        disk_waiter = myproc();
+        disk_waiter = mythread();
         while (finished == 0)     /* a signal wakes it too */
             sleep(&finished);
         disk_waiter = NULL;

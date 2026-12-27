@@ -5,8 +5,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include "thread.h"
 
-typedef __tword word;
 word __syscall(word n, word a, word b, word c, word d, word e);
 void __restore_rt(void);
 
@@ -27,7 +27,11 @@ int killpg(pid_t pgid, int sig) {
 }
 
 int raise(int sig) {
-    return kill(getpid(), sig);
+    /* With several threads, the one that calls gets it. */
+    int e = __threaded ? pthread_kill(pthread_self(), sig) : 0;
+    if (e != 0)
+        errno = e;
+    return e != 0 ? -1 : __threaded ? 0 : kill(getpid(), sig);
 }
 
 /* The signals that got a handler, some time: signal s is bit s − 1. */
@@ -88,6 +92,26 @@ int siginterrupt(int sig, int flag) {
 
 int sigpending(sigset_t *set) {
     return ret(__syscall(136, (word)set, 8, 0, 0, 0));
+}
+
+/* What a signal says of itself: 128 octets (os/interface.md §5). */
+int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *time) {
+    return ret(__syscall(137, (word)set, (word)info, (word)time, 8, 0));
+}
+
+int sigwaitinfo(const sigset_t *set, siginfo_t *info) {
+    return sigtimedwait(set, info, NULL);
+}
+
+int sigwait(const sigset_t *set, int *sig) {
+    word r;
+    do {
+        r = __syscall(137, (word)set, 0, 0, 8, 0);
+    } while (r == -EINTR);
+    if (r < 0)
+        return (int)-r;
+    *sig = (int)r;
+    return 0;
 }
 
 int pause(void) {

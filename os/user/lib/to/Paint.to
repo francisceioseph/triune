@@ -225,13 +225,22 @@ public func readPicture(_ path: TOString) throws -> TOImage {
     }
     int size = (int)st.st_size;
     unsigned char *all = (unsigned char *)malloc((size_t)(size > 0 ? size : 1));
+    if (all == NULL) {
+        close(fd);
+        throw TOSystemError(code: ENOMEM, name: path);
+    }
     defer {
         free(all);
     }
     int got = 0;
     while (got < size) {
         long n = read(fd, all + got, (size_t)(size - got));
-        if (n <= 0) {
+        if (n < 0) {
+            int code = errno;
+            close(fd);
+            throw TOSystemError(code: code, name: path);
+        }
+        if (n == 0) {
             break;
         }
         got = got + (int)n;

@@ -14,13 +14,13 @@
 #define WCONTINUED 8
 
 static struct proc procs[NPROC];
-static char kstacks[NPROC * KSTACK];
-static word nextpid = 1;
-word proc_top;                    /* none from here on was ever used */
+static struct thread threads[NTHREAD];
+static word nextpid = 1;          /* threads have numbers from it too */
+word thread_top;                  /* none from here on was ever used */
 static struct proc *initproc;
-static word wanted;               /* a process waits to go on in the kernel */
+static word wanted;               /* a thread waits to go on in the kernel */
 
-/* What a tick adds to the claim of a process, by its nice value from −20 on:
+/* What a tick adds to the claim of a thread, by the nice value of its process from −20 on:
    729 × 1.25 to the power of it. So one that is nicer by 1 gets a tenth less of a
    processor that two want. */
 static const word weight[40] = {
@@ -32,23 +32,118 @@ static const word weight[40] = {
 static word least;                /* the claim of the last that got its turn */
 
 struct proc *myproc(void) {
-    return myhart()->proc;
+    struct thread *t = mythread();
+    return t != NULL ? t->proc : NULL;
 }
 
 void procinit(void) {
-    for (word i = 0; i < NPROC; i++) {
-        struct proc *p = &procs[i];
-        p->state = UNUSED;
-        p->kstack_top = (word)kstacks + (i + 1) * KSTACK;
-        p->kstack_top = p->kstack_top / 24 * 24;
+    for (word i = 0; i < NPROC; i++)
+        procs[i].state = UNUSED;
+    for (word i = 0; i < NTHREAD; i++) {
+        threads[i].state = UNUSED;
+        threads[i].has_stack = 0;
+        threads[i].kstack_top = (KSTACKS + (4 * i + 1 + KSTACK_PAGES) * PAGE - 24) / 24 * 24;
     }
+}
+
+/* Gives t, which has none, a kernel stack. Returns 0, or −ENOMEM. */
+static word stack_new(struct thread *t) {
+    if (kcommit(KSTACK_PAGES) < 0)
+        return -ENOMEM;
+    word at = KSTACKS + (4 * (word)(t - threads) + 1) * PAGE;
+    for (word k = 0; k < KSTACK_PAGES; k++)
+        *kstack_entry(at + k * PAGE) = 9 * kalloc_raw() + PTE_STACK;
+    sfence_all();
+    t->has_stack = 1;
+    return 0;
+}
+
+/* A thread that ends leaves its stack to the next in its place. When memory is
+   short, one that no thread uses is given back. */
+void stacks_reclaim(void) {
+    for (word i = 0; i < thread_top; i++) {
+        struct thread *t = &threads[i];
+        if (t->state != UNUSED || !t->has_stack)
+            continue;
+        t->has_stack = 0;
+        word pages[KSTACK_PAGES];
+        for (word k = 0; k < KSTACK_PAGES; k++) {
+            word *e = kstack_entry(KSTACKS + (4 * i + 1 + k) * PAGE);
+            pages[k] = (*e - PTE_STACK) / 9;
+            *e = 0;
+        }
+        sfence_all();             /* no hart finds them any more */
+        for (word k = 0; k < KSTACK_PAGES; k++)
+            kfree(pages[k]);
+        kuncommit(KSTACK_PAGES);
+        return;
+    }
+}
+
+/* The pages of the stacks that no thread uses. */
+word stacks_idle(void) {
+    word n = 0;
+    for (word i = 0; i < thread_top; i++) {
+        if (threads[i].state == UNUSED && threads[i].has_stack)
+            n = n + KSTACK_PAGES;
+    }
+    return n;
 }
 
 static void forkret(void);
 
-/* An unused process, set up to start in forkret on its kernel stack, with
-   no address space. Returns NULL if the table is full. */
-struct proc *allocproc(void) {
+/* An unused thread, set up to start in forkret on its kernel stack, in process
+   p. Returns NULL if the table or the memory is full. */
+static struct thread *allocthread(struct proc *p, word tid) {
+    struct thread *t = NULL;
+    for (word i = 0; i < NTHREAD && t == NULL; i++) {
+        if (threads[i].state == UNUSED)
+            t = &threads[i];
+    }
+    if (t == NULL)
+        return NULL;
+    if (t - threads >= thread_top)
+        thread_top = (word)(t - threads) + 1;
+    t->state = USED;
+    if (!t->has_stack && stack_new(t) < 0) {
+        t->state = UNUSED;
+        return NULL;
+    }
+    t->tid = tid;
+    t->proc = p;
+    t->chan = NULL;
+    t->rests = 0;
+    t->in_kernel = 0;
+    t->hart = myhart();
+    t->claim = least;
+    t->reals = 0;
+    reals_forget(t);             /* a hart may have those of who was here */
+    t->again = 0;
+    t->resumed = 0;
+    t->clear = 0;
+    t->futex = NULL;
+    for (word i = 0; i < NHELD; i++)
+        t->held[i] = NULL;
+    signal_begin(t);
+    memset_t((tryte *)&t->tf, 0, (word)sizeof(struct trapframe));
+    memset_t((tryte *)&t->ctx, 0, (word)sizeof(struct context));
+    t->ctx.ra = (word)forkret;
+    t->ctx.sp = t->kstack_top;
+    p->threads++;
+    return t;
+}
+
+static word threads_full(void) {
+    for (word i = 0; i < NTHREAD; i++) {
+        if (threads[i].state == UNUSED)
+            return 0;
+    }
+    return 1;
+}
+
+/* An unused process with a thread, which *first gets, and no address space.
+   Returns NULL if a table or the memory is full. */
+struct proc *allocproc(struct thread **first) {
     struct proc *p = NULL;
     for (word i = 0; i < NPROC; i++) {
         if (procs[i].state == UNUSED) {
@@ -58,8 +153,14 @@ struct proc *allocproc(void) {
     }
     if (p == NULL)
         return NULL;
-    if (p - procs >= proc_top)
-        proc_top = (word)(p - procs) + 1;
+    p->threads = 0;
+    *first = allocthread(p, nextpid);
+    if (*first == NULL)
+        return NULL;
+    p->pid = nextpid;
+    nextpid++;
+    p->state = USED;
+    p->survivor = NULL;
     p->space = NULL;
     p->minflt = 0;
     p->majflt = 0;
@@ -69,40 +170,28 @@ struct proc *allocproc(void) {
     p->cpu = 0;
     p->ccpu = 0;
     p->born = sbi_time();
-    p->pid = nextpid;
-    nextpid++;
-    p->state = USED;
-    p->in_kernel = 0;
+    p->hart = myhart()->number;
     p->pgid = 0;
     p->sid = 0;
     p->ran = 0;
+    p->halted = 0;
     p->stopped = 0;
-    p->again = 0;
-    p->resumed = 0;
-    p->hart = myhart();
     p->nice = 0;
-    p->claim = least;
-    p->reals = 0;
-    reals_forget(p);             /* a hart may have those of who was here */
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
     p->umask = 18;                /* 022 */
     signal_reset(p);
     p->xstate = 0;
-    p->chan = NULL;
     p->parent = NULL;
     p->cwd = NULL;
     p->name[0] = 0;
     for (word i = 0; i < NOFILE; i++)
         p->ofile[i] = NULL;
-    memset_t((tryte *)&p->tf, 0, (word)sizeof(struct trapframe));
-    memset_t((tryte *)&p->ctx, 0, (word)sizeof(struct context));
-    p->ctx.ra = (word)forkret;
-    p->ctx.sp = p->kstack_top;
     return p;
 }
 
-/* Frees a process's memory and returns its slot to the table. */
+/* Frees a process's memory and returns its slot to the table, after its last
+   thread. */
 void freeproc(struct proc *p) {
     if (p->space != NULL)
         space_put(p->space);
@@ -112,145 +201,149 @@ void freeproc(struct proc *p) {
     p->state = UNUSED;
 }
 
-/* Where a new process starts, in the kernel: it returns to U through the
-   trap frame that fork or exec prepared. The first process execs init. */
+/* Where a new thread starts, in the kernel: it returns to U through the trap
+   frame that fork, clone or exec prepared. The first process execs init. */
 static void forkret(void) {
     struct proc *p = myproc();
-    if (p == initproc && p->tf.epc == 0) {
+    if (p == initproc && mythread()->tf.epc == 0) {
         word err;
         p->cwd = namei(NULL, "/", 1, &err);
         if (p->cwd == NULL || kexec("/bin/init", "/bin/init", 10, 1, 0) < 0)
             panic("cannot run /bin/init");
     }
-    usertrapret();
+    to_program();
 }
 
 /* Makes the first process, which will run /bin/init. */
 void userinit(void) {
-    struct proc *p = allocproc();
+    struct thread *t;
+    struct proc *p = allocproc(&t);
     if (p == NULL)
         panic("userinit");
     initproc = p;
     p->pgid = p->pid;
     p->sid = p->pid;
     strncpy_k(p->name, "init", 16);
-    p->state = RUNNABLE;
+    p->state = ALIVE;
+    t->state = RUNNABLE;
 }
 
-/* Runs p until it gives up the processor. Its time is all that passed since
+/* Runs t until it gives up the processor. Its time is all that passed since
    another stopped, or since the last wait for an interrupt: so one look at the
    clock is enough for each turn. */
-static void run(struct proc *p) {
+static void run(struct thread *t) {
     struct hart *h = myhart();
-    p->state = RUNNING;
-    p->hart = h;
-    h->proc = p;
-    if (p->claim > least)
-        least = p->claim;
+    struct proc *p = t->proc;
+    t->state = RUNNING;
+    t->hart = h;
+    p->hart = h->number;
+    h->thread = t;
+    if (t->claim > least)
+        least = t->claim;
     w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
-    swtch(&h->scheduler, &p->ctx);
-    if (p->reals)
-        reals_leave(p);
-    h->proc = NULL;
+    swtch(&h->scheduler, &t->ctx);
+    if (t->reals)
+        reals_leave(t);
+    h->thread = NULL;
     word now = sbi_time();
     p->cpu = p->cpu + now - h->mark;
-    p->claim = p->claim + (now - h->mark) * weight[p->nice + 20];
+    t->claim = t->claim + (now - h->mark) * weight[p->nice + 20];
     h->mark = now;
 }
 
-/* The claim of p, with the turn that it has. */
-word proc_claim(struct proc *p) {
-    if (p->state != RUNNING)
-        return p->claim;
-    return p->claim + (sbi_time() - p->hart->mark) * weight[p->nice + 20];
+/* The claim of t, with the turn that it has. */
+word claim_of(struct thread *t) {
+    if (t->state != RUNNING)
+        return t->claim;
+    return t->claim + (sbi_time() - t->hart->mark) * weight[t->proc->nice + 20];
 }
 
-/* Whether p, which is RUNNABLE, may go on now: while one waits for the disk, no
+/* Whether t, which is RUNNABLE, may go on now: while one waits for the disk, no
    other goes on in the kernel. */
-static word may_run(struct proc *p) {
-    return (word)(disk_waiter == NULL || p == disk_waiter || !p->in_kernel);
+static word may_run(struct thread *t) {
+    return (word)(disk_waiter == NULL || t == disk_waiter || !t->in_kernel);
 }
 
-/* The process that had the least time for how nice it is, and of those the first
+/* The thread that had the least time for how nice it is, and of those the first
    after the last one chosen; or NULL. One whose transfer has ended goes first,
    since others may wait for it to leave the kernel. Sets others to how many more
    there are. */
 static word others;
-static struct proc *choose(void) {
+static struct thread *choose(void) {
     static word last;
     others = 0;
     if (disk_waiter != NULL && disk_waiter->state == RUNNABLE)
         return disk_waiter;
-    struct proc *best = NULL;
+    struct thread *best = NULL;
     word at = last;
-    for (word n = 0; n < proc_top; n++) {
+    for (word n = 0; n < thread_top; n++) {
         at++;
-        if (at >= proc_top)
+        if (at >= thread_top)
             at = 0;
-        struct proc *p = &procs[at];
-        if (p->state != RUNNABLE)
+        struct thread *t = &threads[at];
+        if (t->state != RUNNABLE)
             continue;
-        if (!may_run(p))
+        if (!may_run(t))
             wanted = 1;
         else {
             others++;
-            if (best == NULL || p->claim < best->claim)
-                best = p;
+            if (best == NULL || t->claim < best->claim)
+                best = t;
         }
     }
     if (best != NULL)
-        last = (word)(best - procs);
+        last = (word)(best - threads);
     return best;
 }
 
-/* Whether a process waits that has had clearly less than the current one, which
+/* Whether a thread waits that has had clearly less than the current one, which
    an interrupt stopped: then it need not wait for the end of the turn. */
 word outranked(void) {
-    word mine = proc_claim(myproc()) - CLAIM_QUANTUM / 3;
-    for (word i = 0; i < proc_top; i++) {
-        if (procs[i].state == RUNNABLE && procs[i].claim < mine && may_run(&procs[i]))
+    word mine = claim_of(mythread()) - CLAIM_QUANTUM / 3;
+    for (word i = 0; i < thread_top; i++) {
+        if (threads[i].state == RUNNABLE && threads[i].claim < mine && may_run(&threads[i]))
             return 1;
     }
     return 0;
 }
 
-/* p can go on. One that slept has no claim to the time that others had
+/* t can go on. One that slept has no claim to the time that others had
    meanwhile, but for a turn: so who waits for a key gets its turn at once, and
    who slept long does not keep the hart for itself. */
-void make_ready(struct proc *p) {
-    if (p->claim < least - CLAIM_QUANTUM)
-        p->claim = least - CLAIM_QUANTUM;
-    p->state = RUNNABLE;
-    hart_wake(p);
+void make_ready(struct thread *t) {
+    if (t->claim < least - CLAIM_QUANTUM)
+        t->claim = least - CLAIM_QUANTUM;
+    t->state = RUNNABLE;
+    hart_wake(t);
 }
 
-/* Has p, which is to end, run soon, however much time it had: that frees what it
+/* Has t, which is to end, run soon, however much time it had: that frees what it
    holds. */
-void proc_hurry(struct proc *p) {
-    if (p->claim > least - CLAIM_QUANTUM)
-        p->claim = least - CLAIM_QUANTUM;
+void thread_hurry(struct thread *t) {
+    if (t->claim > least - CLAIM_QUANTUM)
+        t->claim = least - CLAIM_QUANTUM;
 }
 
 /* Keeps the claims small enough for a word: what counts is their distance from
    least, and below it no more than a turn. */
 static void lower_claims(void) {
-    for (word i = 0; i < NPROC; i++) {
-        word claim = procs[i].claim - least;
-        procs[i].claim = claim < -CLAIM_QUANTUM ? -CLAIM_QUANTUM : claim;
+    for (word i = 0; i < thread_top; i++) {
+        word claim = threads[i].claim - least;
+        threads[i].claim = claim < -CLAIM_QUANTUM ? -CLAIM_QUANTUM : claim;
     }
     least = 0;
 }
 
-/* Whether a process runs on some hart. */
+/* Whether a program runs on some hart. */
 static word some_running(void) {
     for (word i = 0; i < hart_count(); i++) {
-        if (hart_at(i)->proc != NULL)
+        if (hart_at(i)->thread != NULL)
             return 1;
     }
     return 0;
 }
 
-/* Runs processes on this hart, forever. With none to run, the hart waits for an
+/* Runs threads on this hart, forever. With none to run, the hart waits for an
    interrupt with interrupts on, and lets others into the kernel: only here does
    the kernel take one. */
 _Noreturn void scheduler(void) {
@@ -259,11 +352,11 @@ _Noreturn void scheduler(void) {
     for (;;) {
         if (least > CLAIM_MOST)
             lower_claims();
-        struct proc *p = choose();
-        if (p != NULL) {
+        struct thread *t = choose();
+        if (t != NULL) {
             if (others > 1)
                 hart_wake_idle();
-            run(p);
+            run(t);
             continue;
         }
         if (disk_waiter == NULL && !some_running())
@@ -284,33 +377,33 @@ _Noreturn void scheduler(void) {
     }
 }
 
-/* Returns to the scheduler. The caller has changed the process's state. */
+/* Returns to the scheduler. The caller has changed the thread's state. */
 void sched(void) {
-    struct proc *p = myproc();
-    p->in_kernel = 1;
-    swtch(&p->ctx, &myhart()->scheduler);
+    struct thread *t = mythread();
+    t->in_kernel = 1;
+    swtch(&t->ctx, &myhart()->scheduler);
 }
 
-/* Lets others run. The process is on its way back to its program, and needs
+/* Lets others run. The thread is on its way back to its program, and needs
    nothing of the kernel. */
 void yield(void) {
-    struct proc *p = myproc();
-    p->state = RUNNABLE;
-    p->in_kernel = 0;
-    swtch(&p->ctx, &myhart()->scheduler);
+    struct thread *t = mythread();
+    t->state = RUNNABLE;
+    t->in_kernel = 0;
+    swtch(&t->ctx, &myhart()->scheduler);
 }
 
-/* The current process comes from its program: waits until the kernel is
+/* The current thread comes from its program: waits until the kernel is
    free. */
 void enter_kernel(void) {
     while (disk_waiter != NULL) {
-        myproc()->state = RUNNABLE;
+        mythread()->state = RUNNABLE;
         sched();
     }
 }
 
 /* It goes back: if others waited for the kernel, they go first, so that a
-   process that reads the disk all the time leaves them their turn. */
+   program that reads the disk all the time leaves them their turn. */
 void leave_kernel(void) {
     if (wanted) {
         wanted = 0;
@@ -318,25 +411,119 @@ void leave_kernel(void) {
     }
 }
 
-/* Sleeps until a wakeup on chan. */
-void sleep(void *chan) {
-    struct proc *p = myproc();
-    p->chan = chan;
-    p->state = SLEEPING;
+/* Sleeps until a wakeup on chan, or until the first tick of the timer after
+   deadline, if that is not 0. */
+void sleep_until(void *chan, word deadline) {
+    struct thread *t = mythread();
+    t->chan = chan;
+    t->rests = deadline;
+    t->state = SLEEPING;
     sched();
-    p->chan = NULL;
+    t->chan = NULL;
+    t->rests = 0;
+}
+
+void sleep(void *chan) {
+    sleep_until(chan, 0);
 }
 
 void wakeup(void *chan) {
-    for (word i = 0; i < proc_top; i++) {
-        struct proc *p = &procs[i];
-        if (p->state == SLEEPING && p->chan == chan)
-            make_ready(p);
+    for (word i = 0; i < thread_top; i++) {
+        struct thread *t = &threads[i];
+        if (t->state == SLEEPING && t->chan == chan)
+            make_ready(t);
     }
 }
 
 struct proc *proc_at(word i) {
     return &procs[i];
+}
+
+struct thread *thread_at(word i) {
+    return &threads[i];
+}
+
+/* Another thread of the current process, which starts where this one is, with
+   sp at stack and tp at tls, and gets 0 from the call. clear is the word to set
+   to 0 when it ends, or 0. Returns its number, or −errno. */
+word thread_new(word stack, word tls, word clear) {
+    struct thread *me = mythread();
+    struct thread *t = allocthread(me->proc, nextpid);
+    if (t == NULL)
+        return -EAGAIN;
+    nextpid++;
+    t->tf = me->tf;
+    t->tf.a0 = 0;
+    t->tf.sp = stack;
+    t->tf.tp = tls;
+    t->clear = clear;
+    t->sigblocked = me->sigblocked;
+    t->claim = claim_of(me);
+    word tid = t->tid;
+    make_ready(t);
+    return tid;
+}
+
+/* Lets go of the files that the current call used. */
+void let_go_files(void) {
+    struct thread *t = mythread();
+    if (t->held[0] == NULL)       /* the first is always taken first */
+        return;
+    for (word i = 0; i < NHELD; i++) {
+        struct file *f = t->held[i];
+        t->held[i] = NULL;
+        if (f != NULL)
+            fileclose(f);
+    }
+}
+
+/* Ends the current thread. The last one ends the process, with status. */
+_Noreturn void thread_end(word status) {
+    struct thread *t = mythread();
+    struct proc *p = t->proc;
+    let_go_files();
+    if (t->clear != 0) {
+        word zero = 0;
+        word at = t->clear;
+        t->clear = 0;
+        copyout(p->space, at, (tryte *)&zero, 3);
+        futex_wake(at, 1);
+    }
+    /* Nothing from here on lets another thread into the kernel. */
+    if (p->threads == 1)
+        kexit(status);
+    p->threads--;
+    if (p->survivor != NULL)
+        wakeup(&p->threads);
+    reals_forget(t);
+    t->reals = 0;
+    t->state = UNUSED;            /* others may have it once the lock is free */
+    sched();
+    panic("thread end");
+}
+
+/* Ends all other threads of the process: where they run, at the call from this
+   hart, and where they sleep, once they are out of the call. A thread that
+   another ends the same way does not return. */
+void alone(void) {
+    struct thread *t = mythread();
+    struct proc *p = t->proc;
+    if (signal_doomed(t))
+        thread_end(0);
+    p->survivor = t;
+    for (word i = 0; p->threads > 1 && i < thread_top; i++) {
+        struct thread *u = &threads[i];
+        if (u->state == UNUSED || u->proc != p || u == t)
+            continue;
+        thread_hurry(u);
+        if (u->state == SLEEPING || u->state == STOPPED)
+            make_ready(u);
+        else if (u->state == RUNNING)
+            hart_poke(u);
+    }
+    while (p->threads > 1)
+        sleep(&p->threads);
+    p->survivor = NULL;
 }
 
 /* p no longer uses the memory of its parent, which waits for that. */
@@ -347,16 +534,18 @@ void give_back(struct proc *p) {
     }
 }
 
-/* fork: a copy of the current process. Returns the child's pid to the
+/* fork: a copy of the current process with the current thread alone. Returns the child's pid to the
    parent; the child returns 0 from the same call.
    If borrow is 1 the child uses the memory of its parent itself, which
    sleeps until the child ends or runs a program, or until SIGKILL (ADR-0082).
    The child starts with sp at stack, if that is not 0. */
 word kfork(word borrow, word stack) {
-    struct proc *p = myproc();
-    struct proc *np = allocproc();
+    struct thread *t = mythread();
+    struct proc *p = t->proc;
+    struct thread *nt;
+    struct proc *np = allocproc(&nt);
     if (np == NULL)
-        return -EAGAIN;
+        return proc_count() == NPROC || threads_full() ? -EAGAIN : -ENOMEM;
     if (borrow) {
         np->space = p->space;
         np->space->ref++;
@@ -364,18 +553,19 @@ word kfork(word borrow, word stack) {
         np->space = space_fork(p->space);
     }
     if (np->space == NULL) {
+        nt->state = UNUSED;
         freeproc(np);
         return -ENOMEM;
     }
-    np->tf = p->tf;
-    np->tf.a0 = 0;
-    if (p->reals) {
-        reals_leave(p);
-        np->reals = 1;
-        memmove_t((tryte *)np->real, (tryte *)p->real, (word)sizeof(p->real));
+    nt->tf = t->tf;
+    nt->tf.a0 = 0;
+    if (t->reals) {
+        reals_leave(t);
+        nt->reals = 1;
+        memmove_t((tryte *)nt->real, (tryte *)t->real, (word)sizeof(t->real));
     }
     if (stack != 0)
-        np->tf.sp = stack;
+        nt->tf.sp = stack;
     for (word i = 0; i < NOFILE; i++) {
         if (p->ofile[i] != NULL)
             np->ofile[i] = filedup(p->ofile[i]);
@@ -384,14 +574,15 @@ word kfork(word borrow, word stack) {
     np->cwd = idup(p->cwd);
     strncpy_k(np->name, p->name, 16);
     np->parent = p;
-    signal_fork(p, np);
+    signal_fork(t, nt);
     cred_fork(p, np);
     np->nice = p->nice;
-    np->claim = proc_claim(p);
-    make_ready(np);
-    word pid = np->pid;
+    nt->claim = claim_of(t);
+    np->state = ALIVE;
     np->borrows = borrow;
-    while (np->borrows && !signal_killed(p))
+    word pid = np->pid;
+    make_ready(nt);
+    while (np->borrows && !signal_killed())
         sleep(&np->borrows);
     return pid;
 }
@@ -413,7 +604,7 @@ static word was_orphaned[NPROC];
 /* Whether a process is stopped: mostly none is, and then no group matters. */
 static word some_stopped(void) {
     for (word i = 0; i < NPROC; i++) {
-        if (procs[i].state == STOPPED)
+        if (procs[i].state == ALIVE && procs[i].halted)
             return 1;
     }
     return 0;
@@ -424,7 +615,7 @@ static word some_stopped(void) {
 static void hang_up_orphans(void) {
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
-        if (p->state == STOPPED && !was_orphaned[i] && orphaned(p->pgid, p->sid)) {
+        if (p->state == ALIVE && p->halted && !was_orphaned[i] && orphaned(p->pgid, p->sid)) {
             signal_group(p->pgid, 1);
             signal_group(p->pgid, 18);
         }
@@ -442,6 +633,8 @@ static word unwanted(struct proc *parent) {
    init ends, the machine stops with init's exit code. */
 _Noreturn void kexit(word status) {
     struct proc *p = myproc();
+    let_go_files();
+    alone();
     if (p == initproc) {
         log_commit();
         /* A signal shows as 128 + its number, as shells report it. */
@@ -466,7 +659,7 @@ _Noreturn void kexit(word status) {
     give_back(p);
     word stopped = some_stopped();
     for (word i = 0; stopped && i < NPROC; i++)
-        was_orphaned[i] = (word)(procs[i].state == STOPPED && orphaned(procs[i].pgid, procs[i].sid));
+        was_orphaned[i] = (word)(procs[i].state == ALIVE && procs[i].halted && orphaned(procs[i].pgid, procs[i].sid));
     if (p->sid == p->pid)
         tty_hangup(p->sid);
     reparent(p);
@@ -484,6 +677,12 @@ _Noreturn void kexit(word status) {
     }
     if (stopped)
         hang_up_orphans();
+    /* Its thread is free, once another has the hart. */
+    struct thread *t = mythread();
+    reals_forget(t);
+    t->reals = 0;
+    p->threads = 0;
+    t->state = UNUSED;
     sched();
     panic("zombie exit");
 }
@@ -548,7 +747,7 @@ word kwait(word pid, word status_addr, word options) {
             return -ECHILD;
         if (how & WNOHANG)
             return 0;
-        if (interrupted(p))
+        if (interrupted())
             return -ERESTART;
         sleep(p);
     }
@@ -566,7 +765,13 @@ word proc_count(void) {
 
 /* The ticks that p has run. */
 word proc_ticks(struct proc *p) {
-    return p->state == RUNNING ? p->cpu + sbi_time() - p->hart->mark : p->cpu;
+    word n = p->cpu;
+    for (word i = 0; i < hart_count(); i++) {
+        struct hart *h = hart_at(i);
+        if (h->thread != NULL && h->thread->proc == p)
+            n = n + sbi_time() - h->mark;
+    }
+    return n;
 }
 
 /* Adds v and a blank to the line at s, whose length is n; returns the new
@@ -591,6 +796,25 @@ static word put_field(char *s, word n, word v) {
     }
     s[n] = ' ';
     return n + 1;
+}
+
+/* The state of p as ps shows it: of its threads the one that is most awake. */
+static char state_of(struct proc *p) {
+    if (p->state == ZOMBIE)
+        return 'Z';
+    if (p->halted)
+        return 'T';
+    char state = 'S';
+    for (word i = 0; i < thread_top; i++) {
+        struct thread *t = &threads[i];
+        if (t->state == UNUSED || t->proc != p)
+            continue;
+        if (t == disk_waiter)
+            state = 'D';
+        else if (t->state == RUNNABLE || t->state == RUNNING)
+            return 'R';
+    }
+    return state;
 }
 
 /* Milliseconds in ticks. */
@@ -619,15 +843,14 @@ word proc_table(word dst, word n, word *off) {
         k = put_field(line, k, p->gid);
         k = put_field(line, k, p->egid);
         k = put_field(line, k, tty_number(p->sid));
-        line[k] = p->state == ZOMBIE ? 'Z' : p->state == STOPPED ? 'T'
-                : p == disk_waiter ? 'D' : p->state == SLEEPING ? 'S' : 'R';
+        line[k] = state_of(p);
         line[k + 1] = ' ';
         k = k + 2;
         k = put_field(line, k, milliseconds(p->born));
         k = put_field(line, k, milliseconds(proc_ticks(p)));
         k = put_field(line, k, p->space != NULL ? space_size(p->space) : 0);
         k = put_field(line, k, p->nice);
-        k = put_field(line, k, p->hart->number);
+        k = put_field(line, k, p->hart);
         for (word c = 0; c < 16 && p->name[c] != 0; c++) {
             /* A name is what a file is called, and may have any octet. */
             line[k] = p->name[c] == '\n' ? '?' : p->name[c];

@@ -167,6 +167,8 @@ char *strerror(int err) {
     case ENOEXEC: return "Exec format error";
     case EBADF: return "Bad file descriptor";
     case ECHILD: return "No child processes";
+    case EBUSY: return "Device or resource busy";
+    case EDEADLK: return "Resource deadlock avoided";
     case EAGAIN: return "Resource temporarily unavailable";
     case ENOMEM: return "Cannot allocate memory";
     case EACCES: return "Permission denied";

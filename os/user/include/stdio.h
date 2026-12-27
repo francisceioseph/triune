@@ -19,6 +19,14 @@ int rename(const char *old, const char *new);
 int renameat(int olddir, const char *old, int newdir, const char *new);
 int remove(const char *path);
 int fflush(FILE *f);
+/* A stream belongs to the thread that locks it until it unlocks it as often. */
+void flockfile(FILE *f);
+int ftrylockfile(FILE *f);
+void funlockfile(FILE *f);
+int getc_unlocked(FILE *f);
+int getchar_unlocked(void);
+int putc_unlocked(int c, FILE *f);
+int putchar_unlocked(int c);
 int fgetc(FILE *f);
 int getc(FILE *f);
 int getchar(void);

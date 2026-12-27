@@ -15,11 +15,35 @@ static void octets_of(tryte *o, word v, word k) {
     }
 }
 
-word sys_exit(void) {
+/* The wait status for the exit code in argument 0. */
+static word exit_status(void) {
     word code = arg(0) % 256;
-    if (code < 0)
-        code = code + 256;
-    kexit(code * 256);
+    return (code < 0 ? code + 256 : code) * 256;
+}
+
+/* exit ends the thread, and exit_group the process. */
+word sys_exit(void) {
+    thread_end(exit_status());
+}
+
+word sys_exit_group(void) {
+    kexit(exit_status());
+}
+
+word sys_gettid(void) {
+    return mythread()->tid;
+}
+
+/* set_tid_address(addr): the word there becomes 0 when the thread ends. Returns
+   its number. */
+word sys_set_tid_address(void) {
+    mythread()->clear = arg(0);
+    return mythread()->tid;
+}
+
+/* tgkill(pid, tid, signal): to one thread of a process. */
+word sys_tgkill(void) {
+    return signal_thread(arg(0), arg(1), arg(2));
 }
 
 word sys_getpid(void) {
@@ -33,11 +57,27 @@ word sys_getppid(void) {
 
 #define CLONE_VM 256
 #define CLONE_VFORK 16384
+#define CLONE_THREAD_FLAGS 4001536 /* 0x3D0F00: VM, FS, FILES, SIGHAND, THREAD, SYSVSEM,
+                                      SETTLS, PARENT_SETTID and CHILD_CLEARTID */
 
 /* clone(flags, stack), with the flags of fork, SIGCHLD and nothing else; or
    with those of posix_spawn, whose child borrows the memory and may start on
-   another stack. */
+   another stack; or with those of pthread_create, for a thread:
+   clone(flags, stack, number, tls, clear), where the word at number gets the
+   number of the thread. */
 word sys_clone(void) {
+    if (arg(0) == CLONE_THREAD_FLAGS) {
+        if (arg(1) <= 0 || arg(2) % 3 != 0 || arg(4) % 3 != 0)
+            return -EINVAL;
+        /* First to see that it can be written: the thread may run at once. */
+        word tid = 0;
+        if (copyout(myproc()->space, arg(2), (tryte *)&tid, 3) < 0)
+            return -EFAULT;
+        tid = thread_new(arg(1), arg(3), arg(4));
+        if (tid > 0)
+            copyout(myproc()->space, arg(2), (tryte *)&tid, 3);
+        return tid;
+    }
     word borrow = (word)(arg(0) == CLONE_VM + CLONE_VFORK + SIGCHLD);
     if ((!borrow && (arg(0) != SIGCHLD || arg(1) != 0)) || arg(1) < 0)
         return -EINVAL;
@@ -212,7 +252,7 @@ word sys_sysinfo(void) {
     octets_of(s, sbi_time() / clock_frequency(), 8);
     octets_of(s + 32, ktotal(), 8);
     octets_of(s + 40, kfree_pages(), 8);
-    octets_of(s + 56, object_idle(), 8);
+    octets_of(s + 56, object_idle() + stacks_idle(), 8);
     octets_of(s + 80, proc_count(), 2);
     octets_of(s + 104, PAGE, 4);
     if (copyout(myproc()->space, arg(0), s, 112) < 0)

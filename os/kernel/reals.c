@@ -1,8 +1,8 @@
-/* reals.c: the registers of real numbers of each process (spec §13.7).
+/* reals.c: the registers of real numbers of each thread (spec §13.7).
 
-   They are off until a process runs an instruction of extension "F", which is
+   They are off until a thread runs an instruction of extension "F", which is
    then illegal: the kernel turns them on, and the instruction runs again. The
-   kernel itself uses none. So the registers of a process stay in the machine
+   kernel itself uses none. So the registers of a thread stay in the machine
    when it traps, and go to its table entry only when another gets its turn and
    they changed; they come back only if a third one used them meanwhile. */
 #include "kernel.h"
@@ -12,7 +12,7 @@
 #define FS_CHANGED 59049
 
 /* Each hart knows whose registers it has, or NULL; they are worth something only
-   if it is also where that process ran last. FS is 1 only while the process that
+   if it is also where that thread ran last. FS is 1 only while the thread that
    runs is this one: whatever takes its turn or its registers away goes through
    reals_leave or reals_forget. */
 
@@ -24,43 +24,43 @@ static word is_real(word w) {
                   || opcode == -294 || opcode == -291);
 }
 
-/* An illegal instruction w of p: returns 1 if it only wanted the registers,
-   which p has from now on, all 0. */
-word reals_begin(struct proc *p, word w) {
-    if (p->reals || !is_real(w))
+/* An illegal instruction w of t: returns 1 if it only wanted the registers,
+   which t has from now on, all 0. */
+word reals_begin(struct thread *t, word w) {
+    if (t->reals || !is_real(w))
         return 0;
-    p->reals = 1;
-    memset_t((tryte *)p->real, 0, (word)sizeof(p->real));
-    reals_forget(p);
+    t->reals = 1;
+    memset_t((tryte *)t->real, 0, (word)sizeof(t->real));
+    reals_forget(t);
     return 1;
 }
 
-/* p, which has the registers, runs no more, or its registers are about to be
-   read: they go to p->real if they changed. */
-void reals_leave(struct proc *p) {
+/* t, which has the registers, runs no more, or its registers are about to be
+   read: they go to t->real if they changed. */
+void reals_leave(struct thread *t) {
     if (reals_state() == 1)
-        reals_store(p->real);
+        reals_store(t->real);
 }
 
-/* p->real is about to change, or p is to have none: what the machine has of p
+/* t->real is about to change, or t is to have none: what the machine has of t
    is worth nothing, even if it changed. */
-void reals_forget(struct proc *p) {
+void reals_forget(struct thread *t) {
     for (word i = 0; i < hart_count(); i++) {
-        if (hart_at(i)->reals == p)
+        if (hart_at(i)->reals == t)
             hart_at(i)->reals = NULL;
     }
     if (myhart()->reals == NULL)
         reals_drop();
 }
 
-/* p, which has the registers, goes back to its program: gives FS, as a part of
+/* t, which has the registers, goes back to its program: gives FS, as a part of
    sstatus. */
-word reals_enter(struct proc *p) {
+word reals_enter(struct thread *t) {
     struct hart *h = myhart();
-    if (h->reals == p)
+    if (h->reals == t)
         return reals_state() == 1 ? FS_CHANGED : FS_UNCHANGED;
-    reals_forget(p);              /* another hart may have old ones */
-    reals_load(p->real);
-    h->reals = p;
+    reals_forget(t);              /* another hart may have old ones */
+    reals_load(t->real);
+    h->reals = t;
     return FS_UNCHANGED;
 }

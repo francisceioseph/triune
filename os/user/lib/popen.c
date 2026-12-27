@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "thread.h"
 
 extern char **environ;
 
@@ -17,6 +18,7 @@ struct command {
 };
 
 static struct command *commands;
+static word commands_lock;
 
 FILE *popen(const char *command, const char *mode) {
     int reads = mode[0] == 'r';
@@ -61,23 +63,28 @@ FILE *popen(const char *command, const char *mode) {
         errno = e;
         return NULL;
     }
+    HOLD(commands_lock);
     c->next = commands;
     commands = c;
+    RELEASE(commands_lock);
     return c->stream;
 }
 
 int pclose(FILE *stream) {
+    HOLD(commands_lock);
     struct command **at = &commands;
     while (*at && (*at)->stream != stream)
         at = &(*at)->next;
     struct command *c = *at;
+    if (c != NULL)
+        *at = c->next;
+    RELEASE(commands_lock);
     if (c == NULL) {
         errno = ECHILD;
         return -1;
     }
     pid_t pid = c->pid;
     int status;
-    *at = c->next;
     free(c);
     fclose(stream);
     while (waitpid(pid, &status, 0) < 0) {

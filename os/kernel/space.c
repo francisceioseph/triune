@@ -45,15 +45,51 @@ struct space *space_new(void) {
     return NULL;
 }
 
+/* Pages that no table names any more, but that another hart may still find: it
+   keeps what it read of a table until a fence. */
+#define NLEFT 81
+static word left[NLEFT];
+static word nleft;
+
+/* Makes every hart forget what it knows of the tables, and gives the pages back
+   that waited for it. */
+static void fence_all(void) {
+    sfence_all();
+    while (nleft > 0) {
+        nleft--;
+        kfree(left[nleft]);
+    }
+}
+
+/* The same after a change to s, which mostly no other hart uses. */
+static void fence(struct space *s) {
+    if (nleft > 0 || hart_elsewhere(s))
+        fence_all();
+    else
+        sfence();
+}
+
+static void leave_page(word pa) {
+    if (nleft == NLEFT)
+        fence_all();
+    left[nleft] = pa;
+    nleft++;
+}
+
 /* Gives back the pages of start … end − 1. */
 static void unmap(struct space *s, word start, word end) {
+    word used = hart_elsewhere(s);
     while (start < end) {
         word n = run_of(start, end);
         word *e = walk(s->root, start, 0);
         for (word i = 0; i < n && e != NULL; i++) {
             if (e[i] != 0) {
-                kfree(PAGE_OF(e[i]));
+                word pa = PAGE_OF(e[i]);
                 e[i] = 0;
+                if (used)
+                    leave_page(pa);
+                else
+                    kfree(pa);
             }
         }
         start = start + n * PAGE;
@@ -183,7 +219,7 @@ struct space *space_fork(struct space *s) {
         struct region *r = &s->region[i];
         if (space_add(n, r) < 0) {
             space_put(n);
-            sfence_all();
+            fence(s);
             return NULL;
         }
         word va = r->start;
@@ -205,7 +241,7 @@ struct space *space_fork(struct space *s) {
             va = va + k * PAGE;
         }
     }
-    sfence_all();                 /* the pages that s could write */
+    fence(s);                     /* the pages that s could write */
     return n;
 }
 
@@ -289,7 +325,23 @@ word space_fault(struct space *s, word va, word access) {
     }
     if (p->majflt == reads)
         p->minflt++;
-    sfence_all();
+    fence(s);
+    return 0;
+}
+
+/* What names the word at va for all who may see it: the object of its region and
+   where it is there, if they share it, or else the space and va. Returns −EFAULT
+   if there is none. */
+word space_place(struct space *s, word va, void **base, word *at) {
+    struct region *r = region_at(s, va);
+    if (r == NULL)
+        return -EFAULT;
+    *base = s;
+    *at = va;
+    if (r->shared && r->object != NULL) {
+        *base = r->object;
+        *at = r->first * PAGE + va - r->start;
+    }
     return 0;
 }
 
@@ -385,7 +437,7 @@ word space_unmap(struct space *s, word start, word end) {
     word i = region_after(s, start);
     while (i < s->regions && s->region[i].start < end)
         take_away(s, i);
-    sfence_all();
+    fence(s);
     return 0;
 }
 
@@ -446,7 +498,7 @@ word space_protect(struct space *s, word start, word end, word flags) {
         }
     }
     join(s);
-    sfence_all();
+    fence(s);
     return err;
 }
 
@@ -482,7 +534,7 @@ void space_forget(struct object *o, word first) {
             unmap(s, at > r->start ? at : r->start, r->end);
         }
     }
-    sfence_all();
+    fence_all();
 }
 
 /* The pages of s, whether they are there yet or not. */

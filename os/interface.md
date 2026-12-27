@@ -109,18 +109,23 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 82 | `fsync` | fd | 0, once the disk holds every change made before the call, what mappings wrote to the file included; `EINVAL` for a pipe or a device; `EIO` |
 | 83 | `fdatasync` | fd | as `fsync` |
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); the caller MUST own the file, else `EPERM`, or, for now only, be allowed to write to it, else `EACCES`; `UTIME_OMIT` (1 073 741 822) leaves it; a path of 0 means the file of the descriptor; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
-| 93, 94 | `exit`, `exit_group` | status | does not return |
+| 93 | `exit` | status | does not return; ends the thread, and with the last one the process |
+| 94 | `exit_group` | status | does not return; ends the process |
+| 96 | `set_tid_address` | address | the thread's number; when the thread ends, the kernel puts 0 in the word at address and wakes one that waits there |
+| 98 | `futex` | address, operation, value, timeout | see [Threads](#threads) |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
 | 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, 1 (`CLOCK_MONOTONIC`), the time since the machine started, or 2 (`CLOCK_PROCESS_CPUTIME_ID`), the time that the process ran; `EINVAL` for any other clock |
 | 123 | `sched_getaffinity` | pid, size, address | 8, after writing 8 octets with a bit set for each hart; a process may run on all of them; `EINVAL` if size is less than 8 |
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31, `EPERM` if none of them may get it: a process may signal those whose real or saved user is its real or effective one, and user 0 all |
+| 131 | `tgkill` | process, thread, signal | 0; sends the signal to that thread |
 | 132 | `sigaltstack` | new, old | 0; writes the `stack_t` (§5) at old and sets it from new, each unless it is 0; `EPERM` while a handler runs on it, `ENOMEM` for a size under 2048 (`MINSIGSTKSZ`), `EINVAL` for flags other than 0 and `SS_DISABLE` (2) |
 | 133 | `rt_sigsuspend` | set, size | `EINTR`, once a handler has run, with set blocked meanwhile; size MUST be 8 |
 | 134 | `rt_sigaction` | signal, act, oldact, size | 0; `struct sigaction` (§5); a handler MUST come with `SA_RESTORER` (0x04000000) and a restorer that calls `rt_sigreturn`; `EINVAL` for `SIGKILL` and `SIGSTOP`; size MUST be 8 |
 | 135 | `rt_sigprocmask` | how, set, oldset, size | 0; how 0 blocks, 1 unblocks, 2 sets; `SIGKILL` and `SIGSTOP` cannot be blocked; size MUST be 8 |
 | 136 | `rt_sigpending` | set, size | 0; writes the signals that wait because the process blocks them; size MUST be 8 |
+| 137 | `rt_sigtimedwait` | set, info, timeout, size | waits for a signal of set, which the caller blocks, and takes it: returns its number, and writes its `siginfo_t` (§5) at info if that is not 0; `EAGAIN` after the `timespec` at timeout, if that is not 0; `EINTR` after a handler; size MUST be 8 |
 | 139 | `rt_sigreturn` | | returns from a handler, through the frame the kernel left at `sp` |
 | 140 | `setpriority` | which, who, nice | 0; sets how nice processes are: which 0 is the process who, 1 the group and 2 the user, and who 0 those of the caller; the value is brought into −20 … 19; `ESRCH` if there is none, `EPERM` for a process of another user, and `EACCES` for one that would be less nice, both unless the effective user is 0 |
 | 141 | `getpriority` | which, who | 20 less the lowest nice value among them, so 1 … 40; the C library gives the value itself |
@@ -139,6 +144,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 173 | `getppid` | | its parent's id, or 0 |
 | 174, 175 | `getuid`, `geteuid` | | the real user, the effective user |
 | 176, 177 | `getgid`, `getegid` | | the real group, the effective group |
+| 178 | `gettid` | | the thread's number |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
 | 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048) and `SOCK_CLOEXEC` (524 288) added; protocol 0, else `EPROTONOSUPPORT` |
 | 199 | `socketpair` | domain, type, protocol, address of two `int` | 0; two sockets, connected |
@@ -153,7 +159,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 242 | `accept4` | fd, flags | a socket connected to the first in the queue, for which it waits; flags may hold `SOCK_NONBLOCK` and `SOCK_CLOEXEC` |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 215 | `munmap` | address, length | 0; takes away the pages from the address, a multiple of 2187, on; those that are not there are no error |
-| 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. Other flags are `EINVAL` |
+| 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. With 4 001 536 it makes a thread (see [Threads](#threads)). Other flags are `EINVAL` |
 | 221 | `execve` | path, argv, envp | does not return on success; envp may be 0, an empty environment. `E2BIG` past the limit of §6; `ETXTBSY` for a file that is open for writing; `EACCES` for one that the caller may not run |
 | 222 | `mmap` | address, length, protection, flags, fd, offset | the address of the mapping; see *Mapped memory* |
 | 226 | `mprotect` | address, length, protection | 0; `ENOMEM` if some page is not there, `EACCES` to write to a shared file that was not open for writing |
@@ -170,6 +176,24 @@ Any other number returns `ENOSYS`.
 Processes run on all harts at once ([ADR-0113](../docs/adr/0113-one-lock-and-a-fair-scheduler.md)). A system call is over for all of them when it returns: no process sees a part of what a call of another does, except where §3 says so.
 
 Where more processes want to run than there are harts, they share them. A process that is nicer than another by *n* gets 1.25*ⁿ* times less. A process that waited runs soon after what it waited for has come. `fork` and `execve` keep the nice value, which is 0 for the first process.
+
+### Threads
+
+A process starts with one thread, whose number is the id of the process. More are made by `clone(flags, stack, number, tls, clear)`, with flags 4 001 536: `CLONE_VM`, `CLONE_FS`, `CLONE_FILES`, `CLONE_SIGHAND`, `CLONE_THREAD`, `CLONE_SYSVSEM`, `CLONE_SETTLS`, `CLONE_PARENT_SETTID` and `CLONE_CHILD_CLEARTID` of Linux ([ADR-0114](../docs/adr/0114-threads.md)). The new thread starts after the `ECALL` with the registers of the caller, but `a0` = 0, `sp` at stack and `tp` = tls. The caller gets its number, which is also in the word at number before the new thread runs. When the thread ends, the kernel puts 0 in the word at clear and wakes one that waits there. The addresses are multiples of 3.
+
+The threads of a process share all but what is here: the registers, the blocked signals, the stack of `sigaltstack`, and the signals sent to one of them. They run on all harts at once, and each has a share as a process does.
+
+`futex` lets threads wait on a word of memory, at a multiple of 3. The operation is one of these, plus 128 (`FUTEX_PRIVATE_FLAG`) if wanted, which changes nothing:
+
+| Operation | Effect |
+|-----------|--------|
+| 0, `FUTEX_WAIT` | if the word is value, waits until a wake, or for the time of the `timespec` at timeout if that is not 0; `EAGAIN` if the word is not value |
+| 1, `FUTEX_WAKE` | wakes up to value of those who wait on the word, the first ones first; returns how many |
+| 9, `FUTEX_WAIT_BITSET` | as 0, until the time at timeout by the clock 1, or by the clock 0 with 256 (`FUTEX_CLOCK_REALTIME`) added |
+
+No wake is lost between the look at the word and the wait. Waiting returns 0, `ETIMEDOUT`, or `EINTR` after a handler without `SA_RESTART`; who waited MUST look at the word again. A word is known by its place in memory, so processes that share it can wake each other.
+
+A signal sent to a process acts on one of its threads that does not block it. If all block it, it is pending for the process. A fault, and `SIGPIPE`, is sent to the thread that causes it. Stopping, going on and ending are of the whole process. `execve`, `exit_group` and a signal that ends the process end its other threads first; `execve` leaves one, with the id of the process as its number. The child of `fork` has one thread, a copy of the caller.
 
 ### Mapped memory
 
@@ -499,6 +523,8 @@ The message of `sendmsg` and `recvmsg` is not octets but five words: the address
 | Limit | Value |
 |-------|------:|
 | processes | 32 |
+| threads, of all processes | 81 |
+| regions of the memory of a process | 81 |
 | open descriptors per process | 32 |
 | open files in the system | 128 |
 | pseudo-terminals | 8 |

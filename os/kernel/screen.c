@@ -422,7 +422,7 @@ word pointerread(word dst, word n, word nonblock) {
     while (er == ew) {
         if (nonblock)
             return -EAGAIN;
-        if (interrupted(p))
+        if (interrupted())
             return -ERESTART;
         sleep(&er);
     }

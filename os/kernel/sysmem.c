@@ -78,7 +78,7 @@ word sys_mmap(void) {
     struct space *s = myproc()->space;
     word n = arg(1);
     word flags = arg(3);
-    word offset = myproc()->tf.t0;
+    word offset = mythread()->tf.t0;
     word kind = flags % 4;
     word fixed = flags / MAP_FIXED % 2;
     word anonymous = flags / MAP_ANONYMOUS % 2;

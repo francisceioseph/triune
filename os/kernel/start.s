@@ -303,9 +303,7 @@ wfi:
 
 ; ----- the harts -----
 
-        .global myhart, w_tp, clear_call, atomic_add
-myhart: MV      a0, tp
-        RET
+        .global w_tp, clear_call, atomic_add
 w_tp:   MV      tp, a0
         RET
 ; Ends the S software interrupt.

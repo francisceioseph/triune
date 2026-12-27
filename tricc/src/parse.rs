@@ -2854,7 +2854,8 @@ impl Parser {
         }
     }
 
-    /// The `va_list` built-ins of spec §11.7, if `name` is one.
+    /// The built-ins of spec §11.7 with a syntax of their own, if `name` is one:
+    /// those of `va_list`, and the thread pointer.
     fn va_builtin(&mut self, name: &str, pos: &Pos) -> Result<Option<Expr>> {
         Ok(Some(match name {
             "__builtin_va_start" => self.va_start(pos)?,
@@ -2865,6 +2866,12 @@ impl Parser {
                 self.expect(")")?;
                 Self::check_va_list(&ap)?;
                 Expr::new(ExprKind::Nop, basic::void(), pos.clone())
+            }
+            "__builtin_thread_pointer" => {
+                self.expect("(")?;
+                self.expect(")")?;
+                let ty = Rc::new(Type::Ptr(basic::void()));
+                Expr::new(ExprKind::ThreadPointer, ty, pos.clone())
             }
             "__builtin_va_copy" => {
                 self.expect("(")?;

@@ -1411,6 +1411,7 @@ impl Gen {
                 self.store_place(&p, &ap.ty, Val::W(next));
                 v
             }
+            ExprKind::ThreadPointer => Val::W(self.value(|dst| Inst::ThreadPointer { dst })),
             ExprKind::Nop => Val::None,
         })
     }

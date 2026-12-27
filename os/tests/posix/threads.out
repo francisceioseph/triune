@@ -1,0 +1,24 @@
+mutex: 3200, results 28
+recursive: 0 0 0, 0 0 0, Operation not permitted
+errorcheck: Resource deadlock avoided, Device or resource busy
+timedlock: Connection timed out
+queue: 300 taken, sum 44850
+timedwait: Connection timed out
+rwlock: 200 written, 0 torn; 0, Device or resource busy
+barrier: 20 serial, 0 early; once: 1
+semaphore: 0 left, -1 Connection timed out
+semaphore of two processes: ok
+own: 4, destroyed 10
+exit: exited, cleanup bca
+detached: 100
+at once: 32 or more, then Resource temporarily unavailable
+malloc: 4; lines: 160; 0 /home/me
+kill: taken by the one that does not block it: 1
+pthread_kill: 1
+sigwait: 1; then -1 Resource temporarily unavailable
+a process of three: stops 1, goes on 1, ends by 15
+exec: 2
+exit: 7
+a stack that grows too far: 1
+fork and spawn: 53 53 53
+the last one ends the process

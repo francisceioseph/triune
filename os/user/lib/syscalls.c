@@ -19,8 +19,6 @@
 typedef __tword word;
 word __syscall(word n, word a, word b, word c, word d, word e);
 
-int errno;
-
 static long ret(word r) {
     if (r < 0) {
         errno = (int)-r;
@@ -106,10 +104,6 @@ int pipe2(int fds[2], int flags) {
 
 int pipe(int fds[2]) {
     return pipe2(fds, 0);
-}
-
-pid_t fork(void) {
-    return (pid_t)ret(__syscall(220, 17, 0, 0, 0, 0));
 }
 
 int execve(const char *path, char *const argv[], char *const envp[]) {
@@ -210,7 +204,7 @@ int execvp(const char *file, char *const argv[]) {
 }
 
 _Noreturn void _exit(int status) {
-    __syscall(93, status, 0, 0, 0, 0);
+    __syscall(94, status, 0, 0, 0, 0);
     for (;;) {
     }
 }

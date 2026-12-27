@@ -326,7 +326,7 @@ word sys_connect(void) {
             break;
         else if (f->nonblock)
             err = -EAGAIN;
-        else if (interrupted(p))
+        else if (interrupted())
             err = -ERESTART;
         else
             sleep(&l->most);
@@ -373,7 +373,7 @@ word sys_accept4(void) {
     while (s->queue == NULL) {
         if (f->nonblock)
             return -EAGAIN;
-        if (interrupted(myproc()))
+        if (interrupted())
             return -ERESTART;
         sleep(&s->queue);
     }

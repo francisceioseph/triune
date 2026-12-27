@@ -247,6 +247,8 @@ pub enum ExprKind {
     VaStart(Box<Expr>),
     /// `__builtin_va_arg(ap, type)`: reads the next argument.
     VaArg(Box<Expr>),
+    /// `__builtin_thread_pointer()`: what `tp` holds.
+    ThreadPointer,
     /// The result of a statement expression is not supported; this node is
     /// a no-op of type `void` (`__builtin_va_end`).
     Nop,
@@ -652,6 +654,7 @@ pub fn expr(e: &Expr) -> String {
         }
         ExprKind::VaStart(a) => format!("va_start {}", expr(a)),
         ExprKind::VaArg(a) => format!("va_arg {}", expr(a)),
+        ExprKind::ThreadPointer => "thread pointer".into(),
         ExprKind::Nop => "nop".into(),
     };
     format!("({inner}):{}", e.ty)

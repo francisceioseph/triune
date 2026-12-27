@@ -1,7 +1,8 @@
 /* <errno.h>: Linux's error values, which Triune OS returns (ADR-0028). */
 #ifndef _ERRNO_H
 #define _ERRNO_H
-extern int errno;
+int *__errno(void);              /* each thread has its own (ADR-0114) */
+#define errno (*__errno())
 #define EPERM 1
 #define ENOENT 2
 #define ESRCH 3
@@ -13,10 +14,10 @@ extern int errno;
 #define EBADF 9
 #define ECHILD 10
 #define EAGAIN 11
-#define EWOULDBLOCK EAGAIN
 #define ENOMEM 12
 #define EACCES 13
 #define EFAULT 14
+#define EBUSY 16
 #define EEXIST 17
 #define ENODEV 19
 #define ENOTDIR 20
@@ -30,17 +31,13 @@ extern int errno;
 #define ENOSPC 28
 #define ESPIPE 29
 #define EPIPE 32
-#define EDOM 33 /* of <math.h>: no system call gives it */
 #define ERANGE 34
+#define EDEADLK 35
 #define ENAMETOOLONG 36
-#define ELOOP 40
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define ELOOP 40
 #define EOVERFLOW 75
-#define EILSEQ 84 /* of <wchar.h>: an octet that is of no character */
-#define ENOTSUP 95
-#define EOPNOTSUPP ENOTSUP
-/* Of sockets (ADR-0098); some are only for programs written for others. */
 #define ENOTSOCK 88
 #define EDESTADDRREQ 89
 #define EMSGSIZE 90
@@ -48,6 +45,7 @@ extern int errno;
 #define ENOPROTOOPT 92
 #define EPROTONOSUPPORT 93
 #define ESOCKTNOSUPPORT 94
+#define ENOTSUP 95
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98
 #define EADDRNOTAVAIL 99
@@ -61,4 +59,9 @@ extern int errno;
 #define ECONNREFUSED 111
 #define EALREADY 114
 #define EINPROGRESS 115
+#define EWOULDBLOCK EAGAIN
+#define EDOM 33 /* of <math.h>: no system call gives it */
+#define EILSEQ 84 /* of <wchar.h>: an octet that is of no character */
+#define EOPNOTSUPP ENOTSUP
+/* Of sockets (ADR-0098); some are only for programs written for others. */
 #endif

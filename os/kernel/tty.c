@@ -282,7 +282,7 @@ static word key_signal(struct tty *t, word c) {
 static word may_use(struct tty *t, struct proc *p, word s) {
     if (t->session == 0 || p->sid != t->session || t->foreground == 0 || p->pgid == t->foreground)
         return 0;
-    if (signal_refused(p, s))
+    if (signal_refused(s))
         return s == SIGTTOU ? 0 : -EIO;
     if (orphaned(p->pgid, p->sid))
         return -EIO;
@@ -448,7 +448,7 @@ static word read_raw(struct tty *t, struct proc *p, word dst, word n, word nonbl
                 break;
             if (deadline != 0 && sbi_time() >= deadline)
                 break;
-            if (interrupted(p)) {
+            if (interrupted()) {
                 if (got > 0)
                     break;
                 return -ERESTART;
@@ -487,7 +487,7 @@ word tty_read(struct tty *t, word dst, word n, word nonblock) {
         while (t->r == t->w) {
             if (t->ended)
                 return want - n;
-            if (interrupted(p))
+            if (interrupted())
                 return want > n ? want - n : -ERESTART;
             if (nonblock)
                 return want > n ? want - n : -EAGAIN;
@@ -538,7 +538,7 @@ word tty_write(struct tty *t, word src, word n, word nonblock) {
             while (t != &console && (t->masters == 0 || !room(t))) {
                 if (t->masters == 0)
                     return done > 0 ? done : -EIO;
-                if (interrupted(p))
+                if (interrupted())
                     return done > 0 ? done : -ERESTART;
                 if (nonblock)
                     return done > 0 ? done : -EAGAIN;
@@ -814,7 +814,7 @@ word pty_read(struct tty *t, word dst, word n, word nonblock) {
     while (t->ow == t->or) {
         if (pty_over(t))
             return -EIO;
-        if (interrupted(p))
+        if (interrupted())
             return -ERESTART;
         if (nonblock)
             return -EAGAIN;
@@ -853,7 +853,7 @@ word pty_write(struct tty *t, word src, word n, word nonblock) {
         while (tty_full(t) && key_signal(t, (word)c) == 0) {
             if (done > 0)
                 return done;
-            if (interrupted(p))
+            if (interrupted())
                 return -ERESTART;
             if (nonblock)
                 return -EAGAIN;

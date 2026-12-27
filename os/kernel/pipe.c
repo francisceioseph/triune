@@ -112,7 +112,7 @@ word pipe_wait(struct pipe *pi, word nonblock) {
     while (pi->readopen && pi->nread == pi->nwrite && pi->writeopen) {
         if (nonblock)
             return -EAGAIN;
-        if (interrupted(myproc()))
+        if (interrupted())
             return -ERESTART;
         sleep(&pi->nread);
     }
@@ -129,7 +129,7 @@ word pipe_room(struct pipe *pi, word n, word nonblock) {
     while (pi->readopen && pi->writeopen && pi->nwrite + least_of(n) > pi->nread + PIPESIZE) {
         if (nonblock)
             return -EAGAIN;
-        if (interrupted(myproc()))
+        if (interrupted())
             return -ERESTART;
         wakeup(&pi->nread);
         sleep(&pi->nwrite);
@@ -153,7 +153,7 @@ word pipewrite(struct pipe *pi, word src, word n, word nonblock, word quiet) {
             err = -EPIPE;
             break;
         }
-        if (interrupted(p)) {
+        if (interrupted()) {
             err = -ERESTART;
             break;
         }

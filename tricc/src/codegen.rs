@@ -863,6 +863,11 @@ impl Emitter<'_> {
                 self.line(format!("ADDI {rd}, sp, {}", self.frame - 18));
                 self.written(*dst);
             }
+            Inst::ThreadPointer { dst } => {
+                let rd = self.target(*dst);
+                self.line(format!("MV {rd}, tp"));
+                self.written(*dst);
+            }
             Inst::Real { .. }
             | Inst::Fcmp { .. }
             | Inst::Ftow { .. }

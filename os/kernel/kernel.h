@@ -14,6 +14,8 @@ typedef __tryte tryte;
 /* Sizes and limits. */
 #define PAGE 2187                 /* trytes in a page and in a block (spec §8.2) */
 #define NPROC 32                  /* processes */
+#define NTHREAD 81                /* threads, of all processes */
+#define NHELD 3                   /* files that one call uses */
 #define NHART 9                   /* harts (spec §9.6) */
 #define NOFILE 32                 /* open files per process */
 #define NFILE 128                 /* open files in the system */
@@ -26,7 +28,7 @@ typedef __tryte tryte;
 #define SOCKPATH 108              /* octets of a socket's name */
 #define NINODE (NFILE + NPROC + NOBJECT + NSOCK + 12)
 #define NSPACE (NPROC + 1)        /* address spaces: execve makes one before it frees one */
-#define NREGION 48                /* regions of an address space */
+#define NREGION 81                /* regions of an address space */
 #define NOBJECT 81                /* programs with pages in memory, and mappings that
                                      processes share */
 #define EXEC_HEADER 168           /* octets of an executable's header (spec §12.6) */
@@ -36,11 +38,16 @@ typedef __tryte tryte;
 #define OPDATA 12                 /* of which a write fills with data */
 #define NBUF 81                   /* blocks in the cache: more than LOGSIZE */
 #define REALS 52                  /* words of the 26 registers of real numbers */
-#define KSTACK 6552               /* trytes of kernel stack per process, a multiple of 24 */
+#define KSTACK 6552               /* trytes of kernel stack of a hart, a multiple of 24 */
 #define ARG_MAX 8192              /* octets of execve's strings, with their 0s, and of
                                      the pointers to them (ADR-0074) */
 #define MAXPATH 1024              /* octets in a path, with its 0 */
 #define QUANTUM 20000             /* ticks between preemptions */
+
+/* The kernel stacks of threads, below the kernel half (ADR-0114): root entry −1.
+   Each has 4 pages of addresses, the first with nothing in it. */
+#define KSTACKS (-1163057535)     /* the lowest */
+#define KSTACK_PAGES 3
 
 /* The user half of an address space (ADR-0028). */
 #define USER_BASE 0h3000000       /* 1 162 261 467: where programs are linked */
@@ -60,6 +67,7 @@ typedef __tryte tryte;
 #define PTE_A 729
 #define PTE_D 2187
 #define PTE_KERNEL 2956           /* V R W X A D: the kernel half, one superpage */
+#define PTE_STACK 2929            /* V R W A D: a page of a kernel stack */
 #define PTE_TEXT 841              /* V R X U A */
 #define PTE_DATA 3010             /* V R W U A D */
 #define PTE_READ 814              /* V R U A: data that others hold too, or only read */
@@ -78,6 +86,7 @@ typedef __tryte tryte;
 #define EBADF 9
 #define ECHILD 10
 #define EAGAIN 11
+#define ETIMEDOUT 110
 #define ENOMEM 12
 #define EACCES 13
 #define EFAULT 14
@@ -149,7 +158,7 @@ void intr_on(void);
 void intr_off(void);
 void wfi(void);
 struct hart;
-struct hart *myhart(void);
+#define myhart() ((struct hart *)__builtin_thread_pointer())
 void w_tp(struct hart *h);
 void clear_call(void);
 void hart_entry(void);
@@ -191,6 +200,7 @@ word ktotal(void);
 
 /* vm.c */
 word kvm_satp(void);
+word *kstack_entry(word va);
 void kvminit(void);
 word *walk(word root, word va, word alloc);
 word uvmcreate(void);
@@ -232,6 +242,7 @@ word space_free(struct space *s, word start, word end);
 word space_add(struct space *s, const struct region *r);
 word space_fault(struct space *s, word va, word access);
 word space_page(struct space *s, word va, word access);
+word space_place(struct space *s, word va, void **base, word *at);
 word space_brk(struct space *s, word want);
 word space_unmap(struct space *s, word start, word end);
 word space_room(struct space *s, word n);
@@ -260,14 +271,15 @@ void object_forget(word inum);
 
 /* hart.c */
 struct proc;
+struct thread;
 struct hart {
     word number;
     word stack;                   /* the top of the stack of its scheduler */
-    struct proc *proc;            /* what it runs, or NULL */
+    struct thread *thread;        /* what it runs, or NULL */
     struct context scheduler;
     word mark;                    /* until when its time is given out */
     word idle;                    /* it waits for an interrupt, and no one called it */
-    struct proc *reals;           /* whose real numbers its registers hold, or NULL */
+    struct thread *reals;         /* whose real numbers its registers hold, or NULL */
 };
 word hart_count(void);
 struct hart *hart_at(word i);
@@ -277,8 +289,9 @@ _Noreturn void hart_main(void);
 void kernel_lock(void);
 void kernel_unlock(void);
 word hart_wake_idle(void);
-void hart_wake(struct proc *p);
-void hart_poke(struct proc *p);
+void hart_wake(struct thread *t);
+void hart_poke(struct thread *t);
+word hart_elsewhere(struct space *s);
 void sfence_all(void);
 
 /* proc.c */
@@ -287,47 +300,75 @@ void sfence_all(void);
 #define SLEEPING 2
 #define RUNNABLE 3
 #define RUNNING 4
-#define ZOMBIE 5
-#define STOPPED 6
+#define ZOMBIE 5                  /* a process: it ended, and its parent has not asked */
+#define STOPPED 6                 /* a thread, by a signal */
+#define ALIVE 7                   /* a process */
 struct file;
 struct inode;
 #define NSIG 32                   /* signals 1 … 31 */
+/* The signals sent to a process, or to one thread of it: a set whose digit s − 1
+   is signal s, and what siginfo_t says of each. */
+struct sent {
+    word pending;
+    word code[NSIG], from[NSIG], user[NSIG], value[NSIG];
+};
+
+/* What runs: a program counter, registers and a stack in the kernel, and what
+   POSIX gives to each thread (ADR-0114). */
+struct thread {
+    word state, tid;
+    struct proc *proc;
+    void *chan;                   /* asleep: what for, */
+    word rests;                   /* and until when at most, or 0 */
+    word in_kernel;               /* it stopped in the middle of a call or a fault */
+    word kstack_top;              /* the stack is there from the first use on */
+    word has_stack;
+    struct trapframe tf;
+    struct context ctx;
+    struct hart *hart;            /* where it runs, or ran last */
+    word claim;                   /* the time that it had, more for a nice one */
+    word reals;                   /* it uses the registers of real numbers, */
+    word real[REALS];             /* which are here when they are not in the machine */
+    word first;                   /* a0 of the call that runs, to start it again */
+    word again;                   /* −1 × what the call returned, if ERESTART… */
+    word resumed;                 /* the call that runs was started again, */
+    word until;                   /* and waits until this tick */
+    struct sent sent;
+    word sigblocked;              /* a set of signals */
+    word sigsaved, sigsuspended;  /* the blocked set rt_sigsuspend replaced */
+    word awaits;                  /* what rt_sigtimedwait waits for */
+    word altstack, altsize;       /* where handlers with SA_ONSTACK run; altsize 0 for none */
+    struct file *held[NHELD];     /* what the call that runs uses, whoever closes it */
+    word clear;                   /* the word to set to 0 at the end, or 0 */
+    void *futex;                  /* in futex: the space or the object of the word, */
+    word at;                      /* where it is there, */
+    word turn;                    /* and who came first */
+};
+
+/* What threads share: memory, files, a user, handlers of signals. */
 struct proc {
-    word state, pid, xstate, chan_set;
-    void *chan;
+    word state, pid, xstate;
+    word threads;                 /* how many it has */
+    struct thread *survivor;      /* all others are to end: it runs a program or ends */
     struct proc *parent;
     struct space *space;
-    word in_kernel;               /* it stopped in the middle of a call or a fault */
     word borrows;                 /* it runs in its parent's memory, which waits */
     word minflt, majflt;          /* faults that gave a page, without and with the disk */
     word cminflt, cmajflt;        /* those of the children waited for, and theirs */
     word cpu, ccpu;               /* the ticks that it ran, and its children's as above */
     word born;                    /* when it began, in ticks */
-    word kstack_top;
-    struct trapframe tf;
-    struct context ctx;
-    struct hart *hart;            /* where it runs, or ran last */
-    word rests;                   /* in nanosleep: until when */
+    word hart;                    /* where a thread of it ran last */
     word nice;                    /* −20 … 19: how little it wants the processor */
-    word claim;                   /* the time that it had, more for a nice one */
-    word reals;                   /* it uses the registers of real numbers, */
-    word real[REALS];             /* which are here when they are not in the machine */
     struct file *ofile[NOFILE];
     char cloexec[NOFILE];         /* close it when a program runs */
     struct inode *cwd;
     char name[16];
     word pgid, sid;               /* the process group and the session */
     word ran;                     /* it has run a program since the fork */
+    word halted;                  /* a signal stopped it */
     word stopped;                 /* news for wait4: the signal that stopped it, −1 if it
                                      goes on again, or 0 */
-    word first;                   /* a0 of the call that runs, to start it again */
-    word again;                   /* −1 × what the call returned, if ERESTART… */
-    word resumed;                 /* the call that runs was started again, */
-    word until;                   /* and waits until this tick */
-    word sigcode[NSIG], sigfrom[NSIG], siguser[NSIG], sigvalue[NSIG]; /* of siginfo_t */
-    word sigpending, sigblocked;  /* sets of signals: digit s − 1 is signal s */
-    word sigsaved, sigsuspended;  /* the blocked set rt_sigsuspend replaced */
-    word altstack, altsize;       /* where handlers with SA_ONSTACK run; altsize 0 for none */
+    struct sent sent;
     word sighandler[NSIG], sigflags[NSIG], sigrestorer[NSIG], sigmask[NSIG];
     word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
     word uid, euid, suid;         /* the real, effective and saved user */
@@ -336,7 +377,7 @@ struct proc {
 };
 struct proc *myproc(void);
 void procinit(void);
-struct proc *allocproc(void);
+struct proc *allocproc(struct thread **first);
 void freeproc(struct proc *p);
 void userinit(void);
 _Noreturn void scheduler(void);
@@ -346,9 +387,10 @@ void enter_kernel(void);
 void leave_kernel(void);
 #define CLAIM_QUANTUM (729 * QUANTUM) /* a turn of a process that is not nice */
 void sleep(void *chan);
-void make_ready(struct proc *p);
-word proc_claim(struct proc *p);
-void proc_hurry(struct proc *p);
+void sleep_until(void *chan, word deadline);
+void make_ready(struct thread *t);
+word claim_of(struct thread *t);
+void thread_hurry(struct thread *t);
 word outranked(void);
 void wakeup(void *chan);
 word kfork(word borrow, word stack);
@@ -359,36 +401,53 @@ word proc_count(void);
 word proc_ticks(struct proc *p);
 word proc_table(word dst, word n, word *off);
 word kkill(word pid, word sig);
-extern word proc_top;
+extern word thread_top;
+struct thread *thread_at(word i);
+#define mythread() (myhart()->thread)
+word thread_new(word stack, word tls, word clear);
+_Noreturn void thread_end(word status);
+void alone(void);
+void let_go_files(void);
+
+/* futex.c */
+word sys_futex(void);
+void futex_wake(word addr, word n);
+
+/* proc.c */
+void stacks_reclaim(void);
+word stacks_idle(void);
 struct proc *proc_at(word i);
 
 /* reals.c */
-word reals_begin(struct proc *p, word w);
-void reals_leave(struct proc *p);
-void reals_forget(struct proc *p);
-word reals_enter(struct proc *p);
+word reals_begin(struct thread *t, word w);
+void reals_leave(struct thread *t);
+void reals_forget(struct thread *t);
+word reals_enter(struct thread *t);
 
 /* signal.c */
-word interrupted(struct proc *p);
+word interrupted(void);
 void signal_send(struct proc *p, word s);
 void signal_child(struct proc *p, word code, word status);
 word orphaned(word pgid, word sid);
 word group_in(word pgid, word sid);
-word signal_refused(struct proc *p, word s);
-word start_again(struct proc *p, word deadline);
+word signal_refused(word s);
+word start_again(word deadline);
 word signal_group(word pgid, word s);
 void signal_process(word pid, word s);
-word signal_killed(struct proc *p);
+word signal_killed(void);
+word signal_doomed(struct thread *t);
 void signal_reset(struct proc *p);
-void signal_fork(struct proc *from, struct proc *to);
+void signal_begin(struct thread *t);
+void signal_fork(struct thread *from, struct thread *to);
+word signal_thread(word pid, word tid, word s);
 void signal_exec(struct proc *p);
 word signal_suspend(word addr, word size);
 void signal_resume(void);
-word signal_waits(struct proc *p);
-void signal_deliver(struct proc *p);
+word signal_waits(struct thread *t);
+void signal_deliver(struct thread *t);
 void signal_tick(void);
 void signal_pipe(void);
-word signal_fault(struct proc *p, word s, word address);
+word signal_fault(struct thread *t, word s, word address);
 
 /* Major numbers of the devices (os/interface.md §3). */
 #define CONSOLE_MAJOR 1
@@ -407,7 +466,7 @@ word signal_fault(struct proc *p, word s, word address);
 #define SOURCE_POINTER 27         /* source 3: 0t1000 */
 void source_enable(word source, word on);
 void trapinit(void);
-_Noreturn void usertrapret(void);
+_Noreturn void to_program(void);
 void usertrap(void);
 void kerneltrap(void);
 
@@ -467,7 +526,7 @@ word pty_ioctl(struct tty *t, word request, word arg);
 
 /* disk.c */
 word disk_rw(word block, word pa, word write);
-extern struct proc *disk_waiter;
+extern struct thread *disk_waiter;
 void diskintr(void);
 word disk_blocks(void);
 
@@ -495,7 +554,7 @@ void clockinit(void);
 word now_seconds(void);
 word clock_frequency(void);
 void clocktick(void);
-word timespec_ticks(word addr, word *ticks);
+word timespec_ticks(word addr, word *ticks, word since);
 
 /* fs.c */
 #define T_DIR 1

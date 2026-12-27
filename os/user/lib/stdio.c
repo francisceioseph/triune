@@ -15,6 +15,7 @@
 #include <utf8.h>
 #include <wchar.h>
 #include "real.h"
+#include "thread.h"
 #include "wide.h"
 
 /* How many octets ungetc can give back before any was read. */
@@ -27,6 +28,9 @@ struct FILE {
     int rpos, rlen;               /* read buffer */
     int wlen;                     /* write buffer */
     int eof, err;
+    word lock;                    /* of the thread that uses it, as often as depth */
+    struct __thread *owner;
+    int depth;
     char rbuf[BACK + BUFSIZ];     /* what is read comes after the first BACK */
     char wbuf[BUFSIZ];
 };
@@ -53,6 +57,59 @@ static void setup(void) {
     }
     std_files[1].line = 1;
     std_files[2].unbuffered = 1;
+}
+
+/* A stream belongs to one thread at a time. It may take it again: fputs holds it
+   while fputc does. */
+void flockfile(FILE *f) {
+    if (f->owner != __self()) {
+        __lock(&f->lock);
+        f->owner = __self();
+    }
+    f->depth++;
+}
+
+int ftrylockfile(FILE *f) {
+    if (f->owner != __self()) {
+        if (__replace(&f->lock, 0, 1) != 0)
+            return -1;
+        f->owner = __self();
+    }
+    f->depth++;
+    return 0;
+}
+
+void funlockfile(FILE *f) {
+    f->depth--;
+    if (f->depth == 0) {
+        f->owner = NULL;
+        __unlock(&f->lock);
+    }
+}
+
+void __hold_file(FILE *f) {
+    if (__threaded)
+        flockfile(f);
+}
+
+void __release_file(FILE *f) {
+    if (__threaded)
+        funlockfile(f);
+}
+
+void __stdio_ready(void) {
+    setup();
+}
+
+/* Another thread may have had one of these when this one forked. */
+void __stdio_child(void) {
+    for (int i = 0; i < 3; i++) {
+        if (std_files[i].owner != __self()) {
+            std_files[i].lock = 0;
+            std_files[i].owner = NULL;
+            std_files[i].depth = 0;
+        }
+    }
 }
 
 /* The flags of open for the mode of fopen, or -1: r, w or a, then b, which
@@ -114,15 +171,13 @@ FILE *fdopen(int fd, const char *mode) {
     f->wlen = 0;
     f->eof = 0;
     f->err = 0;
+    f->lock = 0;
+    f->owner = NULL;
+    f->depth = 0;
     return f;
 }
 
-int fflush(FILE *f) {
-    setup();
-    if (f == NULL) {
-        fflush(stdout);
-        return fflush(stderr);
-    }
+static int write_out(FILE *f) {
     int done = 0;
     while (done < f->wlen) {
         ssize_t n = write(f->fd, f->wbuf + done, (size_t)(f->wlen - done));
@@ -137,6 +192,18 @@ int fflush(FILE *f) {
     return 0;
 }
 
+int fflush(FILE *f) {
+    setup();
+    if (f == NULL) {
+        fflush(stdout);
+        return fflush(stderr);
+    }
+    __hold_file(f);
+    int r = write_out(f);
+    __release_file(f);
+    return r;
+}
+
 int fclose(FILE *f) {
     int r = fflush(f);
     if (close(f->fd) < 0)
@@ -146,7 +213,7 @@ int fclose(FILE *f) {
     return r;
 }
 
-int fgetc(FILE *f) {
+int getc_unlocked(FILE *f) {
     setup();
     if (f == stdin)
         fflush(stdout);
@@ -169,7 +236,16 @@ int fgetc(FILE *f) {
     return c;
 }
 
-int ungetc(int c, FILE *f) {
+int fgetc(FILE *f) {
+    if (!__threaded)
+        return getc_unlocked(f);
+    flockfile(f);
+    int c = getc_unlocked(f);
+    funlockfile(f);
+    return c;
+}
+
+static int ungetc_held(int c, FILE *f) {
     setup();
     if (f->rpos == f->rlen)
         f->rpos = f->rlen = BACK;
@@ -181,18 +257,29 @@ int ungetc(int c, FILE *f) {
     return (unsigned char)c;
 }
 
+int ungetc(int c, FILE *f) {
+    __hold_file(f);
+    int r = ungetc_held(c, f);
+    __release_file(f);
+    return r;
+}
+
 int getc(FILE *f) {
     return fgetc(f);
+}
+
+int getchar_unlocked(void) {
+    return getc_unlocked(stdin);
 }
 
 int getchar(void) {
     return fgetc(stdin);
 }
 
-char *fgets(char *s, int n, FILE *f) {
+static char *fgets_held(char *s, int n, FILE *f) {
     int i = 0;
     while (i < n - 1) {
-        int c = fgetc(f);
+        int c = getc_unlocked(f);
         if (c == EOF)
             break;
         s[i] = (char)c;
@@ -206,9 +293,16 @@ char *fgets(char *s, int n, FILE *f) {
     return s;
 }
 
+char *fgets(char *s, int n, FILE *f) {
+    __hold_file(f);
+    char *r = fgets_held(s, n, f);
+    __release_file(f);
+    return r;
+}
+
 /* Reads a line of any length into *line, a block of *cap octets from malloc,
    or NULL, which grows as needed. Returns its length, or −1 at the end. */
-ssize_t getline(char **line, size_t *cap, FILE *f) {
+static ssize_t getline_held(char **line, size_t *cap, FILE *f) {
     size_t n = 0;
     if (*line == NULL)
         *cap = 0;
@@ -223,7 +317,7 @@ ssize_t getline(char **line, size_t *cap, FILE *f) {
             *line = p;
             *cap = more;
         }
-        int c = fgetc(f);
+        int c = getc_unlocked(f);
         if (c != EOF) {
             (*line)[n] = (char)c;
             n++;
@@ -237,45 +331,75 @@ ssize_t getline(char **line, size_t *cap, FILE *f) {
     }
 }
 
-int fputc(int c, FILE *f) {
+ssize_t getline(char **line, size_t *cap, FILE *f) {
+    __hold_file(f);
+    ssize_t r = getline_held(line, cap, f);
+    __release_file(f);
+    return r;
+}
+
+int putc_unlocked(int c, FILE *f) {
     setup();
     f->wbuf[f->wlen] = (char)c;
     f->wlen++;
     if (f->unbuffered || f->wlen == BUFSIZ || (f->line && c == '\n'))
-        if (fflush(f) == EOF)
+        if (write_out(f) == EOF)
             return EOF;
     return (unsigned char)c;
+}
+
+int fputc(int c, FILE *f) {
+    if (!__threaded)
+        return putc_unlocked(c, f);
+    flockfile(f);
+    int r = putc_unlocked(c, f);
+    funlockfile(f);
+    return r;
 }
 
 int putc(int c, FILE *f) {
     return fputc(c, f);
 }
 
+int putchar_unlocked(int c) {
+    return putc_unlocked(c, stdout);
+}
+
 int putchar(int c) {
     return fputc(c, stdout);
 }
 
-int fputs(const char *s, FILE *f) {
+static int fputs_held(const char *s, FILE *f) {
     while (*s) {
-        if (fputc((unsigned char)*s, f) == EOF)
+        if (putc_unlocked((unsigned char)*s, f) == EOF)
             return EOF;
         s++;
     }
     return 0;
 }
 
-int puts(const char *s) {
-    if (fputs(s, stdout) == EOF)
-        return EOF;
-    return fputc('\n', stdout);
+int fputs(const char *s, FILE *f) {
+    __hold_file(f);
+    int r = fputs_held(s, f);
+    __release_file(f);
+    return r;
 }
 
-size_t fread(void *p, size_t size, size_t n, FILE *f) {
+int puts(const char *s) {
+    __hold_file(stdout);
+    int r = fputs(s, stdout);
+    if (r != EOF)
+        r = fputc('\n', stdout);
+    __release_file(stdout);
+    return r;
+}
+
+static size_t fread_held(void *p, size_t size, size_t n, FILE *f) {
     char *d = p;
     size_t total = size * n;
     size_t i = 0;
     for (; i < total; i++) {
-        int c = fgetc(f);
+        int c = getc_unlocked(f);
         if (c == EOF)
             break;
         d[i] = (char)c;
@@ -283,14 +407,28 @@ size_t fread(void *p, size_t size, size_t n, FILE *f) {
     return size == 0 ? 0 : i / size;
 }
 
-size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
+size_t fread(void *p, size_t size, size_t n, FILE *f) {
+    __hold_file(f);
+    size_t r = fread_held(p, size, n, f);
+    __release_file(f);
+    return r;
+}
+
+static size_t fwrite_held(const void *p, size_t size, size_t n, FILE *f) {
     const char *s = p;
     size_t total = size * n;
     for (size_t i = 0; i < total; i++) {
-        if (fputc((unsigned char)s[i], f) == EOF)
+        if (putc_unlocked((unsigned char)s[i], f) == EOF)
             return size == 0 ? 0 : i / size;
     }
     return n;
+}
+
+size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
+    __hold_file(f);
+    size_t r = fwrite_held(p, size, n, f);
+    __release_file(f);
+    return r;
 }
 
 int feof(FILE *f) {
@@ -326,7 +464,7 @@ struct sink {
 
 static void emit(struct sink *k, char c) {
     if (k->f != NULL) {
-        fputc((unsigned char)c, k->f);
+        putc_unlocked((unsigned char)c, k->f);
     } else if (k->len + 1 < k->cap) {
         k->s[k->len] = c;
     }
@@ -686,7 +824,10 @@ static int format(struct sink *k, const char *fmt, va_list args) {
 int vfprintf(FILE *f, const char *fmt, va_list ap) {
     setup();
     struct sink k = {.f = f};
-    return format(&k, fmt, ap);
+    __hold_file(f);
+    int r = format(&k, fmt, ap);
+    __release_file(f);
+    return r;
 }
 
 static int format_string(char *s, size_t n, const char *fmt, va_list ap, int wide) {
@@ -738,10 +879,12 @@ int sprintf(char *s, const char *fmt, ...) {
 }
 
 void perror(const char *s) {
+    __hold_file(stderr);
     if (s != NULL && *s) {
         fputs(s, stderr);
         fputs(": ", stderr);
     }
     fputs(strerror(errno), stderr);
     fputc('\n', stderr);
+    __release_file(stderr);
 }

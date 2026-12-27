@@ -94,7 +94,7 @@ word sys_ppoll(void) {
         return -EFAULT;
     word ticks = -1;
     if (arg(2) != 0) {
-        word r = timespec_ticks(arg(2), &ticks);
+        word r = timespec_ticks(arg(2), &ticks, 0);
         if (r < 0)
             return r;
     }
@@ -103,7 +103,7 @@ word sys_ppoll(void) {
         if (r < 0)
             return r;
     }
-    word deadline = ticks < 0 ? -1 : start_again(p, sbi_time() + ticks);
+    word deadline = ticks < 0 ? -1 : start_again(sbi_time() + ticks);
     for (;;) {
         word count = 0;
         for (word i = 0; i < n; i++) {
@@ -119,7 +119,7 @@ word sys_ppoll(void) {
                 return -EFAULT;
             return count;
         }
-        if (interrupted(p))
+        if (interrupted())
             return -ERESTARTNOHAND;   /* the mask goes back in signal_deliver */
         sleep(&poll_chan);
     }

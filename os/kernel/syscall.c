@@ -22,6 +22,10 @@ word sys_ppoll(void);
 word sys_write(void);
 word sys_fstat(void);
 word sys_exit(void);
+word sys_exit_group(void);
+word sys_set_tid_address(void);
+word sys_gettid(void);
+word sys_tgkill(void);
 word sys_yield(void);
 word sys_getpriority(void);
 word sys_setpriority(void);
@@ -38,6 +42,7 @@ word sys_getpgid(void);
 word sys_getsid(void);
 word sys_setsid(void);
 word sys_rt_sigpending(void);
+word sys_rt_sigtimedwait(void);
 word sys_ioctl(void);
 word sys_uname(void);
 word sys_getpid(void);
@@ -93,7 +98,7 @@ word sys_getegid(void);
 
 /* Argument n, in 0 … 4. */
 word arg(word n) {
-    struct trapframe *tf = &myproc()->tf;
+    struct trapframe *tf = &mythread()->tf;
     if (n == 0)
         return tf->a0;
     if (n == 1)
@@ -125,9 +130,9 @@ static word changing(word (*call)(void)) {
 }
 
 void syscall(void) {
-    struct proc *p = myproc();
+    struct thread *t = mythread();
     word r;
-    word number = p->tf.a5;
+    word number = t->tf.a5;
     switch (number) {
     case 17: r = sys_getcwd(); break;
     case 23: r = sys_dup(); break;
@@ -163,13 +168,16 @@ void syscall(void) {
     case 83: r = sys_fsync(); break;
     case 88: r = changing(sys_utimensat); break;
     case 93: r = sys_exit(); break;
-    case 94: r = sys_exit(); break;
+    case 94: r = sys_exit_group(); break;
+    case 96: r = sys_set_tid_address(); break;
+    case 98: r = sys_futex(); break;
     case 101: r = sys_nanosleep(); break;
     case 103: r = sys_setitimer(); break;
     case 113: r = sys_clock_gettime(); break;
     case 123: r = sys_getaffinity(); break;
     case 124: r = sys_yield(); break;
     case 129: r = sys_kill(); break;
+    case 131: r = sys_tgkill(); break;
     case 132: r = sys_sigaltstack(); break;
     case 133: r = sys_rt_sigsuspend(); break;
     case 134: r = sys_rt_sigaction(); break;
@@ -192,6 +200,7 @@ void syscall(void) {
     case 175: r = sys_geteuid(); break;
     case 176: r = sys_getgid(); break;
     case 177: r = sys_getegid(); break;
+    case 178: r = sys_gettid(); break;
     case 179: r = sys_sysinfo(); break;
     case 198: r = sys_socket(); break;
     case 199: r = sys_socketpair(); break;
@@ -215,16 +224,18 @@ void syscall(void) {
     case 260: r = sys_wait4(); break;
     case 439: r = sys_faccessat2(); break;
     case 136: r = sys_rt_sigpending(); break;
+    case 137: r = sys_rt_sigtimedwait(); break;
     case 156: r = sys_getsid(); break;
     case 157: r = sys_setsid(); break;
     default: r = -ENOSYS; break;
     }
-    p->resumed = 0;
+    let_go_files();
+    t->resumed = 0;
     /* What rt_sigreturn gives is the program's own. */
     if (number != 139 && (r == -ERESTART || r == -ERESTARTNOHAND)) {
         /* signal_deliver may start it again. */
-        p->again = -r;
+        t->again = -r;
         r = -EINTR;
     }
-    p->tf.a0 = r;
+    t->tf.a0 = r;
 }

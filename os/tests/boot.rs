@@ -1085,7 +1085,7 @@ fn ctrl_z_stops_a_job_that_goes_on() {
         ("$ ", b"jobs\n"),
         ("$ ", b"kill -CONT %3; kill -9 %3; wait $!; echo $?\n"),
         ("$ ", b"cat &\n"),
-        ("$ ", b"\n"),
+        ("$ ", b"sleep 1\n"),
         ("$ ", b"kill %1\n"),
         ("$ ", b"fg\n"),
         ("$ ", b"(true; exit 4) & wait $!; echo $?\n"),
@@ -1131,14 +1131,14 @@ fn ctrl_z_stops_a_job_that_goes_on() {
          137\n\
          / $ cat &\n\
          [1] 16\n\
-         / $ \n\
+         / $ sleep 1\n\
          [1] stopped  cat\n\
          / $ kill %1\n\
          / $ fg\n\
          cat\n\
          sh: process 16: killed by signal 15\n\
          / $ (true; exit 4) & wait $!; echo $?\n\
-         [1] 18\n\
+         [1] 19\n\
          4\n\
          / $ nothing; cat\n\
          sh: nothing: command not found\n\

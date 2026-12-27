@@ -73,10 +73,15 @@ word kholders(word pa) {
     return refs[slot(pa)];
 }
 
-/* Promises n pages. Returns 0, or −ENOMEM if there are not as many. */
+/* Promises n pages. Returns 0, or −ENOMEM if there are not as many,
+   even with the stacks of threads that ended. */
 word kcommit(word n) {
-    if (committed + n > total)
-        return -ENOMEM;
+    if (committed + n > total) {
+        if (committed + n - stacks_idle() > total)
+            return -ENOMEM;       /* it would be in vain */
+        while (committed + n > total)
+            stacks_reclaim();
+    }
     committed = committed + n;
     return 0;
 }

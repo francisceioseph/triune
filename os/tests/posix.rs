@@ -871,7 +871,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 3_150_000, "{total} octets");
+    assert!(total < 3_300_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -1185,6 +1185,20 @@ fn processes_on_harts() {
     let (stop, output) = run("harts");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(output, include_str!("posix/harts.out"));
+}
+
+/// Threads on three harts, and on one (ADR-0114).
+#[test]
+fn threads_on_harts() {
+    for harts in [3, 1] {
+        HARTS.set(harts);
+        let (stop, output) = run("threads");
+        assert_eq!(stop, Stop::Exit(0), "{output}");
+        // The kernel says where the stack that grows too far ends.
+        let ours = |l: &&str| !l.starts_with("[kernel]");
+        let output: String = output.split_inclusive('\n').filter(ours).collect();
+        assert_eq!(output, include_str!("posix/threads.out"), "{harts}");
+    }
 }
 
 /// The same machine with one hart: the nice get less of it, but some.

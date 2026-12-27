@@ -36,10 +36,10 @@ word now_seconds(void) {
 /* Wakes the processes that slept long enough: the timer calls it. */
 void clocktick(void) {
     word now = sbi_time();
-    for (word i = 0; i < proc_top; i++) {
-        struct proc *p = proc_at(i);
-        if (p->state == SLEEPING && p->chan == &clock_chan && p->rests <= now)
-            make_ready(p);
+    for (word i = 0; i < thread_top; i++) {
+        struct thread *t = thread_at(i);
+        if (t->state == SLEEPING && t->rests != 0 && t->rests <= now)
+            make_ready(t);
     }
 }
 
@@ -101,14 +101,17 @@ word sys_clock_gettime(void) {
 }
 
 /* The ticks of the timer in the struct timespec at user address addr,
-   rounded up. Returns 0, or −errno. */
-word timespec_ticks(word addr, word *ticks) {
+   rounded up; if since is 1, from the start of the machine to that time since
+   1970. Returns 0, or −errno. */
+word timespec_ticks(word addr, word *ticks, word since) {
     word sec, nsec;
     word r = fetch_timespec(addr, &sec, &nsec);
     if (r < 0)
         return r;
     if (sec < 0 || nsec < 0 || nsec >= BILLION)
         return -EINVAL;
+    if (since)
+        sec = sec > epoch ? sec - epoch : 0;
     if (sec > 3000000)
         sec = 3000000;            /* 34 days: the ticks still fit a word */
     *ticks = sec * frequency + (nsec + per_tick - 1) / per_tick;
@@ -127,13 +130,11 @@ word sys_nanosleep(void) {
         return -EINVAL;
     if (sec > 3000000)
         sec = 3000000;            /* 34 days: the ticks still fit a word */
-    struct proc *p = myproc();
-    word deadline = start_again(p, sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick);
+    word deadline = start_again(sbi_time() + sec * frequency + (nsec + per_tick - 1) / per_tick);
     while (sbi_time() < deadline) {
-        if (interrupted(p))
+        if (interrupted())
             return -ERESTARTNOHAND;
-        p->rests = deadline;
-        sleep(&clock_chan);
+        sleep_until(&clock_chan, deadline);
     }
     return 0;
 }

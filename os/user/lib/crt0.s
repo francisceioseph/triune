@@ -6,6 +6,7 @@
 
         .global _start
 _start:
+        LA      tp, __first             ; the record of this thread (ADR-0114)
         LA      a3, main
         CALL    __start
 hang:   J       hang

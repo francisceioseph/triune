@@ -46,7 +46,7 @@ long sysconf(int name) {
     case _SC_TTY_NAME_MAX: return 32;
     case _SC_SYMLOOP_MAX: return SYMLOOP_MAX;
     case _SC_GETPW_R_SIZE_MAX:
-    case _SC_GETGR_R_SIZE_MAX: return 256;
+    case _SC_GETGR_R_SIZE_MAX: return 1024;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN: return harts();
     case _SC_PHYS_PAGES:

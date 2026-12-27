@@ -51,6 +51,13 @@ struct file *argfd(word n, word *pfd) {
     struct file *f = myproc()->ofile[fd];
     if (f != NULL && pfd != NULL)
         *pfd = fd;
+    /* Another thread may close it while this call sleeps. */
+    if (f != NULL && myproc()->threads > 1) {
+        word i = 0;
+        while (mythread()->held[i] != NULL)
+            i++;
+        mythread()->held[i] = filedup(f);
+    }
     return f;
 }
 

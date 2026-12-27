@@ -42,6 +42,61 @@ __borrow:
 borrow_parent:
         RET
 
+; __self(): the record of the thread, whose address tp holds (ADR-0114);
+; __errno(): the address of its errno, the record's first member.
+        .global __self, __errno
+__self:
+__errno:
+        MV      a0, tp
+        RET
+
+; __swap(at, value), __add(at, n) and __replace(at, old, value) change the word at
+; a0 as if at once, and return what it was; __replace only if it was old.
+        .global __swap, __add, __replace
+__swap: MV      t0, a0
+swap_again:
+        LR.W    a0, (t0)
+        SC.W    t2, a1, (t0)
+        BNE     t2, zero, swap_again
+        RET
+__add:  MV      t0, a0
+add_again:
+        LR.W    a0, (t0)
+        ADD     t1, a0, a1
+        SC.W    t2, t1, (t0)
+        BNE     t2, zero, add_again
+        RET
+__replace:
+        MV      t0, a0
+replace_again:
+        LR.W    a0, (t0)
+        BNE     a0, a1, replaced
+        SC.W    t2, a2, (t0)
+        BNE     t2, zero, replace_again
+replaced:
+        RET
+
+; __new_thread(stack, tid, thread, clear): starts a thread at __thread_main, with
+; sp at stack and tp at thread (os/interface.md). Returns its number, which it
+; also puts at tid, or −errno; the kernel puts 0 at clear when the thread ends.
+; It is apart, so that a program without threads leaves it out, and pthread.c too.
+        .section .text.__new_thread
+        .global __new_thread
+__new_thread:
+        MV      a4, a3
+        MV      a3, a2
+        MV      a2, a1
+        MV      a1, a0
+        LI      a0, 4001536             ; what a thread shares: all
+        LI      a5, 220
+        ECALL
+        BNE     a0, zero, new_parent
+        CALL    __thread_main
+new_parent:
+        RET
+
+        .section .text
+
 ; __restore_rt: where a signal handler returns (ADR-0045). The kernel puts
 ; its address in ra before the handler runs; it asks the kernel, through
 ; rt_sigreturn, for the registers the handler interrupted.

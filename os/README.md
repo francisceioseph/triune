@@ -109,7 +109,7 @@ The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. T
 
 Design points ([ADR-0028](../docs/adr/0028-triune-os-kernel.md)):
 
-- **Every address space has the kernel in it.** Root entry 0 of every page table is one superpage that maps the kernel's half, pages −265 720 … 265 720, to themselves, without `U`. Programs live from `0h3000000` (= 1162261467) up, in root entry 1, so a trap needs no change of `satp`.
+- **Every address space has the kernel in it.** Root entry 0 of every page table is one superpage that maps the kernel's half, pages −265 720 … 265 720, to themselves, without `U`. Programs live from `0h3000000` (= 1162261467) up, in root entry 1, so a trap needs no change of `satp`. Root entry −1 holds the kernel stacks of the threads, made with the first thread that uses each ([ADR-0114](../docs/adr/0114-threads.md)).
 - **One hart at a time is in the kernel.** Programs run on all harts, 3 with `tos run`; a trap takes the one lock of the kernel.
 - **The kernel is not preemptive.** It runs with interrupts off and switches processes only in `sleep`, `yield` and `exit`; the scheduler takes interrupts while it waits with `WFI`. While a process sleeps until the disk has moved a block, the others run their programs, and wait if they need the kernel ([ADR-0087](../docs/adr/0087-a-disk-that-takes-time.md)). So no data structure needs a lock of its own.
 - **The kernel never trusts a user pointer.** `copyin` and `copyout` walk the process's tables; a bad pointer is `EFAULT`.

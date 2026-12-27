@@ -20,14 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "thread.h"
 
 struct block {
     unsigned long size;           /* octets, the header included */
     struct block *next;
     unsigned long pad;
 };
-
-typedef __tword word;
 
 #define HEADER 24
 #define GROW 4392                 /* a multiple of 24, about two pages */
@@ -107,7 +106,7 @@ static struct block *cut(word size) {
     return b;
 }
 
-void *malloc(size_t n) {
+static void *take(size_t n) {
     if (n == 0)
         n = 1;
     word size = ((word)n + 23) / 24 * 24 + HEADER;
@@ -137,10 +136,23 @@ void *malloc(size_t n) {
     return b == NULL ? NULL : (char *)b + HEADER;
 }
 
+word __heap_lock;
+
+void *malloc(size_t n) {
+    if (!__threaded)
+        return take(n);
+    __lock(&__heap_lock);
+    void *p = take(n);
+    __unlock(&__heap_lock);
+    return p;
+}
+
 void free(void *p) {
     if (p == NULL)
         return;
+    HOLD(__heap_lock);
     put((struct block *)((char *)p - HEADER));
+    RELEASE(__heap_lock);
 }
 
 void *calloc(size_t n, size_t size) {
@@ -174,12 +186,17 @@ void *realloc(void *p, size_t n) {
 static void (*at_exit[32])(void);
 static int at_exit_count;
 
+static word at_exit_lock;
+
 int atexit(void (*f)(void)) {
-    if (at_exit_count == 32)
-        return -1;
-    at_exit[at_exit_count] = f;
-    at_exit_count++;
-    return 0;
+    HOLD(at_exit_lock);
+    int i = at_exit_count;
+    if (i < 32) {
+        at_exit[i] = f;
+        at_exit_count++;
+    }
+    RELEASE(at_exit_lock);
+    return i < 32 ? 0 : -1;
 }
 
 _Noreturn void exit(int status) {

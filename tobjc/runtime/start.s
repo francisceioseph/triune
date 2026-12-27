@@ -5,6 +5,7 @@
 
         .global _start
 _start:
+        LA      tp, __first             ; the record of this thread (ADR-0114)
         MV      s0, a0
         MV      s1, a1
         MV      s2, a2

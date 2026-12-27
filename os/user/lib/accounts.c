@@ -1,6 +1,7 @@
 /* accounts.c: <pwd.h> and <grp.h>, and getpass. The users are the lines of /etc/passwd,
    name:password:uid:gid:about:home:shell, and the groups those of /etc/group,
    name:password:gid:members. A line that is not so is passed over. */
+#include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
@@ -12,9 +13,10 @@
 
 #define FIELDS 7
 #define MEMBERS 32
+#define LINE 512                  /* the longest line, with its end */
 
 static FILE *users, *groups;
-static char user_line[512], group_line[512];
+static char user_line[LINE], group_line[LINE];
 static struct passwd user;
 static struct group group;
 static char *members[MEMBERS + 1];
@@ -76,23 +78,60 @@ void endpwent(void) {
     users = NULL;
 }
 
-struct passwd *getpwent(void) {
+/* The next user of file, whose text line keeps; 0 at the end. */
+static int next_user(FILE *file, struct passwd *u, char *line, int size) {
     char *f[FIELDS];
+    while (fields_of(file, line, size, f, 7)) {
+        if (!number(f[2], &u->pw_uid) || !number(f[3], &u->pw_gid))
+            continue;
+        u->pw_name = f[0];
+        u->pw_passwd = f[1];
+        u->pw_gecos = f[4];
+        u->pw_dir = f[5];
+        u->pw_shell = f[6];
+        return 1;
+    }
+    return 0;
+}
+
+struct passwd *getpwent(void) {
     if (users == NULL)
         users = fopen("/etc/passwd", "r");
     if (users == NULL)
         return NULL;
-    while (fields_of(users, user_line, sizeof user_line, f, 7)) {
-        if (!number(f[2], &user.pw_uid) || !number(f[3], &user.pw_gid))
-            continue;
-        user.pw_name = f[0];
-        user.pw_passwd = f[1];
-        user.pw_gecos = f[4];
-        user.pw_dir = f[5];
-        user.pw_shell = f[6];
-        return &user;
+    return next_user(users, &user, user_line, sizeof user_line) ? &user : NULL;
+}
+
+/* The user of that name, or of that number if name is NULL, in what the caller
+   gives. buf must have room for the longest line. */
+static int user_in(const char *name, uid_t uid, struct passwd *u, char *buf, size_t size,
+                   struct passwd **result) {
+    int before = errno;
+    *result = NULL;
+    if (size < LINE)
+        return ERANGE;
+    FILE *f = fopen("/etc/passwd", "r");
+    if (f == NULL) {
+        int e = errno;
+        errno = before;
+        return e == ENOENT ? 0 : e;
     }
-    return NULL;
+    while (*result == NULL && next_user(f, u, buf, LINE)) {
+        if (name != NULL ? strcmp(u->pw_name, name) == 0 : u->pw_uid == uid)
+            *result = u;
+    }
+    fclose(f);
+    errno = before;
+    return 0;
+}
+
+int getpwnam_r(const char *name, struct passwd *u, char *buf, size_t size,
+               struct passwd **result) {
+    return user_in(name, 0, u, buf, size, result);
+}
+
+int getpwuid_r(uid_t uid, struct passwd *u, char *buf, size_t size, struct passwd **result) {
+    return user_in(NULL, uid, u, buf, size, result);
 }
 
 struct passwd *getpwnam(const char *name) {
@@ -176,31 +215,71 @@ void endgrent(void) {
     groups = NULL;
 }
 
-struct group *getgrent(void) {
+/* The next group of file, whose text line keeps, and list who is in it; 0 at the
+   end. */
+static int next_group(FILE *file, struct group *g, char **list, char *line, int size) {
     char *f[FIELDS];
-    if (groups == NULL)
-        groups = fopen("/etc/group", "r");
-    if (groups == NULL)
-        return NULL;
-    while (fields_of(groups, group_line, sizeof group_line, f, 4)) {
-        if (!number(f[2], &group.gr_gid))
+    while (fields_of(file, line, size, f, 4)) {
+        if (!number(f[2], &g->gr_gid))
             continue;
-        group.gr_name = f[0];
-        group.gr_passwd = f[1];
-        group.gr_mem = members;
+        g->gr_name = f[0];
+        g->gr_passwd = f[1];
+        g->gr_mem = list;
         int n = 0;
         for (char *s = f[3]; *s != 0 && n < MEMBERS;) {
-            members[n++] = s;
+            list[n++] = s;
             char *end = strchr(s, ',');
             if (end == NULL)
                 break;
             *end = 0;
             s = end + 1;
         }
-        members[n] = NULL;
-        return &group;
+        list[n] = NULL;
+        return 1;
     }
-    return NULL;
+    return 0;
+}
+
+struct group *getgrent(void) {
+    if (groups == NULL)
+        groups = fopen("/etc/group", "r");
+    if (groups == NULL)
+        return NULL;
+    return next_group(groups, &group, members, group_line, sizeof group_line) ? &group : NULL;
+}
+
+/* As user_in: the list of members comes first in buf, at a multiple of its
+   alignment, then the text. */
+static int group_in(const char *name, gid_t gid, struct group *g, char *buf, size_t size,
+                    struct group **result) {
+    int before = errno;
+    size_t skip = (24 - (size_t)buf % 24) % 24;
+    size_t list = (MEMBERS + 1) * sizeof(char *);
+    *result = NULL;
+    if (size < skip + list + LINE)
+        return ERANGE;
+    FILE *f = fopen("/etc/group", "r");
+    if (f == NULL) {
+        int e = errno;
+        errno = before;
+        return e == ENOENT ? 0 : e;
+    }
+    while (*result == NULL && next_group(f, g, (char **)(buf + skip), buf + skip + list, LINE)) {
+        if (name != NULL ? strcmp(g->gr_name, name) == 0 : g->gr_gid == gid)
+            *result = g;
+    }
+    fclose(f);
+    errno = before;
+    return 0;
+}
+
+int getgrnam_r(const char *name, struct group *g, char *buf, size_t size,
+               struct group **result) {
+    return group_in(name, 0, g, buf, size, result);
+}
+
+int getgrgid_r(gid_t gid, struct group *g, char *buf, size_t size, struct group **result) {
+    return group_in(NULL, gid, g, buf, size, result);
 }
 
 struct group *getgrnam(const char *name) {

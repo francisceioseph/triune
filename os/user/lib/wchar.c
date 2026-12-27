@@ -7,6 +7,7 @@
 #include <utf8.h>
 #include <wchar.h>
 #include <wctype.h>
+#include "thread.h"
 #include "wide.h"
 
 /* ---- One character ---- */
@@ -452,7 +453,7 @@ long double wcstold(const wchar_t *s, wchar_t **end) {
 
 /* ---- Streams ---- */
 
-wint_t fgetwc(FILE *f) {
+static wint_t fgetwc_held(FILE *f) {
     char s[4];
     int c = fgetc(f);
     if (c < 0x80)
@@ -476,6 +477,13 @@ wint_t fgetwc(FILE *f) {
     return WEOF;
 }
 
+wint_t fgetwc(FILE *f) {
+    __hold_file(f);
+    wint_t r = fgetwc_held(f);
+    __release_file(f);
+    return r;
+}
+
 wint_t getwc(FILE *f) {
     return fgetwc(f);
 }
@@ -496,7 +504,7 @@ wint_t ungetwc(wint_t c, FILE *f) {
     return c;
 }
 
-wchar_t *fgetws(wchar_t *s, int n, FILE *f) {
+static wchar_t *fgetws_held(wchar_t *s, int n, FILE *f) {
     int i = 0;
     while (i < n - 1) {
         wint_t c = fgetwc(f);
@@ -512,7 +520,14 @@ wchar_t *fgetws(wchar_t *s, int n, FILE *f) {
     return s;
 }
 
-wint_t fputwc(wchar_t c, FILE *f) {
+wchar_t *fgetws(wchar_t *s, int n, FILE *f) {
+    __hold_file(f);
+    wchar_t *r = fgetws_held(s, n, f);
+    __release_file(f);
+    return r;
+}
+
+static wint_t fputwc_held(wchar_t c, FILE *f) {
     char s[4];
     size_t n = wcrtomb(s, c, NULL);
     if (n == (size_t)-1) {
@@ -520,6 +535,13 @@ wint_t fputwc(wchar_t c, FILE *f) {
         return WEOF;
     }
     return fwrite(s, 1, n, f) == n ? c : WEOF;
+}
+
+wint_t fputwc(wchar_t c, FILE *f) {
+    __hold_file(f);
+    wint_t r = fputwc_held(c, f);
+    __release_file(f);
+    return r;
 }
 
 wint_t putwc(wchar_t c, FILE *f) {
@@ -530,12 +552,19 @@ wint_t putwchar(wchar_t c) {
     return fputwc(c, stdout);
 }
 
-int fputws(const wchar_t *s, FILE *f) {
+static int fputws_held(const wchar_t *s, FILE *f) {
     for (; *s != 0; s++) {
         if (fputwc(*s, f) == WEOF)
             return -1;
     }
     return 0;
+}
+
+int fputws(const wchar_t *s, FILE *f) {
+    __hold_file(f);
+    int r = fputws_held(s, f);
+    __release_file(f);
+    return r;
 }
 
 int fwide(FILE *f, int mode) {

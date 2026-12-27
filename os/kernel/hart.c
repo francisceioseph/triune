@@ -78,18 +78,18 @@ word hart_wake_idle(void) {
     return 0;
 }
 
-/* A process became runnable: a hart that waits looks for it. If none waits, the
-   one whose process has had the most time looks again, if that is clearly more
-   than p had. */
-void hart_wake(struct proc *p) {
+/* A thread became runnable: a hart that waits looks for it. If none waits, the
+   one whose thread has had the most time looks again, if that is clearly more
+   than t had. */
+void hart_wake(struct thread *t) {
     if (count == 1 || hart_wake_idle())
         return;
     struct hart *to = NULL;
-    word most = proc_claim(p) + CLAIM_QUANTUM / 3;
+    word most = claim_of(t) + CLAIM_QUANTUM / 3;
     for (word i = 0; i < count; i++) {
         struct hart *h = &harts[i];
-        if (h != myhart() && h->proc != NULL && proc_claim(h->proc) > most) {
-            most = proc_claim(h->proc);
+        if (h != myhart() && h->thread != NULL && claim_of(h->thread) > most) {
+            most = claim_of(h->thread);
             to = h;
         }
     }
@@ -97,12 +97,22 @@ void hart_wake(struct proc *p) {
         sbi_call_hart(to->number);
 }
 
-/* p runs on another hart, and has something to look at: a signal. */
-void hart_poke(struct proc *p) {
+/* t runs, perhaps on another hart, and has something to look at: a signal. */
+void hart_poke(struct thread *t) {
+    if (t->hart != myhart())
+        sbi_call_hart(t->hart->number);
+}
+
+/* Whether another hart runs in s, and may use its table right now. */
+word hart_elsewhere(struct space *s) {
+    if (count == 1)
+        return 0;
     for (word i = 0; i < count; i++) {
-        if (harts[i].proc == p && &harts[i] != myhart())
-            sbi_call_hart(i);
+        struct thread *t = harts[i].thread;
+        if (t != NULL && &harts[i] != myhart() && t->proc->space == s)
+            return 1;
     }
+    return 0;
 }
 
 /* Some entry of a table that another hart may use has changed: no hart uses

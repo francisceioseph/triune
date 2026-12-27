@@ -97,7 +97,8 @@ A structure is laid out as in C: members in order, each at the lowest offset tha
 | `r0` | `zero` | constant 0 | n/a |
 | `p1` | `ra` | return address | no |
 | `p2` | `sp` | stack pointer | yes |
-| `p3`, `p4` | `gp`, `tp` | global and thread pointer, reserved | yes |
+| `p3` | `gp` | global pointer, reserved | yes |
+| `p4` | `tp` | thread pointer: the address of a record that the environment keeps for each thread, or unspecified if it has no threads | yes |
 | `p5`–`p10` | `a0`–`a5` | arguments and return values | no |
 | `p11`–`p13` | `t0`–`t2` | temporaries | no |
 | `n1`–`n10` | `s0`–`s9` | saved registers | yes |
@@ -233,8 +234,9 @@ A conversion between a ternary type and a binary type MUST keep the value when t
 | `__builtin_tmul(a, b)` | `TMUL` |
 | `__builtin_tsum(a, b)` | `TSUM` |
 | `__builtin_tcons(a, b)` | `TCONS` |
+| `__builtin_thread_pointer()` | `MV` from `tp` |
 
-Each takes two operands of the same ternary type and returns that type. `TMUL` and `TCONS` have no operator.
+Each but the last takes two operands of the same ternary type and returns that type. The last returns a `void *` ([§11.4](#114-registers), [ADR-0114](../docs/adr/0114-threads.md)). `TMUL` and `TCONS` have no operator.
 
 Variadic functions use these built-ins ([ADR-0022](../docs/adr/0022-tricc-design.md)). `<stdarg.h>` defines `va_list`, `va_start`, `va_arg`, `va_end` and `va_copy` as these names.
 
@@ -260,4 +262,4 @@ Each argument read by `__builtin_va_arg` takes as many words as the registers it
 
 ## 11.8 Open questions
 
-- Thread-local storage and the use of `gp` and `tp` (milestone M3).
+- Thread-local variables, which a compiler would place by `tp`, and the use of `gp`.
