@@ -243,7 +243,7 @@ The terminal versions of `files`, `edit`, `calc` and `snake` exist today. *Statu
 | Terminal | Runs `sh` in a window, so the desktop no longer needs the host's terminal | M25 |
 | Edit | Edits text | `edit`, and in `workspace` (M19) |
 | Calc | Calculates in decimal, balanced ternary and heptavintimal | `calc`, and in `workspace` (M18) |
-| Preferences | Sets colors, the background and the clock | M28 |
+| Preferences | Sets colors, the background and the clock | in `workspace` (M28) |
 | Monitor | Shows processes and memory | M28 |
 | **Ternary** | | |
 | Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
@@ -400,9 +400,9 @@ It comes before M28. Three ADRs decide the formats ([0102](../adr/0102-ternary-r
 
 - [x] The Dock can end a program that hangs ([ADR-0105](../adr/0105-windows-put-away-and-programs-that-hang.md))
 - [x] Windows that change size and are put away in the Dock
-- [ ] Programs as bundles, a folder with the program, its icon, its texts and what files it opens, so that Files needs no list built in
+- [x] Programs as bundles, a folder with the program, its icon and what files it opens, so that Files needs no list built in ([ADR-0106](../adr/0106-programs-as-bundles-and-preferences.md))
 - [ ] Services: a program offers what it does to the selection of any other
-- [ ] One system of defaults for every program, and **Preferences**
+- [x] One system of defaults for every program, and **Preferences**
 - [ ] Documents in the kit: open, save, undo and unsaved changes, which Edit and Paint do each in their own way today
 - [ ] Every control reached by keyboard and named for a reader of the screen
 - [ ] **Monitor** and **Librarian**

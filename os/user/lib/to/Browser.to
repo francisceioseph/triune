@@ -13,9 +13,11 @@ module Browser;
 
 cimport "errno.h";
 import Bin;
+import Bundle;
 import Columns;
 import Controls;
 import Icons;
+import Image;
 import Shelf;
 import System;
 import TUI;
@@ -37,7 +39,7 @@ class Entry {
     // Its line of the table, made once.
     readonly TOArray<TOString> cells;
 
-    init(_ n: TOString, status st: TOFileStatus?) {
+    init(_ n: TOString, status st: TOFileStatus?, asProgram p: bool) {
         super.init();
         _isFolder = false;
         guard let s = st else {
@@ -45,7 +47,7 @@ class Entry {
             _cells = [n, "", ""];
             return;
         }
-        _isFolder = s.isDirectory;
+        _isFolder = s.isDirectory && !p;
         _size = s.size;
         _modified = s.modified;
         _name = _isFolder ? n.appending("/") : n;
@@ -73,7 +75,7 @@ private func isFolder(_ name: TOString) -> bool {
 
 // The sign before a name in a list.
 private func signFor(_ name: TOString) -> int {
-    return isFolder(name) ? signFolder : signFile;
+    return isFolder(name) ? signFolder : TOBundle.isBundle(name) ? signProgram : signFile;
 }
 
 // The lines of a file that the Inspector shows, and the octets it reads for them.
@@ -122,6 +124,9 @@ public class TOBrowser : TOScene {
     // Called after files were moved, copied, renamed or deleted, for the
     // program to have its other windows read their folders again.
     public (() -> void)? filesChanged;
+    // Whether a bundle, the folder of a program, shows as one thing that openFile
+    // starts (ADR-0106).
+    public readonly bool runsPrograms;
     // Whether openFile can edit.
     public bool canEdit;
     private TOString folder;
@@ -343,7 +348,7 @@ public class TOBrowser : TOScene {
             all.add(TOText("Cannot be read"));
             return TOVStack(all).width(30).fillDown();
         }
-        TOString kind = st.isDirectory ? "Folder" : st.isDevice ? "Device" : st.isSocket ? "Socket"
+        TOString kind = self.isProgram(shownPath) ? "Program" : st.isDirectory ? "Folder" : st.isDevice ? "Device" : st.isSocket ? "Socket"
                         : st.size > 0 && preview.count() == 0 ? "Data" : "Text";
         all.add(TOText(st.isDirectory || st.isDevice || st.isSocket ? kind : "\(kind), \(st.size) octets"));
         all.add(TOForm([
@@ -491,7 +496,7 @@ public class TOBrowser : TOScene {
                     continue;
                 }
                 TOFileStatus? st = try? TOFileStatus.of(name);
-                entries.add(Entry(name, status: st));
+                entries.add(Entry(name, status: st, asProgram: _runsPrograms && TOBundle.isBundle(name)));
             }
         } catch let e {
             self.say(e.description());
@@ -531,12 +536,16 @@ public class TOBrowser : TOScene {
         TOArray<TOString> all = self.read(path);
         bool narrows = filter.length() > 0 && path.isEqual(folder);
         bool dots = self.showsDots();
-        if (dots && !narrows) {
+        if (dots && !narrows && !_runsPrograms) {
             return all;
         }
         TOArray<TOString> out = TOArray();
         for (int i = 0; i < all.count(); i++) {
             TOString name = all.at(i);
+            int n = name.length() - 1;
+            if (_runsPrograms && isFolder(name) && TOBundle.isBundle(name.substring(from: 0, to: n))) {
+                name = name.substring(from: 0, to: n);
+            }
             if ((dots || name.octet(at: 0) != '.') && (!narrows || name.contains(filter))) {
                 out.add(name);
             }
@@ -607,6 +616,15 @@ public class TOBrowser : TOScene {
             viewer.add(self.listing(self.pathOf(viewer.level + 1)), selecting: nil);
         }
         self.showSelected();
+    }
+
+    public func setRunsPrograms(_ yes: bool) {
+        _runsPrograms = yes;
+        self.load(selecting: self.selectedName());
+    }
+
+    private func isProgram(_ path: TOString) -> bool {
+        return _runsPrograms && TOBundle.isBundle(path);
     }
 
     // Shows the folder in columns or as a table.
@@ -692,7 +710,7 @@ public class TOBrowser : TOScene {
                 try TODirectory.make(path);
             }
             TOFileStatus st = try TOFileStatus.of(path);
-            if (!st.isDirectory) {
+            if (!st.isDirectory || self.isProgram(path)) {
                 self.open(path, editing: false);
                 return;
             }
@@ -1018,6 +1036,10 @@ public class TOBrowser : TOScene {
         }
         TOString path = TOTransfer.joining(folder, name);
         TOFileStatus? st = try? TOFileStatus.of(path);
+        if (st?.isDirectory && self.isProgram(path)) {
+            self.open(path, editing: false);
+            return;
+        }
         if (st?.isDirectory && _showsColumns) {
             viewer.focus(viewer.level + 1);
             return;

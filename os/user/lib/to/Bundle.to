@@ -1,0 +1,133 @@
+// Bundle: a program of the desktop with all that belongs to it, in a folder whose
+// name ends in .app (ADR-0106). It holds the program, which has the name of the
+// folder without .app; Info, lines of a name and a value; and Icon.
+//
+//   about TEXT    what the program does, in a line
+//   opens ppm     it opens files whose name ends in .ppm; * stands for all others
+module Bundle;
+
+import Icons;
+import Image;
+import Preferences;
+import System;
+
+private TOString ending = ".app";
+
+public class TOBundle {
+    public readonly TOString path;
+    // What its connection to the window server and its tile are called.
+    public readonly TOString name;
+    // The ends of the names of files that it opens, and * for any.
+    public readonly TOArray<TOString> opens;
+    private TOArray<TOString> lines;
+    private TOIcon? picture;
+
+    // Whether a file of that name, without a slash at its end, is one.
+    public class func isBundle(_ name: TOString) -> bool {
+        return name.hasSuffix(ending) && name.length() > ending.length();
+    }
+
+    // Those in a folder, by their names.
+    public class func all(in folder: TOString) -> TOArray<TOBundle> {
+        TOArray<TOBundle> out = TOArray();
+        TOArray<TOString>? found = try? TODirectory.names(at: folder);
+        TOArray<TOString> names = (found ?? TOArray()).sorted();
+        for (int i = 0; i < names.count(); i++) {
+            if (TOBundle.isBundle(names.at(i))) {
+                TOBundle? one = TOBundle.at(TOPath.joining(folder, names.at(i)));
+                guard let b = one else {
+                    continue;
+                }
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    // The one at a path, or nil if there is no program in it.
+    public class func at(_ p: TOString) -> TOBundle? {
+        TOBundle b = TOBundle(path: p);
+        return TOFile.canRun(b.program()) ? (TOBundle?)b : nil;
+    }
+
+    private init(path p: TOString) {
+        super.init();
+        _path = p;
+        TOString last = TOPath.last(of: p);
+        _name = last.substring(from: 0, to: last.length() - ending.length());
+        lines = namedLines(TOPath.joining(p, "Info"));
+        _opens = valuesNamed("opens", lines);
+    }
+
+    public func program() -> TOString {
+        return TOPath.joining(_path, _name);
+    }
+
+    public func about() -> TOString {
+        TOArray<TOString> all = valuesNamed("about", lines);
+        return all.count() > 0 ? all.at(0) : "";
+    }
+
+    // Its icon, read once, or that of any program if it has none.
+    public func icon() -> TOIcon {
+        TOIcon? made = picture;
+        guard let there = made else {
+            TOIcon i = self.read();
+            picture = i;
+            return i;
+        }
+        return there;
+    }
+
+    private func read() -> TOIcon {
+        // Not more than an icon has: three layers of rows with their ends.
+        int most = 3 * iconSide * (iconSide + 1);
+        TOData all = TOData();
+        do {
+            TOFile f = try TOFile.reading(TOPath.joining(_path, "Icon"));
+            defer { f.close(); }
+            while (all.count() <= most) {
+                TOData more = try f.read(max: 1024);
+                if (more.count() == 0) {
+                    break;
+                }
+                all.append(more);
+            }
+        } catch {
+        }
+        return TOIcon.parsed((const char *)all.octets(), count: all.count(), side: iconSide)
+               ?? builtIcon(iconProgram);
+    }
+
+    // How well it opens a file of that name: 2 if it says so, 1 if it opens any, or 0.
+    public func suits(_ file: TOString) -> int {
+        int best = 0;
+        for (int i = 0; i < _opens.count(); i++) {
+            if (_opens.at(i).isEqual("*")) {
+                best = best > 1 ? best : 1;
+            } else if (file.hasSuffix(".".appending(_opens.at(i)))) {
+                best = 2;
+            }
+        }
+        return best;
+    }
+
+    // The one of all that opens a file of that name best, or nil.
+    public class func opener(of file: TOString, in all: TOArray<TOBundle>) -> TOBundle? {
+        TOBundle? out = nil;
+        int best = 0;
+        for (int i = 0; i < all.count(); i++) {
+            int n = all.at(i).suits(file);
+            if (n > best) {
+                best = n;
+                out = all.at(i);
+            }
+        }
+        return out;
+    }
+}
+
+// One of the icons of the kit.
+public func builtIcon(_ number: int) -> TOIcon {
+    return TOIcon(masks: iconMasks + number * iconWords);
+}

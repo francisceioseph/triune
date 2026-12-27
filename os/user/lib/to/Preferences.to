@@ -1,58 +1,90 @@
-// Preferences: what the user chose in the Workspace, kept in lines of a name and
-// a value in the file .workspace of their folder (ADR-0064, ADR-0069).
+// Preferences: what programs and their users choose, in lines of a name and a
+// value (ADR-0106). Each subject is a file: that of the system in /etc/preferences,
+// and that of the user in .preferences in their folder. A name that the user's file
+// has hides those of the system.
 module Preferences;
 
 import Bin;
 import System;
 import Undo;
 
-private func file() -> TOString {
-    return TOPath.joining(homeFolder(), ".workspace");
+private func folder() -> TOString {
+    return TOPath.joining(homeFolder(), ".preferences");
 }
 
-// The lines of the file, or none if there is no file.
-private func lines() -> TOArray<TOString> {
+// The lines of a file of names and values, without those that are empty or begin
+// with #; none if there is no file.
+public func namedLines(_ path: TOString) -> TOArray<TOString> {
     TOArray<TOString> out = TOArray();
     do {
-        TOFile f = try TOFile.reading(file());
+        TOFile f = try TOFile.reading(path);
+        defer { f.close(); }
         while (true) {
             TOString? next = try f.readLine();
-            guard let line = next else {
+            guard let whole = next else {
                 break;
             }
-            int n = line.length();
-            bool ends = n > 0 && line.octet(at: n - 1) == '\n';
-            out.add(ends ? line.substring(from: 0, to: n - 1) : line);
+            TOString line = whole.withoutNewLine();
+            if (line.length() > 0 && line.octet(at: 0) != '#') {
+                out.add(line);
+            }
         }
-        f.close();
     } catch {
     }
     return out;
 }
 
-public class TOPreferences {
-    // The values of name, in their order: as many as it has lines.
-    public class func values(of name: TOString) -> TOArray<TOString> {
-        TOString start = name.appending(" ");
-        TOArray<TOString> all = lines();
-        TOArray<TOString> out = TOArray();
-        for (int i = 0; i < all.count(); i++) {
-            if (all.at(i).hasPrefix(start)) {
-                out.add(all.at(i).substring(from: start.length()));
-            }
+// The values of name in such lines, in their order.
+public func valuesNamed(_ name: TOString, _ all: TOArray<TOString>) -> TOArray<TOString> {
+    TOString start = name.appending(" ");
+    TOArray<TOString> out = TOArray();
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).hasPrefix(start)) {
+            out.add(all.at(i).substring(from: start.length()));
         }
-        return out;
+    }
+    return out;
+}
+
+// Those of one subject, which is most often the name of a program. What all of the
+// desktop shares is in "Desktop".
+public class TOPreferences {
+    private TOString subject;
+
+    public init(_ s: TOString) {
+        super.init();
+        subject = s;
     }
 
-    // Keeps values as those of name, and all else as it was. What is written
-    // takes the place of the file only when it is complete.
-    public class func keep(_ values: TOArray<TOString>, of name: TOString) throws {
-        TOString start = name.appending(" ");
-        TOArray<TOString> all = lines();
+    // The values of name, in their order: as many as it has lines.
+    public func values(of name: TOString) -> TOArray<TOString> {
+        TOArray<TOString> mine = valuesNamed(name, namedLines(TOPath.joining(folder(), subject)));
+        if (mine.count() > 0) {
+            return mine;
+        }
+        return valuesNamed(name, namedLines(TOPath.joining("/etc/preferences", subject)));
+    }
+
+    // The first of them, or "".
+    public func value(of name: TOString) -> TOString {
+        TOArray<TOString> all = self.values(of: name);
+        return all.count() > 0 ? all.at(0) : "";
+    }
+
+    // Keeps values as those of name in the user's file, and all else in it as it was.
+    // With none, those of the system are back. What is written takes the place of the
+    // file only when it is complete.
+    public func keep(_ values: TOArray<TOString>, of name: TOString) throws {
         if (!TOFile.exists(homeFolder())) {
             try TODirectory.make(homeFolder());
         }
-        TOString part = file().appending(".part");
+        if (!TOFile.exists(folder())) {
+            try TODirectory.make(folder());
+        }
+        TOString file = TOPath.joining(folder(), subject);
+        TOArray<TOString> all = namedLines(file);
+        TOString start = name.appending(" ");
+        TOString part = file.appending(".part");
         do {
             TOFile f = try TOFile.writing(part);
             defer { f.close(); }
@@ -68,6 +100,10 @@ public class TOPreferences {
             try? TOFile.remove(part);
             throw e;
         }
-        try TOFile.rename(part, to: file());
+        try TOFile.rename(part, to: file);
+    }
+
+    public func keep(_ value: TOString, as name: TOString) throws {
+        try self.keep([value], of: name);
     }
 }

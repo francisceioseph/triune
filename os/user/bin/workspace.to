@@ -2,19 +2,20 @@
 // ADR-0062, ADR-0099).
 //   workspace
 // It shows folders, and the Dock at the right, which starts the programs of /apps.
-// Each is a process with its own windows and menu; windows(1) puts them all on the
+// Each is a folder with its icon and what files it opens (ADR-0106), and runs as
+// a process with its own windows and menu; windows(1) puts them all on the
 // screen. Log Out asks every program to end: in a session that tos run --display
 // started, the machine then stops (ADR-0067).
 module Main;
 
 cimport "stdlib.h";
 import Browser;
+import Bundle;
 import Dock;
 import Icons;
 import Image;
 import Link;
 import Menu;
-import Paint;
 import Preferences;
 import Programs;
 import System;
@@ -22,15 +23,17 @@ import TUI;
 
 private TOString apps = "/apps";
 
-// Keeps the choice of the look. Throws if it cannot be written.
-private func keepNight(_ yes: bool) throws {
-    try TOPreferences.keep([yes ? "night" : "day"], of: "look");
-}
-
 // What is behind the windows.
 class Backdrop : TOView {
+    trit shade;
+    // The time, or "" for no clock.
+    TOString time;
+
     func draw(on screen: TOContext) {
-        screen.drawDesk(height: self.height, width: self.width);
+        screen.drawDesk(height: self.height, width: self.width, shade: _shade);
+        if (_time.length() > 0) {
+            screen.drawClock(_time, row: self.height - 16, column: 16);
+        }
     }
 }
 
@@ -42,15 +45,6 @@ private func find(_ name: TOString, _ all: TOArray<TOString>) -> int {
         }
     }
     return -1;
-}
-
-// The icon of a program of /apps, by its name.
-private func iconOf(_ name: TOString) -> int {
-    TOArray<TOString> known = ["Edit", "Calculator", "Trit Inspector", "Gallery", "Paint", "Terminal"];
-    int icons[7] = { iconEdit, iconCalculator, iconTrits, iconGallery, iconPaint, iconTerminal,
-                     iconGallery };
-    int i = find(name, known);
-    return icons[i < 0 ? 6 : i];
 }
 
 // A program that was started, until it connects, with what it is to open then.
@@ -69,7 +63,15 @@ class Start {
 
 class Workspace : TOProgram {
     private TODock dock;
+    private Backdrop back;
+    private TOString clock;
+    // The tiles: Files, the programs that stay in the Dock, and the others that run.
     private TOArray<TODockItem> programs;
+    // The programs of /apps, and those that Files started from elsewhere.
+    private TOArray<TOBundle> bundles;
+    // The names of those that run, and of those that stay in the Dock.
+    private TOArray<TOString> active;
+    private TOArray<TOString> kept;
     private TOArray<Start> starting;
     // Whether the user wants to leave, once the other programs have.
     private bool leaving;
@@ -84,55 +86,133 @@ class Workspace : TOProgram {
         starting = TOArray();
         away = TOArray();
         self.mainWindow.isDesk = true;
-        Backdrop back = Backdrop(row: 0, column: 0, height: self.screen.rows,
+        back = Backdrop(row: 0, column: 0, height: self.screen.rows,
                                  width: self.screen.columns);
         self.add(back);
+        back.time = "";
+        clock = "";
+        active = TOArray();
+        kept = TOPreferences("Workspace").values(of: "dock");
+        bundles = TOBundle.all(in: apps);
         programs = TOArray();
-        TODockItem files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
-            self?.showFiles();
-        });
-        programs.add(files);
-        TOArray<TOString> first = ["Edit", "Calculator", "Trit Inspector", "Gallery", "Paint", "Terminal"];
-        TOArray<TOString>? found = try? TODirectory.names(at: apps);
-        TOArray<TOString> there = found ?? TOArray();
-        for (int i = 0; i < first.count(); i++) {
-            if (find(first.at(i), there) >= 0) {
-                self.add(program: first.at(i));
-            }
-        }
-        there = there.sorted();
-        for (int i = 0; i < there.count(); i++) {
-            if (find(there.at(i), first) < 0 && !there.at(i).hasPrefix(".")) {
-                self.add(program: there.at(i));
-            }
-        }
+        self.arrange();
         dock = TODock(items: programs);
         dock.systemItems = { [weak self] () -> TOArray<TOMenuItem> in
             return self?.systemMenu() ?? TOArray();
         };
         self.show(dock);
+        self.readDesk();
         self.open(path: nil);
     }
 
-    private func add(program name: TOString) {
-        TODockItem item = TODockItem(title: name, icon: iconOf(name), start: { [weak self] () in
+    // Makes the tiles again, after another program started or ended, or the user
+    // chose what stays in the Dock.
+    private func arrange() {
+        TOArray<TODockItem> next = TOArray();
+        next.add(self.tile(TODockItem(title: "Files", icon: builtIcon(iconFiles),
+                                      start: { [weak self] () in
+            self?.showFiles();
+        })));
+        for (int i = 0; i < kept.count(); i++) {
+            self.add(program: kept.at(i), to: next);
+        }
+        for (int i = 0; i < active.count(); i++) {
+            if (find(active.at(i), kept) < 0) {
+                self.add(program: active.at(i), to: next);
+            }
+        }
+        programs = next;
+    }
+
+    // The tile that there is already for the same program, or this one.
+    private func tile(_ item: TODockItem) -> TODockItem {
+        for (int i = 0; i < programs.count(); i++) {
+            if (programs.at(i).title.isEqual(item.title)) {
+                return programs.at(i);
+            }
+        }
+        return item;
+    }
+
+    private func showDock() {
+        self.arrange();
+        for (int i = 1; i < programs.count(); i++) {
+            programs.at(i).running = find(programs.at(i).title, active) >= 0;
+        }
+        dock.show(programs, away: away);
+    }
+
+    private func bundle(named n: TOString) -> TOBundle? {
+        for (int i = 0; i < bundles.count(); i++) {
+            if (bundles.at(i).name.isEqual(n)) {
+                return bundles.at(i);
+            }
+        }
+        return nil;
+    }
+
+    private func add(program name: TOString, to list: TOArray<TODockItem>) {
+        TOBundle? there = self.bundle(named: name);
+        guard let b = there else {
+            return;
+        }
+        TODockItem item = TODockItem(title: name, icon: b.icon(), start: { [weak self] () in
             self?.launch(name, path: "");
         });
         item.options = { [weak self, weak item] () -> TOArray<TOMenuItem> in
-            return item?.running ? self?.options(of: name) ?? TOArray() : TOArray();
+            return self?.options(of: name, running: item?.running) ?? TOArray();
         };
-        if (name.isEqual("Edit") || name.isEqual("Paint")) {
+        if (b.opens.count() > 0) {
             item.dropped = { [weak self] (d: TODrag) in
                 if (isFile(d)) {
                     self?.launch(name, path: d.text);
                 }
             };
         }
-        programs.add(item);
+        list.add(self.tile(item));
     }
 
-    // What the other button of the mouse offers on the tile of a program that runs.
-    private func options(of name: TOString) -> TOArray<TOMenuItem> {
+    // Whether a program stays in the Dock when it does not run.
+    private func keep(_ name: TOString, _ yes: bool) {
+        TOArray<TOString> next = TOArray();
+        // The first one shows that the user chose, even if nothing else stays.
+        next.add("Files");
+        for (int i = 0; i < kept.count(); i++) {
+            if (!kept.at(i).isEqual(name) && !kept.at(i).isEqual("Files")) {
+                next.add(kept.at(i));
+            }
+        }
+        if (yes) {
+            next.add(name);
+        }
+        do {
+            try TOPreferences("Workspace").keep(next, of: "dock");
+        } catch let e {
+            self.sayNotKept(e);
+            return;
+        }
+        kept = next;
+        self.showDock();
+    }
+
+    private func sayNotKept(_ e: TOError) {
+        TOAlert why = TOAlert(title: "The choice was not kept", message: e.description(),
+                              buttons: ["Go On"]);
+        self.runModal(why);
+    }
+
+    // What the other button of the mouse offers on the tile of a program.
+    private func options(of name: TOString, running yes: bool) -> TOArray<TOMenuItem> {
+        bool stays = find(name, kept) >= 0;
+        TOMenuItem keep = TOMenuItem(title: "Keep in Dock", key: 0,
+                                     action: { [weak self] (item: TOMenuItem) in
+            self?.keep(name, !stays);
+        });
+        keep.checked = stays;
+        if (!yes) {
+            return [keep];
+        }
+        keep.startsGroup = true;
         TOMenuItem show = TOMenuItem(title: "Show", key: 0, action: { [weak self] (item: TOMenuItem) in
             self?.launch(name, path: "");
         });
@@ -144,7 +224,7 @@ class Workspace : TOProgram {
             self?.force(name);
         });
         force.startsGroup = true;
-        return [show, quit, force];
+        return [show, quit, force, keep];
     }
 
     private func end(_ name: TOString, now: bool) {
@@ -171,14 +251,15 @@ class Workspace : TOProgram {
         for (int i = 0; i < numbers.count(); i++) {
             TOString owner = owners.at(i);
             tword number = (tword)numbers.at(i).longValue;
-            int icon = owner.isEqual(self.name) ? iconFiles : iconOf(owner);
+            TOBundle? from = self.bundle(named: owner);
+            TOIcon icon = from?.icon() ?? builtIcon(owner.isEqual(self.name) ? iconFiles : iconProgram);
             TODockItem item = TODockItem(title: titles.at(i), icon: icon, start: { [weak self] () in
                 self?.bring(number, of: owner);
             });
             item.caption = titles.at(i);
             away.add(item);
         }
-        dock.show(away: away);
+        dock.show(programs, away: away);
     }
 
     private func bring(_ number: tword, of owner: TOString) {
@@ -188,7 +269,7 @@ class Workspace : TOProgram {
         self.link.end();
     }
 
-    // Day, Night and Log Out.
+    // Day, Night, Preferences and Log Out.
     func systemMenu() -> TOArray<TOMenuItem> {
         TOMenuItem day = TOMenuItem(title: "Day", key: 0, action: { [weak self] (item: TOMenuItem) in
             self?.choose(night: false);
@@ -203,19 +284,39 @@ class Workspace : TOProgram {
         });
         day.checked = !self.isNight();
         night.checked = self.isNight();
+        TOMenuItem prefs = TOMenuItem(title: "Preferences…", key: 0,
+                                      action: { [weak self] (item: TOMenuItem) in
+            self?.launch("Preferences", path: "");
+        });
+        prefs.startsGroup = true;
         leave.startsGroup = true;
-        return [day, night, leave];
+        return [day, night, prefs, leave];
     }
 
     private func choose(night yes: bool) {
         self.setNight(yes);
         do {
-            try keepNight(yes);
+            try TOPreferences("Desktop").keep(yes ? "night" : "day", as: "look");
         } catch let e {
-            TOAlert why = TOAlert(title: "The choice was not kept", message: e.description(),
-                                  buttons: ["Go On"]);
-            self.runModal(why);
+            self.sayNotKept(e);
         }
+    }
+
+    // What is behind the windows, and the clock there, as the user chose them.
+    private func readDesk() {
+        TOPreferences all = TOPreferences("Desktop");
+        TOString shade = all.value(of: "background");
+        back.shade = shade.isEqual("minus") ? -1 : shade.isEqual("plus") ? 1 : 0;
+        clock = all.value(of: "clock");
+        self.tick();
+    }
+
+    // The next tick comes as the next minute begins.
+    func tick() {
+        bool shows = clock.isEqual("12") || clock.isEqual("24");
+        TODate now = TODate.now();
+        back.time = shows ? now.formatted(clock.isEqual("12") ? "%I:%M %p" : "%H:%M") : "";
+        self.interval = shows ? (int)(600 - 10 * (now.seconds % 60)) : 0;
     }
 
     // Folders.
@@ -223,9 +324,9 @@ class Workspace : TOProgram {
     // Opens a window on a folder, or on the root.
     func open(path p: TOString?) {
         TOBrowser b = TOBrowser(folder: p ?? "/", row: 0, column: 0);
-        // Pictures open in Paint, and the rest in Edit.
+        b.setRunsPrograms(true);
         b.openFile = { [weak self] (path: TOString, name: TOString, editing: bool) in
-            self?.launch(isPicture(name) ? "Paint" : "Edit", path: path);
+            self?.openFile(path);
         };
         b.filesChanged = { [weak self, weak b] () in
             self?.refresh(except: b);
@@ -233,6 +334,47 @@ class Workspace : TOProgram {
         };
         self.open(b);
         programs.at(0).running = true;
+    }
+
+    // Starts a program, or opens a file in the one that says it opens such files.
+    private func openFile(_ path: TOString) {
+        if (TOBundle.isBundle(path)) {
+            self.start(at: path);
+            return;
+        }
+        TOBundle? found = TOBundle.opener(of: path, in: bundles);
+        guard let b = found else {
+            TOAlert why = TOAlert(title: "No program opens this",
+                                  message: "\(TOPath.last(of: path)) needs a program whose Info says so.",
+                                  buttons: ["Go On"]);
+            self.runModal(why);
+            return;
+        }
+        self.launch(b.name, path: path);
+    }
+
+    // Starts the program at path, which may be in any folder.
+    private func start(at path: TOString) {
+        TOBundle? made = TOBundle.at(path);
+        guard let b = made else {
+            TOAlert why = TOAlert(title: "It did not start",
+                                  message: "\(TOPath.last(of: path)) has no program in it.",
+                                  buttons: ["Go On"]);
+            self.runModal(why);
+            return;
+        }
+        TOBundle? other = self.bundle(named: b.name);
+        guard let there = other else {
+            bundles.add(b);
+            self.launch(b.name, path: "");
+            return;
+        }
+        // Of two with a name, the one that runs is the one.
+        if (!there.path.isEqual(path) && find(b.name, active) < 0) {
+            bundles.remove(at: bundles.index(of: there));
+            bundles.add(b);
+        }
+        self.launch(b.name, path: "");
     }
 
     // The windows of folders read them again, after something changed them.
@@ -248,6 +390,7 @@ class Workspace : TOProgram {
 
     func filesChanged() {
         self.refresh(except: nil);
+        self.readDesk();
     }
 
     // Brings the last window of a folder to the front, or opens one.
@@ -280,11 +423,7 @@ class Workspace : TOProgram {
                 return;
             }
         }
-        bool runs = false;
-        for (int i = 0; i < programs.count(); i++) {
-            runs = runs || programs.at(i).running && programs.at(i).title.isEqual(program);
-        }
-        if (runs && path.length() == 0 && !fresh) {
+        if (find(program, active) >= 0 && path.length() == 0 && !fresh) {
             self.link.begin(linkRaise);
             self.link.add(text: program);
             self.link.end();
@@ -294,7 +433,8 @@ class Workspace : TOProgram {
     }
 
     func programIsAbsent(_ n: TOString, path p: TOString) {
-        TOArray<TOString> all = ["\(apps)/\(n)"];
+        TOBundle? found = self.bundle(named: n);
+        TOArray<TOString> all = [found?.program() ?? "\(apps)/\(n).app/\(n)"];
         if (p.length() > 0) {
             all.add(p);
         }
@@ -325,9 +465,8 @@ class Workspace : TOProgram {
 
     func programsChanged(_ names: TOArray<TOString>) {
         self.reap();
-        for (int i = 1; i < programs.count(); i++) {
-            programs.at(i).running = find(programs.at(i).title, names) >= 0;
-        }
+        active = names;
+        self.showDock();
         for (int i = starting.count() - 1; i >= 0; i--) {
             Start s = starting.at(i);
             if (find(s.name, names) >= 0) {
@@ -356,17 +495,27 @@ class Workspace : TOProgram {
 
     // The menu.
 
+    // The tiles of the Dock, and then the other programs.
     func startItems() -> TOArray<TOMenuItem> {
-        TOArray<TOMenuItem> starts = TOArray();
+        TOArray<TOString> names = TOArray();
         for (int i = 0; i < programs.count(); i++) {
-            TODockItem program = programs.at(i);
+            names.add(programs.at(i).title);
+        }
+        for (int i = 0; i < bundles.count(); i++) {
+            if (find(bundles.at(i).name, names) < 0) {
+                names.add(bundles.at(i).name);
+            }
+        }
+        TOArray<TOMenuItem> starts = TOArray();
+        for (int i = 0; i < names.count(); i++) {
+            TOString program = names.at(i);
             bool files = i == 0;
-            starts.add(TOMenuItem(title: program.title, key: 0,
+            starts.add(TOMenuItem(title: program, key: 0,
                                   action: { [weak self] (item: TOMenuItem) in
                 if (files) {
                     self?.open(path: nil);
                 } else {
-                    self?.launch(program.title, path: "", fresh: true);
+                    self?.launch(program, path: "", fresh: true);
                 }
             }));
         }
@@ -394,6 +543,8 @@ class Workspace : TOProgram {
 
     func draw() {
         programs.at(0).running = self.ownWindows().count() > 0;
+        // The minute may have ended while keys came.
+        self.tick();
         super.draw();
     }
 

@@ -10,6 +10,20 @@ import Preferences;
 import System;
 import TUI;
 
+// The name of the program at path: that of the folder NAME.app that it is in, so
+// that a copy with another name is another program, or name if it is in none.
+private func nameNow(_ name: TOString, _ path: TOString) -> TOString {
+    int end = path.length() - 1;
+    while (end > 0 && path.octet(at: end) != '/') {
+        end--;
+    }
+    if (end <= 0) {
+        return name;
+    }
+    TOString folder = TOPath.last(of: path.substring(from: 0, to: end));
+    return folder.hasSuffix(".app") ? folder.substring(from: 0, to: folder.length() - 4) : name;
+}
+
 // Connects the program named name to the window server. If there is none, runs
 // arguments again under a server of their own, which then takes the place of this
 // process. Returns nil, after a message, if neither can be.
@@ -32,7 +46,8 @@ public func connectProgram(_ name: TOString, _ arguments: TOArray<TOString>) -> 
     }
     link.begin(linkHello);
     link.add(linkVersion);
-    link.add(text: name);
+    link.name = arguments.count() > 0 ? nameNow(name, arguments.at(0)) : name;
+    link.add(text: link.name);
     link.end();
     link.flush(waiting: true);
     while (!link.next(waiting: true) && !link.ended) {
@@ -47,8 +62,7 @@ public func connectProgram(_ name: TOString, _ arguments: TOArray<TOString>) -> 
 // Whether the user chose the colors of the night. Without a file that says so,
 // it is day.
 public func wantsNight() -> bool {
-    TOArray<TOString> all = TOPreferences.values(of: "look");
-    return all.count() > 0 && all.at(0).isEqual("night");
+    return TOPreferences("Desktop").value(of: "look").isEqual("night");
 }
 
 // Whether what the mouse drags is a file, and no folder.
@@ -83,11 +97,11 @@ public class TOProgram : TOApplication {
         super.init(context: c, keyboard: TOWindowKeyboard(link: l));
         canvas = c;
         awayNow = "";
-        _name = n;
+        _name = l.name.length() > 0 ? l.name : n;
         _link = l;
         opened = (int)l.words[4];
         // Until the server says no: a new program comes to the front.
-        _menu = TOMenu(title: n, row: 8, column: 8, width: 128);
+        _menu = TOMenu(title: _name, row: 8, column: 8, width: 128);
         _menu.willOpen = { [weak self] () in
             self?.fillMenu();
         };

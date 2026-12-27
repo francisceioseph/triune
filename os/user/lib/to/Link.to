@@ -80,6 +80,8 @@ public func textWordsOf(_ n: tword) -> tword {
 // One side of a connection. What is sent waits here until the other side has
 // room for it, and what comes until a message is whole.
 public class TOLink {
+    // What the program is called on the desktop.
+    public TOString name;
     public readonly int descriptor;
     // The words of the message that next() found, from its type on.
     public readonly const tword *words;
@@ -101,6 +103,7 @@ public class TOLink {
 
     public init(descriptor fd: int) {
         super.init();
+        _name = "";
         _descriptor = fd;
         boxRoom = 256;
         box = (tword *)malloc((size_t)boxRoom * sizeof(tword));

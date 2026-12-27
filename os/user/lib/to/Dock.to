@@ -3,7 +3,7 @@
 module Dock;
 
 import Controls;
-import Icons;
+import Image;
 import Menu;
 import System;
 import TUI;
@@ -12,7 +12,7 @@ import TUI;
 // it runs.
 public class TODockItem {
     public readonly TOString title;
-    public readonly int icon;
+    public readonly TOIcon icon;
     public readonly () -> void start;
     public bool running;
     // What to do with something dropped on it, if it takes that.
@@ -22,7 +22,7 @@ public class TODockItem {
     // The title of a window that was put away, if the tile is one.
     public TOString? caption;
 
-    public init(title t: TOString, icon i: int, start s: () -> void) {
+    public init(title t: TOString, icon i: TOIcon, start s: () -> void) {
         super.init();
         _title = t;
         _icon = i;
@@ -65,13 +65,17 @@ public class TODock : TOWindow {
         target = -1;
     }
 
-    // Shows these windows under the programs, the last ones if there is no room for
-    // all.
-    public func show(away list: TOArray<TODockItem>) {
-        for (int i = items.count() - 1; i >= programs; i--) {
-            items.remove(at: i);
+    // Shows these programs, and under them these windows that were put away. If
+    // there is no room for all, the last programs and the first windows do not show.
+    public func show(_ those: TOArray<TODockItem>, away list: TOArray<TODockItem>) {
+        int most = (drawingContext().rows - 2 * self.row) / tileStep - 1;
+        items = TOArray();
+        for (int i = 0; i < those.count() && i < most; i++) {
+            items.add(those.at(i));
         }
-        int room = (drawingContext().rows - 2 * self.row) / tileStep - 1 - programs;
+        programs = items.count();
+        target = -1;
+        int room = most - programs;
         for (int i = list.count() > room ? list.count() - room : 0; i < list.count(); i++) {
             items.add(list.at(i));
         }
@@ -90,10 +94,10 @@ public class TODock : TOWindow {
             screen.drawFocus(row: 1 + (target + 1) * tileStep, column: 1, height: tileSide,
                              width: self.width - 2);
         }
-        screen.drawTile(icon: NULL, row: 1, height: tileSide, width: self.width, running: false);
+        screen.drawTile(icon: nil, row: 1, height: tileSide, width: self.width, running: false);
         for (int i = 0; i < items.count(); i++) {
             TODockItem item = items.at(i);
-            screen.drawTile(icon: iconMasks + item.icon * iconWords, row: 1 + (i + 1) * tileStep,
+            screen.drawTile(icon: item.icon, row: 1 + (i + 1) * tileStep,
                             height: tileSide, width: self.width, running: item.running);
             if (item.caption != nil) {
                 screen.drawTile(title: item.caption ?? "", row: 1 + (i + 1) * tileStep, height: tileSide,

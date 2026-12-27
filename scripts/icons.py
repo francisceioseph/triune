@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws os/fonts/icons.txt into the module os/user/lib/to/Icons.to (ADR-0063).
 
-    python3 scripts/icons.py           writes the module
+    python3 scripts/icons.py           writes the module and the icons of the programs
     python3 scripts/icons.py --check   says whether it is up to date
     python3 scripts/icons.py --show NAME   draws one with characters
 
@@ -18,7 +18,8 @@ from font import LEVELS, pack, table
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "os/fonts/icons.txt"
 MODULE = ROOT / "os/user/lib/to/Icons.to"
-SIDES = {"icon": 48, "sign": 16, "mark": 48, "place": 32}
+APPS = ROOT / "os/user/apps"
+SIDES = {"icon": 48, "app": 48, "sign": 16, "mark": 48, "place": 32}
 UNIT = 240  # a pixel, which every fraction and sample below divides
 SAMPLES = 8  # a side: 64 a pixel
 STEPS = 8  # the straight pieces of a curve
@@ -139,7 +140,7 @@ def parse(text):
         if words[0] == "mark":
             drawings.append((words[0], words[1], 0, [], []))
         elif words[0] in SIDES:
-            name, width = words[1].split(" ")
+            name, width = words[1].rsplit(" ", 1)
             drawings.append((words[0], name, units(width), [], []))
         elif words[0] == "line" and drawings:
             drawings[-1][3].extend(lines_of(words[1]))
@@ -177,14 +178,25 @@ def parse(text):
     return out
 
 
+def bundles(drawings):
+    """The file Icon of each program, by its path: its three layers, a line of
+    LEVELS for each row."""
+    return {
+        APPS / f"{name}.app/Icon": "".join(row + "\n" for rows in layers for row in rows)
+        for kind, name, layers in drawings
+        if kind == "app"
+    }
+
+
 def module(drawings):
-    words = {k: [] for k in SIDES}
-    names = {k: [] for k in SIDES}
+    drawings = [d for d in drawings if d[0] != "app"]
+    words = {k: [] for k in SIDES if k != "app"}
+    names = {k: [] for k in words}
     for kind, name, layers in drawings:
         names[kind].append(name)
         for rows in layers:
             words[kind] += pack(rows)
-    size = {k: len(words[k]) // len(names[k]) for k in SIDES}
+    size = {k: len(words[k]) // len(names[k]) for k in words}
     return (
         "// Icons: what programs look like in the Dock, and the signs of the controls\n"
         "// (ADR-0062, ADR-0063). Drawn by scripts/icons.py from os/fonts/icons.txt:\n"
@@ -222,7 +234,11 @@ def module(drawings):
 
 def stale():
     """Why the module does not match the icons, or None."""
-    if MODULE.read_text(encoding="utf-8") != module(parse(SOURCE.read_text(encoding="utf-8"))):
+    drawings = parse(SOURCE.read_text(encoding="utf-8"))
+    for path, text in bundles(drawings).items():
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            return f"{path.relative_to(ROOT)}: run python3 scripts/icons.py"
+    if MODULE.read_text(encoding="utf-8") != module(drawings):
         return f"{MODULE.relative_to(ROOT)}: run python3 scripts/icons.py"
     return None
 
@@ -239,6 +255,9 @@ def main():
                 print("\n\n".join("\n".join(rows) for rows in layers))
     else:
         MODULE.write_text(module(drawings), encoding="utf-8")
+        for path, text in bundles(drawings).items():
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":

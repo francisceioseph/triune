@@ -2580,8 +2580,10 @@ fn the_workspace_opens_programs_and_windows() {
             [look::SELECTION, look::SUNKEN]
         );
         keep("columns-1", &system.picture());
-        // Right, then Enter, shows the first file of etc.
+        // Right, then Down past the folder of preferences, and Enter shows the first
+        // file of etc.
         keys(system, b"\x1b[C")?;
+        keys(system, b"\x1b[B")?;
         keys(system, b"\r")?;
         keep("columns-2", &system.picture());
         assert_eq!(
@@ -2835,6 +2837,92 @@ fn the_dock_keeps_windows_and_ends_programs() {
     assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
+/// Programs as bundles, and what the user chooses (ADR-0106): Preferences changes
+/// the background and shows a clock at once, a tile leaves the Dock, a program in
+/// the folder of the user starts from Files, and all of it is there the next time.
+#[test]
+fn preferences_and_programs_of_the_user() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let start = b"mkdir Mine.app; cp /apps/Gallery.app/Gallery Mine.app/Mine; \
+echo 'opens txt' >Mine.app/Info; workspace\n";
+    let (stop, output) = run_on(disk, 0, start, |system, input| {
+        let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
+            i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
+        };
+        while at(system, 630, 760) != look::DESKTOP {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= LIMIT {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        let mut n = 0;
+        let mut click = |system: &mut System<Typed, Vec<u8>>, x, y, button| {
+            for event in [
+                PointerEvent::Press { x, y, button },
+                PointerEvent::Release { x, y, button },
+            ] {
+                system.push_pointer(event);
+            }
+            settle_desk(system)?;
+            keep(&format!("bundle-{n}"), &system.picture());
+            n += 1;
+            std::io::Result::Ok(())
+        };
+        click(system, 982, 40, 1)?;
+        click(system, 900, 72, 1)?;
+        // Some of the color of −1 in the background, and a clock.
+        assert_eq!(at(system, 630, 760), look::DESKTOP);
+        click(system, 375, 164, 1)?;
+        let minus = at(system, 630, 760);
+        assert_ne!(minus, look::DESKTOP);
+        let has_time = |s: &System<Typed, Vec<u8>>| (16..80).any(|x| at(s, x, 740) != minus);
+        assert!(!has_time(system));
+        click(system, 468, 204, 1)?;
+        assert!(has_time(system));
+        // The Gallery leaves the Dock, where the next tiles move up.
+        click(system, 982, 365, 3)?;
+        click(system, 884, 350, 1)?;
+        // Home, and the program there, which has no icon and shows that of any.
+        click(system, 400, 540, 1)?;
+        click(system, 205, 146, 1)?;
+        click(system, 557, 206, 1)?;
+        input.type_in(b"\r");
+        settle_desk(system)?;
+        keep("bundle-mine", &system.picture());
+        assert_eq!(at(system, 958, 586), look::ACCENT, "it runs");
+        // Log Out, and the same desk again.
+        let leave = |system: &mut System<Typed, Vec<u8>>| {
+            for (x, y) in [(982, 40), (900, 96)] {
+                system.push_pointer(PointerEvent::Press { x, y, button: 1 });
+                system.push_pointer(PointerEvent::Release { x, y, button: 1 });
+                settle_desk(system)?;
+            }
+            settle_desk(system)
+        };
+        leave(system)?;
+        input.type_in(b"cat .preferences/*; workspace\n");
+        let most = system.steps() + LIMIT;
+        while at(system, 630, 760) != minus {
+            let stop = system.run(Some(system.steps() + 100_000))?;
+            if stop != Stop::StepLimit || system.steps() >= most {
+                return Ok(stop);
+            }
+        }
+        settle_desk(system)?;
+        assert!(has_time(system));
+        keep("bundle-again", &system.picture());
+        leave(system)?;
+        input.type_in(b"exit\n");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let kept = "background minus\nclock 24\ndock Files\ndock Edit\ndock Calculator\n\
+dock Trit Inspector\ndock Paint\ndock Terminal\n";
+    assert!(output.replace('\r', "").contains(kept), "{output}");
+}
+
 /// What goes from one program to another (ADR-0100): a file that the mouse drags
 /// from Files to a tile of the Dock, and to a shell in Terminal, and a text that
 /// Edit copies and the shell gets.
@@ -2913,7 +3001,7 @@ fn programs_give_things_to_each_other() {
         settle_desk(system)?;
         show(system);
         // Log Out.
-        for (x, y) in [(982, 40), (900, 72)] {
+        for (x, y) in [(982, 40), (900, 96)] {
             system.push_pointer(press(x, y));
             system.push_pointer(release(x, y));
             system.run(Some(system.steps() + 25_000_000))?;
@@ -3313,7 +3401,7 @@ fn log_out_stops_the_machine() {
             }
         }
         settle(system)?;
-        for (x, y) in [(982, 40), (900, 72)] {
+        for (x, y) in [(982, 40), (900, 96)] {
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
@@ -3364,7 +3452,7 @@ fn nothing_is_lost_in_a_session() {
             keep(&format!("session-{i}"), &system.picture());
         }
         // The system's tile, and Log Out in its menu.
-        for (x, y) in [(982, 40), (900, 72)] {
+        for (x, y) in [(982, 40), (900, 96)] {
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
@@ -3417,7 +3505,7 @@ fn files_opens_pictures_in_paint() {
             }
         }
         // The system's tile, and Log Out in its menu.
-        for (x, y) in [(982, 40), (900, 72)] {
+        for (x, y) in [(982, 40), (900, 96)] {
             system.push_pointer(PointerEvent::Press { x, y, button: 1 });
             system.push_pointer(PointerEvent::Release { x, y, button: 1 });
             if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
@@ -3478,7 +3566,7 @@ fn the_workspace_saves_a_drawing() {
         keys(system, "drawing-2", b"\x1bS")?;
         keys(system, "drawing-3", b"\r")?;
         // The system's tile, and Log Out in its menu.
-        for (x, y) in [(982, 40), (900, 72)] {
+        for (x, y) in [(982, 40), (900, 96)] {
             system.push_pointer(press(x, y));
             system.push_pointer(release(x, y));
             if system.run(Some(system.steps() + 3_000_000))? != Stop::StepLimit {
@@ -3701,7 +3789,7 @@ fn the_workspace_runs_a_shell() {
         }
         // The system's tile, and Log Out in its menu.
         click(system, 982, 40)?;
-        click(system, 900, 72)?;
+        click(system, 900, 96)?;
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
@@ -3786,20 +3874,20 @@ fn the_night_is_kept() {
         assert_eq!(trits(system), [look::NIGHT_SUNKEN, look::NIGHT_ACCENT]);
         // Log Out, in the same menu; and the Workspace again.
         click(system, 982, 40)?;
-        click(system, 900, 72)?;
+        click(system, 900, 96)?;
         until(system, 0)?;
         settle_desk(system)?;
-        input.type_in(b"cat /home/me/.workspace\nworkspace\n");
+        input.type_in(b"cat /home/me/.preferences/Desktop\nworkspace\n");
         until(system, look::NIGHT_DESKTOP)?;
         // Day, and out.
         click(system, 982, 40)?;
         click(system, 900, 24)?;
         until(system, look::DESKTOP)?;
         click(system, 982, 40)?;
-        click(system, 900, 72)?;
+        click(system, 900, 96)?;
         until(system, 0)?;
         settle_desk(system)?;
-        input.type_in(b"cat /home/me/.workspace\nexit\n");
+        input.type_in(b"cat /home/me/.preferences/Desktop\nexit\n");
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");

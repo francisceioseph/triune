@@ -422,3 +422,56 @@ public class TOImage {
         self.touch(x: x, y: y, width: w, height: h);
     }
 }
+
+// The icon of a program: one of the kit, or three layers of levels from 0 to 4,
+// quarters of a pixel: what is inside its lines, the lines over that, and the
+// lines over what is behind it (ADR-0106).
+public class TOIcon {
+    // The masks of one of the kit, or NULL.
+    public readonly const tword *masks;
+    // The levels, layer by layer and row by row, or NULL.
+    public readonly tryte *levels;
+    // Those in the colors of the look, which the context makes when it draws them.
+    public TOImage? picture;
+    public bool atNight;
+
+    public init(masks m: const tword *) {
+        super.init();
+        _masks = m;
+        _levels = NULL;
+    }
+
+    private init(levels l: tryte *) {
+        super.init();
+        _masks = NULL;
+        _levels = l;
+    }
+
+    // From a text with a line for each row of each layer, side characters long,
+    // of . for 0, 1, 2 and 3 for quarters, and # for all. Nil if it is not one.
+    public class func parsed(_ d: const char *, count n: int, side: int) -> TOIcon? {
+        if (n != 3 * side * (side + 1)) {
+            return nil;
+        }
+        TOIcon icon = TOIcon(levels: (tryte *)malloc((size_t)(3 * side * side)));
+        for (int i = 0; i < n; i++) {
+            char c = d[i];
+            if (i % (side + 1) == side) {
+                if (c != '\n') {
+                    return nil;
+                }
+                continue;
+            }
+            int v = c == '.' ? 0 : c == '#' ? 4 : c >= '1' && c <= '3' ? c - '0' : -1;
+            if (v < 0) {
+                return nil;
+            }
+            icon.levels[i - i / (side + 1)] = (tryte)v;
+        }
+        return icon;
+    }
+
+    func dealloc() {
+        free(_levels);
+    }
+}

@@ -200,6 +200,7 @@ private tword look[50] = {
 
 // The colors in use: those of the day until setNight(true).
 private tword desktop;
+private tword deskNow;            // the desktop with the shade that it was drawn with
 private tword windowEdge;
 private tword surfaceColor;
 private tword surfaceRaised;
@@ -860,8 +861,21 @@ public class TOCanvas : TOContext {
 
     // The parts of the controls.
 
-    public func drawDesk(height: int, width: int) {
-        self.paint(0, 0, height, width, desktop);
+    private func deskColor(_ shade: trit) -> tword {
+        if (shade == 0) {
+            return desktop;
+        }
+        mix(shade < 0 ? logoMinus : logoPlus, desktop);
+        return mixed[2];
+    }
+
+    public func drawDesk(height: int, width: int, shade: trit) {
+        deskNow = self.deskColor(shade);
+        self.paint(0, 0, height, width, deskNow);
+    }
+
+    public func drawClock(_ text: TOString, row: int, column: int) {
+        self.write(text.cString(), text.length(), row - displayHeight, column, ink, deskNow, fontDisplay);
     }
 
     // What is around the windows: three edges, each wider and as faint.
@@ -1349,14 +1363,45 @@ public class TOCanvas : TOContext {
         self.framed(0, 0, height, width, dockRadius, windowEdge, surfaceRaised);
     }
 
+    // An icon that a program brought, in the colors of now. The server draws only
+    // the masks of the kit, so this goes to it as a picture.
+    private func picture(of icon: TOIcon) -> TOImage {
+        TOImage? made = icon.picture;
+        guard let there = made else {
+            return self.colored(icon);
+        }
+        return icon.atNight == atNight ? there : self.colored(icon);
+    }
+
+    private func colored(_ icon: TOIcon) -> TOImage {
+        int n = iconSide * iconSide;
+        TOImage image = TOImage(width: iconSide, height: iconSide, color: surfaceRaised);
+        const tryte *levels = icon.levels;
+        for (int layer = 0; layer < 3; layer++) {
+            tword color = layer == 0 ? selection : ink;
+            for (int i = 0; i < n; i++) {
+                int v = (int)levels[layer * n + i];
+                if (v > 0 && v < 4) {
+                    mix(color, (tword)image.pixels[i]);
+                }
+                if (v > 0) {
+                    image.pixels[i] = (tryte)(v == 4 ? color : v == 1 ? mixed[2] : mixed[v - 2]);
+                }
+            }
+        }
+        icon.picture = image;
+        icon.atNight = atNight;
+        return image;
+    }
+
     // The tile of the system, at the top, has the logo: a T of a minus, a zero and
     // a plus. Its colors are those of the trits by night, which read on both tiles,
     // and the zero has that of the text.
-    public func drawTile(icon mask: const tword *, row: int, height: int, width: int,
+    public func drawTile(icon: TOIcon?, row: int, height: int, width: int,
                          running: bool) {
         int left = (width - iconSide) / 2;
         int top = row + (height - iconSide) / 2;
-        if (mask == NULL) {
+        guard let i = icon else {
             self.round(row, 1, height, width - 2, dockRadius - 1, titleKey);
             self.paint(row + dockRadius, 1, height - dockRadius, width - 2, titleKey);
             int piece = markWords / 3;
@@ -1367,11 +1412,16 @@ public class TOCanvas : TOContext {
         }
         self.paint(row - 1, 1, 1, width - 2, edge);
         self.paint(row, 1, 1, width - 2, edgeLit);
-        // What is inside the lines, the lines over it, and those over the tile.
-        int step = iconWords / 3;
-        self.mask(mask, iconSide, top, left, selection, surfaceRaised);
-        self.mask(mask + step, iconSide, top, left, ink, selection);
-        self.mask(mask + 2 * step, iconSide, top, left, ink, surfaceRaised);
+        if (i.masks == NULL) {
+            self.drawImage(self.picture(of: i), row: top, column: left);
+        } else {
+            // What is inside the lines, the lines over it, and those over the tile.
+            const tword *mask = i.masks;
+            int step = iconWords / 3;
+            self.mask(mask, iconSide, top, left, selection, surfaceRaised);
+            self.mask(mask + step, iconSide, top, left, ink, selection);
+            self.mask(mask + 2 * step, iconSide, top, left, ink, surfaceRaised);
+        }
         if (running) {
             self.round(row + height - 12, 5, 8, 8, controlRadius, accent);
         }

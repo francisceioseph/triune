@@ -115,6 +115,11 @@ public extension TOString {
     }
 
     // The string without the new line at its end, if it has one.
+    public func hasSuffix(_ end: TOString) -> bool {
+        int n = self.length() - end.length();
+        return n >= 0 && self.substring(from: n).isEqual(end);
+    }
+
     public func withoutNewLine() -> TOString {
         int n = self.length();
         return n > 0 && self.octet(at: n - 1) == '\n' ? self.substring(from: 0, to: n - 1) : self;

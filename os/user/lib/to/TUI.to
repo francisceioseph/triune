@@ -490,8 +490,13 @@ public class TOContext {
 
     // The parts of the controls, each from the present origin.
 
-    // What is behind the windows of a desktop.
-    public func drawDesk(height: int, width: int) {
+    // What is behind the windows of a desktop: its color, with some of that of −1
+    // or of +1 in it.
+    public func drawDesk(height: int, width: int, shade: trit) {
+    }
+
+    // A clock on it, whose bottom left corner is at row and column.
+    public func drawClock(_ text: TOString, row: int, column: int) {
     }
 
     // What a window casts around it, what is over the windows behind a modal
@@ -697,7 +702,7 @@ public class TOContext {
     public func drawDock(height: int, width: int) {
     }
 
-    public func drawTile(icon mask: const tword *, row: int, height: int,
+    public func drawTile(icon: TOIcon?, row: int, height: int,
                          width: int, running: bool) {
     }
 

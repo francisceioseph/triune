@@ -518,15 +518,23 @@ pub fn program_names() -> Result<Vec<String>, Vec<String>> {
     Ok(names)
 }
 
-/// The names of the programs of the desktop, in `os/user/apps` (ADR-0099).
+/// The names of the programs of the desktop: each is a folder `NAME.app` in
+/// `os/user/apps` (ADR-0106).
 ///
 /// # Errors
 ///
 /// Returns an error if the directory cannot be read.
 pub fn app_names() -> Result<Vec<String>, Vec<String>> {
-    let mut names: Vec<String> = files(&os_dir().join("user/apps"), "to")?
-        .into_iter()
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+    let dir = os_dir().join("user/apps");
+    let entries = fs::read_dir(&dir).map_err(|e| vec![format!("{}: {e}", dir.display())])?;
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".app")
+                .map(str::to_owned)
+        })
         .collect();
     names.sort();
     Ok(names)
@@ -538,7 +546,7 @@ pub fn app_names() -> Result<Vec<String>, Vec<String>> {
 ///
 /// As [`program`].
 pub fn app(name: &str) -> Result<Executable, Vec<String>> {
-    objc_program(&os_dir().join(format!("user/apps/{name}.to")))
+    objc_program(&os_dir().join(format!("user/apps/{name}.app/{name}.to")))
 }
 
 /// The objects of a program and the shared libraries it uses.
@@ -769,15 +777,24 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
             e.insert(0, format!("program {name}:"));
             e
         })?;
-        fs.add_file(&format!("/apps/{name}"), &exec.to_octets())
+        let bundle = format!("/apps/{name}.app");
+        fs.add_file(&format!("{bundle}/{name}"), &exec.to_octets())
             .map_err(err)?;
+        for part in ["Info", "Icon"] {
+            let path = os_dir().join(format!("user{bundle}/{part}"));
+            let data =
+                std::fs::read(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+            fs.add_file(&format!("{bundle}/{part}"), &data)
+                .map_err(err)?;
+        }
         if let Some(page) = manual_page(&name)? {
             fs.add_file(&format!("/usr/share/man/{name}"), page.as_bytes())
                 .map_err(err)?;
         }
     }
     fs.add_link("/bin/[", "/bin/test").map_err(err)?;
-    fs.add_symlink("/bin/paint", "/apps/Paint").map_err(err)?;
+    fs.add_symlink("/bin/paint", "/apps/Paint.app/Paint")
+        .map_err(err)?;
     add_tree(&mut fs, &os_dir().join("root"), "")?;
     for name in port_names() {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
@@ -794,11 +811,14 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
 /// Returns an error if the source cannot be read or has no such comment.
 pub fn manual_page(name: &str) -> Result<Option<String>, Vec<String>> {
     let user = os_dir().join("user");
-    let Some(path) = [("bin", "to"), ("bin", "c"), ("apps", "to")]
-        .into_iter()
-        .map(|(dir, ext)| user.join(format!("{dir}/{name}.{ext}")))
-        .find(|p| p.exists())
-    else {
+    let Some(path) = [
+        format!("bin/{name}.to"),
+        format!("bin/{name}.c"),
+        format!("apps/{name}.app/{name}.to"),
+    ]
+    .into_iter()
+    .map(|file| user.join(file))
+    .find(|p| p.exists()) else {
         return Ok(None);
     };
     let source = fs::read_to_string(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;

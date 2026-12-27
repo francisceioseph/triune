@@ -749,7 +749,7 @@ class Server {
     private func draw() {
         canvas.begin();
         if (windows.count() == 0 || windows.at(0).layer() > 0) {
-            canvas.drawDesk(height: canvas.rows, width: canvas.columns);
+            canvas.drawDesk(height: canvas.rows, width: canvas.columns, shade: 0);
         }
         for (int i = 0; i < windows.count(); i++) {
             Window w = windows.at(i);

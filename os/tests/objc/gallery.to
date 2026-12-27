@@ -3,9 +3,11 @@
 module Main;
 
 import Canvas;
+import Bundle;
 import Dock;
 import Gallery;
 import Icons;
+import Image;
 import Menu;
 import System;
 import TUI;
@@ -47,11 +49,11 @@ class Show : TOApplication {
         menu.setItems([TOMenuItem(title: "One", items: [first, off, on]),
                        TOMenuItem(title: "Two", items: [self.opens("A much longer title")])]);
         self.show(menu);
-        TODockItem files = TODockItem(title: "Files", icon: iconFiles, start: { [weak self] () in
+        TODockItem files = TODockItem(title: "Files", icon: builtIcon(iconFiles), start: { [weak self] () in
             self?.launch();
         });
         item = files;
-        self.show(TODock(items: [files, TODockItem(title: "Paint", icon: iconPaint,
+        self.show(TODock(items: [files, TODockItem(title: "Paint", icon: builtIcon(iconProgram),
                                                    start: { () in
         })]));
     }

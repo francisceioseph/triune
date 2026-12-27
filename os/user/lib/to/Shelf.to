@@ -19,7 +19,7 @@ private TOArray<TOString>? kept = nil;
 private func keptPaths() -> TOArray<TOString> {
     TOArray<TOString>? now = kept;
     guard let k = now else {
-        TOArray<TOString> read = TOPreferences.values(of: "shelf");
+        TOArray<TOString> read = TOPreferences("Files").values(of: "shelf");
         kept = read;
         return read;
     }
@@ -71,7 +71,7 @@ public class TOShelf : TOView {
         if (yes) {
             next.add(path);
         }
-        try TOPreferences.keep(next, of: "shelf");
+        try TOPreferences("Files").keep(next, of: "shelf");
         kept = next;
     }
 

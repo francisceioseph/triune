@@ -15,7 +15,7 @@ import TUI;
 // What is behind the window.
 class Backdrop : TOView {
     func draw(on screen: TOContext) {
-        screen.drawDesk(height: self.height, width: self.width);
+        screen.drawDesk(height: self.height, width: self.width, shade: 0);
     }
 }
 

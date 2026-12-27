@@ -378,7 +378,10 @@ func main(argc: int, argv: char **) -> int {
 - Alt M, or the sign in the title, puts a window away. It stays in `ownWindows()`, with `hidden`, and `show(_:)` brings it back. The program of the desk hears of all that are away with `shelfChanged(_:_:_:)`.
 - The server asks a program whether it listens when the mouse presses on it, and the kit answers. A program with long work to do should do it in parts, from `tick()` or in a process of its own.
 
-A file in `os/user/apps/` is a program of `/apps`, and the Dock shows it.
+### Bundles and choices
+
+- **A bundle** ([ADR-0106](../docs/adr/0106-programs-as-bundles-and-preferences.md)) is a folder `NAME.app` with the program `NAME`, its `Info` and its `Icon`. A folder in `os/user/apps/` with `NAME.to` in place of the program becomes one in `/apps`. `TOBundle`, of [Bundle](user/lib/to/Bundle.to), reads them, and finds the one that opens a file.
+- **`TOPreferences(subject)`**, of [Preferences](user/lib/to/Preferences.to), has the choices of a program: `value(of:)` and `values(of:)` read those of the user or else of the system, and `keep` writes the user's.
 
 ### Menus and the Dock
 
@@ -388,7 +391,7 @@ The Workspace ([ADR-0062](../docs/adr/0062-the-workspace.md)) has two windows th
 - A window overrides `menuItems()` to say what the menu shows while it is in front. It looks there too for a key with Alt that no view used, and does what that item does.
 - **`TODock`**, of [Dock](user/lib/to/Dock.to), shows a tile for the system, whose click opens a menu of `systemItems`, and one for each `TODockItem`: a title, an icon, and what a click on it does. A dot shows while its `running` is true.
 - **The logo** is in the tile of the system: a T in three pieces, one for each trit, whose colors are those of `trit-minus` and `accent` by night, on both tiles, and of `on-title-key` for the zero. It is in the same file as the icons, as a `mark`.
-- **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons`, and `python3 scripts/icons.py --show NAME` shows one.
+- **Icons** are lines and outlines in [fonts/icons.txt](fonts/icons.txt), and so are the signs of the controls, such as the x that closes a window. After a change there, `python3 scripts/icons.py` draws them into `Icons` and the bundles of the programs, and `python3 scripts/icons.py --show NAME` shows one.
 
 `TOMenu` draws in a terminal too; `TODock` needs pixels.
 

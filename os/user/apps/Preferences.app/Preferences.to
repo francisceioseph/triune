@@ -1,0 +1,129 @@
+// Preferences: the colors, the background and the clock of the desktop, and the
+// programs of the Dock (milestone M28, ADR-0106). What it changes shows at once, and
+// stays in .preferences in the folder of the user.
+module Main;
+
+import Bundle;
+import Controls;
+import Image;
+import Link;
+import Preferences;
+import Programs;
+import System;
+import TUI;
+import Views;
+
+private func shades() -> TOArray<TOString> {
+    return ["plain", "minus", "plus"];
+}
+
+private func clocks() -> TOArray<TOString> {
+    return ["none", "12", "24"];
+}
+
+// Where value is in all, or 0.
+private func place(_ value: TOString, _ all: TOArray<TOString>) -> int {
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).isEqual(value)) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+class PreferencesWindow : TOScene {
+    private TOPreferences desktop;
+    private weak PreferencesProgram? owner;
+    private bool night;
+    private int shade;
+    private int clock;
+    private TOString problem;
+
+    init(for p: PreferencesProgram) {
+        super.init(title: "Preferences");
+        owner = p;
+        desktop = TOPreferences("Desktop");
+        problem = "";
+        self.read();
+    }
+
+    // Takes what was chosen, which the menu of the Workspace may have changed.
+    func read() {
+        night = desktop.value(of: "look").isEqual("night");
+        shade = place(desktop.value(of: "background"), shades());
+        clock = place(desktop.value(of: "clock"), clocks());
+        self.changed();
+    }
+
+    private func keep(_ value: TOString, as name: TOString) {
+        problem = "";
+        do {
+            try desktop.keep(value, as: name);
+        } catch let e {
+            problem = e.description();
+        }
+        self.read();
+    }
+
+    private func choose(night yes: bool) {
+        self.keep(yes ? "night" : "day", as: "look");
+        owner?.setNight(night);
+        owner?.tellFilesChanged();
+    }
+
+    private func choose(_ value: TOString, as name: TOString) {
+        self.keep(value, as: name);
+        owner?.tellFilesChanged();
+    }
+
+    func body() -> TONode {
+        return TOVStack([
+            TOForm([
+                TOLabeled("Colors", TOChoice(["Day", "Night"], selected: night ? 1 : 0,
+                                             changed: { [weak self] (i: int) in
+                    self?.choose(night: i == 1);
+                })),
+                TOLabeled("Background", TOChoice(["Plain", "Minus", "Plus"], selected: shade,
+                                                 changed: { [weak self] (i: int) in
+                    self?.choose(shades().at(i), as: "background");
+                })),
+                TOLabeled("Clock", TOChoice(["None", "12 Hours", "24 Hours"], selected: clock,
+                                            changed: { [weak self] (i: int) in
+                    self?.choose(clocks().at(i), as: "clock");
+                }))
+            ]),
+            TOText(problem.length() > 0 ? problem
+                   : "The other button on a tile keeps a program in the Dock.").quiet().fillAcross()
+        ]).spacing(4);
+    }
+}
+
+class PreferencesProgram : TOProgram {
+    private PreferencesWindow? window;
+
+    // It has one window.
+    func open(path p: TOString?) {
+        guard let there = window else {
+            PreferencesWindow w = PreferencesWindow(for: self);
+            window = w;
+            self.open(w);
+            return;
+        }
+        self.show(there);
+    }
+
+    func filesChanged() {
+        window?.read();
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Preferences", arguments) else {
+        return 1;
+    }
+    PreferencesProgram program = PreferencesProgram(name: "Preferences", link: link);
+    program.open(path: nil);
+    program.run();
+    return 0;
+}
