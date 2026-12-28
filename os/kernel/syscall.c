@@ -130,7 +130,7 @@ static word changing(word (*call)(void)) {
     return r;
 }
 
-void syscall(void) {
+static void do_call(void) {
     struct thread *t = mythread();
     word r;
     word number = t->tf.a5;
@@ -240,4 +240,13 @@ void syscall(void) {
         r = -EINTR;
     }
     t->tf.a0 = r;
+}
+
+void syscall(void) {
+    struct proc *p = myproc();
+    p->used.calls++;
+    if (p->trace != NULL && p->followed)
+        trace_call(mythread()->tf.a5, do_call);
+    else
+        do_call();
 }

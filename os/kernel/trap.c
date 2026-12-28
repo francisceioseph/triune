@@ -137,6 +137,8 @@ void usertrap(void) {
         syscall();
         leave_kernel();
     } else if (cause < 0) {
+        if (cause == CAUSE_TIMER && p->trace != NULL)
+            trace_sample();
         if (devintr(cause) == 2) {
             if (disk_waiter == NULL)
                 log_tick();

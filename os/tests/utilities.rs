@@ -20,11 +20,11 @@ const LIMIT: u64 = 2_000_000_000;
 const RAM: usize = 14_348_907;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 42] = [
+const PROGRAMS: [&str; 44] = [
     "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "printf",
     "wc", "mkdir", "rm", "sed", "ln", "touch", "mv", "cp", "cut", "tr", "basename", "dirname",
     "cmp", "find", "xargs", "uniq", "head", "tail", "diff", "tar", "make", "ps", "tty", "sleep",
-    "man", "more", "awk", "yes", "nice", "renice",
+    "man", "more", "awk", "yes", "nice", "renice", "trace", "kill",
 ];
 
 /// The octets of each of `PROGRAMS`, built once for all the tests.
@@ -48,6 +48,7 @@ fn run(script: &str, files: &[(&str, &[u8])]) -> String {
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_device("/dev/processes", 8).unwrap();
+    fs.add_device("/dev/trace", 10).unwrap();
     fs.mkdir("/tmp").unwrap();
     tos::add_libraries(&mut fs).unwrap();
     for (name, octets) in PROGRAMS.iter().zip(built()) {
@@ -102,6 +103,21 @@ fn processes_terminals_and_pages() {
                   man tty | cat; man -k TERMINAL; man none 2>&1; echo $?\n";
     let output = run(script, &[]);
     assert_eq!(output, include_str!("utilities/ps.expected"));
+}
+
+/// `trace` (ADR-0121). Addresses differ from build to build, and times from run to run.
+#[test]
+fn trace_says_the_calls() {
+    let script = "plain() { sed -e '/brk/d' -e 's/0h[0-9A-Z]*/ADDRESS/g' -e 's/^\\[[0-9]*]/[N]/'; }\n\
+                  trace echo \"a \\\"b\\\"\" 2>&1 >/dev/null | plain\n\
+                  trace -o t cat /none 2> /dev/null; plain < t; trace -o t cat /dev/null; echo $?; plain < t\n\
+                  trace sh -c 'true; kill -TERM $$' 2>&1 | grep -e '^\\[.*e' | plain\n\
+                  trace sh -c 'kill -TERM $$' 2>&1 | grep signal | sed 's/from.*/from N/'\n\
+                  trace -c cat script script 2>&1 > /dev/null | awk '$4 == \"openat\" { print $1, $2, $4 }'\n\
+                  trace none 2>&1 | grep -e ^trace -e ended; trace 2>&1; trace -p 1 true 2>&1; trace -p 99 2>&1; echo $?\n\
+                  ps -o calls= -o nvcsw= -o minflt= -o inblock= -p 1 | awk '{ print NF, ($1 > 0), ($2 > 0), ($3 > 0) }'\n";
+    let output = run(script, &[]);
+    assert_eq!(output, include_str!("utilities/trace.expected"));
 }
 
 /// `nice` and `renice` (ADR-0113).

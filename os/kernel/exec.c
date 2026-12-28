@@ -268,5 +268,7 @@ word kexec(const char *path, const char *strs, word used, word argc, word envc) 
     signal_exec(p);
     close_on_exec(p);
     strncpy_k(p->name, name, 16);
+    if (p->trace != NULL)
+        trace_exec();
     return argc;
 }

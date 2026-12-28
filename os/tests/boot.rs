@@ -146,7 +146,7 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          /home/me $ ls /bin\n\
-         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndescribe\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfetch\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nhttpd\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\nnamed\nnc\nnet\nnice\npaint\npasswd\nping\nprintf\nps\npwd\nreadlink\nrenice\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsums\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindow\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
+         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndescribe\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfetch\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nhttpd\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\nnamed\nnc\nnet\nnice\npaint\npasswd\nping\nprintf\nprofile\nps\npwd\nreadlink\nrenice\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsums\nsync\ntail\ntar\ntee\ntest\ntouch\ntr\ntrace\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindow\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
          /home/me $ mkdir w\n\
          /home/me $ cd w\n\
          /home/me/w $ echo 'ternary is balanced' > notes.txt\n\
@@ -1920,4 +1920,28 @@ fn files_moves_and_copies() {
         ),
         "{text}"
     );
+}
+
+/// `profile` finds the function where a program spends its time (ADR-0121), by the
+/// names that are on the system disk.
+#[test]
+fn profile_names_the_functions() {
+    let (stop, output) = boot(
+        &system_disk(),
+        b"profile -n 3 awk 'BEGIN { while (i < 20000) i++ }'\nprofile none\nexit\n",
+    );
+    assert!(matches!(stop, Stop::Exit(_)), "{output}");
+    let samples: Vec<&str> = output
+        .lines()
+        .skip_while(|l| !l.ends_with(" samples"))
+        .collect();
+    let count: i64 = samples[0].split(' ').next().unwrap().parse().unwrap();
+    assert!(count > 20, "{output}");
+    for line in &samples[1..4] {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert!(fields[0].ends_with('%') && fields.len() == 4, "{output}");
+        assert!(["awk", "libc", "libtobjc"].contains(&fields[2]), "{output}");
+        assert_ne!(fields[3], "?", "{output}");
+    }
+    assert!(output.contains("profile: none: No such file"), "{output}");
 }

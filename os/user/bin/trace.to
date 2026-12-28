@@ -1,0 +1,306 @@
+// trace: runs a command and says each system call that it makes, with its result
+// (ADR-0121):
+//
+//     trace [-ct] [-o FILE] COMMAND [ARGUMENT]...
+//     trace [-ct] [-o FILE] -p PID
+//
+// -p watches a process that runs already, until it ends or Ctrl-C ends trace; only
+// root can watch those of others. The processes that a watched one makes are watched
+// too, and their lines begin with their numbers. Signals and ends have lines of their
+// own. A program that runs as another user, such as su, is followed no further, unless
+// trace runs as root.
+//
+// The lines go to standard error, or to FILE. With -t each begins with the time in
+// seconds since the first, and ends with the microseconds that the call took. With -c
+// there is only a table at the end: how often each call was made, how often it failed,
+// and the time in it. A text is cut after 48 octets, which "…" shows.
+//
+// The status is that of the command.
+module Trace;
+
+import System;
+import Watching;
+
+cimport "signal.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/trace.h";
+
+// The calls (os/interface.md §2): number, name, and a letter for each argument
+// and for the result: n a number, d a descriptor, o octal, x an address, s a path, b
+// what was read or written, g a signal.
+private func known(_ number: int) -> const char * {
+    const char *calls[94] = {
+        c"17 getcwd xnn", c"23 dup dd", c"24 dup3 ddod", c"25 fcntl dnnn", c"29 ioctl dxxn", c"34 mkdirat dson",
+        c"35 unlinkat dson", c"36 symlinkat sdsn", c"37 linkat dsdson", c"38 renameat dsdsn", c"46 ftruncate dnn",
+        c"48 faccessat dson", c"49 chdir sn", c"50 fchdir dn", c"52 fchmod don", c"53 fchmodat dson",
+        c"54 fchownat dsnnon", c"55 fchown dnnn", c"56 openat dsood", c"57 close dn", c"59 pipe2 xon",
+        c"61 getdents64 dxnn", c"62 lseek dnnn", c"63 read dbnn", c"64 write dbnn", c"73 ppoll xnxxn",
+        c"78 readlinkat dsxnn", c"79 newfstatat dsxon", c"80 fstat dxn", c"81 sync n", c"82 fsync dn",
+        c"83 fdatasync dn", c"88 utimensat dsxon", c"93 exit nn", c"94 exit_group nn", c"96 set_tid_address xn",
+        c"98 futex xnnxn", c"101 nanosleep xxn", c"103 setitimer nxxn", c"113 clock_gettime nxn",
+        c"123 sched_getaffinity nnxn", c"124 sched_yield n", c"129 kill ngn", c"131 tgkill nngn",
+        c"132 sigaltstack xxn", c"133 rt_sigsuspend xnn", c"134 rt_sigaction gxxnn", c"135 rt_sigprocmask nxxnn",
+        c"136 rt_sigpending xnn", c"137 rt_sigtimedwait xxxnn", c"139 rt_sigreturn n", c"140 setpriority nnnn",
+        c"141 getpriority nnn", c"143 setregid nnn", c"144 setgid nn", c"145 setreuid nnn", c"146 setuid nn",
+        c"154 setpgid nnn", c"155 getpgid nn", c"156 getsid nn", c"157 setsid n", c"160 uname xn",
+        c"165 getrusage nxn", c"166 umask oo", c"172 getpid n", c"173 getppid n", c"174 getuid n",
+        c"175 geteuid n", c"176 getgid n", c"177 getegid n", c"178 gettid n", c"179 sysinfo xn",
+        c"198 socket nond", c"199 socketpair nonxn", c"200 bind dxnn", c"201 listen dnn", c"203 connect dxnn",
+        c"204 getsockname dxxn", c"205 getpeername dxxn", c"208 setsockopt dnnxnn", c"209 getsockopt dnnxxn",
+        c"210 shutdown dnn", c"211 sendmsg dxon", c"212 recvmsg dxon", c"214 brk xx", c"215 munmap xnn",
+        c"220 clone oxxxxn", c"221 execve sxxn", c"222 mmap xnoodx", c"226 mprotect xnon", c"227 msync xnon",
+        c"242 accept4 dxxod", c"260 wait4 nxoxn", c"439 faccessat2 dsoon"
+    };
+    for (int i = 0; i < 94; i++) {
+        if (atoi(calls[i]) == number) {
+            return strchr(calls[i], ' ') + 1;
+        }
+    }
+    return NULL;
+}
+
+private func callName(_ number: int) -> TOString {
+    const char *call = known(number);
+    return call ? TOString(cString: call).components(separatedBy: " ").at(0) : "call \(number)";
+}
+
+private func octal(_ n: long) -> TOString {
+    if (n < 8) {
+        return "\(n)";
+    }
+    TOString out = "";
+    while (n > 0) {
+        out = "\(n % 8)".appending(out);
+        n = n / 8;
+    }
+    return "0".appending(out);
+}
+
+private func address(_ n: long) -> TOString {
+    if (n == 0) {
+        return "NULL";
+    }
+    // Base 27, the digits −13 … 13 (spec §1.4).
+    TOString out = "";
+    TOString digits = "LMNPQRSUVWXYZ0123456789ABCD";
+    while (n != 0) {
+        long d = ((n + 13) % 27 + 27) % 27;
+        out = digits.substring(from: (int)d, to: (int)d + 1).appending(out);
+        n = (n - (d - 13)) / 27;
+    }
+    return "0h".appending(out);
+}
+
+// d as C writes it, "…" after it if there was more.
+private func quoted(_ d: TOData, _ more: bool) -> TOString {
+    TOString out = "\"";
+    for (int i = 0; i < d.count(); i++) {
+        int c = d.octet(at: i);
+        if (c == '\n') {
+            out = out.appending("\\n");
+        } else if (c == '\t') {
+            out = out.appending("\\t");
+        } else if (c == '"' || c == '\\') {
+            out = out.appending("\\").appending(characterString(c));
+        } else if (c < 32 || c > 126) {
+            TOString o = octal(c);
+            out = out.appending("\\").appending(c < 8 ? "00".appending(o) : o.length() == 4 ? o.substring(from: 1) : o);
+        } else {
+            out = out.appending(characterString(c));
+        }
+    }
+    return out.appending(more ? "\"…" : "\"");
+}
+
+private func signalName(_ s: long) -> TOString {
+    return "signal \(s) (\(TOString(cString: strsignal((int)s))))";
+}
+
+private func shown(_ letter: char, _ v: long) -> TOString {
+    if (letter == 'd') {
+        return v == -100 ? "." : "\(v)";      // AT_FDCWD
+    }
+    if (letter == 'o') {
+        return octal(v);
+    }
+    return letter == 'x' ? address(v) : "\(v)";
+}
+
+private func callText(_ r: TOTraceRecord) -> TOString {
+    const char *call = known(r.number);
+    const char *form = call ? strchr(call, ' ') + 1 : c"nnnnnn";
+    int n = (int)strlen(form) - 1;
+    TOString out = callName(r.number).appending("(");
+    bool second = false;
+    for (int i = 0; i < n && i < 5; i++) {
+        TOString one = "";
+        if (form[i] == 's' || (form[i] == 'b' && (r.number == 64 || r.result >= 0))) {
+            TOData text = second ? r.second : r.first;
+            second = true;
+            long all = r.number == 64 ? r.argument(2) : r.result;
+            one = quoted(text, form[i] == 's' ? text.count() == TRACE_TEXT : (long)text.count() < all);
+        } else {
+            one = shown(form[i], r.argument(i));
+        }
+        out = out.appending(i > 0 ? ", " : "").appending(one);
+    }
+    out = out.appending(")");
+    if (r.took < 0) {
+        return out;
+    }
+    if (r.result < 0 && r.result > -1000 && r.number != 139) {
+        return out.appending(": ").appending(TOString(cString: strerror((int)-r.result)));
+    }
+    // The new program finds the number of its arguments there.
+    long result = r.number == 221 ? 0 : r.result;
+    return out.appending(" = ").appending(shown(form[n], result));
+}
+
+private func recordText(_ r: TOTraceRecord) -> TOString {
+    if (r.kind == TRACE_CALL) {
+        return callText(r);
+    }
+    if (r.kind == TRACE_SIGNAL) {
+        TOString from = r.argument(0) > 0 ? " from \(r.argument(0))" : "";
+        return signalName(r.number).appending(from).appending(r.argument(1) != 0 ? ", which it catches" : "");
+    }
+    if (r.kind == TRACE_LOST) {
+        return "\(r.number) more, which found no room";
+    }
+    if (r.number < 0) {
+        return "runs as another user now";
+    }
+    if (r.number % 128 != 0) {
+        return "ended by ".appending(signalName(r.number % 128));
+    }
+    return "ended with \(r.number / 256)";
+}
+
+private class Count {
+    int number;
+    long calls;
+    long errors;
+    long time;
+}
+
+private func count(_ r: TOTraceRecord, _ found: TODictionary<TONumber, Count>) {
+    TONumber key = #(r.number);
+    if (found.object(forKey: key) == nil) {
+        Count one = Count();
+        one.number = r.number;
+        found.set(one, forKey: key);
+    }
+    guard let c = found.object(forKey: key) else {
+        return;
+    }
+    c.calls = c.calls + 1;
+    if (r.took >= 0) {
+        c.time = c.time + r.took;
+        c.errors = c.errors + (r.result < 0 && r.result > -1000 ? 1 : 0);
+    }
+}
+
+private func table(_ counts: TODictionary<TONumber, Count>, _ out: TOFile) throws {
+    TOArray<Count> all = TOArray();
+    TOArray<TONumber> keys = counts.keys();
+    for (int i = 0; i < keys.count(); i++) {
+        guard let c = counts.object(forKey: keys.at(i)) else {
+            continue;
+        }
+        all.add(c);
+    }
+    all.sort(by: { (a: Count, b: Count) -> trit in
+        trit t = b.time <=> a.time;
+        return t != 0 ? t : a.number <=> b.number;
+    });
+    try out.write("  calls  errors  microseconds  call\n");
+    for (int i = 0; i < all.count(); i++) {
+        Count c = all.at(i);
+        try out.write("\("\(c.calls)".padded(toWidth: 7))\("\(c.errors)".padded(toWidth: 8))\("\(c.time)".padded(toWidth: 14))  \(callName(c.number))\n");
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "trace [-ct] [-o FILE] COMMAND [ARGUMENT]... | -p PID";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cto:p:");
+    bool counts = false;
+    bool times = false;
+    int pid = 0;
+    TOString path = "";
+    for (int c = options.next(); c != 0; c = options.next()) {
+        switch (c) {
+        case 'c': counts = true; break;
+        case 't': times = true; break;
+        case 'o': path = options.value(); break;
+        case 'p':
+            if (!options.value().isInteger() || options.value().longValue() <= 0) {
+                return usage(form);
+            }
+            pid = (int)options.value().longValue();
+            break;
+        default: return usage(form);
+        }
+    }
+    TOArray<TOString> command = options.rest();
+    if ((command.count() == 0) == (pid == 0)) {
+        return usage(form);
+    }
+    do {
+        TOFile out = TOFile.standardError();
+        if (path.length() > 0) {
+            out = try TOFile.writing(path);
+            out.closeOnExecute();
+        }
+        TOTrace trace = try TOTrace.open();
+        int child = 0;
+        if (pid != 0) {
+            try trace.add(pid, samples: false);
+        } else {
+            child = try trace.run(command, samples: false, program: "trace");
+            pid = child;
+            // Ctrl-C is for the command; what it does then is worth seeing.
+            signal(SIGINT, SIG_IGN);
+        }
+        TODictionary<TONumber, Count> found = TODictionary();
+        long start = -1;
+        for (;;) {
+            guard let r = try trace.next() else {
+                break;
+            }
+            if (start < 0) {
+                start = r.time;
+            }
+            if (counts) {
+                if (r.kind == TRACE_CALL) {
+                    count(r, found);
+                }
+                continue;
+            }
+            TOString one = recordText(r);
+            if (r.process != pid) {
+                one = "[\(r.process)] ".appending(one);
+            }
+            if (times) {
+                long t = r.time - start;
+                TOString small = "\(t % 1000000 + 1000000)".substring(from: 1);
+                one = "\(t / 1000000).\(small) ".appending(one);
+                if (r.kind == TRACE_CALL && r.took >= 0) {
+                    one = one.appending(" <\(r.took)>");
+                }
+            }
+            try out.write(one.appending("\n"));
+        }
+        if (counts) {
+            try table(found, out);
+        }
+        if (child != 0) {
+            TOProcessStatus status = try TOProcess.wait(for: child);
+            return status.signal != 0 ? 128 + status.signal : status.exitStatus;
+        }
+        return 0;
+    } catch let e {
+        e.report(program: "trace");
+    }
+    return 1;
+}

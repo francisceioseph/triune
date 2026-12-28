@@ -315,7 +315,7 @@ word object_page(struct object *o, word k, word *err) {
         *err = r;
         return 0;
     }
-    myproc()->majflt++;
+    myproc()->used.majflt++;
     *e = page;
     return page;
 }

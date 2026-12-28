@@ -29,17 +29,17 @@ static int table(int n) {
 static void show(const char *what, int pid) {
     table(1024);
     for (char *line = strtok(text, "\n"); line != NULL; line = strtok(NULL, "\n")) {
-        long v[14];
+        long v[21];
         char state[2];
         char name[20];
-        int n = sscanf(line, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %1s %ld %ld %ld %ld %ld %19s", &v[0], &v[1], &v[2], &v[3],
+        int n = sscanf(line, "%ld %ld %ld %ld %ld %ld %ld %ld %ld %1s %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %19s", &v[0], &v[1], &v[2], &v[3],
                        &v[4], &v[5], &v[6], &v[7], &v[8], state, &v[9], &v[10], &v[11], &v[12],
-                       &v[13], name);
-        if (n < 15)
+                       &v[13], &v[14], &v[15], &v[16], &v[17], &v[18], &v[19], &v[20], name);
+        if (n < 22)
             printf("a wrong line: %s\n", line);
         if (v[0] == pid)
             printf("%s: %d fields, child of %d, group %d, user %ld, terminal %ld, %s, %s memory, name %s\n", what, n,
-                   v[1] == getpid(), v[2] == pid, v[5], v[8], state, v[11] > 0 ? "has" : "no", n > 15 ? name : "-");
+                   v[1] == getpid(), v[2] == pid, v[5], v[8], state, v[11] > 0 ? "has" : "no", n > 22 ? name : "-");
     }
 }
 

@@ -202,6 +202,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - **A network card** (ADR-0116, proposed): the full platform sends and receives frames of Ethernet; `tvm --cable DIR` and `tos run --cable FOLDER` join the machines that name the same folder, without the network of the host. `tos run` refuses a `DIR` where a machine runs.
 - **Names and lines for a debugger** (ADR-0119): the directive `.loc` (spec §10.7), `file` and `line` in objects (§12.2), and maps beside programs (§12.8), which `tld --debug-map` writes. `tas -g` and `tricc -g` record source lines without changing the code, and `tos` writes the maps of the whole system in `maps/`.
 - **`tdb`, a debugger that goes back in time** (ADR-0120, proposed): it has the machine inside it, steps through the kernel and programs forwards and backwards, and `who E` goes to the instruction that gave a value its present state. TVM can run a counted number of events and copy itself. Tutorial 4, *Find a bug backwards*.
+- Triune OS: `/dev/trace`, a file that says what other processes do; `trace`, which shows the system calls of a program; `profile`, which says in which functions it spends its time, with names in `/usr/lib/names`; and counters of calls, faults, blocks, waits and lost turns for each process, in `/dev/processes`, `getrusage` and `ps -o`. ADR-0121.
+- `tas` assembles long files in time that grows with their length, not with its square, and `tos` compiles programs on several threads: the system disk is built in 4 seconds instead of 40.
 
 ### Changed
 

@@ -129,6 +129,7 @@ fn disk_with(program: &tisa::exec::Executable, blocks: usize, inodes: usize) -> 
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_device("/dev/processes", 8).unwrap();
     fs.add_device("/dev/network", 9).unwrap();
+    fs.add_device("/dev/trace", 10).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();
     if !program.uses.is_empty() {
@@ -820,16 +821,21 @@ fn fuzz(calls: u64, seed: u64) {
     );
     let mut wrong = tos::mkfs::check(&disk);
     // A call may find a path in the memory and take its name away: that of the
-    // console, inode 3 of this disk, or of /bin/init, inode 8. Init has the one
+    // console, inode 3 of this disk, or of /bin/init, inode 9. Init has the one
     // open and runs the other, to the end.
-    let held = [3, 8].map(|inode| format!("inode {inode} {}", tos::mkfs::NO_NAME));
+    let held = [3, 9].map(|inode| format!("inode {inode} {}", tos::mkfs::NO_NAME));
     wrong.retain(|w| !held.contains(w));
     assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
 }
 
 #[test]
 fn calls_that_mean_little() {
-    fuzz(100_000, 1);
+    // Machines apart, at the same time.
+    std::thread::scope(|scope| {
+        for seed in 1..=4 {
+            scope.spawn(move || fuzz(25_000, seed));
+        }
+    });
 }
 
 /// Ten times as many: `cargo test --release -p tos -- --ignored a_million`.
@@ -851,7 +857,7 @@ fn the_system_disk_has_room() {
         .chunks_exact(2 * BLOCK)
         .filter(|b| b.iter().all(|&o| o == 0))
         .count();
-    assert!(empty >= 4000, "{empty} free blocks");
+    assert!(empty >= 3700, "{empty} free blocks");
 }
 
 /// The programs and the shared libraries stay small (ADR-0083). When each program
@@ -1179,6 +1185,17 @@ fn processes_and_their_time() {
     let (stop, output) = run("processes");
     assert_eq!(stop, Stop::Exit(0), "{output}");
     assert_eq!(output, include_str!("posix/processes.out"));
+}
+
+/// `/dev/trace`, and what a process did so far (ADR-0121), on one hart and on three.
+#[test]
+fn a_process_watches_another() {
+    for harts in [1, 3] {
+        HARTS.set(harts);
+        let (stop, output) = run("trace");
+        assert_eq!(stop, Stop::Exit(0), "{output}");
+        assert_eq!(output, include_str!("posix/trace.out"), "{harts}");
+    }
 }
 
 /// Processes on three harts at once, and who is nice (ADR-0113).

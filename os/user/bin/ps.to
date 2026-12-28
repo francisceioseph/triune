@@ -6,7 +6,10 @@
 // -d all but those leaders. -p, -t, -u and -g take lists with commas or blanks.
 // -f, -j and -l show more, and -o the columns that it names, each with "=HEADING"
 // if another is wanted: pid ppid pgid sid user ruser group rgroup uid ruid tty s
-// time etime pcpu vsz nice psr comm args, psr being the hart. A process is R when it runs or could, S when it
+// time etime pcpu vsz nice psr comm args, psr being the hart, and what the process did so far: calls
+// (system calls), minflt and majflt (page faults, without and with the disk), inblock and
+// oublock (blocks read and written), nvcsw (how often it waited) and nivcsw (how often
+// another took its place). A process is R when it runs or could, S when it
 // waits, D when it waits for the disk, T when it is stopped and Z when it ended
 // and its parent does not know yet.
 //
@@ -46,13 +49,15 @@ class Column {
 
     // nil if there is no column called name.
     class func make(_ name: TOString) -> Column? {
-        const char *known[40] = {
+        const char *known[54] = {
             c"pid", c"PID", c"ppid", c"PPID", c"pgid", c"PGID", c"sid", c"SID", c"uid", c"UID", c"ruid", c"RUID",
             c"user", c"USER", c"ruser", c"RUSER", c"group", c"GROUP", c"rgroup", c"RGROUP", c"tty", c"TT",
             c"s", c"S", c"time", c"TIME", c"etime", c"ELAPSED", c"pcpu", c"%CPU", c"vsz", c"VSZ",
-            c"comm", c"COMMAND", c"args", c"COMMAND", c"nice", c"NI", c"psr", c"PSR"
+            c"comm", c"COMMAND", c"args", c"COMMAND", c"nice", c"NI", c"psr", c"PSR", c"calls", c"CALLS",
+            c"minflt", c"MINFLT", c"majflt", c"MAJFLT", c"inblock", c"INBLK", c"oublock", c"OUBLK", c"nvcsw", c"WAITS",
+            c"nivcsw", c"TURNS"
         };
-        for (int i = 0; i < 40; i += 2) {
+        for (int i = 0; i < 54; i += 2) {
             if (name.isEqual(TOString(cString: known[i]))) {
                 Column c = Column();
                 c.name = name;
@@ -88,6 +93,13 @@ class Column {
         if (n.isEqual("vsz")) { return "\(p.kilotrytes())"; }
         if (n.isEqual("nice")) { return "\(p.niceness)"; }
         if (n.isEqual("psr")) { return "\(p.hart)"; }
+        if (n.isEqual("calls")) { return "\(p.calls)"; }
+        if (n.isEqual("minflt")) { return "\(p.faults)"; }
+        if (n.isEqual("majflt")) { return "\(p.loads)"; }
+        if (n.isEqual("inblock")) { return "\(p.blocksRead)"; }
+        if (n.isEqual("oublock")) { return "\(p.blocksWritten)"; }
+        if (n.isEqual("nvcsw")) { return "\(p.waits)"; }
+        if (n.isEqual("nivcsw")) { return "\(p.turns)"; }
         return p.state.isEqual("Z") ? p.name.appending(" <defunct>") : p.name;
     }
 }

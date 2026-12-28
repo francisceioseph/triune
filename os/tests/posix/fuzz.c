@@ -50,9 +50,12 @@ static const char *const paths[] = {
     "/0123456/0123456/0123456/0123456/0123456/0123456",
     "/bin/true", "/dev/null", "/dev/console", "/dev/screen", "/dev/pointer",
     "/dev/tty", "/dev/ptmx", "/dev/ptmx", "/dev/pts/0", "/dev/pts/0", "/dev/pts/1",
+    "/dev/trace", "/dev/trace",
 };
 #define NPATHS ((word)(sizeof paths / sizeof paths[0]))
-#define KEPT 11                   /* the last ones, not to be removed */
+#define KEPT 13                   /* the last ones, not to be removed */
+
+static int followed;
 
 /* The numbers of os/interface.md §2, without exit and exit_group. */
 static const int calls[] = {
@@ -244,6 +247,10 @@ static void call(word depth) {
         a = descriptor();
         b = pick(2) == 0 ? 0x5401 + pick(48) : pick(3) == 0 ? 0x80045430 : 0x7401 + pick(3);
         c = address();
+        if (pick(4) == 0) {
+            b = 0x7501 + pick(2);
+            c = pick(2) == 0 ? 0 : small();
+        }
         break;
     case 25:
         a = descriptor();
@@ -483,7 +490,7 @@ static void call(word depth) {
         break;
     }
     if (n == 63 || n == 64 || n == 73 || n == 101 || n == 133 || n == 260 || n == 203
-        || n == 211 || n == 212 || n == 242) {
+        || n == 211 || n == 212 || n == 242 || followed) {
         static long soon[4] = {0, 0, 0, 20000};
         signal(SIGALRM, on_signal);
         sigprocmask(SIG_SETMASK, &no_signals, NULL);
@@ -503,6 +510,9 @@ static void call(word depth) {
             call(depth + 1);
         _exit(0);
     }
+    /* Who follows its own calls, and does not read, waits for room after each. */
+    if (n == 29 && r == 0 && (b == 0x7501 || b == 0x7502))
+        followed = 1;
     /* A handler at any address ends the process at its signal. */
     if (n == 134 && r == 0 && pick(10) != 0)
         handle((int)a);

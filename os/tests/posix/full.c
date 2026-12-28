@@ -91,6 +91,7 @@ int main(void) {
     unlink("/dev/pointer");
     unlink("/dev/null");
     unlink("/dev/processes");
+    unlink("/dev/trace");
     unlink("/dev/network");
     unlink("/dev/tty");
     unlink("/dev/ptmx");

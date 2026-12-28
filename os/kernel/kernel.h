@@ -97,6 +97,7 @@ typedef __tryte tryte;
 #define EINVAL 22
 #define ENFILE 23
 #define EMFILE 24
+#define EBUSY 16
 #define ENOTTY 25
 #define ETXTBSY 26
 #define EFBIG 27
@@ -284,7 +285,8 @@ struct thread;
 struct hart {
     word number;
     word stack;                   /* the top of the stack of its scheduler */
-    struct thread *thread;        /* what it runs, or NULL */
+    struct thread *thread;        /* what it runs, or NULL, */
+    struct thread *gave;          /* the one that just gave its turn up */
     struct context scheduler;
     word mark;                    /* until when its time is given out */
     word idle;                    /* it waits for an interrupt, and no one called it */
@@ -354,6 +356,15 @@ struct thread {
     word turn;                    /* and who came first */
 };
 
+/* What a process did, counted. */
+struct usage {
+    word minflt, majflt;          /* faults that gave a page, without and with the disk */
+    word reads, writes;           /* blocks of the disk that it had to wait for */
+    word waits;                   /* how often it slept */
+    word turns;                   /* how often another ran while it could have */
+    word calls;                   /* system calls */
+};
+
 /* What threads share: memory, files, a user, handlers of signals. */
 struct proc {
     word state, pid, xstate;
@@ -362,8 +373,9 @@ struct proc {
     struct proc *parent;
     struct space *space;
     word borrows;                 /* it runs in its parent's memory, which waits */
-    word minflt, majflt;          /* faults that gave a page, without and with the disk */
-    word cminflt, cmajflt;        /* those of the children waited for, and theirs */
+    struct usage used, cused;     /* its own, and that of the children waited for and theirs */
+    struct trace *trace;          /* who watches it, or NULL, */
+    word followed, sampled;       /* and whether for its calls, and for where it is */
     word cpu, ccpu;               /* the ticks that it ran, and its children's as above */
     word born;                    /* when it began, in ticks */
     word hart;                    /* where a thread of it ran last */
@@ -468,6 +480,23 @@ word signal_fault(struct thread *t, word s, word address);
 #define PTS_MAJOR 7               /* the slave whose number is the minor one */
 #define PROCESSES_MAJOR 8         /* a line of text for each process (ADR-0092) */
 #define NETWORK_MAJOR 9           /* the state of the network, as text (ADR-0117) */
+#define TRACE_MAJOR 10            /* what processes do (ADR-0121) */
+
+/* trace.c */
+#define TRACE_CALLS 29953         /* 0x7501, as <sys/trace.h> has it */
+#define TRACE_SAMPLES 29954
+struct trace;
+struct trace *trace_open(word *err);
+void trace_close(struct trace *tr);
+void trace_call(word number, void (*call)(void));
+void trace_signal(word s, word from, word handler);
+void trace_sample(void);
+void trace_fork(struct proc *from, struct proc *p);
+void trace_end(word status);
+void trace_exec(void);
+word trace_ioctl(struct trace *tr, word request, word pid);
+word trace_readable(struct trace *tr);
+word trace_read(struct trace *tr, word dst, word n, word nonblock);
 
 /* trap.c: the sources of the interrupt controller that the kernel
    enables (spec §9.8): trit n of ENABLE for source n. */
@@ -649,6 +678,7 @@ struct file {
     struct inode *ip;
     struct tty *tty;              /* the terminal, or NULL; */
     word master;                  /* and whether it is the other side of it */
+    struct trace *trace;          /* of /dev/trace, or NULL */
 };
 struct file *argfd(word n, word *pfd);
 word fdalloc(struct file *f);

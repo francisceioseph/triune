@@ -162,11 +162,10 @@ struct proc *allocproc(struct thread **first) {
     p->state = USED;
     p->survivor = NULL;
     p->space = NULL;
-    p->minflt = 0;
-    p->majflt = 0;
-    p->cminflt = 0;
+    memset_t((tryte *)&p->used, 0, (word)sizeof(struct usage));
+    memset_t((tryte *)&p->cused, 0, (word)sizeof(struct usage));
+    p->trace = NULL;
     p->borrows = 0;
-    p->cmajflt = 0;
     p->cpu = 0;
     p->ccpu = 0;
     p->born = sbi_time();
@@ -238,6 +237,9 @@ static void run(struct thread *t) {
     t->hart = h;
     p->hart = h->number;
     h->thread = t;
+    if (h->gave != NULL && h->gave != t)
+        h->gave->proc->used.turns++;
+    h->gave = NULL;
     if (t->claim > least)
         least = t->claim;
     w_satp(p->space != NULL ? satp_of(p->space->root) : kvm_satp());
@@ -390,6 +392,7 @@ void yield(void) {
     struct thread *t = mythread();
     t->state = RUNNABLE;
     t->in_kernel = 0;
+    myhart()->gave = t;
     swtch(&t->ctx, &myhart()->scheduler);
 }
 
@@ -415,6 +418,7 @@ void leave_kernel(void) {
    deadline, if that is not 0. */
 void sleep_until(void *chan, word deadline) {
     struct thread *t = mythread();
+    t->proc->used.waits++;
     t->chan = chan;
     t->rests = deadline;
     t->state = SLEEPING;
@@ -577,6 +581,7 @@ word kfork(word borrow, word stack) {
     signal_fork(t, nt);
     cred_fork(p, np);
     np->nice = p->nice;
+    trace_fork(p, np);
     nt->claim = claim_of(t);
     np->state = ALIVE;
     np->borrows = borrow;
@@ -635,6 +640,8 @@ _Noreturn void kexit(word status) {
     struct proc *p = myproc();
     let_go_files();
     alone();
+    if (p->trace != NULL)
+        trace_end(status);
     if (p == initproc) {
         log_commit();
         /* A signal shows as 128 + its number, as shells report it. */
@@ -706,6 +713,16 @@ static word meant(struct proc *p, struct proc *c, word pid) {
     return (word)(pid == -1 || c->pgid == (pid == 0 ? p->pgid : -pid));
 }
 
+static void add_usage(struct usage *to, const struct usage *u) {
+    to->minflt = to->minflt + u->minflt;
+    to->majflt = to->majflt + u->majflt;
+    to->reads = to->reads + u->reads;
+    to->writes = to->writes + u->writes;
+    to->waits = to->waits + u->waits;
+    to->turns = to->turns + u->turns;
+    to->calls = to->calls + u->calls;
+}
+
 /* wait4: waits for a child that pid means to end, writes its status to
    status_addr if not 0, and returns its pid. With WNOHANG in options, returns
    0 if none has ended yet; with WUNTRACED and WCONTINUED it also tells, once,
@@ -728,8 +745,8 @@ word kwait(word pid, word status_addr, word options) {
                 word cpid = c->pid;
                 if (put_status(p, status_addr, c->xstate) < 0)
                     return -EFAULT;
-                p->cminflt = p->cminflt + c->minflt + c->cminflt;
-                p->cmajflt = p->cmajflt + c->majflt + c->cmajflt;
+                add_usage(&p->cused, &c->used);
+                add_usage(&p->cused, &c->cused);
                 p->ccpu = p->ccpu + c->cpu + c->ccpu;
                 freeproc(c);
                 return cpid;
@@ -827,7 +844,7 @@ static word milliseconds(word ticks) {
    lines of the processes from the one at *off in the table on, as many as fit
    in n octets, and moves *off. So a line is always whole, and 0 is the end. */
 word proc_table(word dst, word n, word *off) {
-    char line[256];
+    char line[400];
     word done = 0;
     word i = *off;
     for (; i < NPROC; i++) {
@@ -851,6 +868,13 @@ word proc_table(word dst, word n, word *off) {
         k = put_field(line, k, p->space != NULL ? space_size(p->space) : 0);
         k = put_field(line, k, p->nice);
         k = put_field(line, k, p->hart);
+        k = put_field(line, k, p->used.calls);
+        k = put_field(line, k, p->used.minflt);
+        k = put_field(line, k, p->used.majflt);
+        k = put_field(line, k, p->used.reads);
+        k = put_field(line, k, p->used.writes);
+        k = put_field(line, k, p->used.waits);
+        k = put_field(line, k, p->used.turns);
         for (word c = 0; c < 16 && p->name[c] != 0; c++) {
             /* A name is what a file is called, and may have any octet. */
             line[k] = p->name[c] == '\n' ? '?' : p->name[c];

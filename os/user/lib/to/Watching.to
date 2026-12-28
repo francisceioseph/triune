@@ -1,0 +1,137 @@
+// Watching: what other processes do, from /dev/trace (ADR-0121).
+module Watching;
+
+import System;
+
+cimport "errno.h";
+cimport "fcntl.h";
+cimport "stdlib.h";
+cimport "sys/ioctl.h";
+cimport "sys/trace.h";
+cimport "unistd.h";
+
+// One thing that a process did.
+public class TOTraceRecord {
+    // TRACE_CALL, TRACE_SIGNAL, TRACE_SAMPLE, TRACE_END or TRACE_LOST of
+    // <sys/trace.h>.
+    public readonly int kind;
+    // The number of the call or the signal, the wait status, or how many were lost.
+    public readonly int number;
+    // In microseconds since the start of the machine, and how long a call took: −1
+    // if it does not return.
+    public readonly long time;
+    public readonly long took;
+    public readonly int process;
+    public readonly int thread;
+    public readonly long result;
+    // The paths of a call, or what it read or wrote; at most TRACE_TEXT octets
+    // each. Of a sample, the program.
+    public readonly TOData first;
+    public readonly TOData second;
+    private long a0;
+    private long a1;
+    private long a2;
+    private long a3;
+    private long a4;
+
+    init(_ r: const struct trace_record *) {
+        super.init();
+        _kind = r->kind;
+        _number = r->number;
+        _time = r->time;
+        _took = r->took;
+        _process = r->pid;
+        _thread = r->tid;
+        _result = r->result;
+        _first = TOData(string: "");
+        _first.append(octets: r->text, count: r->first);
+        _second = TOData(string: "");
+        _second.append(octets: r->text + r->first, count: r->second);
+        a0 = r->args[0];
+        a1 = r->args[1];
+        a2 = r->args[2];
+        a3 = r->args[3];
+        a4 = r->args[4];
+    }
+
+    // Argument i of a call, 0 … 4.
+    public func argument(_ i: int) -> long {
+        return i == 0 ? a0 : i == 1 ? a1 : i == 2 ? a2 : i == 3 ? a3 : a4;
+    }
+}
+
+// The processes that this one watches. They wait when nobody reads what they do.
+public class TOTrace {
+    private int fd;
+    private struct trace_record *records;
+    private int have;
+    private int at;
+
+    private init(descriptor d: int) {
+        super.init();
+        fd = d;
+        records = (struct trace_record *)malloc(9 * sizeof(struct trace_record));
+        if (!records) {
+            abort();
+        }
+        have = 0;
+        at = 0;
+    }
+
+    public class func open() throws -> TOTrace {
+        int d = open(c"/dev/trace", O_RDONLY | O_CLOEXEC);
+        if (d < 0) {
+            throw TOSystemError(code: errno, name: "/dev/trace");
+        }
+        return TOTrace(descriptor: d);
+    }
+
+    // Watches the process pid, or this one for 0, and the children that it makes
+    // from now on: its calls, or else samples of where it is.
+    public func add(_ pid: int, samples: bool) throws {
+        if (ioctl(fd, samples ? TRACE_SAMPLES : TRACE_CALLS, (void *)(long)pid) < 0) {
+            throw TOSystemError(code: errno, name: "\(pid)");
+        }
+    }
+
+    // Starts the program arguments.at(0) and watches it. Returns its number. If it
+    // cannot run, the child says so as program and ends with 127.
+    public func run(_ arguments: TOArray<TOString>, samples: bool, program: TOString) throws -> int {
+        int pid = try TOProcess.fork();
+        if (pid == 0) {
+            do {
+                try self.add(0, samples: samples);
+                try TOProcess.execute(arguments);
+            } catch let e {
+                e.report(program: program);
+            }
+            TOProcess.exit(127);
+        }
+        return pid;
+    }
+
+    // What comes next, or nil when no process is left.
+    public func next() throws -> TOTraceRecord? {
+        if (at == have) {
+            long n = read(fd, records, 9 * sizeof(struct trace_record));
+            if (n < 0) {
+                throw TOSystemError(code: errno, name: "/dev/trace");
+            }
+            if (n == 0) {
+                return nil;
+            }
+            have = (int)(n / (long)sizeof(struct trace_record));
+            at = 0;
+        }
+        at++;
+        return TOTraceRecord(&records[at - 1]);
+    }
+
+    public func close() {
+        close(fd);
+    }
+
+    func dealloc() {
+        free(records);
+    }
+}

@@ -273,8 +273,13 @@ word sys_getrusage(void) {
     word f = clock_frequency();
     octets_of(r, ticks / f, 8);
     octets_of(r + 8, ticks % f * 1000000 / f, 8);
-    octets_of(r + 64, arg(0) == 0 ? p->minflt : p->cminflt, 8);
-    octets_of(r + 72, arg(0) == 0 ? p->majflt : p->cmajflt, 8);
+    struct usage *u = arg(0) == 0 ? &p->used : &p->cused;
+    octets_of(r + 64, u->minflt, 8);
+    octets_of(r + 72, u->majflt, 8);
+    octets_of(r + 88, u->reads, 8);
+    octets_of(r + 96, u->writes, 8);
+    octets_of(r + 128, u->waits, 8);
+    octets_of(r + 136, u->turns, 8);
     if (copyout(p->space, arg(1), r, 144) < 0)
         return -EFAULT;
     return 0;

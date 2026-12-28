@@ -44,6 +44,10 @@ word disk_rw(word block, word pa, word write) {
         *COMMAND = 1;
     word status = *STATUS;
     if (status == 0 && myproc() != NULL) {
+        if (write)
+            myproc()->used.writes++;
+        else
+            myproc()->used.reads++;
         finished = 0;
         disk_waiter = mythread();
         while (finished == 0)     /* a signal wakes it too */

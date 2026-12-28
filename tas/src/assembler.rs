@@ -23,6 +23,7 @@ use core::fmt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::rc::Rc;
 
 use tisa::image::Image;
 use tisa::instruction::{
@@ -946,7 +947,9 @@ struct Pass1 {
     sections: HashMap<SectionName, SectionState>,
     /// The sections, in the order they first appear.
     order: Vec<SectionName>,
-    symbols: HashMap<String, Sym>,
+    /// Shared with the statement at hand, which reads it: a copy for each statement
+    /// would make a long file slow.
+    symbols: Rc<HashMap<String, Sym>>,
     globals: Vec<(String, usize)>,
     entry: Option<(Expr, usize)>,
     /// The files that `.loc` named, and the line that holds now.
@@ -1007,7 +1010,10 @@ impl Pass1 {
     }
 
     fn define(&mut self, name: &str, sym: Sym) -> Result<(), String> {
-        if self.symbols.insert(name.to_owned(), sym).is_some() {
+        if Rc::make_mut(&mut self.symbols)
+            .insert(name.to_owned(), sym)
+            .is_some()
+        {
             return Err(format!("{name:?} is defined twice"));
         }
         Ok(())
@@ -1027,7 +1033,7 @@ impl Pass1 {
     #[expect(clippy::too_many_lines, reason = "a flat table of directives")]
     fn statement(&mut self, at: usize, stmt: &Statement) -> Result<(), String> {
         let name = stmt.name.as_str();
-        let symbols = self.symbols.clone();
+        let symbols = Rc::clone(&self.symbols);
         let k = move |e: &Expr| konst(e, &symbols);
         let o = Ops {
             name,
@@ -1518,7 +1524,7 @@ fn pass1(lines: &[SourceLine], errors: &mut Vec<Diagnostic>) -> Pass1 {
         current: SectionName::TEXT,
         sections: HashMap::new(),
         order: Vec::new(),
-        symbols: HashMap::new(),
+        symbols: Rc::new(HashMap::new()),
         globals: Vec::new(),
         entry: None,
         files: Vec::new(),

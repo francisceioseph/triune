@@ -1,0 +1,270 @@
+// profile: runs a command and says in which functions it spent its time (ADR-0121):
+//
+//     profile [-n LINES] COMMAND [ARGUMENT]...
+//     profile [-n LINES] -p PID
+//
+// The timer stops a running program fifty times a second. Each time, profile learns
+// where the program was. At the end it writes to standard error the functions that were
+// found most often, LINES of them or 20, with their part of all samples and the program
+// or library that they belong to. The processes that the command makes count too.
+//
+// Only time in which the program runs counts, not that in which it waits. Time in the
+// kernel for a call shows as __syscall, the function of the C library that makes it. A
+// short run has few samples, which say little.
+//
+// -p watches a process that runs already, until it ends. The names of the functions come
+// from /usr/lib/names, where a program that is not of the system has none.
+module Profile;
+
+import System;
+import Watching;
+
+cimport "signal.h";
+cimport "string.h";
+cimport "sys/trace.h";
+
+// Where programs were found, and how often.
+class Spot {
+    TOString program;             // its process ran this
+    long address;
+    long count;
+}
+
+class Function {
+    TOString name;
+    TOString home;                // the program or library
+    long count;
+}
+
+// The file at path, or nothing if there is none.
+private func namesFile(_ path: TOString) -> TOData {
+    guard let d = try? TOFile.contents(of: path) else {
+        return TOData(string: "");
+    }
+    return d;
+}
+
+// The names of one program or library: lines "ADDRESS NAME" by their addresses.
+class Names {
+    readonly TOString home;
+    readonly long base;           // of its first function
+    private TOData text;
+    private int at;               // the line after the one that name last gave
+    private int lastFrom;
+    private int lastTo;
+
+    init(_ name: TOString) {
+        super.init();
+        _home = name;
+        text = namesFile("/usr/lib/names/".appending(name));
+        self.rewind();
+        _base = self.address(at: 0);
+    }
+
+    func rewind() {
+        at = 0;
+        lastFrom = 0;
+        lastTo = 0;
+    }
+
+    // The number at octet i, −1 at the end.
+    private func address(at i: int) -> long {
+        const unsigned char *p = text.octets();
+        int n = text.count();
+        if (i >= n) {
+            return -1;
+        }
+        long v = 0;
+        for (; i < n && p[i] != ' '; i++) {
+            v = v * 10 + p[i] - '0';
+        }
+        return v;
+    }
+
+    // The function at a, which is not before the one asked for last.
+    func name(at a: long) -> TOString? {
+        const unsigned char *p = text.octets();
+        int n = text.count();
+        for (;;) {
+            long next = self.address(at: at);
+            if (next < 0 || next > a) {
+                break;
+            }
+            while (p[at] != ' ') {
+                at++;
+            }
+            lastFrom = at + 1;
+            while (at < n && p[at] != '\n') {
+                at++;
+            }
+            lastTo = at;
+            at++;
+        }
+        if (lastTo == 0) {
+            return nil;
+        }
+        TOData d = TOData(string: "");
+        d.append(octets: (const char *)p + lastFrom, count: lastTo - lastFrom);
+        return d.string();
+    }
+}
+
+// The name in the source of a function that the compiler of TObjC names:
+// TO_imp_Module_Class_do_with_ is Class.do:with:.
+func plain(_ name: TOString) -> TOString {
+    bool method = name.hasPrefix("TO_imp_") || name.hasPrefix("TO_cimp_");
+    if (!method && !name.hasPrefix("TO_fn_")) {
+        return name;
+    }
+    TOArray<TOString> parts = name.components(separatedBy: "_");
+    int first = method ? 4 : 3;
+    if (parts.count() <= first) {
+        return name;
+    }
+    TOString out = method ? parts.at(3).appending(".") : "";
+    for (int i = first; i < parts.count(); i++) {
+        out = out.appending(i > first ? ":" : "").appending(parts.at(i));
+    }
+    return out;
+}
+
+private func add(_ f: TOString, _ home: TOString, _ count: long, _ all: TODictionary<TOString, Function>) {
+    TOString key = "\(home)!\(f)";
+    guard let old = all.object(forKey: key) else {
+        Function one = Function();
+        one.name = f;
+        one.home = home;
+        one.count = count;
+        all.set(one, forKey: key);
+        return;
+    }
+    old.count = old.count + count;
+}
+
+// The functions of the spots, the most frequent first.
+func functions(_ spots: TOArray<Spot>) -> TOArray<Function> {
+    TOArray<Names> libraries = [Names("libc"), Names("libtobjc"), Names("libkit")];
+    spots.sort(by: { (a: Spot, b: Spot) -> trit in
+        trit t = a.program.compare(b.program);
+        return t != 0 ? t : a.address <=> b.address;
+    });
+    TODictionary<TOString, Function> all = TODictionary();
+    Names own = Names("");
+    for (int i = 0; i < spots.count(); i++) {
+        Spot s = spots.at(i);
+        if (i == 0 || !spots.at(i - 1).program.isEqual(s.program)) {
+            own = Names(s.program);
+            for (int k = 0; k < libraries.count(); k++) {
+                libraries.at(k).rewind();
+            }
+        }
+        Names home = own;
+        for (int k = 0; k < libraries.count(); k++) {
+            long base = libraries.at(k).base;
+            if (base > 0 && base <= s.address) {
+                home = libraries.at(k);
+            }
+        }
+        TOString? found = home.name(at: s.address);
+        guard let f = found else {
+            add("?", s.program, s.count, all);
+            continue;
+        }
+        add(plain(f), home.home, s.count, all);
+    }
+    TOArray<Function> out = TOArray();
+    TOArray<TOString> keys = all.keys();
+    for (int i = 0; i < keys.count(); i++) {
+        guard let f = all.object(forKey: keys.at(i)) else {
+            continue;
+        }
+        out.add(f);
+    }
+    out.sort(by: { (a: Function, b: Function) -> trit in
+        trit t = b.count <=> a.count;
+        return t != 0 ? t : a.name.compare(b.name);
+    });
+    return out;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOString form = "profile [-n LINES] COMMAND [ARGUMENT]... | -p PID";
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "n:p:");
+    long lines = 20;
+    int pid = 0;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == '?' || !options.value().isInteger() || options.value().longValue() <= 0) {
+            return usage(form);
+        }
+        if (c == 'n') {
+            lines = options.value().longValue();
+        } else {
+            pid = (int)options.value().longValue();
+        }
+    }
+    TOArray<TOString> command = options.rest();
+    if ((command.count() == 0) == (pid == 0)) {
+        return usage(form);
+    }
+    do {
+        TOTrace trace = try TOTrace.open();
+        int child = 0;
+        if (pid != 0) {
+            try trace.add(pid, samples: true);
+        } else {
+            child = try trace.run(command, samples: true, program: "profile");
+        }
+        signal(SIGINT, SIG_IGN);
+        TODictionary<TOString, Spot> spots = TODictionary();
+        long all = 0;
+        long lost = 0;
+        for (;;) {
+            guard let r = try trace.next() else {
+                break;
+            }
+            if (r.kind == TRACE_LOST) {
+                lost += r.number;
+            }
+            if (r.kind != TRACE_SAMPLE) {
+                continue;
+            }
+            all++;
+            TOString program = r.first.string();
+            TOString key = "\(r.argument(0)) \(program)";
+            guard let old = spots.object(forKey: key) else {
+                Spot s = Spot();
+                s.program = program;
+                s.address = r.argument(0);
+                s.count = 1;
+                spots.set(s, forKey: key);
+                continue;
+            }
+            old.count = old.count + 1;
+        }
+        TOArray<Spot> list = TOArray();
+        TOArray<TOString> keys = spots.keys();
+        for (int i = 0; i < keys.count(); i++) {
+            guard let s = spots.object(forKey: keys.at(i)) else {
+                continue;
+            }
+            list.add(s);
+        }
+        TOFile out = TOFile.standardError();
+        try out.write("\(all) samples\(lost > 0 ? ", and \(lost) that found no room" : "")\n");
+        TOArray<Function> found = functions(list);
+        for (int i = 0; i < found.count() && i < lines; i++) {
+            Function f = found.at(i);
+            long part = f.count * 1000 / all;
+            TOString percent = "\(part / 10).\(part % 10)".padded(toWidth: 5);
+            try out.write("\(percent)% \("\(f.count)".padded(toWidth: 6))  \(f.home.filled(toWidth: 15)) \(f.name)\n");
+        }
+        if (child != 0) {
+            TOProcessStatus status = try TOProcess.wait(for: child);
+            return status.signal != 0 ? 128 + status.signal : status.exitStatus;
+        }
+        return 0;
+    } catch let e {
+        e.report(program: "profile");
+    }
+    return 1;
+}

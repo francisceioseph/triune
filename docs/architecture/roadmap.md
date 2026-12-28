@@ -438,7 +438,7 @@ These steps need little from the others, and each can come earlier.
 
 - [x] Lines and names for a debugger: in objects, and in a map beside each program ([ADR-0119](../adr/0119-names-and-lines-for-a-debugger.md))
 - [x] A debugger that goes back in time, [`tdb`](../../tdb/README.md): without real time TVM repeats every run exactly, so the state before any instruction can be found again ([ADR-0120](../adr/0120-a-debugger-that-goes-back.md))
-- [ ] A trace of system calls, and counters and samples for each process
+- [x] A trace of system calls, and counters and samples for each process: `trace`, `profile` and `ps` ([ADR-0121](../adr/0121-traces-counters-and-samples.md))
 - [ ] TISA Explorer and Logic Lab
 - [ ] `tas` and `tld` on Triune OS, then a compiler of a small C: the first program built there
 

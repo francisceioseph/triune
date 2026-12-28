@@ -384,6 +384,10 @@ static word open_path(int flags, word perm) {
         return fd;
     }
     word there = ip->type == T_DEV ? open_terminal(f, ip, flags) : 0;
+    if (ip->type == T_DEV && ip->major == TRACE_MAJOR) {
+        f->trace = trace_open(&there);
+        there = f->trace != NULL ? 0 : there;
+    }
     if (there < 0) {
         myproc()->ofile[fd] = NULL;
         fileclose(f);
@@ -1107,6 +1111,8 @@ word sys_ioctl(void) {
         return -ENOTTY;
     if (f->tty != NULL)
         return f->master ? pty_ioctl(f->tty, arg(1), arg(2)) : tty_ioctl(f->tty, arg(1), arg(2));
+    if (f->trace != NULL)
+        return trace_ioctl(f->trace, arg(1), arg(2));
     if (f->ip->major == SCREEN_MAJOR)
         return screenioctl(arg(1), arg(2));
     return -ENOTTY;

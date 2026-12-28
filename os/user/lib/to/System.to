@@ -410,6 +410,11 @@ public class TOFile {
         return TOFile(descriptor: 2, path: nil, closes: false);
     }
 
+    // The programs that this process runs do not get it.
+    public func closeOnExecute() {
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+
     // Another descriptor, the lowest that is free, for what descriptor d
     // refers to.
     public class func duplicate(of d: int) throws -> TOFile {
@@ -1128,16 +1133,26 @@ public class TOProcessInfo {
     // How nice it is, −20 … 19, and the hart where it runs or ran last.
     public readonly int niceness;
     public readonly int hart;
+    // What it did so far (ADR-0121): system calls, page faults without and with the
+    // disk, blocks read and written, how often it waited, and how often another took
+    // its place.
+    public readonly long calls;
+    public readonly long faults;
+    public readonly long loads;
+    public readonly long blocksRead;
+    public readonly long blocksWritten;
+    public readonly long waits;
+    public readonly long turns;
     // Of its program, at most 15 octets.
     public readonly TOString name;
 
     init(line: TOString) {
         super.init();
-        long numbers[15] = {0};
+        long numbers[22] = {0};
         int from = 0;
         int field = 0;
         _state = "";
-        for (int i = 0; field < 15 && i < line.length(); i++) {
+        for (int i = 0; field < 22 && i < line.length(); i++) {
             if (line.octet(at: i) != ' ') {
                 continue;
             }
@@ -1163,6 +1178,13 @@ public class TOProcessInfo {
         _pages = numbers[12];
         _niceness = (int)numbers[13];
         _hart = (int)numbers[14];
+        _calls = numbers[15];
+        _faults = numbers[16];
+        _loads = numbers[17];
+        _blocksRead = numbers[18];
+        _blocksWritten = numbers[19];
+        _waits = numbers[20];
+        _turns = numbers[21];
         _name = line.substring(from: from);
     }
 

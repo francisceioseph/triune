@@ -20,6 +20,7 @@ struct file *filealloc(void) {
             f->ip = NULL;
             f->tty = NULL;
             f->master = 0;
+            f->trace = NULL;
             return f;
         }
     }
@@ -44,6 +45,9 @@ void fileclose(struct file *f) {
     if (f->tty != NULL)
         tty_close(f->tty, f->master);
     f->tty = NULL;
+    if (f->trace != NULL)
+        trace_close(f->trace);
+    f->trace = NULL;
     f->type = FD_NONE;
 }
 
@@ -75,6 +79,8 @@ word fileread(struct file *f, word dst, word n) {
             return proc_table(dst, n, &f->off);
         if (f->ip->major == NETWORK_MAJOR)
             return net_table(dst, n, &f->off);
+        if (f->trace != NULL)
+            return trace_read(f->trace, dst, n, f->nonblock);
         if (f->ip->major == NULL_MAJOR)
             return 0;
         return -EINVAL;

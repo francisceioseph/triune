@@ -70,6 +70,8 @@ static word ready(word fd, word asked) {
         out = tty_writable(f->tty);
     } else if (f->type == FD_DEVICE && f->ip->major == POINTER_MAJOR)
         in = pointer_readable();
+    else if (f->trace != NULL)
+        in = trace_readable(f->trace);
     if (in && f->readable)
         got = got + bits_of(asked, POLLIN, POLLRDNORM);
     if (out && f->writable)

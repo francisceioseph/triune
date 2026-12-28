@@ -23,6 +23,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use tisa::exec::Executable;
 use tisa::image::Image;
@@ -45,6 +47,8 @@ const STATIC: [&str; 3] = ["init", "true", "false"];
 /// The one module of `os/user/lib/to` that is in `libtobjc`; the others make
 /// `libkit`.
 const SYSTEM: &str = "System";
+/// The most threads that compile programs: more would help little, and take memory.
+const BUILDERS: usize = 6;
 /// The blocks of the system disk, 3⁸: its programs take about a third
 /// (ADR-0077).
 pub const DISK_BLOCKS: usize = 6561;
@@ -71,6 +75,37 @@ fn read(path: &Path) -> Result<String, Vec<String>> {
 /// Compiles a C file or assembles a TAS file into an object.
 fn object(path: &Path, include: &[PathBuf]) -> Result<tld::Input, Vec<String>> {
     object_from(&path.display().to_string(), &read(path)?, include)
+}
+
+/// What `make` gives for each number below `count`, in order. Several threads share the
+/// work.
+fn each<T: Send + Sync>(
+    count: usize,
+    make: impl Fn(usize) -> Result<T, Vec<String>> + Sync,
+) -> Result<Vec<T>, Vec<String>> {
+    let next = AtomicUsize::new(0);
+    let done: Vec<OnceLock<Result<T, Vec<String>>>> = (0..count).map(|_| OnceLock::new()).collect();
+    let threads = thread::available_parallelism().map_or(1, |n| n.get().min(BUILDERS));
+    thread::scope(|scope| {
+        for _ in 0..threads.min(count) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(cell) = done.get(i) else { break };
+                    let _ = cell.set(make(i));
+                }
+            });
+        }
+    });
+    done.into_iter()
+        .map(|cell| cell.into_inner().expect("a thread did it"))
+        .collect()
+}
+
+/// The objects of the C files in `dir`.
+fn c_objects(dir: &Path, include: &[PathBuf]) -> Result<Vec<tld::Input>, Vec<String>> {
+    let files = files(dir, "c")?;
+    each(files.len(), |i| object(&files[i], include))
 }
 
 /// Compiles C text, or assembles TAS text, named `name`, into an object.
@@ -164,9 +199,7 @@ pub fn kernel_with_map() -> Result<(Image, Map), Vec<String>> {
 /// As [`kernel`].
 pub fn kernel_of(dir: &Path) -> Result<(Image, Map), Vec<String>> {
     let mut inputs = vec![object(&dir.join("start.s"), &[])?];
-    for c in files(dir, "c")? {
-        inputs.push(object(&c, &[])?);
-    }
+    inputs.extend(c_objects(dir, &[])?);
     // Without floating point: the kernel uses none.
     inputs.push(runtime("rt.s")?);
     inputs.push(object(&dir.join("end.s"), &[])?);
@@ -191,9 +224,7 @@ fn c_library() -> Result<Vec<tld::Input>, Vec<String>> {
         let lib = os_dir().join("user/lib");
         let include = vec![os_dir().join("user/include")];
         let mut inputs = vec![object(&lib.join("sys.s"), &[])?];
-        for c in files(&lib, "c")? {
-            inputs.push(object(&c, &include)?);
-        }
+        inputs.extend(c_objects(&lib, &include)?);
         inputs.push(runtime("rt.s")?);
         inputs.push(runtime(tricc::FLOAT)?);
         Ok(inputs)
@@ -317,8 +348,8 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
             kit,
         ),
     ] {
+        inputs.extend(each(modules.len(), |i| modules[i].object(&modules[i].out))?);
         for m in modules {
-            inputs.push(m.object(&m.out)?);
             selectors.extend(m.out.selectors.iter().cloned());
             extensions.extend(m.out.extensions.iter().cloned());
         }
@@ -737,7 +768,7 @@ pub fn system_disk() -> Result<Vec<u8>, Vec<String>> {
 ///
 /// As [`system_disk`].
 pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
-    make_disk(seconds, None)
+    system_disk_with_maps(seconds).map(|(disk, _)| disk)
 }
 
 /// The maps of programs, each with the path of its file on the disk.
@@ -753,21 +784,44 @@ pub fn system_disk_with_maps(seconds: i64) -> Result<(Vec<u8>, Maps), Vec<String
     for l in libraries()? {
         maps.push((format!("/lib/{}", l.library.stub.name), l.map));
     }
-    let disk = make_disk(seconds, Some(&mut maps))?;
+    let disk = make_disk(seconds, &mut maps)?;
     Ok((disk, maps))
 }
 
-fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<String>> {
-    // What is built, and its map if that is asked for.
-    let mut build = |path: &str,
-                     executable: &dyn Fn() -> Result<Executable, Vec<String>>,
-                     parts: &dyn Fn() -> Result<Parts, Vec<String>>| {
-        let Some(maps) = &mut maps else {
-            return executable();
+/// A program ready to run, and its map.
+type Linked = (Executable, Map);
+
+/// The `programs` of `/bin` and the `apps`, in this order. Each is compiled on its own,
+/// so several threads share the work.
+fn linked(programs: &[String], apps: &[String]) -> Result<Vec<Linked>, Vec<String>> {
+    // What all of them need, before any thread waits for it.
+    libraries()?;
+    let count = programs.len() + apps.len();
+    let build = |i: usize| -> Result<Linked, Vec<String>> {
+        let (name, parts) = if let Some(name) = programs.get(i) {
+            (name, program_parts(name))
+        } else {
+            let name = &apps[i - programs.len()];
+            (name, objc_program_parts(&app_source(name)))
         };
-        let parts = parts()?;
-        maps.push((path.to_owned(), parts.map()));
-        parts.link()
+        let linked = parts.and_then(|parts| Ok((parts.link()?, parts.map())));
+        linked.map_err(|mut e| {
+            e.insert(0, format!("program {name}:"));
+            e
+        })
+    };
+    each(count, build)
+}
+
+fn make_disk(seconds: i64, maps: &mut Maps) -> Result<Vec<u8>, Vec<String>> {
+    let programs = program_names()?;
+    let apps = app_names()?;
+    let mut linked = linked(&programs, &apps)?.into_iter();
+    // The next program, whose map is kept.
+    let mut next = |path: &str| {
+        let (executable, map) = linked.next().expect("one for each name");
+        maps.push((path.to_owned(), map));
+        executable
     };
     let mut fs = mkfs::Fs::new(DISK_BLOCKS, DISK_INODES);
     fs.set_time(seconds);
@@ -780,6 +834,7 @@ fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<S
     fs.set_mode(processes, 0o444);
     let network = fs.add_device("/dev/network", 9).map_err(err)?;
     fs.set_mode(network, 0o644);
+    fs.add_device("/dev/trace", 10).map_err(err)?;
     add_terminals(&mut fs).map_err(err)?;
     let tmp = fs.mkdir("/tmp").map_err(err)?;
     fs.set_mode(tmp, 0o1777);
@@ -787,13 +842,9 @@ fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<S
     let home = fs.mkdir("/home/me").map_err(err)?;
     fs.set_owner(home, 1000, 1000);
     add_libraries(&mut fs)?;
-    for name in program_names()? {
+    for name in programs {
         let path = format!("/bin/{name}");
-        let exec =
-            build(&path, &|| program(&name), &|| program_parts(&name)).map_err(|mut e| {
-                e.insert(0, format!("program {name}:"));
-                e
-            })?;
+        let exec = next(&path);
         let file = fs.add_file(&path, &exec.to_octets()).map_err(err)?;
         if name == "su" || name == "passwd" {
             fs.set_mode(file, 0o4755);
@@ -803,14 +854,10 @@ fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<S
                 .map_err(err)?;
         }
     }
-    for name in app_names()? {
+    for name in apps {
         let bundle = format!("/apps/{name}.app");
         let path = format!("{bundle}/{name}");
-        let parts = || objc_program_parts(&app_source(&name));
-        let exec = build(&path, &|| app(&name), &parts).map_err(|mut e| {
-            e.insert(0, format!("program {name}:"));
-            e
-        })?;
+        let exec = next(&path);
         fs.add_file(&path, &exec.to_octets()).map_err(err)?;
         for part in ["Info", "Icon"] {
             let path = os_dir().join(format!("user{bundle}/{part}"));
@@ -832,7 +879,33 @@ fn make_disk(seconds: i64, mut maps: Option<&mut Maps>) -> Result<Vec<u8>, Vec<S
     for name in port_names() {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
     }
+    add_names(&mut fs, maps).map_err(err)?;
     fs.image().map_err(err)
+}
+
+/// Adds the names of the functions of `maps` in `/usr/lib/names`, for `profile`
+/// (ADR-0121): a file for each program or library, by the 15 octets of its name that the
+/// kernel keeps, with lines of an address and a name in order.
+///
+/// # Errors
+///
+/// Returns an error if there is no room.
+pub fn add_names(fs: &mut mkfs::Fs, maps: &Maps) -> Result<(), mkfs::FsError> {
+    for (path, map) in maps {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = &name[..name.len().min(15)];
+        let mut text = String::new();
+        // A function begins a line of the source, and data does not.
+        let mut lines = map.lines.iter().map(|l| l.addr).peekable();
+        for s in &map.symbols {
+            while lines.next_if(|&l| l < s.addr).is_some() {}
+            if lines.peek() == Some(&s.addr) {
+                let _ = writeln!(text, "{} {}", s.addr, s.name);
+            }
+        }
+        fs.add_file(&format!("/usr/lib/names/{name}"), text.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// The manual page of a program of `os/user/bin` or `os/user/apps`: the comment at the head of its

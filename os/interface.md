@@ -394,9 +394,43 @@ A **pseudo-terminal** (ADR-0089) has two sides. The **slave** is a terminal as t
 | 13 | the pages of its address space, 0 once it ended |
 | 14 | how nice it is, −20 … 19 |
 | 15 | the number of the hart where it runs, or ran last |
-| 16 | the name of its program, at most 15 octets, up to the end of the line; it may have blanks, and a new line in it is written `?` |
+| 16 | how many system calls it made ([ADR-0121](../docs/adr/0121-traces-counters-and-samples.md)) |
+| 17, 18 | its page faults: those that did not read the disk, and those that did |
+| 19, 20 | the blocks of the disk that it read and wrote |
+| 21 | how often it waited for something |
+| 22 | how often another process took its place while it could have gone on |
+| 23 | the name of its program, at most 15 octets, up to the end of the line; it may have blanks, and a new line in it is written `?` |
 
 A read gives as many whole lines as fit, and 0 after the last; `EINVAL` if not even one fits. A write is `EINVAL`, and the mode of the file on the system disk lets nobody try.
+
+### Traces
+
+`/dev/trace` is the device with major number 10 ([ADR-0121](../docs/adr/0121-traces-counters-and-samples.md)). Opening it makes a trace, which ends when its last descriptor is closed. There are at most 4; one more is `EBUSY`. The mode of the file on the system disk lets everyone read it.
+
+`ioctl` with the number of a process, or 0 for the caller, follows that process and the children that it makes from then on:
+
+| Request | Records |
+|---------|---------|
+| `TRACE_CALLS` (0x7501) | its system calls, its signals and its end |
+| `TRACE_SAMPLES` (0x7502) | where it is, each time the timer interrupts its program, 50 times a second; and its end |
+
+A process may be followed for both. It is `ESRCH` if there is no such process, `EBUSY` if another trace follows it, and `EPERM` unless the caller's effective user is 0, or is the real, effective and saved user of the process, whose three groups are alike. When a process runs a set-user-ID or set-group-ID program and so gets the rights of another, the trace leaves it, unless `root` opened the trace.
+
+`read` gives whole records of 184 octets, as many as there are and fit; `EINVAL` if not one fits. It waits for the first, and gives 0 once the trace has followed a process and none is left. A record is `struct trace_record` of `<sys/trace.h>`:
+
+| Octets | Meaning |
+|--------|---------|
+| 0–7 | the time, in microseconds since the machine started |
+| 8–15 | how long a call took, or −1 if it does not return |
+| 16–19, 20–23 | the process and the thread |
+| 24–27 | the kind: 1 a call, 2 a signal, 3 a sample, 4 an end, 5 records that were lost |
+| 28–31 | the number of the call or the signal; the wait status of an end, or −1 if the trace left the process as above; how many were lost |
+| 32–71 | five numbers of 8 octets: the arguments of a call; of a signal its sender, 0 for the kernel, and 1 if a handler catches it; of a sample `pc` and `ra` |
+| 72–79 | the result of a call |
+| 80–83, 84–87 | the lengths of two texts |
+| 88–183 | the texts, one after the other, each at most 48 octets: the paths of a call, or what `read` or `write` moved; of a sample, the name of the program |
+
+A trace holds 99 records. If a call finds no room, the process waits for it after the call. The other kinds do not wait, and those that find no room are counted in a record of kind 5.
 
 ### The screen and the pointer
 
@@ -496,7 +530,7 @@ The first line begins with `none` in place of `station` without a cable; it coun
 | 104 | `ECONNRESET` | | 105 | `ENOBUFS` |
 | 110 | `ETIMEDOUT` | | 111 | `ECONNREFUSED` |
 | 113 | `EHOSTUNREACH` | | 114 | `EALREADY` |
-| 115 | `EINPROGRESS` | | | |
+| 115 | `EINPROGRESS` | | 16 | `EBUSY` |
 
 ## 5. Structures
 
@@ -540,7 +574,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 
 The message of `sendmsg` and `recvmsg` is not octets but six words: the address and the size of a buffer, the address of an array of `int` and how many descriptors it holds, flags, and the address of a `struct sockaddr_in` or 0. `recvmsg` takes in the fourth the room of the array, and writes there how many came, and in the fifth 8 (`MSG_CTRUNC`) if some were closed for want of room, or 32 (`MSG_TRUNC`) if a datagram was. The last word says where a datagram goes, 0 for the other side of `connect`; `recvmsg` writes there where one came from. For a stream or a local socket `sendmsg` gives `EISCONN` unless it is 0, and `recvmsg` leaves it alone.
 
-`struct rusage`, 144 octets: the time that the processor worked for the process, in its program and in the kernel, at 0–15 (`ru_utime`, a `struct timeval`: seconds and microseconds, `long`), the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`); the rest is 0.
+`struct rusage`, 144 octets: the time that the processor worked for the process, in its program and in the kernel, at 0–15 (`ru_utime`, a `struct timeval`: seconds and microseconds, `long`), the page faults that did not read the disk at 64–71 (`ru_minflt`, `long`) and those that did at 72–79 (`ru_majflt`), the blocks that it read from the disk at 88–95 (`ru_inblock`) and wrote at 96–103 (`ru_oublock`), how often it waited at 128–135 (`ru_nvcsw`), and how often another process took its place at 136–143 (`ru_nivcsw`), each a `long`; the rest is 0.
 
 `struct sysinfo`, 112 octets: `uptime` in seconds (0–7), `totalram` (32–39), the memory that programs may use, `freeram` (40–47), `bufferram` (56–63), the pages of programs that no process runs, which are free when they are wanted, `procs` (80–81), the processes, and `mem_unit` (104–107), the trytes of the unit of memory: 2187. The rest is 0.
 

@@ -1,0 +1,38 @@
+nobody yet: 0, Resource temporarily unavailable
+another request: Inappropriate ioctl for device
+no such process: No such process
+it call 34 = 0 [/d]
+it call 38 = 0 [/d] [/a name of more than forty-eight octets, which i]
+it call 56 = -2 [/none]
+it call 64 = 0
+it call 172 = 3
+it call 129 = 0
+it signal 10 from itself 1, caught 1
+it call 139 = 0
+it call 220 = a process 1
+its child call 94 = 0 no return
+its child kind 4 number 768
+it call 260 = a process 1
+it call 172 = 3
+it call 129 = 0
+it signal 9 from itself 1, caught 0
+it kind 4 number 9
+read: ok
+after the last: 1, 0
+too small: Invalid argument
+calls 500, lost 0
+it waits: 0
+nobody watches: ended with 4
+the fourth: ok
+the fifth: Device or resource busy
+root: ok
+another trace: Device or resource busy
+the same: ok
+a user, of root's: Operation not permitted
+a user, itself: ok
+set-uid, watched by root: 1 calls of exit, last 0
+set-uid, watched by a user: 0 calls of exit, last -1
+samples: as many as expected, wrong 0
+waits count, blocks written count
+turns count
+of children count

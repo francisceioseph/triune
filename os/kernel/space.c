@@ -298,7 +298,7 @@ word space_fault(struct space *s, word va, word access) {
         return -EFAULT;
     word *e = walk(s->root, va, 0);
     struct proc *p = myproc();
-    word reads = p->majflt;
+    word reads = p->used.majflt;
     word k = r->first + (va - r->start) / PAGE;
     if (*e == 0 && r->object == NULL) {
         *e = 9 * kalloc() + r->flags;
@@ -323,8 +323,8 @@ word space_fault(struct space *s, word va, word access) {
             kfree(pa);
         }
     }
-    if (p->majflt == reads)
-        p->minflt++;
+    if (p->used.majflt == reads)
+        p->used.minflt++;
     fence(s);
     return 0;
 }

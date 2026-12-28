@@ -497,6 +497,8 @@ void signal_deliver(struct thread *t) {
         word h = p->sighandler[s];
         if (!acts(p, s))
             continue;
+        if (p->trace != NULL && p->followed)
+            trace_signal(s, sent->from[s], (word)(h != SIG_DFL));
         if (h == SIG_DFL) {
             if (!stops_by_default(s))
                 kexit(s);
