@@ -4,15 +4,25 @@
 
 #define ID_MAX 4294967294         /* 2^32 − 2: 2^32 − 1 is (uid_t)−1 */
 
-/* Whether a process of user uid and group gid may use ip as want says, a sum
-   of MAY_READ, MAY_WRITE and MAY_EXEC: 0, or −EACCES. */
+/* Whether p is in group gid: own, its real or effective one, or one of the others
+   (ADR-0125). */
+word in_group(struct proc *p, word own, word gid) {
+    word in = (word)(own == gid);
+    for (word i = 0; i < p->ngroups && !in; i++)
+        in = (word)(p->groups[i] == gid);
+    return in;
+}
+
+/* Whether the current process, as user uid and with gid as its own group, may use
+   ip as want says, a sum of MAY_READ, MAY_WRITE and MAY_EXEC: 0, or −EACCES. */
 word allowed_to(struct inode *ip, word uid, word gid, word want) {
     int mode = (int)ip->mode;
     if (uid == 0) {
         word runs = (word)(ip->type == T_DIR || (mode & 73) != 0);    /* 0111 */
         return ((int)want & MAY_EXEC) == 0 || runs ? 0 : -EACCES;
     }
-    int bits = uid == ip->uid ? mode / 64 : gid == ip->gid ? mode / 8 : mode;
+    int bits = uid == ip->uid ? mode / 64
+               : in_group(myproc(), gid, ip->gid) ? mode / 8 : mode;
     return (bits & (int)want) == (int)want ? 0 : -EACCES;
 }
 
@@ -47,7 +57,7 @@ void own_new(struct inode *ip, struct inode *dp, word mode) {
         ip->gid = dp->gid;
         if (ip->type == T_DIR)
             m = m | S_ISGID;
-        else if (p->euid != 0 && ip->gid != p->egid)
+        else if (p->euid != 0 && !in_group(p, p->egid, ip->gid))
             m = m & ~S_ISGID;
     }
     ip->mode = ip->type == T_LINK ? 511 : (word)m;                    /* 0777 */
@@ -72,7 +82,7 @@ word change_mode(struct inode *ip, word mode) {
         return -EPERM;
     int m = (int)mode & 4095;
     struct proc *p = myproc();
-    if (p->euid != 0 && ip->gid != p->egid && ip->type != T_DIR)
+    if (p->euid != 0 && !in_group(p, p->egid, ip->gid) && ip->type != T_DIR)
         m = m & ~S_ISGID;
     ip->mode = (word)m;
     ip->ctime = now_seconds();
@@ -96,7 +106,7 @@ word change_owner(struct inode *ip, word uid, word gid) {
     if (uid < -1 || gid < -1)
         return -EINVAL;
     if (p->euid != 0 && (!owns(ip) || (uid != -1 && uid != ip->uid)
-                         || (gid != -1 && gid != ip->gid && gid != p->egid)))
+                         || (gid != -1 && gid != ip->gid && !in_group(p, p->egid, gid))))
         return -EPERM;
     if (uid == -1 && gid == -1)
         return 0;
@@ -211,6 +221,39 @@ word sys_setregid(void) {
     return 0;
 }
 
+/* getgroups(size, address): how many other groups there are, which it writes unless
+   size is 0. In memory a group has 4 octets. */
+word sys_getgroups(void) {
+    struct proc *p = myproc();
+    if (arg(0) < 0 || (arg(0) > 0 && arg(0) < p->ngroups))
+        return -EINVAL;
+    tryte octets[4 * NGROUPS];
+    for (word i = 0; i < p->ngroups; i++)
+        set_octets(octets + 4 * i, p->groups[i], 4);
+    if (arg(0) > 0 && copyout(p->space, arg(1), octets, 4 * p->ngroups) < 0)
+        return -EFAULT;
+    return p->ngroups;
+}
+
+/* setgroups(size, address): only user 0 says in which groups a process is. */
+word sys_setgroups(void) {
+    struct proc *p = myproc();
+    word n = arg(0);
+    tryte octets[4 * NGROUPS];
+    if (p->euid != 0)
+        return -EPERM;
+    if (n < 0 || n > NGROUPS)
+        return -EINVAL;
+    if (copyin(p->space, octets, arg(1), 4 * n) < 0)
+        return -EFAULT;
+    for (word i = 0; i < n; i++) {
+        word id = octets_value(octets + 4 * i, 4);
+        p->groups[i] = id < 0 ? id + ID_MAX + 2 : id;
+    }
+    p->ngroups = n;
+    return 0;
+}
+
 /* fork: np is who p is. */
 void cred_fork(struct proc *p, struct proc *np) {
     np->uid = p->uid;
@@ -219,5 +262,8 @@ void cred_fork(struct proc *p, struct proc *np) {
     np->gid = p->gid;
     np->egid = p->egid;
     np->sgid = p->sgid;
+    for (word i = 0; i < p->ngroups; i++)
+        np->groups[i] = p->groups[i];
+    np->ngroups = p->ngroups;
     np->umask = p->umask;
 }

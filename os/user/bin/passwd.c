@@ -4,7 +4,8 @@
 
    Without a name it is that of who runs it, whose old password it asks for; root
    may change them all. -d takes the password away, so that none is asked for,
-   which only root may do. Passwords are kept in /etc/shadow, as something that
+   which only root may do. The first password of root, which has ! until then, is
+   chosen by whoever asks first: su does (ADR-0125). Passwords are kept in /etc/shadow, as something that
    cannot be turned back into them (ADR-0093). */
 #include <crypt.h>
 #include <errno.h>
@@ -38,8 +39,9 @@ static char *hidden(const char *password) {
 }
 
 /* Writes /etc/shadow with hash as the password of name: a new file takes the
-   place of the old one, so that there is always a whole one. */
-static int change(const char *name, const char *hash) {
+   place of the old one, so that there is always a whole one. Nobody may have
+   changed what was there, old, while the new one was typed. */
+static int change(const char *name, const char *old, const char *hash) {
     static char line[512];
     int fd = open(NEW, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) {
@@ -53,12 +55,15 @@ static int change(const char *name, const char *hash) {
     FILE *in = fopen("/etc/shadow", "r");
     size_t n = strlen(name);
     int found = 0;
+    int late = 0;
     while (in != NULL && fgets(line, sizeof line, in) != NULL) {
         if (strncmp(line, name, n) != 0 || line[n] != ':') {
             fputs(line, out);
             continue;
         }
         char *rest = strchr(line + n + 1, ':');
+        size_t m = rest != NULL ? (size_t)(rest - line) - n - 1 : 0;
+        late = strlen(old) != m || strncmp(line + n + 1, old, m) != 0;
         fprintf(out, "%s:%s%s", name, hash, rest != NULL ? rest : ":::::::\n");
         found = 1;
     }
@@ -66,6 +71,12 @@ static int change(const char *name, const char *hash) {
         fclose(in);
     if (!found)
         fprintf(out, "%s:%s:::::::\n", name, hash);
+    if (late) {
+        fclose(out);
+        unlink(NEW);
+        fprintf(stderr, "passwd: someone else changed it meanwhile\n");
+        return -1;
+    }
     int bad = fflush(out) != 0 || ferror(out) || fsync(fd) < 0;
     bad = fclose(out) != 0 || bad;
     if (bad || rename(NEW, "/etc/shadow") < 0) {
@@ -99,13 +110,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "passwd: %s: no such user\n", name);
         return 1;
     }
-    if (getuid() != 0 && (removes || p->pw_uid != getuid())) {
+    int first = p->pw_uid == 0 && strcmp(p->pw_passwd, "!") == 0;
+    if (getuid() != 0 && (removes || (p->pw_uid != getuid() && !first))) {
         fprintf(stderr, "passwd: only root may do that\n");
         return 1;
     }
     static char old[256], new[256];
     snprintf(old, sizeof old, "%s", p->pw_passwd);
-    if (getuid() != 0 && old[0] != 0) {
+    if (getuid() != 0 && old[0] != 0 && !first) {
         char *typed = getpass("Old password: ");
         if (typed == NULL || crypt_checkpass(typed, old) != 0) {
             sleep(1);
@@ -137,5 +149,5 @@ int main(int argc, char **argv) {
         perror("passwd");
         return 1;
     }
-    return change(name, hash) < 0 ? 1 : 0;
+    return change(name, old, hash) < 0 ? 1 : 0;
 }

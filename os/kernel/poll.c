@@ -50,7 +50,10 @@ static word ready(word fd, word asked) {
         asked = asked + 65536;
     struct file *f = myproc()->ofile[fd];
     word in = 1, out = 1, got = 0;
-    if (f->type == FD_PIPE) {
+    if (taken_away(f)) {
+        in = out = 0;
+        got = POLLHUP;
+    } else if (f->type == FD_PIPE) {
         in = pipe_readable(f->pipe);
         out = pipe_writable(f->pipe);
         if (pipe_over(f->pipe))

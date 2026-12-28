@@ -5,13 +5,17 @@
    It asks for the name, unless USER is given, and for the password, if there is
    one. With -a it asks nothing the first time, if /etc/autologin names a user
    (ADR-0086). Then it writes /etc/motd and becomes the user's shell, in the
-   user's home. init runs it on each terminal (ADR-0093). */
+   user's home. init runs it on each terminal (ADR-0093). The console, the screen and
+   the pointer are taken from whoever was there before, and given to the user
+   (ADR-0125). */
 #include <crypt.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -54,6 +58,18 @@ static void make_sane(void) {
     tcsetattr(0, TCSANOW, &t);
 }
 
+/* Gives the console, the screen and the pointer to a user alone. */
+static void give(uid_t uid) {
+    static const char *const paths[3] = { "/dev/console", "/dev/screen", "/dev/pointer" };
+    struct stat st;
+    for (int i = 0; i < 3; i++) {
+        if (stat(paths[i], &st) == 0 && st.st_uid != uid)
+            chown(paths[i], uid, (gid_t)-1);
+        if (stat(paths[i], &st) == 0 && (st.st_mode & 0777) != 0600)
+            chmod(paths[i], 0600);
+    }
+}
+
 /* The user of the session, or NULL if the input ended. */
 static struct passwd *ask(char *name) {
     for (;;) {
@@ -92,6 +108,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "login: only root can start a session; su USER is for others\n");
         return 1;
     }
+    const char *tty = ttyname(0);
+    int console = tty != NULL && strcmp(tty, "/dev/console") == 0;
+    if (console)
+        vhangup();
     make_sane();
     /* The keyboard cannot end who asks. */
     signal(SIGINT, SIG_IGN);
@@ -117,6 +137,8 @@ int main(int argc, char **argv) {
             return 1;
     }
     show_motd();
+    if (console)
+        give(p->pw_uid);
     snprintf(home, sizeof home, "HOME=%s", p->pw_dir);
     snprintf(user, sizeof user, "USER=%s", p->pw_name);
     snprintf(logname, sizeof logname, "LOGNAME=%s", p->pw_name);
@@ -126,11 +148,17 @@ int main(int argc, char **argv) {
     envp[2] = user;
     envp[3] = logname;
     envp[4] = NULL;
-    /* The group first: after setuid it could not change. */
-    if (setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0) {
+    /* The groups first: after setuid they could not change. */
+    if (initgroups(p->pw_name, p->pw_gid) < 0 || setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0) {
         perror("login");
         return 126;
     }
+    /* What the user opens, the next vhangup takes away: not so what root opened. */
+    int own = console ? open("/dev/console", O_RDWR) : -1;
+    for (int i = 0; own >= 0 && i < 3; i++)
+        dup2(own, i);
+    if (own > 2)
+        close(own);
     if (chdir(p->pw_dir) < 0)
         perror(p->pw_dir);
     char *shell = p->pw_shell[0] != 0 ? p->pw_shell : "/bin/sh";

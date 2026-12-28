@@ -465,6 +465,14 @@ fn owners_and_modes() {
     );
 }
 
+/// Groups beside the own one, and a console that changes hands (ADR-0125).
+#[test]
+fn groups_and_hangup() {
+    let (stop, output) = run("groups");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/groups.out"));
+}
+
 /// Symbolic links, names of 255 octets, files past the indirect block, and the
 /// times of access and of change (ADR-0085).
 #[test]
@@ -857,7 +865,7 @@ fn the_system_disk_has_room() {
         .chunks_exact(2 * BLOCK)
         .filter(|b| b.iter().all(|&o| o == 0))
         .count();
-    assert!(empty >= 3200, "{empty} free blocks");
+    assert!(empty >= 3100, "{empty} free blocks");
 }
 
 /// The programs and the shared libraries stay small (ADR-0083). When each program
@@ -3548,6 +3556,7 @@ fn the_labs_show_what_they_do() {
 fn programs_give_things_to_each_other() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::without_password(disk);
     let start = b"su -c \"echo it\\'s here >\\\"/it's\\\"; workspace\"\n";
     let (stop, output, disk) = run_keeping(disk, 0, start, |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
@@ -3641,6 +3650,7 @@ fn programs_give_things_to_each_other() {
 fn the_mouse_moves_files_between_folders() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::without_password(disk);
     let start = b"su -c 'mkdir /a /aa; echo hello > /a/f; workspace'\n";
     let (stop, output) = run_on(disk, 0, start, |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
@@ -4039,6 +4049,7 @@ fn log_out_stops_the_machine() {
 fn nothing_is_lost_in_a_session() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::without_password(disk);
     let session = b"su -c 'mkdir /t; echo first >/t/a; echo second >/t/b; workspace && \
         cat /t/a /t/b && cat /home/.edit/*'; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
@@ -4095,6 +4106,7 @@ fn nothing_is_lost_in_a_session() {
 fn files_opens_pictures_in_paint() {
     use tvm::screen::{PointerEvent, pixel};
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::without_password(disk);
     let session = b"su -c \"mkdir /t; printf 'P3 2 1 26 26 0 0 0 0 26\\n' >/t/p.ppm; \
         workspace && wc -c /t/p.ppm\"; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {

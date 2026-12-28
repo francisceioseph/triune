@@ -4,7 +4,8 @@
        su [USER] [-c COMMAND]
 
    It asks for the user's password, if there is one and it is not root who runs
-   su. Its file has the set-user-ID bit (ADR-0086, ADR-0093). */
+   su. If root has none yet, which is ! in /etc/shadow, whoever asks first chooses
+   it (ADR-0125). Its file has the set-user-ID bit (ADR-0086, ADR-0093). */
 #include <crypt.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* Room for "NAME=value". */
@@ -23,6 +25,26 @@ static char *variable(char *to, size_t size, const char *name, const char *value
         exit(1);
     }
     return to;
+}
+
+/* Has passwd ask for the first password of root: 0 if it got one. */
+static int choose(void) {
+    char *args[3];
+    char *envp[1];
+    int status = 1;
+    args[0] = "passwd";
+    args[1] = "root";
+    args[2] = NULL;
+    envp[0] = NULL;
+    fprintf(stderr, "root has no password yet. Who chooses it now owns this machine.\n");
+    pid_t child = fork();
+    if (child == 0) {
+        execve("/bin/passwd", args, envp);
+        _exit(127);
+    }
+    if (child < 0 || waitpid(child, &status, 0) < 0 || status != 0)
+        return -1;
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -50,7 +72,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "su: %s: no such user\n", name);
         return 1;
     }
-    if (getuid() != 0 && p->pw_passwd[0] != 0) {
+    if (getuid() != 0 && p->pw_uid == 0 && strcmp(p->pw_passwd, "!") == 0) {
+        if (choose() < 0)
+            return 1;
+    } else if (getuid() != 0 && p->pw_passwd[0] != 0) {
         char *typed = getpass("Password: ");
         int good = typed != NULL && crypt_checkpass(typed, p->pw_passwd) == 0;
         if (typed != NULL)
@@ -61,8 +86,8 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    /* The group first: after setuid it could not change. */
-    if (setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0) {
+    /* The groups first: after setuid they could not change. */
+    if (initgroups(p->pw_name, p->pw_gid) < 0 || setgid(p->pw_gid) < 0 || setuid(p->pw_uid) < 0) {
         perror("su");
         return 1;
     }

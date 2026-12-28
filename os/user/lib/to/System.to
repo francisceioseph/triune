@@ -950,6 +950,29 @@ public class TOUser {
         return g ? TOString(cString: g->gr_name) : #(gid).description();
     }
 
+    // The groups that the user is in, its own first (ADR-0125).
+    public func groups() -> TOArray<TONumber> {
+        gid_t list[NGROUPS_MAX];
+        int n = NGROUPS_MAX;
+        getgrouplist(_name.cString(), (gid_t)_group, list, &n);
+        TOArray<TONumber> out = TOArray();
+        for (int i = 0; i < n && i < NGROUPS_MAX; i++) {
+            out.add(#((int)list[i]));
+        }
+        return out;
+    }
+
+    // Those that this process is in beside its own.
+    public class func groupsOfProcess() -> TOArray<TONumber> {
+        gid_t list[NGROUPS_MAX];
+        int n = getgroups(NGROUPS_MAX, list);
+        TOArray<TONumber> out = TOArray();
+        for (int i = 0; i < n; i++) {
+            out.add(#((int)list[i]));
+        }
+        return out;
+    }
+
     // The number of the group called name, or -1.
     public class func group(named name: TOString) -> int {
         struct group *g = getgrnam(name.cString());
@@ -1555,6 +1578,12 @@ public class TOOptions {
         return c < 0 ? 0 : c;
     }
 
+    // Begins anew with the first option.
+    public func again() {
+        optind = 1;
+        ended = false;
+    }
+
     // The value of the option that next gave.
     public func value() -> TOString {
         return TOString(cString: optarg);
@@ -1860,8 +1889,8 @@ public class TOProcess {
     // Goes on as another user, for good: a server that root started, once it has the
     // port that only root may take.
     public class func become(_ user: TOUser) throws {
-        // The group first: after setuid it could not change.
-        if (setgid((gid_t)user.group) < 0 || setuid((uid_t)user.identifier) < 0) {
+        // The groups first: after setuid they could not change.
+        if (initgroups(user.name.cString(), (gid_t)user.group) < 0 || setgid((gid_t)user.group) < 0 || setuid((uid_t)user.identifier) < 0) {
             throw TOSystemError(code: errno, name: user.name);
         }
     }

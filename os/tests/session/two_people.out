@@ -1,0 +1,32 @@
+login: me
+/home $ id; id -Gn; id new; su
+uid=1000(me) gid=1000(me) groups=1000(me),50(both)
+me both
+uid=1001(new) gid=1001(new) groups=1001(new),50(both)
+root has no password yet. Who chooses it now owns this machine.
+New password: 
+passwd: nothing changes
+/home $ su
+root has no password yet. Who chooses it now owns this machine.
+New password: 
+The same again: 
+/home $ id; ls -l /dev/console; exit
+uid=0(root) gid=0(root)
+crw-------   1 me    root         0 1970-01-01 /dev/console
+/home $ su
+Password: 
+su: that is not the password
+/home $ passwd root
+passwd: only root may do that
+/home $ (sleep 2; read x; echo "heard $x"; cat) <&0 & exit
+[1] 14
+login: new
+/none: No such file or directory
+/ $ id; ls -l /dev/console; sleep 3; echo typed
+uid=1001(new) gid=1001(new) groups=1001(new),50(both)
+crw-------   1 new   root         0 1970-01-01 /dev/console
+typed
+/ $ x
+sh: x: command not found
+/ $ su -c halt
+Password: 

@@ -40,6 +40,7 @@ fn steps(disk: &[u8], input: &str) -> u64 {
 #[ignore = "a tool: prints instruction counts"]
 fn instructions() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::without_password(disk);
     let base = steps(&disk, "");
     let cases = [
         ("an empty line", "\n".repeat(10), 10),

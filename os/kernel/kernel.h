@@ -316,6 +316,7 @@ void sfence_all(void);
 #define ALIVE 7                   /* a process */
 struct file;
 struct inode;
+#define NGROUPS 27                /* as NGROUPS_MAX of <limits.h> */
 #define NSIG 32                   /* signals 1 … 31 */
 /* The signals sent to a process, or to one thread of it: a set whose digit s − 1
    is signal s, and what siginfo_t says of each. */
@@ -394,6 +395,7 @@ struct proc {
     word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
     word uid, euid, suid;         /* the real, effective and saved user */
     word gid, egid, sgid;
+    word groups[NGROUPS], ngroups; /* the other groups that it is in */
     word umask;
 };
 struct proc *myproc(void);
@@ -528,6 +530,7 @@ word screenioctl(word request, word arg);
 void pointerintr(void);
 word pointer_readable(void);
 word pointerread(word dst, word n, word nonblock);
+void pointer_wake_readers(void);
 /* poll.c */
 void pollwake(void);
 /* console.c */
@@ -540,6 +543,7 @@ void consoletick(void);
 struct tty;
 void ttyinit(void);
 struct tty *tty_console(void);
+void tty_wake_readers(void);
 struct tty *tty_mine(void);
 word tty_number(word sid);
 void tty_resize(struct tty *t, word rows, word columns);
@@ -649,6 +653,7 @@ struct inode *nameiparent(struct inode *from, const char *path, word follow, cha
 #define S_ISGID 1024              /* 02000 */
 #define S_ISVTX 512               /* 01000 */
 word allowed(struct inode *ip, word want);
+word in_group(struct proc *p, word own, word gid);
 word allowed_to(struct inode *ip, word uid, word gid, word want);
 word owns(struct inode *ip);
 word may_change(struct inode *dp, struct inode *ip);
@@ -673,6 +678,7 @@ struct file {
     word type, ref, readable, writable, off;
     word append;                  /* O_APPEND: each write goes to the end */
     word nonblock;                /* O_NONBLOCK: a call does not wait */
+    word era;                     /* of the console when it was opened, or −1 (file.c) */
     struct pipe *pipe;
     struct socket *socket;
     struct inode *ip;
@@ -688,6 +694,8 @@ word octets_value(const tryte *src, word n);
 struct inode *make_socket(const char *name, word *err);
 word path_at(word d, word n, char *buf, struct inode **from);
 struct file *filealloc(void);
+extern word console_era;
+word taken_away(struct file *f);
 struct file *filedup(struct file *f);
 void fileclose(struct file *f);
 word file_writing(struct inode *ip);

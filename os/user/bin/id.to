@@ -1,5 +1,6 @@
 // id: who runs it: the real user and group, and the effective ones if they
-// differ. With a name, that user. -u and -g give one number, and -n its name.
+// differ, and the other groups. With a name, that user. -u and -g give one number, -G
+// those of all groups, and -n their names.
 module Id;
 
 cimport "unistd.h";
@@ -10,6 +11,7 @@ func main(argc: int, argv: char **) -> int {
     TOFile out = TOFile.standardOutput();
     bool user = false;
     bool group = false;
+    bool all = false;
     bool name = false;
     int i = 1;
     for (; i < args.count() && args.at(i).hasPrefix("-"); i++) {
@@ -18,20 +20,22 @@ func main(argc: int, argv: char **) -> int {
             int f = flags.octet(at: k);
             user = user || f == 'u';
             group = group || f == 'g';
+            all = all || f == 'G';
             name = name || f == 'n';
-            if (f != 'u' && f != 'g' && f != 'n') {
+            if (f != 'u' && f != 'g' && f != 'G' && f != 'n') {
                 user = group = true;
             }
         }
     }
-    if ((user && group) || (name && !user && !group) || i + 1 < args.count()) {
-        try? TOFile.standardError().write("usage: id [-u | -g] [-n] [USER]\n");
+    if ((user && group) || (all && (user || group)) || (name && !user && !group && !all) || i + 1 < args.count()) {
+        try? TOFile.standardError().write("usage: id [-u | -g | -G] [-n] [USER]\n");
         return 2;
     }
     int uid = (int)getuid();
     int gid = (int)getgid();
     int euid = (int)geteuid();
     int egid = (int)getegid();
+    TOArray<TONumber> groups = TOUser.groupsOfProcess();
     if (i < args.count()) {
         TOUser? found = TOUser.named(args.at(i));
         guard let who = found else {
@@ -40,6 +44,7 @@ func main(argc: int, argv: char **) -> int {
         }
         uid = euid = who.identifier;
         gid = egid = who.group;
+        groups = who.groups();
     }
     if (user) {
         TOString line = name ? TOUser.name(ofUser: euid) : #(euid).description();
@@ -51,12 +56,33 @@ func main(argc: int, argv: char **) -> int {
         try? out.write("\(line)\n");
         return 0;
     }
+    // The own group is first, and once.
+    TOArray<TONumber> others = TOArray();
+    for (int k = 0; k < groups.count(); k++) {
+        if ((int)groups.at(k).longValue != egid) {
+            others.add(groups.at(k));
+        }
+    }
+    if (all) {
+        TOString line = name ? TOUser.name(ofGroup: egid) : #(egid).description();
+        for (int k = 0; k < others.count(); k++) {
+            int g = (int)others.at(k).longValue;
+            line = line.appending(" ").appending(name ? TOUser.name(ofGroup: g) : #(g).description());
+        }
+        try? out.write("\(line)\n");
+        return 0;
+    }
     TOString line = "uid=\(uid)(\(TOUser.name(ofUser: uid))) gid=\(gid)(\(TOUser.name(ofGroup: gid)))";
     if (euid != uid) {
         line = line.appending(" euid=\(euid)(\(TOUser.name(ofUser: euid)))");
     }
     if (egid != gid) {
         line = line.appending(" egid=\(egid)(\(TOUser.name(ofGroup: egid)))");
+    }
+    for (int k = 0; k < others.count(); k++) {
+        int g = (int)others.at(k).longValue;
+        line = line.appending(k == 0 ? " groups=\(egid)(\(TOUser.name(ofGroup: egid)))," : ",")
+            .appending("\(g)(\(TOUser.name(ofGroup: g)))");
     }
     try? out.write("\(line)\n");
     return 0;

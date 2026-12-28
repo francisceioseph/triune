@@ -1,0 +1,65 @@
+// usermod: changes a user (ADR-0125): -c who it is, -d its home, which is not moved, -g
+// its group, -l its name and -s its shell. -G names all the other groups that it is in,
+// with commas, and with -a more of them; they count from the next session on. Only root
+// may.
+module UserMod;
+
+import Accounts;
+import System;
+
+private func change(_ argc: int, _ argv: char **, _ all: TOAccounts, _ u: TOAccount, _ more: bool) throws {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "ac:d:g:G:l:s:");
+    for (int c = options.next(); c != 0; c = options.next()) {
+        TOString value = c == 'a' ? "" : options.value();
+        switch (c) {
+        case 'c': try all.setAbout(value, of: u); break;
+        case 'd': try all.setHome(value, of: u); break;
+        case 'g': try all.setGroup(value, of: u); break;
+        case 'G': {
+            TOArray<TOString> groups = TOArray();
+            if (value.length() > 0) {
+                groups = value.components(separatedBy: ",");
+            }
+            try all.put(u, in: groups, too: more);
+            break;
+        }
+        case 'l': try all.rename(u, to: value); break;
+        case 's': try all.setShell(value, of: u); break;
+        default: break;
+        }
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    // Once to see that the line is right, and once to do what it says.
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "ac:d:g:G:l:s:");
+    bool more = false;
+    bool groups = false;
+    int count = 0;
+    int c = 0;
+    while ((c = options.next()) != 0 && c != '?') {
+        more = more || c == 'a';
+        groups = groups || c == 'G';
+        count++;
+    }
+    TOArray<TOString> rest = options.rest();
+    if (c == '?' || count == 0 || rest.count() != 1 || (more && !groups)) {
+        return usage("usermod [-c ABOUT] [-d HOME] [-g GROUP] [[-a] -G GROUP,...] [-l NAME] [-s SHELL] USER");
+    }
+    do {
+        TOAccounts all = try TOAccounts.locked();
+        do {
+            TOAccount u = try all.user(named: rest.at(0));
+            options.again();
+            try change(argc, argv, all, u, more);
+        } catch let e {
+            all.leave();
+            throw e;
+        }
+        try all.save();
+    } catch let e {
+        e.report(program: "usermod");
+        return 1;
+    }
+    return 0;
+}

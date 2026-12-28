@@ -414,6 +414,12 @@ word pointer_readable(void) {
     return er != ew;
 }
 
+/* Those who wait for the pointer look again. */
+void pointer_wake_readers(void) {
+    wakeup(&er);
+    pollwake();
+}
+
 /* read on /dev/pointer: whole events, at least one, waiting for one. */
 word pointerread(word dst, word n, word nonblock) {
     struct proc *p = myproc();
@@ -424,7 +430,10 @@ word pointerread(word dst, word n, word nonblock) {
             return -EAGAIN;
         if (interrupted())
             return -ERESTART;
+        word era = console_era;
         sleep(&er);
+        if (era != console_era)
+            return -EIO;
     }
     word done = 0;
     while (er != ew && done + 15 <= n) {

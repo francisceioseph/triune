@@ -1,0 +1,67 @@
+// useradd: makes a user (ADR-0125), with a home that nobody else enters. Nobody comes
+// in as this user before passwd gave it a password. -c says who it is, -d names the
+// home, else /home/NAME; -g the group, else a new one with the name of the user; -G more
+// groups, with commas; -s the shell; and -u the number. Only root may.
+module UserAdd;
+
+import Accounts;
+import System;
+
+private func make(_ name: TOString, _ about: TOString, _ home: TOString, _ group: TOString?,
+                  _ groups: TOArray<TOString>, _ shell: TOString, _ number: TOString?) throws {
+    TOAccounts all = try TOAccounts.locked();
+    int uid = 0;
+    int gid = 0;
+    do {
+        TOAccount u = try all.add(user: name, number: number, group: group, home: home);
+        try all.setAbout(about, of: u);
+        try all.setShell(shell, of: u);
+        try all.put(u, in: groups, too: true);
+        uid = u.identifier();
+        gid = u.group();
+    } catch let e {
+        all.leave();
+        throw e;
+    }
+    try all.save();
+    if (TOFile.exists(home)) {
+        throw TOError(message: "\(home) is there already, and stays as it is");
+    }
+    try TODirectory.make(home, mode: 0700);
+    try TOFile.setOwner(uid, group: gid, of: home, link: false);
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "c:d:g:G:s:u:");
+    TOString about = "";
+    TOString shell = "/bin/sh";
+    TOString? home = nil;
+    TOString? group = nil;
+    TOString? number = nil;
+    TOArray<TOString> groups = TOArray();
+    int c = 0;
+    while ((c = options.next()) != 0 && c != '?') {
+        TOString value = options.value();
+        switch (c) {
+        case 'c': about = value; break;
+        case 'd': home = value; break;
+        case 'g': group = value; break;
+        case 'G': groups = value.components(separatedBy: ","); break;
+        case 's': shell = value; break;
+        default: number = value;
+        }
+    }
+    TOArray<TOString> rest = options.rest();
+    if (c == '?' || rest.count() != 1) {
+        return usage("useradd [-c ABOUT] [-d HOME] [-g GROUP] [-G GROUP,...] [-s SHELL] [-u NUMBER] NAME");
+    }
+    TOString name = rest.at(0);
+    do {
+        TOString folder = home == nil ? TOPath.joining("/home", name) : (TOString)home;
+        try make(name, about, folder, group, groups, shell, number);
+    } catch let e {
+        e.report(program: "useradd");
+        return 1;
+    }
+    return 0;
+}

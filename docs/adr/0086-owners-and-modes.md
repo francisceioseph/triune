@@ -18,6 +18,8 @@ A process has a real, an effective and a saved user, the same three for groups, 
 
 There are no supplementary groups.
 
+> **Note.** There are 27 since [ADR-0125](0125-users-who-share-a-machine.md).
+
 ### Files
 
 A new file belongs to the effective user and group of its maker, or to the group of its directory if that has the set-group-ID bit. Its mode is what the maker asked for, without the bits of `umask`. A symbolic link has mode 0777, which nothing checks.

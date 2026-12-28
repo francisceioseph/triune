@@ -447,14 +447,12 @@ These steps need little from the others, and each can come earlier.
 
 ### M33: Users
 
-The session begins as `me` without a password, and `root` has none either ([ADR-0093](../adr/0093-init-sessions-and-passwords.md)).
+The session began as `me` without a password, and `root` had none either ([ADR-0093](../adr/0093-init-sessions-and-passwords.md)).
 
-- [ ] A `root` that is apart: a password, without which nobody becomes `root`
+- [x] A `root` that is apart: a password, which the first `su` asks for, and without which nobody becomes `root` ([ADR-0125](../adr/0125-users-who-share-a-machine.md))
 - [ ] Making, changing and removing users and groups, with commands and with a window
-- [ ] Supplementary groups, which [ADR-0086](../adr/0086-owners-and-modes.md) left out
+- [x] Supplementary groups, which [ADR-0086](../adr/0086-owners-and-modes.md) left out
 - [ ] A login screen, for a machine that several people use
-
-*Open:* how the password of `root` is first chosen, and whether the system disk still begins the session as `me`.
 
 **Demo:** two users share a machine. Neither reads the files of the other, and neither becomes `root` without its password.
 

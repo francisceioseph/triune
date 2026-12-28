@@ -89,6 +89,9 @@ word sys_fchownat(void);
 word sys_fchown(void);
 word sys_setregid(void);
 word sys_setgid(void);
+word sys_getgroups(void);
+word sys_setgroups(void);
+word sys_vhangup(void);
 word sys_setreuid(void);
 word sys_setuid(void);
 word sys_umask(void);
@@ -155,6 +158,7 @@ static void do_call(void) {
     case 55: r = changing(sys_fchown); break;
     case 56: r = sys_openat(); break;
     case 57: r = sys_close(); break;
+    case 58: r = sys_vhangup(); break;
     case 59: r = sys_pipe2(); break;
     case 61: r = sys_getdents64(); break;
     case 62: r = sys_lseek(); break;
@@ -192,6 +196,8 @@ static void do_call(void) {
     case 146: r = sys_setuid(); break;
     case 154: r = sys_setpgid(); break;
     case 155: r = sys_getpgid(); break;
+    case 158: r = sys_getgroups(); break;
+    case 159: r = sys_setgroups(); break;
     case 160: r = sys_uname(); break;
     case 165: r = sys_getrusage(); break;
     case 166: r = sys_umask(); break;

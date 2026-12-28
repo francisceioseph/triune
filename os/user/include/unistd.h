@@ -61,6 +61,8 @@ int seteuid(uid_t uid);
 int setegid(gid_t gid);
 int setreuid(uid_t real, uid_t effective);
 int setregid(gid_t real, gid_t effective);
+int vhangup(void);                    /* only for login (ADR-0125) */
+int getgroups(int size, gid_t *list);
 int fsync(int fd);
 int fdatasync(int fd);
 void sync(void);

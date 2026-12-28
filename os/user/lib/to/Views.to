@@ -1112,6 +1112,7 @@ public class TOField : TONode {
     private (TOString) -> void changed;
     private (() -> void)? submit;
     private TOString? hint;
+    private bool secret;
 
     public init(_ t: TOString, changed c: (TOString) -> void) {
         super.init(children: []);
@@ -1121,6 +1122,12 @@ public class TOField : TONode {
 
     public func hint(_ t: TOString) -> TOField {
         hint = t;
+        return self;
+    }
+
+    // For a password, which it does not show.
+    public func secret() -> TOField {
+        secret = true;
         return self;
     }
 
@@ -1139,6 +1146,7 @@ public class TOField : TONode {
             f.setText(text);
         }
         f.hint = hint;
+        f.secret = secret;
         (TOString) -> void say = changed;
         f.textChanged = { (sender: TOControl) in
             TOTextField g = (TOTextField)sender;

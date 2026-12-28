@@ -1,0 +1,79 @@
+/ $ sh /etc/test 2>&1; exit
+useradd: lab: no such group
+root:x:0:0::/:/bin/sh
+me:x:1000:1000::/home:/bin/sh
+new::1001:1001::/none:
+out:*:1002:1002::/:/bin/sh
+# a line of another kind
+ana:x:1003:1003::/home/ana:/bin/sh
+bia:x:2000:1003:Bia, of the lab:/tmp/bia:/bin/bash
+caio:x:2001:2001::/home/caio:/bin/sh
+root::::::::
+ana:!:::::::
+bia:!:::::::
+caio:!:::::::
+root::0:
+me::1000:
+both::50:me,new,bia
+ana::1003:
+lab::1004:bia
+caio::2001:
+-rw-r--r--   1 root  root        76 1970-01-01 /etc/group
+-rw-r--r--   1 root  root       250 1970-01-01 /etc/passwd
+-rw-------   1 root  root        53 1970-01-01 /etc/shadow
+drwx------   2 ana   ana       2187 1970-01-01 /home/ana
+drwx------   2 bia   ana       2187 1970-01-01 /tmp/bia
+uid=2000(bia) gid=1003(ana) groups=1003(ana),50(both),1004(lab)
+- what is refused
+useradd: ana: there is such a user already
+useradd: Ana: a name has at most 31 of a to z, 0 to 9, - and _, and begins with a letter or _
+useradd: 9ana: a name has at most 31 of a to z, 0 to 9, - and _, and begins with a letter or _
+useradd: a:b: a name has at most 31 of a to z, 0 to 9, - and _, and begins with a letter or _
+useradd: 1000 is me already
+useradd: x: not a number for a user or a group
+useradd: a:b: there cannot be a colon or a new line in it
+useradd: home: it must begin with /
+useradd: nobody: no such group
+useradd: nobody: no such group
+usage: useradd [-c ABOUT] [-d HOME] [-g GROUP] [-G GROUP,...] [-s SHELL] [-u NUMBER] NAME
+groupadd: lab: there is such a group already
+groupadd: 50 is both already
+groupdel: ana: it is the own group of ana
+groupdel: root: it is the own group of root
+groupdel: none: no such group
+userdel: root: the system needs it
+userdel: none: no such user
+usermod: bia: there is such a user already
+usermod: root: the system needs it
+usage: usermod [-c ABOUT] [-d HOME] [-g GROUP] [[-a] -G GROUP,...] [-l NAME] [-s SHELL] USER
+usage: usermod [-c ABOUT] [-d HOME] [-g GROUP] [[-a] -G GROUP,...] [-l NAME] [-s SHELL] USER
+usermod: none: no such user
+useradd: someone else changes the users; if not, remove /etc/shadow.new
+useradd: only root may change users and groups: su -c 'COMMAND'
+cat: /home/ana/x: Permission denied
+ls: /home/ana: Permission denied
+userdel: caio: process 43 is of this user; end it first
+group
+passwd
+shadow
+test
+- changes
+uid=1003(ana) gid=1003(ana) groups=1003(ana),1004(lab)
+uid=2000(bea) gid=1003(ana)
+usermod: bea: no such group
+caio
+userdel: /home/bea: No such file or directory
+both::50:me,new,caio
+lab::1004:caio
+caio::2001:
+caio
+root:x:0:0::/:/bin/sh
+me:x:1000:1000::/home:/bin/sh
+new::1001:1001::/none:
+out:*:1002:1002::/:/bin/sh
+# a line of another kind
+root::::::::
+root::0:
+me::1000:
+both::50:me,new
+lab::1004:

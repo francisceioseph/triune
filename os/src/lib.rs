@@ -50,7 +50,8 @@ const STATIC: [&str; 3] = ["init", "true", "false"];
 const SYSTEM: &str = "System";
 /// The modules in `libtisa`, about the machine itself: few programs use them, and each
 /// that uses a library promises memory for all of it. The others make `libkit`.
-const ABOUT_TISA: [&str; 10] = [
+const ABOUT_TISA: [&str; 11] = [
+    "Accounts",
     "TISA",
     "Explorer",
     "Circuit",
@@ -830,6 +831,24 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
     system_disk_with_maps(seconds).map(|(disk, _)| disk)
 }
 
+/// `disk`, a system disk, with no password for `root`, so that `su` asks nothing: for
+/// tests, whose keys all come at once.
+///
+/// # Panics
+///
+/// If `root` has a password on it.
+#[must_use]
+pub fn without_password(mut disk: Vec<u8>) -> Vec<u8> {
+    let octets = |s: &str| s.bytes().flat_map(|b| [b, 0]).collect::<Vec<u8>>();
+    let old = octets("root:!:::::::\n");
+    let at = disk
+        .windows(old.len())
+        .position(|w| w == old)
+        .expect("root has no password yet");
+    disk[at..at + old.len()].copy_from_slice(&octets("root:::::::: \n"));
+    disk
+}
+
 /// The maps of programs, each with the path of its file on the disk.
 pub type Maps = Vec<(String, Map)>;
 
@@ -885,9 +904,12 @@ fn make_disk(seconds: i64, maps: &mut Maps) -> Result<Vec<u8>, Vec<String>> {
     let mut fs = mkfs::Fs::new(DISK_BLOCKS, DISK_INODES);
     fs.set_time(seconds);
     let err = |e: mkfs::FsError| vec![e.to_string()];
-    fs.add_device("/dev/console", 1).map_err(err)?;
-    fs.add_device("/dev/screen", 2).map_err(err)?;
-    fs.add_device("/dev/pointer", 3).map_err(err)?;
+    // These are the session's, whose user `login` makes their owner (ADR-0125).
+    for (path, major) in [("/dev/console", 1), ("/dev/screen", 2), ("/dev/pointer", 3)] {
+        let device = fs.add_device(path, major).map_err(err)?;
+        fs.set_owner(device, 1000, 0);
+        fs.set_mode(device, 0o600);
+    }
     fs.add_device("/dev/null", 4).map_err(err)?;
     let processes = fs.add_device("/dev/processes", 8).map_err(err)?;
     fs.set_mode(processes, 0o444);
@@ -900,6 +922,7 @@ fn make_disk(seconds: i64, maps: &mut Maps) -> Result<Vec<u8>, Vec<String>> {
     // The user of the session, whose line is in /etc/passwd (ADR-0086).
     let home = fs.mkdir("/home/me").map_err(err)?;
     fs.set_owner(home, 1000, 1000);
+    fs.set_mode(home, 0o700);
     add_libraries(&mut fs)?;
     for name in programs {
         let path = format!("/bin/{name}");

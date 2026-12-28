@@ -1,0 +1,503 @@
+// The users and groups of the machine (ADR-0125): the lines of /etc/passwd, /etc/shadow
+// and /etc/group, as useradd and its kind change them and the window Users shows them.
+module Accounts;
+
+import System;
+
+private const int LONGEST = 510;       // octets of a line that the C library reads
+private const int MOST_MEMBERS = 32;   // of a group, for the same reason
+private const int FIRST = 1000;        // the numbers of people
+private const int LAST = 59999;
+
+// The fields of a line. One that has another number of them than it should is kept as
+// it is, and never found.
+public class TOAccount {
+    private TOArray<TOString> fields;
+
+    init(line: TOString) {
+        super.init();
+        fields = line.components(separatedBy: ":");
+    }
+
+    init(fields list: TOArray<TOString>) {
+        super.init();
+        fields = list;
+    }
+
+    func isWhole(_ n: int) -> bool {
+        return fields.count() == n && fields.at(0).length() > 0;
+    }
+
+    func field(_ i: int) -> TOString {
+        return fields.at(i);
+    }
+
+    func set(_ i: int, to value: TOString) {
+        fields.remove(at: i);
+        fields.insert(value, at: i);
+    }
+
+    func line() -> TOString {
+        return fields.joined(separator: ":");
+    }
+
+    public func name() -> TOString {
+        return fields.at(0);
+    }
+
+    // The number of the user or the group.
+    public func identifier() -> int {
+        return fields.at(2).isInteger() ? (int)fields.at(2).longValue() : -1;
+    }
+
+    // Of a user: its own group, what is said of it, its folder and its shell.
+    public func group() -> int {
+        return fields.at(3).isInteger() ? (int)fields.at(3).longValue() : -1;
+    }
+
+    public func about() -> TOString {
+        return fields.at(4);
+    }
+
+    public func home() -> TOString {
+        return fields.at(5);
+    }
+
+    public func shell() -> TOString {
+        return fields.at(6);
+    }
+
+    // Of a group: the names of those who are in it beside the ones whose own group it is.
+    public func members() -> TOArray<TOString> {
+        return fields.at(3).length() == 0 ? TOArray() : fields.at(3).components(separatedBy: ",");
+    }
+
+    func setMembers(_ all: TOArray<TOString>) {
+        self.set(3, to: all.joined(separator: ","));
+    }
+}
+
+private func complaint(_ text: TOString) -> TOError {
+    return TOError(message: text);
+}
+
+private func lines(_ path: TOString) throws -> TOArray<TOAccount> {
+    TOArray<TOAccount> out = TOArray();
+    TOFile f = try TOFile.reading(path);
+    defer { f.close(); }
+    while (true) {
+        TOString? next = try f.readLine();
+        guard let line = next else {
+            break;
+        }
+        out.add(TOAccount(line: line.withoutNewLine()));
+    }
+    return out;
+}
+
+private func files() -> TOArray<TOString> {
+    return ["/etc/passwd", "/etc/shadow", "/etc/group"];
+}
+
+private func new(_ path: TOString) -> TOString {
+    return path.appending(".new");
+}
+
+private func find(_ name: TOString, _ all: TOArray<TOAccount>, _ fields: int) -> TOAccount? {
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).isWhole(fields) && all.at(i).name().isEqual(name)) {
+            return all.at(i);
+        }
+    }
+    return nil;
+}
+
+private func position(_ name: TOString, _ all: TOArray<TOString>) -> int {
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).isEqual(name)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+private func names(_ n: int, _ all: TOArray<TOAccount>, _ fields: int) -> TOAccount? {
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).isWhole(fields) && all.at(i).identifier() == n) {
+            return all.at(i);
+        }
+    }
+    return nil;
+}
+
+public class TOAccounts {
+    private TOArray<TOAccount> passwd;
+    private TOArray<TOAccount> shadow;
+    private TOArray<TOAccount> group;
+    // What takes the place of the three files, and keeps others from changing them.
+    private TOArray<TOFile> parts;
+
+    init(_ p: TOArray<TOAccount>, _ s: TOArray<TOAccount>, _ g: TOArray<TOAccount>, _ f: TOArray<TOFile>) {
+        super.init();
+        passwd = p;
+        shadow = s;
+        group = g;
+        parts = f;
+    }
+
+    // Who there is, for those who only look.
+    public class func all() throws -> TOAccounts {
+        TOArray<TOAccount> p = try lines("/etc/passwd");
+        TOArray<TOAccount> g = try lines("/etc/group");
+        return TOAccounts(p, TOArray(), g, TOArray());
+    }
+
+    // The same, to change them: until save or leave nobody else can. Only root may.
+    public class func locked() throws -> TOAccounts {
+        if (TOProcess.user() != 0) {
+            throw complaint("only root may change users and groups: su -c 'COMMAND'");
+        }
+        // Not to be ended between the files.
+        TOProcess.setInterruptible(false);
+        TOArray<TOFile> f = TOArray();
+        do {
+            for (int i = 0; i < 3; i++) {
+                TOFile part = try TOFile.creating(new(files().at(i)), mode: 0600);
+                f.add(part);
+                if (i != 1) {
+                    // Whatever the umask is, everybody must be able to read these two.
+                    try TOFile.setMode(0644, of: new(files().at(i)));
+                }
+            }
+            TOArray<TOAccount> p = try lines(files().at(0));
+            TOArray<TOAccount> s = try lines(files().at(1));
+            TOArray<TOAccount> g = try lines(files().at(2));
+            return TOAccounts(p, s, g, f);
+        } catch let e {
+            TOAccounts.remove(f);
+            if (f.count() < 3) {
+                TOString there = new(files().at(f.count()));
+                if (TOFile.exists(there)) {
+                    throw complaint("someone else changes the users; if not, remove \(there)");
+                }
+            }
+            throw e;
+        }
+    }
+
+    private class func remove(_ f: TOArray<TOFile>) {
+        for (int i = 0; i < f.count(); i++) {
+            f.at(i).close();
+            try? TOFile.remove(new(files().at(i)));
+        }
+    }
+
+    // Changes nothing, and lets others.
+    public func leave() {
+        TOAccounts.remove(parts);
+        parts = TOArray();
+    }
+
+    // Writes the files. Each takes the place of the old one when it is whole; a user is
+    // in /etc/passwd last, so that nobody is there without the rest.
+    public func save() throws {
+        do {
+            try self.write(passwd, 0);
+            try self.write(shadow, 1);
+            try self.write(group, 2);
+            for (int i = 0; i < 3; i++) {
+                try parts.at(i).synchronize();
+            }
+            try TOFile.rename("/etc/shadow.new", to: "/etc/shadow");
+            try TOFile.rename("/etc/group.new", to: "/etc/group");
+            try TOFile.rename("/etc/passwd.new", to: "/etc/passwd");
+        } catch let e {
+            self.leave();
+            throw e;
+        }
+        for (int i = 0; i < 3; i++) {
+            parts.at(i).close();
+        }
+        parts = TOArray();
+    }
+
+    private func write(_ all: TOArray<TOAccount>, _ i: int) throws {
+        for (int k = 0; k < all.count(); k++) {
+            TOString line = all.at(k).line();
+            if (line.length() > LONGEST) {
+                throw complaint("\(all.at(k).name()): that is more than a line of the file can hold");
+            }
+            try parts.at(i).write(line.appending("\n"));
+        }
+    }
+
+    public func users() -> TOArray<TOAccount> {
+        TOArray<TOAccount> out = TOArray();
+        for (int i = 0; i < passwd.count(); i++) {
+            if (passwd.at(i).isWhole(7)) {
+                out.add(passwd.at(i));
+            }
+        }
+        return out;
+    }
+
+    public func groups() -> TOArray<TOAccount> {
+        TOArray<TOAccount> out = TOArray();
+        for (int i = 0; i < group.count(); i++) {
+            if (group.at(i).isWhole(4)) {
+                out.add(group.at(i));
+            }
+        }
+        return out;
+    }
+
+    public func user(named name: TOString) throws -> TOAccount {
+        guard let u = find(name, passwd, 7) else {
+            throw complaint("\(name): no such user");
+        }
+        return u;
+    }
+
+    // By its name or its number.
+    public func group(named name: TOString) throws -> TOAccount {
+        TOAccount? g = find(name, group, 4);
+        if (g == nil && name.isInteger()) {
+            g = names((int)name.longValue(), group, 4);
+        }
+        guard let there = g else {
+            throw complaint("\(name): no such group");
+        }
+        return there;
+    }
+
+    // The groups that a user is in beside its own, by name.
+    public func groups(of user: TOAccount) -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        TOArray<TOAccount> every = self.groups();
+        for (int i = 0; i < every.count(); i++) {
+            if (every.at(i).members().contains(user.name()) && every.at(i).identifier() != user.group()) {
+                out.add(every.at(i).name());
+            }
+        }
+        return out;
+    }
+
+    // A name that files, shells and other systems can live with.
+    private func check(name: TOString) throws {
+        bool good = name.length() > 0 && name.length() < 32;
+        for (int i = 0; i < name.length() && good; i++) {
+            int c = name.octet(at: i);
+            good = (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && ((c >= '0' && c <= '9') || c == '-'));
+        }
+        if (!good) {
+            throw complaint("\(name): a name has at most 31 of a to z, 0 to 9, - and _, and begins with a letter or _");
+        }
+    }
+
+    private func check(field: TOString) throws {
+        if (field.contains(":") || field.contains("\n")) {
+            throw complaint("\(field): there cannot be a colon or a new line in it");
+        }
+    }
+
+    private func check(path: TOString) throws {
+        try self.check(field: path);
+        if (!path.hasPrefix("/")) {
+            throw complaint("\(path): it must begin with /");
+        }
+    }
+
+    private func number(_ wanted: TOString?, in all: TOArray<TOAccount>, _ fields: int) throws -> int {
+        guard let text = wanted else {
+            // One more than the last, so that what a user left does not soon become
+            // that of another.
+            int n = FIRST;
+            for (int i = 0; i < all.count(); i++) {
+                int there = all.at(i).isWhole(fields) ? all.at(i).identifier() : 0;
+                if (there >= n && there <= LAST) {
+                    n = there + 1;
+                }
+            }
+            for (int k = FIRST; n > LAST && k <= LAST; k++) {
+                if (names(k, all, fields) == nil) {
+                    n = k;
+                }
+            }
+            if (n > LAST) {
+                throw complaint("there is no number left");
+            }
+            return n;
+        }
+        int n = text.isInteger() && text.length() < 10 ? (int)text.longValue() : -1;
+        if (n < 0) {
+            throw complaint("\(text): not a number for a user or a group");
+        }
+        guard let other = names(n, all, fields) else {
+            return n;
+        }
+        throw complaint("\(text) is \(other.name()) already");
+    }
+
+    public func add(group name: TOString, number wanted: TOString?) throws -> TOAccount {
+        try self.check(name: name);
+        if (find(name, group, 4) != nil) {
+            throw complaint("\(name): there is such a group already");
+        }
+        int n = try self.number(wanted, in: group, 4);
+        TOAccount g = TOAccount(fields: [name, "", #(n).description(), ""]);
+        group.add(g);
+        return g;
+    }
+
+    public func remove(group name: TOString) throws {
+        TOAccount g = try self.group(named: name);
+        TOArray<TOAccount> every = self.users();
+        for (int i = 0; i < every.count(); i++) {
+            if (every.at(i).group() == g.identifier()) {
+                throw complaint("\(g.name()): it is the own group of \(every.at(i).name())");
+            }
+        }
+        if (g.identifier() == 0) {
+            throw complaint("\(g.name()): the system needs it");
+        }
+        group.remove(at: group.index(of: g));
+    }
+
+    // A new user, whom no password lets in yet. Without a group it gets one of its own,
+    // with its name.
+    public func add(user name: TOString, number wanted: TOString?, group own: TOString?,
+                    home: TOString) throws -> TOAccount {
+        try self.check(name: name);
+        try self.check(path: home);
+        if (find(name, passwd, 7) != nil) {
+            throw complaint("\(name): there is such a user already");
+        }
+        int n = try self.number(wanted, in: passwd, 7);
+        int gid = 0;
+        if (own != nil) {
+            TOAccount g = try self.group(named: (TOString)own);
+            gid = g.identifier();
+        } else {
+            TOString? same = nil;
+            if (names(n, group, 4) == nil) {
+                same = #(n).description();
+            }
+            TOAccount g = try self.add(group: name, number: same);
+            gid = g.identifier();
+        }
+        TOAccount u = TOAccount(fields: [name, "x", #(n).description(), #(gid).description(), "",
+                                         home, "/bin/sh"]);
+        passwd.add(u);
+        // A line of someone who had the name before says nothing any more.
+        self.forget(name);
+        shadow.add(TOAccount(fields: [name, "!", "", "", "", "", "", "", ""]));
+        return u;
+    }
+
+    public func remove(user name: TOString) throws {
+        TOAccount u = try self.user(named: name);
+        if (u.identifier() == 0) {
+            throw complaint("\(name): the system needs it");
+        }
+        TOArray<TOProcessInfo> running = try TOProcessInfo.all();
+        for (int i = 0; i < running.count(); i++) {
+            if (running.at(i).realUser == u.identifier() || running.at(i).user == u.identifier()) {
+                throw complaint("\(name): process \(running.at(i).identifier) is of this user; end it first");
+            }
+        }
+        try self.put(u, in: TOArray(), too: false);
+        passwd.remove(at: passwd.index(of: u));
+        self.forget(name);
+        // Its own group goes with it, unless others are in it.
+        guard let g = find(name, group, 4) else {
+            return;
+        }
+        if (g.identifier() == u.group() && g.members().count() == 0) {
+            try? self.remove(group: name);
+        }
+    }
+
+    // Takes the password of name away, and all else that /etc/shadow says of it.
+    private func forget(_ name: TOString) {
+        for (int i = shadow.count() - 1; i >= 0; i--) {
+            if (shadow.at(i).isWhole(9) && shadow.at(i).name().isEqual(name)) {
+                shadow.remove(at: i);
+            }
+        }
+    }
+
+    // Puts a user in these groups; and takes it from all others, unless too.
+    public func put(_ u: TOAccount, in wanted: TOArray<TOString>, too: bool) throws {
+        TOArray<TOAccount> into = TOArray();
+        for (int i = 0; i < wanted.count(); i++) {
+            TOAccount g = try self.group(named: wanted.at(i));
+            into.add(g);
+        }
+        TOArray<TOAccount> every = self.groups();
+        for (int i = 0; i < every.count(); i++) {
+            TOAccount g = every.at(i);
+            TOArray<TOString> members = g.members();
+            int at = position(u.name(), members);
+            if (into.contains(g) && at < 0) {
+                if (members.count() >= MOST_MEMBERS) {
+                    throw complaint("\(g.name()): a group has at most \(MOST_MEMBERS) members");
+                }
+                members.add(u.name());
+            } else if (!into.contains(g) && at >= 0 && !too) {
+                members.remove(at: at);
+            } else {
+                continue;
+            }
+            g.setMembers(members);
+        }
+    }
+
+    public func setAbout(_ text: TOString, of u: TOAccount) throws {
+        try self.check(field: text);
+        u.set(4, to: text);
+    }
+
+    public func setHome(_ path: TOString, of u: TOAccount) throws {
+        try self.check(path: path);
+        u.set(5, to: path);
+    }
+
+    public func setShell(_ path: TOString, of u: TOAccount) throws {
+        try self.check(path: path);
+        u.set(6, to: path);
+    }
+
+    public func setGroup(_ name: TOString, of u: TOAccount) throws {
+        TOAccount g = try self.group(named: name);
+        u.set(3, to: #(g.identifier()).description());
+    }
+
+    // Gives a user another name, in its groups too.
+    public func rename(_ u: TOAccount, to name: TOString) throws {
+        try self.check(name: name);
+        if (u.identifier() == 0) {
+            throw complaint("\(u.name()): the system needs it");
+        }
+        if (find(name, passwd, 7) != nil) {
+            throw complaint("\(name): there is such a user already");
+        }
+        TOString old = u.name();
+        TOArray<TOAccount> every = self.groups();
+        for (int i = 0; i < every.count(); i++) {
+            TOArray<TOString> members = every.at(i).members();
+            int at = position(old, members);
+            if (at >= 0) {
+                members.remove(at: at);
+                members.insert(name, at: at);
+                every.at(i).setMembers(members);
+            }
+        }
+        TOAccount? own = find(old, group, 4);
+        if (own?.identifier() == u.group() && find(name, group, 4) == nil) {
+            own?.set(0, to: name);
+        }
+        self.forget(name);
+        find(old, shadow, 9)?.set(0, to: name);
+        u.set(0, to: name);
+    }
+}

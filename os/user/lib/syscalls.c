@@ -419,6 +419,19 @@ int setregid(gid_t real, gid_t effective) {
     return (int)ret(__syscall(143, real, effective, 0, 0, 0));
 }
 
+/* Takes the console, the screen and the pointer from all but root who opened them. */
+int vhangup(void) {
+    return (int)ret(__syscall(58, 0, 0, 0, 0, 0));
+}
+
+int getgroups(int size, gid_t *list) {
+    return (int)ret(__syscall(158, size, (word)list, 0, 0, 0));
+}
+
+int setgroups(size_t size, const gid_t *list) {
+    return (int)ret(__syscall(159, (word)size, (word)list, 0, 0, 0));
+}
+
 /* Unlike setuid, it never changes the real or the saved user. */
 int seteuid(uid_t uid) {
     return setreuid((uid_t)-1, uid);

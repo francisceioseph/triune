@@ -4,6 +4,28 @@
 
 static struct file files[NFILE];
 
+/* How often vhangup took the console, the screen and the pointer from those who had
+   them (ADR-0125). A file that a process of root opened stays. */
+word console_era;
+
+/* Whether f is one that vhangup took away. */
+word taken_away(struct file *f) {
+    if (f->type != FD_DEVICE || f->era == -1 || f->era == console_era)
+        return 0;
+    return f->tty != NULL ? f->tty == tty_console()
+                          : f->ip->major == SCREEN_MAJOR || f->ip->major == POINTER_MAJOR;
+}
+
+/* vhangup(): who comes next at the console is alone with it. */
+word sys_vhangup(void) {
+    if (myproc()->euid != 0)
+        return -EPERM;
+    console_era++;
+    tty_wake_readers();
+    pointer_wake_readers();
+    return 0;
+}
+
 struct file *filealloc(void) {
     for (word i = 0; i < NFILE; i++) {
         if (files[i].ref == 0) {
@@ -15,6 +37,7 @@ struct file *filealloc(void) {
             f->off = 0;
             f->append = 0;
             f->nonblock = 0;
+            f->era = -1;
             f->pipe = NULL;
             f->socket = NULL;
             f->ip = NULL;
@@ -65,6 +88,8 @@ word file_writing(struct inode *ip) {
 word fileread(struct file *f, word dst, word n) {
     if (!f->readable)
         return -EBADF;
+    if (taken_away(f))
+        return -EIO;
     if (f->type == FD_PIPE)
         return piperead(f->pipe, dst, n, f->nonblock);
     if (f->type == FD_SOCKET)
@@ -102,6 +127,8 @@ word fileread(struct file *f, word dst, word n) {
 word filewrite(struct file *f, word src, word n) {
     if (!f->writable)
         return -EBADF;
+    if (taken_away(f))
+        return -EIO;
     if (f->type == FD_PIPE)
         return pipewrite(f->pipe, src, n, f->nonblock, 0);
     if (f->type == FD_SOCKET)

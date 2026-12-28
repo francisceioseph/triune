@@ -2666,6 +2666,9 @@ public class TOTextField : TOControl {
     private int first;
     // What to show while there is no text.
     public TOString? hint;
+    // Whether it holds a password: it shows a star for each character, and does not
+    // say them (ADR-0125).
+    public bool secret;
     // Called when a key changed the text.
     public ((TOControl) -> void)? textChanged;
 
@@ -2700,11 +2703,42 @@ public class TOTextField : TOControl {
     }
 
     public func spokenValue() -> TOString {
-        return _text;
+        return !_secret ? _text : _text.length() == 0 ? "empty" : "hidden";
+    }
+
+    // What a password shows as, up to octet i.
+    private func stars(_ i: int) -> TOString {
+        TOString out = "";
+        for (int at = 0; at < i; at = _text.index(after: at)) {
+            out = out.appending("*");
+        }
+        return out;
     }
 
     public func draw(on screen: TOContext) {
-        bool focused = self.isFocused();
+        if (_secret) {
+            // Another field with the stars draws them.
+            TOTextField f = TOTextField(text: self.stars(_text.length()), row: 0, column: 0,
+                                        width: self.width);
+            f.hint = _hint;
+            f.place(self.stars(_cursor).length(), first);
+            f.draw(on: screen, focused: self.isFocused());
+            first = f.start();
+            return;
+        }
+        self.draw(on: screen, focused: self.isFocused());
+    }
+
+    private func start() -> int {
+        return first;
+    }
+
+    private func place(_ at: int, _ start: int) {
+        _cursor = at;
+        first = start < at ? start : at;
+    }
+
+    private func draw(on screen: TOContext, focused: bool) {
         int pad = screen.fieldPadding();
         int w = self.width - 2 * pad - screen.cell(1);
         if (_cursor < first) {
@@ -2777,6 +2811,15 @@ public class TOTextField : TOControl {
 
     public func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
         TOContext x = drawingContext();
+        if (_secret) {
+            int n = x.index(in: self.stars(_text.length()), from: first, at: c - x.fieldPadding(),
+                            style: 0);
+            _cursor = 0;
+            for (int i = 0; i < n; i++) {
+                _cursor = _text.index(after: _cursor);
+            }
+            return true;
+        }
         _cursor = x.index(in: _text, from: first, at: c - x.fieldPadding(), style: 0);
         return true;
     }

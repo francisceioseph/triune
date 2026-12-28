@@ -17,9 +17,10 @@ const RAM: usize = 6_377_292;
 const LIMIT: u64 = 2_000_000_000;
 
 /// The programs on the disk.
-const PROGRAMS: [&str; 14] = [
+const PROGRAMS: [&str; 24] = [
     "init", "login", "sh", "su", "passwd", "halt", "id", "cat", "ps", "sleep", "chmod", "echo",
-    "kill", "stty",
+    "kill", "stty", "ls", "useradd", "usermod", "userdel", "groupadd", "groupdel", "rm", "grep",
+    "cut", "chown",
 ];
 
 const PASSWD: &str = "root:x:0:0::/:/bin/sh\nme:x:1000:1000::/home:/bin/sh\n\
@@ -40,7 +41,7 @@ impl Input for Typed {
 /// wait for, after what the last answer brought, and what to type. Returns the
 /// status that the machine stops with, and all that it wrote.
 fn talk(files: &[(&str, &str)], dialog: &[(&str, &str)]) -> (u8, String) {
-    let mut fs = Fs::new(2000, 200);
+    let mut fs = Fs::new(2500, 200);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_device("/dev/processes", 8).unwrap();
@@ -246,5 +247,63 @@ fn everybody_ends() {
         .replace("process 6:", "process 5:")
         .replace("process 7:", "process 5:");
     assert_eq!(output, include_str!("session/everybody_ends.out"));
+    assert_eq!(status, 0);
+}
+
+/// Two people share a machine (ADR-0125): the first who asks chooses the password of
+/// `root`, and nobody becomes `root` without it; the console belongs to who is there.
+#[test]
+fn two_people() {
+    let files = [
+        ("inittab", AGAIN),
+        ("passwd", PASSWD),
+        ("shadow", "root:!:::::::\nme::::::::\n"),
+        (
+            "group",
+            "root::0:\nme::1000:\nnew::1001:\nboth::50:me,new\n",
+        ),
+    ];
+    let (status, output) = talk(
+        &files,
+        &[
+            ("login: ", "me\n"),
+            ("$ ", "id; id -Gn; id new; su\n"),
+            ("New password: ", "\n"),
+            ("$ ", "su\n"),
+            ("New password: ", "secret\n"),
+            ("again: ", "secret\n"),
+            ("$ ", "id; ls -l /dev/console; exit\n"),
+            ("$ ", "su\n"),
+            ("Password: ", "wrong\n"),
+            ("$ ", "passwd root\n"),
+            // What stays behind neither hears nor speaks at the next session.
+            (
+                "$ ",
+                "(sleep 2; read x; echo \"heard $x\"; cat) <&0 & exit\n",
+            ),
+            ("login: ", "new\n"),
+            ("$ ", "id; ls -l /dev/console; sleep 3; echo typed\n"),
+            ("typed\n", "x\n"),
+            ("$ ", "su -c halt\n"),
+            ("Password: ", "secret\n"),
+        ],
+    );
+    assert_eq!(output, include_str!("session/two_people.out"));
+    assert_eq!(status, 0);
+}
+
+/// `useradd`, `usermod`, `userdel`, `groupadd` and `groupdel` (ADR-0125): what they
+/// write, what they refuse, and the lines that they do not know.
+#[test]
+fn accounts() {
+    let files = [
+        ("passwd", PASSWD.to_owned() + "# a line of another kind\n"),
+        ("shadow", "root::::::::\ncaio:left:::::::\n".to_owned()),
+        ("group", "root::0:\nme::1000:\nboth::50:me,new\n".to_owned()),
+        ("test", include_str!("session/accounts.sh").to_owned()),
+    ];
+    let files = files.each_ref().map(|(n, t)| (*n, t.as_str()));
+    let (status, output) = talk(&files, &[("$ ", "sh /etc/test 2>&1; exit\n")]);
+    assert_eq!(output, include_str!("session/accounts.out"));
     assert_eq!(status, 0);
 }

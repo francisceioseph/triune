@@ -178,6 +178,7 @@ struct proc *allocproc(struct thread **first) {
     p->nice = 0;
     p->uid = p->euid = p->suid = 0;
     p->gid = p->egid = p->sgid = 0;
+    p->ngroups = 0;
     p->umask = 18;                /* 022 */
     signal_reset(p);
     p->xstate = 0;

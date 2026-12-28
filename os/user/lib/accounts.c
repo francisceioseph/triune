@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -298,4 +299,35 @@ struct group *getgrgid(gid_t gid) {
     }
     endgrent();
     return g;
+}
+
+int getgrouplist(const char *name, gid_t gid, gid_t *list, int *count) {
+    int n = 0;
+    struct group *g;
+    if (n < *count)
+        list[n] = gid;
+    n++;
+    setgrent();
+    while ((g = getgrent()) != NULL) {
+        char **m = g->gr_mem;
+        while (*m != NULL && strcmp(*m, name) != 0)
+            m++;
+        if (*m == NULL || g->gr_gid == gid)
+            continue;
+        if (n < *count)
+            list[n] = g->gr_gid;
+        n++;
+    }
+    endgrent();
+    int fits = n <= *count;
+    *count = n;
+    return fits ? n : -1;
+}
+
+/* Groups past NGROUPS_MAX are left out. */
+int initgroups(const char *name, gid_t gid) {
+    gid_t list[NGROUPS_MAX];
+    int n = NGROUPS_MAX;
+    getgrouplist(name, gid, list, &n);
+    return setgroups((size_t)(n < NGROUPS_MAX ? n : NGROUPS_MAX), list);
 }

@@ -288,8 +288,11 @@ fn a_broken_cable() {
 /// The disk of `tos`, made once.
 fn system_disk() -> Vec<u8> {
     static DISK: OnceLock<Vec<u8>> = OnceLock::new();
-    DISK.get_or_init(|| tos::system_disk_at(0).unwrap_or_else(|e| panic!("{}", e.join("\n"))))
-        .clone()
+    DISK.get_or_init(|| {
+        let disk = tos::system_disk_at(0).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+        tos::without_password(disk)
+    })
+    .clone()
 }
 
 /// Two machines as `tos run` makes them, with what is typed at each.

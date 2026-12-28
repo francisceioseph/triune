@@ -1,0 +1,33 @@
+// groupadd: makes a group (ADR-0125), with the number after -g or the next free one. usermod
+// puts users in it. Only root may.
+module GroupAdd;
+
+import Accounts;
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "g:");
+    TOString? number = nil;
+    int c = 0;
+    while ((c = options.next()) == 'g') {
+        number = options.value();
+    }
+    TOArray<TOString> rest = options.rest();
+    if (c != 0 || rest.count() != 1) {
+        return usage("groupadd [-g NUMBER] NAME");
+    }
+    do {
+        TOAccounts all = try TOAccounts.locked();
+        do {
+            try all.add(group: rest.at(0), number: number);
+        } catch let e {
+            all.leave();
+            throw e;
+        }
+        try all.save();
+    } catch let e {
+        e.report(program: "groupadd");
+        return 1;
+    }
+    return 0;
+}

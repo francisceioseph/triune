@@ -395,8 +395,10 @@ static word open_path(int flags, word perm) {
         return there;
     }
     f->type = FD_INODE;
-    if (ip->type == T_DEV)
+    if (ip->type == T_DEV) {
         f->type = FD_DEVICE;
+        f->era = myproc()->euid == 0 ? -1 : console_era;
+    }
     f->ip = ip;
     f->readable = (word)(mode != O_WRONLY);
     f->writable = (word)(mode == O_WRONLY || mode == O_RDWR);
@@ -1109,6 +1111,8 @@ word sys_ioctl(void) {
         return -EBADF;
     if (f->type != FD_DEVICE)
         return -ENOTTY;
+    if (taken_away(f))
+        return -EIO;
     if (f->tty != NULL)
         return f->master ? pty_ioctl(f->tty, arg(1), arg(2)) : tty_ioctl(f->tty, arg(1), arg(2));
     if (f->trace != NULL)

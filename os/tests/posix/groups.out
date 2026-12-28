@@ -1,0 +1,33 @@
+groups:
+27 groups: ok
+28 groups: Invalid argument
+getgroups(0): 27
+setgroups from nowhere: Bad address
+getgrouplist: -1 of 3
+initgroups: ok
+groups: 1000 50 4294967294
+getgroups(0): 3
+getgroups(1): Invalid argument
+getgroups to nowhere: Bad address
+read as group 50: ok
+read as group 4294967294: ok
+read as group 60: Permission denied
+access as group 50: ok
+give to group 50: ok
+give to group 60: Operation not permitted
+set-group-ID of group 50: ok
+102700 50
+setgroups: Operation not permitted
+initgroups: Operation not permitted
+vhangup: Operation not permitted
+groups: 1000 50 4294967294
+vhangup: ok
+a read that waits: Input/output error
+a write: Input/output error
+poll: 1
+opened again: ok
+a read after: Input/output error
+a write: Input/output error
+poll: 1
+opened again: ok
+what root opened: ok

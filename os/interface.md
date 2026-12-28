@@ -97,6 +97,7 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 55 | `fchown` | fd, uid, gid | 0; as `fchownat` for an open file |
 | 56 | `openat` | dirfd, path, flags, mode | a descriptor; see §3; a file that it makes gets mode, without the bits of the `umask`; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
+| 58 | `vhangup` | | 0, for the effective user 0 only: a process of another user that opened the console, `/dev/screen` or `/dev/pointer` gets `EIO` from it from now on (§3) |
 | 59 | `pipe2` | address of two `int`, flags | 0; flags may hold `O_CLOEXEC` and `O_NONBLOCK` (§3); others are `EINVAL` |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
@@ -138,6 +139,8 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 155 | `getpgid` | pid | the group of pid, 0 for the caller |
 | 156 | `getsid` | pid | the session of pid, 0 for the caller |
 | 157 | `setsid` | | the caller's id, which becomes that of a new session and a new group, without a terminal; `EPERM` if it is that of a group already |
+| 158 | `getgroups` | count, address | how many other groups the process is in, which it writes as `gid_t` unless count is 0; `EINVAL` if they are more |
+| 159 | `setgroups` | count, address | 0; the process is in these groups, at most 27, for the effective user 0 only |
 | 160 | `uname` | address | 0; writes `struct utsname` (§5) |
 | 165 | `getrusage` | who, address | 0; writes `struct rusage` (§5) for the process, who 0, or for the children it waited for and theirs, −1 |
 | 166 | `umask` | mask | the last one; the bits of mask in 0777 are taken from the mode of what the process makes |
@@ -273,7 +276,7 @@ A directory can be opened only for reading.
 
 ### Owners and modes
 
-Each file has an owner, a group and a mode of 12 bits ([ADR-0086](../docs/adr/0086-owners-and-modes.md)). A process has a real, an effective and a saved user, the same three for groups, and a `umask`, which `fork` and `execve` keep. The first process has user 0, group 0 and `umask` 022. A user or a group is a number in 0 … 4 294 967 294.
+Each file has an owner, a group and a mode of 12 bits ([ADR-0086](../docs/adr/0086-owners-and-modes.md)). A process has a real, an effective and a saved user, the same three for groups, up to 27 more groups ([ADR-0125](../docs/adr/0125-users-who-share-a-machine.md)), and a `umask`, which `fork` and `execve` keep. The first process has user 0, group 0 and `umask` 022. A user or a group is a number in 0 … 4 294 967 294.
 
 | Octal | Bit |
 |------:|-----|
@@ -284,7 +287,7 @@ Each file has an owner, a group and a mode of 12 bits ([ADR-0086](../docs/adr/00
 | `2000` | the same for the group; in a directory, what is made there gets the group of the directory, and a new directory also this bit |
 | `1000` | in a directory, a name can be removed or renamed only by the owner of the file, that of the directory, or user 0: else `EPERM` |
 
-The effective user has the owner's three bits if the file is its own; else, if the file has its effective group, the group's; else the others'. User 0 may do everything, but executes only a file that somebody may. What the bits do not allow is `EACCES`:
+The effective user has the owner's three bits if the file is its own; else, if the file has its effective group or one of the 27, the group's; else the others'. User 0 may do everything, but executes only a file that somebody may. What the bits do not allow is `EACCES`:
 
 - reading, writing or both, when `openat` opens a file that is there; a descriptor keeps what it was opened for;
 - executing a directory, to go through it in a path or to make it the working directory;
@@ -293,6 +296,8 @@ The effective user has the owner's three bits if the file is its own; else, if t
 - executing a file, for `execve`.
 
 A new file belongs to the effective user and group of its maker, but for the bit `2000` above. The mode of a symbolic link is `0777`, and nothing asks for it. A `write`, `ftruncate` or `O_TRUNC` by any user but 0 takes the bits `4000` and `2000` of a file away.
+
+`/dev/console`, `/dev/screen` and `/dev/pointer` belong to the user of the session, with mode `0600`. `login` sees to that, and takes them with `vhangup` from those who had them before. `/etc/shadow` has the passwords; `!` as that of `root` says that whoever asks first, with `su`, may choose it.
 
 ### Symbolic links
 

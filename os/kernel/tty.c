@@ -310,6 +310,12 @@ void tty_tick(void) {
     }
 }
 
+/* Those who wait for what is typed at the console look again. */
+void tty_wake_readers(void) {
+    wakeup(&console.r);
+    pollwake();
+}
+
 /* Drops the input that has not been read. */
 static void flush_input(struct tty *t) {
     t->r = t->e;
@@ -457,8 +463,11 @@ static word read_raw(struct tty *t, struct proc *p, word dst, word n, word nonbl
                 return got > 0 ? got : -EAGAIN;
             echo_ahead(t);
             t->waiting = 1;
+            word era = console_era;
             sleep(&t->r);
             t->waiting = 0;
+            if (era != console_era && t == &console)
+                return -EIO;      /* this and what is typed now is for others */
             echo_ahead(t);
             continue;
         }
@@ -493,8 +502,11 @@ word tty_read(struct tty *t, word dst, word n, word nonblock) {
                 return want > n ? want - n : -EAGAIN;
             echo_ahead(t);
             t->waiting = 1;
+            word era = console_era;
             sleep(&t->r);
             t->waiting = 0;
+            if (era != console_era && t == &console)
+                return -EIO;      /* this and what is typed now is for others */
             echo_ahead(t);
             if (!t->canonical)
                 return want - n;
