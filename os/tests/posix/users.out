@@ -1,0 +1,30 @@
+menu "Users"
+  | Windows, has more
+  | Quit, Alt Q
+window "Users"
+  tabs "Shown": Users, 1 of 2
+  table "Users": root, 0, 1 of 5
+    | root, 0
+    | me, 1000
+    | welcome, 65533
+    | nobody, 65534
+    | ana, 1001
+  text: Name
+  text field "Name": root
+  text: Who
+  text field "Who": The system
+  text: Home
+  text field "Home": /
+  text: Shell
+  text field "Shell": /bin/sh
+  text: Groups
+  text field "Groups"
+  button "New"
+  button "Remove", has the keys
+  button "Password"
+  button "Save"
+  text: Unlocked: changes are made as root.
+  button "Lock"
+uid=1001(ana) gid=1002(ana) groups=1002(ana),1001(lab)
+drwx------   2 ana   ana       2187 1970-01-01 ana
+drwx------   2 me    me        2187 1970-01-01 me

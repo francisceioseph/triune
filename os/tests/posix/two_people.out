@@ -1,0 +1,39 @@
+Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.
+Type ls /bin to see the commands.
+/home/me $ su
+root has no password yet. Who chooses it now owns this machine.
+New password: 
+The same again: 
+/home/me $ useradd -c 'Ana' ana
+/home/me $ passwd ana
+New password: 
+The same again: 
+/home/me $ groupadd lab
+/home/me $ usermod -a -G lab ana
+/home/me $ usermod -a -G lab me
+/home/me $ exit
+/home/me $ ls /home/ana
+ls: /home/ana: Permission denied
+/home/me $ cat /etc/shadow
+cat: /etc/shadow: Permission denied
+/home/me $ su ana
+Password: 
+/home/me $ echo 'for me only' > ~/secret
+/home/me $ id
+uid=1001(ana) gid=1001(ana) groups=1001(ana),1002(lab)
+/home/me $ exit
+/home/me $ su -c 'mkdir /home/lab && chown :lab /home/lab && chmod 2770 /home/lab'
+Password: 
+/home/me $ exit
+=== the next day
+Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.
+Type ls /bin to see the commands.
+/home/me $ echo hello > /home/lab/note; ls -l /home/lab; ls -ld /home/lab
+-rw-r--r--   1 me    lab          6 1970-01-01 note
+drwxrws---   2 root  lab       2187 1970-01-01 /home/lab
+/home/me $ su
+Password: 
+/home/me $ sed 's,last:/bin/login -a,respawn:/bin/login -w,' /etc/inittab > /tmp/t
+/home/me $ cat /tmp/t > /etc/inittab; tail -n 1 /etc/inittab; exit
+console::respawn:/bin/login -w
+/home/me $ exit

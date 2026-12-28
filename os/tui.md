@@ -270,7 +270,7 @@ class Counter : TOScene {
 |------|-------|--------|
 | `TOText(_:)` | a line of text: `strong()`, `quiet()`, `display()` for the one large value, `align(_:)` with a trit | |
 | `TOPush(_:action:)` | a button: `primary()`, `danger()`, `enabled(_:)`, `sign(_:)` for a sign of `Icons` in place of the title on the screen, `down(_:)` | `action` |
-| `TOField(_:changed:)` | text to type: `hint(_:)` | `changed` after each key, `submit(_:)` by Return |
+| `TOField(_:changed:)` | text to type: `hint(_:)` | `changed` after each key, `submit(_:)` by Return; `secret()` for a password: it shows stars, and a reader of the screen hears only that it is hidden |
 | `TOToggle(_:_:changed:)` | a box to check | `changed` |
 | `TOChoice(_:selected:changed:)` | one of a few, all in sight | `changed` |
 | `TOPicker(_:selected:changed:)` | one of more than fit side by side: only the chosen one shows until a click | `changed` |

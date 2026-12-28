@@ -355,6 +355,11 @@ void tcp_timer(struct inet *c) {
     }
     c->wait = least(2 * c->wait, MOST);
     if (c->window == 0 && c->out.end > c->una && c->state != SYN_SENT && c->state != SYN_RECEIVED) {
+        /* Not for ever, if no program waits for it. */
+        if (c->socket == NULL && ++c->tries > TRIES) {
+            tcp_fail(c, -ETIMEDOUT);
+            return;
+        }
         /* One octet, to hear whether there is room by now. */
         send_from(c, c->una, 1, ACK);
         if (c->max == c->una)

@@ -5,8 +5,8 @@
    Without a name it is that of who runs it, whose old password it asks for; root
    may change them all. -d takes the password away, so that none is asked for,
    which only root may do. The first password of root, which has ! until then, is
-   chosen by whoever asks first: su does (ADR-0125). Passwords are kept in /etc/shadow, as something that
-   cannot be turned back into them (ADR-0093). */
+   chosen by whoever asks first: su does (ADR-0125). Passwords are kept in
+   /etc/shadow, as something that cannot be turned back into them (ADR-0093). */
 #include <crypt.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -56,7 +56,14 @@ static int change(const char *name, const char *old, const char *hash) {
     size_t n = strlen(name);
     int found = 0;
     int late = 0;
-    while (in != NULL && fgets(line, sizeof line, in) != NULL) {
+    /* Without the old file, which who runs this can cause, the others would be lost. */
+    if (out == NULL || in == NULL) {
+        perror("passwd: /etc/shadow");
+        close(fd);
+        unlink(NEW);
+        return -1;
+    }
+    while (fgets(line, sizeof line, in) != NULL) {
         if (strncmp(line, name, n) != 0 || line[n] != ':') {
             fputs(line, out);
             continue;
@@ -67,8 +74,8 @@ static int change(const char *name, const char *old, const char *hash) {
         fprintf(out, "%s:%s%s", name, hash, rest != NULL ? rest : ":::::::\n");
         found = 1;
     }
-    if (in != NULL)
-        fclose(in);
+    int bad = ferror(in);
+    fclose(in);
     if (!found)
         fprintf(out, "%s:%s:::::::\n", name, hash);
     if (late) {
@@ -77,7 +84,7 @@ static int change(const char *name, const char *old, const char *hash) {
         fprintf(stderr, "passwd: someone else changed it meanwhile\n");
         return -1;
     }
-    int bad = fflush(out) != 0 || ferror(out) || fsync(fd) < 0;
+    bad = bad || fflush(out) != 0 || ferror(out) || fsync(fd) < 0;
     bad = fclose(out) != 0 || bad;
     if (bad || rename(NEW, "/etc/shadow") < 0) {
         perror("passwd: /etc/shadow");

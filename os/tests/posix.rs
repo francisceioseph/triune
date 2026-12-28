@@ -473,6 +473,34 @@ fn groups_and_hangup() {
     assert_eq!(output, include_str!("posix/groups.out"));
 }
 
+/// Whoever runs `passwd` cannot make it lose the passwords of others.
+#[test]
+fn a_crowded_passwd_loses_nothing() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/crowded.c");
+    let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let mut fs = disk_with(&program, 2500, 100);
+    tos::add_libraries(&mut fs).unwrap();
+    let passwd = tos::program("passwd").unwrap();
+    fs.add_file("/bin/passwd", &passwd.to_octets()).unwrap();
+    let users = b"root:x:0:0::/:/bin/sh\nme:x:1000:1000::/:/bin/sh\n";
+    fs.add_file("/etc/passwd", users).unwrap();
+    fs.add_file("/etc/shadow", b"root:!:::::::\nme:!:::::::\nana:!:::::::\n")
+        .unwrap();
+    let (stop, output) = run_on(fs.image().unwrap(), 0, b"", |system, input| {
+        // What is typed before it is asked for is lost.
+        for _ in 0..60 {
+            let stop = system.run(Some(system.steps() + 2_000_000))?;
+            if stop != Stop::StepLimit {
+                return Ok(stop);
+            }
+            input.type_in(b"one\n");
+        }
+        Ok(Stop::StepLimit)
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("posix/crowded.out"));
+}
+
 /// Symbolic links, names of 255 octets, files past the indirect block, and the
 /// times of access and of change (ADR-0085).
 #[test]
@@ -1911,7 +1939,7 @@ fn letters_are_as_drawn() {
             }
         }
         assert!(inked > 10_000, "{inked} pixels of letters");
-        input.type_in(b"\x03");
+        input.type_in(b"\x03"); // logs out
         system.run(Some(system.steps() + LIMIT))
     });
     assert_eq!(stop, Stop::Exit(0), "{output}");
@@ -3127,7 +3155,7 @@ fn the_desktop_by_keys() {
         "\nmenu \"Workspace\"\n  | File, has more\n",
         "\nwindow \"/\"\n  button \"Back\", off\n",
         "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
-        "  list \"apps/\": none of 13\n    | Calculator.app\n",
+        "  list \"apps/\": none of 14\n    | Calculator.app\n",
         "\nWorkspace: menu: Edit, has more, 3 of 8\n",
         "\nEdit: window \"Untitled\": changed; text area: Hello\n",
         "\nEdit: menu: Move by Keys, 3 of 5\n",
@@ -3473,13 +3501,13 @@ fn every_control_has_a_name() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     // The server has the keyboard, so the programs come from a script.
     let session = b"cat >all <<'END'\n\
-        for a in Calculator Gallery Librarian 'Logic Lab' Monitor Paint Preferences 'TISA Explorer' 'Trit Inspector'; do\n\
+        for a in Calculator Gallery Librarian 'Logic Lab' Monitor Paint Preferences 'TISA Explorer' 'Trit Inspector' Users; do\n\
         \"/apps/$a.app/$a\" & sleep 25; describe \"$a\"; kill $!; wait\ndone >said\nEND\n\
         windows sh all; cat said; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, _| system.run(Some(4 * LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let output = output.replace('\r', "");
-    assert_eq!(output.matches("\nwindow \"").count(), 9, "{output}");
+    assert_eq!(output.matches("\nwindow \"").count(), 10, "{output}");
     let kinds = [
         "button",
         "check box",
@@ -3547,6 +3575,203 @@ fn the_labs_show_what_they_do() {
     let output = output.replace('\r', "");
     let from = output.find("menu \"").unwrap_or(0);
     assert_eq!(&output[from..], include_str!("posix/labs.out"));
+}
+
+/// The window Users (ADR-0125): `me` chooses the first password of `root`, makes a user
+/// and a group, and removes one.
+#[test]
+fn users_come_and_go() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+        /apps/Users.app/Users & sleep 900; describe Users; kill $!\nEND\n\
+        windows sh all >said; cat said; id ana; ls -l /home; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(45_000_000))?;
+        keep("users-0", &system.picture());
+        let mut step = 0;
+        let mut act = |system: &mut System<Typed, Vec<u8>>, at: (i64, i64), keys: &str| {
+            step += 1;
+            let ((x, y), button) = (at, 1);
+            system.push_pointer(PointerEvent::Press { x, y, button });
+            system.push_pointer(PointerEvent::Release { x, y, button });
+            settle_after(system, 4_000_000)?;
+            keep(&format!("users-{step}"), &system.picture());
+            // A password is not looked at before it is all there; `crypt` takes time.
+            for line in keys.split_inclusive('\r') {
+                input.type_in(line.as_bytes());
+                settle_after(
+                    system,
+                    if line.ends_with('\r') {
+                        45_000_000
+                    } else {
+                        2_000_000
+                    },
+                )?;
+            }
+            std::io::Result::Ok(())
+        };
+        let (users, groups, new) = ((207, 99), (271, 99), (410, 341));
+        let (remove, password, save) = ((480, 341), (565, 341), (658, 341));
+        let field = |n: i64| (568, 139 + 32 * n);
+        act(system, groups, "")?;
+        act(system, new, "")?;
+        act(system, field(0), "lab")?;
+        // The first who asks chooses the password of root.
+        act(system, save, "secret\rsecret\r")?;
+        act(system, users, "")?;
+        act(system, new, "")?;
+        act(system, field(0), "ana")?;
+        act(system, field(1), "Ana")?;
+        act(system, field(4), "lab")?;
+        act(system, save, "")?;
+        act(system, (0, 700), "first\rfirst\r")?;
+        act(system, (663, 377), "")?; // Lock
+        act(system, (270, 187), "")?; // me
+        act(system, password, "mine\rmine\r")?;
+        act(system, new, "")?;
+        act(system, field(0), "bia")?;
+        act(system, save, "wrong\r")?;
+        act(system, save, "secret\r")?;
+        act(system, (0, 700), "\x1b")?;
+        act(system, remove, "")?;
+        act(system, (554, 419), "secret\r")?; // Remove All
+        act(system, (0, 700), "")?;
+        system.run(Some(system.steps() + 2 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // The server leaves the terminal as it was.
+    let output = output
+        .replace('\r', "")
+        .replace("\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l", "");
+    let from = output.find("menu \"").unwrap_or(0);
+    assert_eq!(&output[from..], include_str!("posix/users.out"));
+}
+
+/// The login screen (ADR-0125): a wrong password, a user without one, whose session is
+/// the workspace, and the machine that a button stops.
+#[test]
+fn a_window_asks_who_is_there() {
+    use tvm::screen::PointerEvent;
+    let mut disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    tos::replace_text(
+        &mut disk,
+        "console::last:/bin/login -a\n",
+        "console::last:/bin/login -w\n",
+    );
+    let (stop, output) = run_on(disk.clone(), 0, b"", |system, input| {
+        system.run(Some(45_000_000))?;
+        let asks = system.picture();
+        keep("login-0", &asks);
+        // Quit is not a way around it.
+        input.type_in(b"\x1bq");
+        settle_after(system, 30_000_000)?;
+        assert_eq!(system.picture(), asks);
+        for (i, keys) in ["root\tx", "\r", "\x15\x1b[Z\x15me\r"].iter().enumerate() {
+            input.type_in(keys.as_bytes());
+            settle_after(system, 60_000_000)?;
+            keep(&format!("login-{}", i + 1), &system.picture());
+        }
+        // The workspace has more white than the login screen.
+        let white =
+            |p: &tvm::screen::Picture| p.pixels.iter().filter(|p| p.value() == 9841).count();
+        assert!(white(&system.picture()) > 4 * white(&asks));
+        input.type_in(b"\x03");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let (stop, output) = run_on(disk, 0, b"", |system, _| {
+        system.run(Some(45_000_000))?;
+        let (x, y, button) = (401, 471, 1); // Shut Down
+        system.push_pointer(PointerEvent::Press { x, y, button });
+        system.push_pointer(PointerEvent::Release { x, y, button });
+        system.run(Some(system.steps() + 2 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+}
+
+/// Tutorial 6, over three starts of one disk: what `me` does to share the machine,
+/// what a new session may do, and two people who come in at the login screen.
+#[test]
+fn two_people_share_a_machine() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    // Each line is typed when what is before it has ended: a password asks anew.
+    let talk = |disk, lines: &[&str]| {
+        run_keeping(disk, 0, b"", |system, input| {
+            for line in lines {
+                system.run(Some(system.steps() + 12_000_000))?;
+                input.type_in(line.as_bytes());
+                input.type_in(b"\n");
+            }
+            system.run(Some(system.steps() + LIMIT))
+        })
+    };
+    let (stop, first, disk) = talk(
+        disk,
+        &[
+            "su",
+            "secret",
+            "secret",
+            "useradd -c 'Ana' ana",
+            "passwd ana",
+            "hers",
+            "hers",
+            "groupadd lab",
+            "usermod -a -G lab ana",
+            "usermod -a -G lab me",
+            "exit",
+            "ls /home/ana",
+            "cat /etc/shadow",
+            "su ana",
+            "hers",
+            "echo 'for me only' > ~/secret",
+            "id",
+            "exit",
+            "su -c 'mkdir /home/lab && chown :lab /home/lab && chmod 2770 /home/lab'",
+            "secret",
+            "exit",
+        ],
+    );
+    assert_eq!(stop, Stop::Exit(0), "{first}");
+    let (stop, second, disk) = talk(
+        disk,
+        &[
+            "echo hello > /home/lab/note; ls -l /home/lab; ls -ld /home/lab",
+            "su",
+            "secret",
+            "sed 's,last:/bin/login -a,respawn:/bin/login -w,' /etc/inittab > /tmp/t",
+            "cat /tmp/t > /etc/inittab; tail -n 1 /etc/inittab; exit",
+            "exit",
+        ],
+    );
+    assert_eq!(stop, Stop::Exit(0), "{second}");
+    let output = (first + "=== the next day\n" + &second).replace('\r', "");
+    assert_eq!(output, include_str!("posix/two_people.out"));
+
+    let (stop, output, _) = run_keeping(disk, 0, b"", |system, input| {
+        let white = |s: &System<Typed, Vec<u8>>| {
+            let picture = s.picture();
+            picture.pixels.iter().filter(|p| p.value() == 9841).count()
+        };
+        system.run(Some(45_000_000))?;
+        let asks = white(system);
+        for (i, who) in ["me\r", "ana\thers\r"].iter().enumerate() {
+            input.type_in(who.as_bytes());
+            settle_after(system, 60_000_000)?;
+            keep(&format!("shared-{i}-in"), &system.picture());
+            assert!(white(system) > 4 * asks, "{who:?} has a workspace");
+            input.type_in(b"\x03"); // logs out
+            settle_after(system, 60_000_000)?;
+            keep(&format!("shared-{i}-out"), &system.picture());
+            assert_eq!(white(system), asks, "the login screen is back");
+        }
+        let (x, y, button) = (401, 471, 1); // Shut Down
+        system.push_pointer(PointerEvent::Press { x, y, button });
+        system.push_pointer(PointerEvent::Release { x, y, button });
+        system.run(Some(system.steps() + 2 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
 }
 
 /// What goes from one program to another (ADR-0100): a file that the mouse drags

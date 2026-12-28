@@ -1,4 +1,5 @@
 # What the first process runs: TERMINAL::ACTION:PROGRAM [ARGUMENT...]
 # (man init). To be asked who you are after each session, write respawn in place
-# of last; su -c halt then stops the machine.
+# of last; su -c halt then stops the machine. With -w in place of -a a window asks,
+# and the session is the workspace.
 console::last:/bin/login -a

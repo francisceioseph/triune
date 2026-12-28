@@ -1,14 +1,17 @@
 /* login: asks who is there, and starts the session of that user:
 
-       login [-a] [USER]
+       login [-a] [-w] [USER]
 
    It asks for the name, unless USER is given, and for the password, if there is
    one. With -a it asks nothing the first time, if /etc/autologin names a user
-   (ADR-0086). Then it writes /etc/motd and becomes the user's shell, in the
+   (ADR-0086). With -w it asks in a window, which the program welcome shows as the
+   user "welcome", who may do nothing else, and the session is the workspace
+   (ADR-0125). Then it writes /etc/motd and becomes the user's shell, in the
    user's home. init runs it on each terminal (ADR-0093). The console, the screen and
    the pointer are taken from whoever was there before, and given to the user
    (ADR-0125). */
 #include <crypt.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
@@ -16,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -70,6 +74,100 @@ static void give(uid_t uid) {
     }
 }
 
+/* The user of that name, if the password is right or there is none; else NULL, after
+   a while. */
+static struct passwd *check(const char *name, const char *typed) {
+    struct passwd *p = getpwnam_shadow(name);
+    if (p != NULL && p->pw_passwd[0] == 0)
+        return p;
+    if (crypt_checkpass(typed, p != NULL ? p->pw_passwd : "*") == 0)
+        return p;
+    sleep(1);
+    return NULL;
+}
+
+/* Has the console as the user that this process is now: what a user opens, the next
+   vhangup takes away, and not so what root opened. */
+static void open_console(void) {
+    int fd = open("/dev/console", O_RDWR);
+    for (int i = 0; fd >= 0 && i < 3; i++)
+        dup2(fd, i);
+    if (fd > 2)
+        close(fd);
+}
+
+/* In the child: the program that shows the window, with the pipes as 3 and 4. */
+static void show_window(struct passwd *w, int from, int to) {
+    char *args[3];
+    char *envp[3];
+    int in = fcntl(from, F_DUPFD, 10);
+    int out = fcntl(to, F_DUPFD, 10);
+    if (in < 0 || out < 0 || dup2(in, 3) < 0 || dup2(out, 4) < 0)
+        _exit(126);
+    for (int fd = 5; fd < 32; fd++)
+        close(fd);
+    /* A session of its own, so that /dev/tty is nothing to whatever it leaves behind. */
+    setsid();
+    if (setgroups(0, NULL) < 0 || setgid(w->pw_gid) < 0 || setuid(w->pw_uid) < 0)
+        _exit(126);
+    open_console();
+    args[0] = "windows";
+    args[1] = "/bin/welcome";
+    args[2] = NULL;
+    envp[0] = "PATH=/bin";
+    envp[1] = "HOME=/";
+    envp[2] = NULL;
+    execve("/bin/windows", args, envp);
+    _exit(127);
+}
+
+/* Asks in a window, and again if the program that shows it ends well before anybody
+   is in. NULL if there can be none. */
+static struct passwd *ask_in_window(void) {
+    static char name[LINE], typed[LINE];
+    struct passwd *w = getpwnam("welcome");
+    if (w == NULL)
+        return NULL;
+    uid_t uid = w->pw_uid;
+    for (;;) {
+        int up[2], down[2];
+        if (pipe(up) < 0 || pipe(down) < 0) {
+            perror("login");
+            return NULL;
+        }
+        w = getpwnam("welcome");
+        give(uid);
+        pid_t child = fork();
+        if (child == 0)
+            show_window(w, down[0], up[1]);
+        close(down[0]);
+        close(up[1]);
+        struct passwd *p = NULL;
+        int status = 1;
+        /* A line says what is wanted; the name and the password follow it. */
+        while (child > 0 && p == NULL && read_line(up[0], name)) {
+            if (strcmp(name, "halt") == 0) {
+                kill(1, SIGTERM);
+                continue;
+            }
+            if (strcmp(name, "in") != 0 || !read_line(up[0], name) || !read_line(up[0], typed))
+                break;
+            p = check(name, typed);
+            memset(typed, 0, sizeof typed);
+            if (p == NULL)
+                write(down[1], "no\n", 3);
+        }
+        close(down[1]);
+        close(up[0]);
+        while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+        vhangup();
+        make_sane();
+        if (p != NULL || status != 0)
+            return p;
+    }
+}
+
 /* The user of the session, or NULL if the input ended. */
 static struct passwd *ask(char *name) {
     for (;;) {
@@ -87,11 +185,10 @@ static struct passwd *ask(char *name) {
         char *typed = getpass("Password: ");
         if (typed == NULL)
             return NULL;
-        int good = crypt_checkpass(typed, p != NULL ? p->pw_passwd : "*") == 0;
+        p = check(name, typed);
         memset(typed, 0, strlen(typed));
-        if (good)
+        if (p != NULL)
             return p;
-        sleep(1);
         printf("Login incorrect\n");
         name[0] = 0;
     }
@@ -99,9 +196,14 @@ static struct passwd *ask(char *name) {
 
 int main(int argc, char **argv) {
     static char name[LINE];
-    int automatic = argc > 1 && strcmp(argv[1], "-a") == 0;
-    if (argc - automatic > 2 || (argc > 1 && !automatic && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: login [-a] [USER]\n");
+    int automatic = 0, window = 0, bad = 0, c;
+    while ((c = getopt(argc, argv, "aw")) != -1) {
+        automatic |= c == 'a';
+        window |= c == 'w';
+        bad |= c == '?';
+    }
+    if (bad || argc - optind > 1) {
+        fprintf(stderr, "usage: login [-a] [-w] [USER]\n");
         return 2;
     }
     if (geteuid() != 0) {
@@ -129,14 +231,22 @@ int main(int argc, char **argv) {
             name[0] = 0;
         }
     }
+    window = window && console;
+    if (p == NULL && window) {
+        p = ask_in_window();
+        if (p == NULL)
+            fprintf(stderr, "login: there can be no window\n");
+    }
     if (p == NULL) {
-        if (argc - automatic == 2)
-            snprintf(name, sizeof name, "%s", argv[1 + automatic]);
+        window = 0;
+        if (optind < argc)
+            snprintf(name, sizeof name, "%s", argv[optind]);
         p = ask(name);
         if (p == NULL)
             return 1;
     }
-    show_motd();
+    if (!window)
+        show_motd();
     if (console)
         give(p->pw_uid);
     snprintf(home, sizeof home, "HOME=%s", p->pw_dir);
@@ -153,18 +263,16 @@ int main(int argc, char **argv) {
         perror("login");
         return 126;
     }
-    /* What the user opens, the next vhangup takes away: not so what root opened. */
-    int own = console ? open("/dev/console", O_RDWR) : -1;
-    for (int i = 0; own >= 0 && i < 3; i++)
-        dup2(own, i);
-    if (own > 2)
-        close(own);
+    if (console)
+        open_console();
     if (chdir(p->pw_dir) < 0)
         perror(p->pw_dir);
     char *shell = p->pw_shell[0] != 0 ? p->pw_shell : "/bin/sh";
-    char *args[2];
+    char *args[4];
     args[0] = "sh";
-    args[1] = NULL;
+    args[1] = window ? "-c" : NULL;
+    args[2] = "workspace";
+    args[3] = NULL;
     signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
     signal(SIGTSTP, SIG_DFL);

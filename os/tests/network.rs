@@ -559,6 +559,54 @@ fn a_stranger_hears_what_the_standards_say() {
     assert_eq!(heard, 4);
 }
 
+/// A stranger that never has room keeps a connection only as long as a program does:
+/// one that nobody has any more ends after some tries.
+#[test]
+fn a_stranger_without_room() {
+    let hub = cable(|_, _| Fate::Arrive);
+    let mut m = Machine::new(1, &hub, disk(), "server leaves 10\n");
+    let mut s = Stranger(hub.cable());
+    run(std::slice::from_mut(&mut m), 12_000_000);
+    s.asks_who(&mut m);
+    let segment = |flags: u8, seq: u32, ack: u32| {
+        let mut p = vec![4, 0, 0, 80];
+        p.extend(seq.to_be_bytes());
+        p.extend(ack.to_be_bytes());
+        p.extend([0x50, flags, 0, 0, 0, 0, 0, 0]);
+        Stranger::frame(0x0800, &Stranger::packet(6, &p))
+    };
+    let answers = s.say(&mut m, &segment(2, 5, 0));
+    let first = u32::from_be_bytes(answers[0][38..42].try_into().unwrap());
+    let full = segment(16, 6, first.wrapping_add(1));
+    s.say(&mut m, &full);
+    let mut asked = 0;
+    let mut quiet = 0;
+    // A probe comes every minute at most.
+    while quiet < 70 && asked < 20 {
+        run(std::slice::from_mut(&mut m), 1_000_000);
+        quiet += 1;
+        let mut frames: Vec<_> = std::iter::from_fn(|| s.0.receive()).collect();
+        while let Some(frame) = frames.pop() {
+            if frame[12..14] == [8, 6] {
+                // To ask says who the stranger is, too.
+                let mut more = s.asks_who(&mut m);
+                more.retain(|f| f[12..14] != [8, 6]);
+                frames.extend(more);
+                continue;
+            }
+            assert!(tell(&frame).contains("octets 1"), "{}", tell(&frame));
+            s.0.send(&full);
+            quiet = 0;
+            asked += 1;
+        }
+    }
+    assert!((5..=15).contains(&asked), "{asked} times");
+    s.asks_who(&mut m);
+    let answers = s.say(&mut m, &full);
+    let refused = |f: &Vec<u8>| tell(f).starts_with("tcp from 1 R ");
+    assert!(answers.iter().any(refused));
+}
+
 /// Frames that nobody should send. None may stop the kernel, and what it does well it
 /// still does afterwards.
 #[test]

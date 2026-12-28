@@ -1,0 +1,415 @@
+// Users: who may use the machine, and the groups that they are in (milestone M33,
+// ADR-0125). Everybody may look. To change something it asks for the password of root,
+// and then has a shell of root do it, with useradd and its kind.
+module Main;
+
+import Accounts;
+import Controls;
+import Image;
+import Link;
+import Programs;
+import System;
+import TUI;
+import Views;
+
+class UsersWindow : TOScene {
+    private weak UsersProgram? owner;
+    private TOTable table;
+    private TOAccounts? all;
+    private TOArray<TOAccount> lines;
+    private bool groups;            // which of the two it shows
+    private bool fresh;             // whether the form is for a new one
+    private TOTalk? root;
+    // What the form holds.
+    private TOString name;
+    private TOString about;
+    private TOString home;
+    private TOString shell;
+    private TOString others;
+    private TOString problem;
+
+    init(for p: UsersProgram) {
+        super.init(title: "Users");
+        owner = p;
+        lines = TOArray();
+        name = about = home = shell = others = problem = "";
+        TOContext x = drawingContext();
+        table = TOTable(columns: [
+            TOColumn(title: "Name", width: 0, right: false),
+            TOColumn(title: "Number", width: x.cell(8), right: true)
+        ], row: 0, column: 0, height: 0, width: 0);
+        table.label = "Users";
+        table.selectionChanged = { [weak self] (sender: TOControl) in
+            self?.pick();
+        };
+        self.read("me");
+    }
+
+    private func chosen() -> TOAccount? {
+        int i = table.selected;
+        return !fresh && i >= 0 && i < lines.count() ? lines.at(i) : nil;
+    }
+
+    // Reads the files again, and chooses the one with this name.
+    private func read(_ wanted: TOString) {
+        do {
+            all = try TOAccounts.all();
+        } catch let e {
+            problem = e.description();
+        }
+        lines = TOArray();
+        if (all != nil) {
+            TOAccounts there = (TOAccounts)all;
+            lines = groups ? there.groups() : there.users();
+        }
+        TOArray<TOArray<TOString>> rows = TOArray();
+        int at = 0;
+        for (int i = 0; i < lines.count(); i++) {
+            TOAccount a = lines.at(i);
+            rows.add([a.name(), #(a.identifier()).description()]);
+            if (a.name().isEqual(wanted)) {
+                at = i;
+            }
+        }
+        table.label = groups ? "Groups" : "Users";
+        table.changeRows(rows, selected: at);
+        self.pick();
+    }
+
+    // Fills the form with the chosen one.
+    private func pick() {
+        fresh = false;
+        name = about = home = shell = others = "";
+        guard let a = self.chosen() else {
+            self.changed();
+            return;
+        }
+        name = a.name();
+        if (groups) {
+            others = a.members().joined(separator: ", ");
+        } else {
+            about = a.about();
+            home = a.home();
+            shell = a.shell();
+            others = all?.groups(of: a)?.joined(separator: ", ") ?? "";
+        }
+        self.changed();
+    }
+
+    private func isMe() -> bool {
+        TOAccount? a = self.chosen();
+        return a != nil && !groups && a?.identifier() == TOProcess.user();
+    }
+
+    // Asks for a password, or gives nil.
+    private func ask(_ title: TOString, _ message: TOString) -> TOString? {
+        TOAlert alert = TOAlert(title: title, message: message, buttons: ["OK", "Cancel"]);
+        TOTextField field = alert.addField("");
+        field.secret = true;
+        if (owner?.runModal(alert) != 0) {
+            return nil;
+        }
+        return field.text;
+    }
+
+    // Answers what a command asks until it ends. Says whether it did what it should.
+    private func answer(_ t: TOTalk, _ whose: TOString) -> bool {
+        while (true) {
+            TOString text = t.hear();
+            if (t.ended || t.status >= 0) {
+                problem = self.lastLine(text);
+                return t.status == 0;
+            }
+            bool chooses = text.contains("New password: ") || text.contains("again: ");
+            bool first = text.contains("root has no password yet");
+            TOString message = first
+                ? "root has no password yet. Choose one:\nwho knows it may change everything here."
+                : text.contains("again: ") ? "The same again, to be sure of it."
+                : chooses ? "A new password for \(whose), typed twice."
+                : text.contains("Old password: ") ? "Your password as it is now."
+                : "The password of \(whose).";
+            guard let typed = self.ask("Password", message) else {
+                t.end();
+                problem = "Nothing changed.";
+                return false;
+            }
+            t.say(typed);
+        }
+    }
+
+    private func lastLine(_ text: TOString) -> TOString {
+        TOArray<TOString> all = text.components(separatedBy: "\n");
+        for (int i = all.count() - 1; i >= 0; i--) {
+            if (all.at(i).length() > 0) {
+                return all.at(i);
+            }
+        }
+        return "";
+    }
+
+    // Has a shell of root, or tries to get one.
+    private func unlock() -> bool {
+        if (root != nil && !root?.ended) {
+            return true;
+        }
+        root = nil;
+        do {
+            TOTalk t = try TOTalk.start(asRoot: true);
+            if (self.answer(t, "root")) {
+                root = t;
+                problem = "";
+            } else {
+                t.end();
+            }
+        } catch let e {
+            problem = e.description();
+        }
+        self.changed();
+        return root != nil;
+    }
+
+    private func lock() {
+        root?.end();
+        root = nil;
+        problem = "";
+        self.changed();
+    }
+
+    // Runs a command as root, and shows what became of it.
+    private func make(_ command: TOString, _ whose: TOString) -> bool {
+        if (!self.unlock()) {
+            return false;
+        }
+        TOTalk t = (TOTalk)root;
+        t.run(command);
+        bool good = self.answer(t, whose);
+        if (t.ended) {
+            root = nil;
+        }
+        owner?.tellFilesChanged();
+        self.changed();
+        return good;
+    }
+
+    // The groups in the form, as the commands take them.
+    private func wanted() -> TOString {
+        TOArray<TOString> out = TOArray();
+        TOArray<TOString> parts = others.components(separatedBy: ",").joined(separator: " ")
+            .components(separatedBy: " ");
+        for (int i = 0; i < parts.count(); i++) {
+            if (parts.at(i).length() > 0) {
+                out.add(parts.at(i));
+            }
+        }
+        return out.joined(separator: ",");
+    }
+
+    private func save() {
+        TOString now = name;
+        TOString command = "";
+        if (groups) {
+            command = "groupadd -- \(shellWord(name))";
+        } else {
+            command = "\(fresh ? "useradd" : "usermod") -c \(shellWord(about)) -s \(shellWord(shell))";
+            if (home.length() > 0) {
+                command = "\(command) -d \(shellWord(home))";
+            }
+            TOString into = self.wanted();
+            if (!fresh || into.length() > 0) {
+                command = "\(command) -G \(shellWord(into))";
+            }
+            if (!fresh && !self.chosen()?.name()?.isEqual(name)) {
+                command = "\(command) -l \(shellWord(name))";
+            }
+            command = "\(command) -- \(shellWord(fresh ? name : self.chosen()?.name() ?? ""))";
+        }
+        bool new = fresh && !groups;
+        if (!self.make(command, name)) {
+            return;
+        }
+        self.read(now);
+        problem = "";
+        if (new) {
+            self.setPassword();
+        }
+        self.changed();
+    }
+
+    // Root sets those of all; and all their own, which passwd asks for first.
+    private func setPassword() {
+        guard let a = self.chosen() else {
+            return;
+        }
+        bool done = false;
+        if (root == nil && self.isMe()) {
+            do {
+                TOTalk t = try TOTalk.start(asRoot: false);
+                t.hear();
+                t.run("passwd");
+                done = self.answer(t, a.name());
+                t.end();
+            } catch let e {
+                problem = e.description();
+            }
+        } else {
+            done = self.make("passwd \(shellWord(a.name()))", a.name());
+        }
+        if (done) {
+            problem = "\(a.name()) has a new password.";
+        } else if (problem.isEqual("Nothing changed.")) {
+            problem = "\(a.name()) has no new password.";
+        }
+        self.changed();
+    }
+
+    private func remove() {
+        guard let a = self.chosen() else {
+            return;
+        }
+        TOAlert alert = TOAlert(title: "Remove",
+                                message: groups ? "Remove the group \(a.name())?"
+                                                : "Remove \(a.name())?\nThe home of the user may stay or go.",
+                                buttons: groups ? ["Remove", "Cancel"]
+                                                : ["Remove, Keep Home", "Remove All", "Cancel"]);
+        alert.setKind(buttonDanger, of: 0);
+        if (!groups) {
+            alert.setKind(buttonDanger, of: 1);
+        }
+        int answer = owner?.runModal(alert);
+        if (answer < 0 || answer == (groups ? 1 : 2)) {
+            return;
+        }
+        TOString command = groups ? "groupdel" : answer == 1 ? "userdel -r" : "userdel";
+        if (self.make("\(command) -- \(shellWord(a.name()))", a.name())) {
+            self.read("");
+        }
+    }
+
+    private func begin() {
+        self.pick();
+        fresh = true;
+        name = about = home = others = problem = "";
+        shell = "/bin/sh";
+        self.changed();
+    }
+
+    private func show(groups yes: bool) {
+        groups = yes;
+        problem = "";
+        self.read(yes ? "" : "me");
+    }
+
+    func firstView() -> TOView? {
+        return table;
+    }
+
+    private func form() -> TONode {
+        TOArray<TOLabeled> rows = TOArray();
+        TOField who = TOField(name, changed: { [weak self] (t: TOString) in
+            self?.type(t, 0);
+        });
+        if (groups) {
+            rows.add(TOLabeled("Name", fresh ? who : TOText(name)));
+            if (!fresh) {
+                rows.add(TOLabeled("Members", TOText(others.length() > 0 ? others : "none")));
+            }
+            return TOForm(rows);
+        }
+        rows.add(TOLabeled("Name", who));
+        rows.add(TOLabeled("Who", TOField(about, changed: { [weak self] (t: TOString) in
+            self?.type(t, 1);
+        })));
+        rows.add(TOLabeled("Home", TOField(home, changed: { [weak self] (t: TOString) in
+            self?.type(t, 2);
+        }).hint(fresh ? "/home/NAME" : "")));
+        rows.add(TOLabeled("Shell", TOField(shell, changed: { [weak self] (t: TOString) in
+            self?.type(t, 3);
+        })));
+        rows.add(TOLabeled("Groups", TOField(others, changed: { [weak self] (t: TOString) in
+            self?.type(t, 4);
+        }).hint(fresh ? "lab, games" : "none")));
+        return TOForm(rows);
+    }
+
+    private func type(_ t: TOString, _ field: int) {
+        switch (field) {
+        case 0: name = t; break;
+        case 1: about = t; break;
+        case 2: home = t; break;
+        case 3: shell = t; break;
+        default: others = t;
+        }
+        self.changed();
+    }
+
+    func body() -> TONode {
+        bool one = self.chosen() != nil;
+        bool open = root != nil;
+        TOArray<TONode> buttons = TOArray();
+        buttons.add(TOPush("New", action: { [weak self] () in
+            self?.begin();
+        }));
+        buttons.add(TOPush("Remove", action: { [weak self] () in
+            self?.remove();
+        }).danger().enabled(one));
+        if (!groups) {
+            buttons.add(TOPush("Password", action: { [weak self] () in
+                self?.setPassword();
+            }).enabled(one));
+        }
+        buttons.add(TOSpacer());
+        buttons.add(TOPush(fresh ? "Create" : "Save", action: { [weak self] () in
+            self?.save();
+        }).primary().enabled(name.length() > 0 && (fresh || (one && !groups))));
+        return TOVStack([
+            TOChoice(["Users", "Groups"], selected: groups ? 1 : 0, changed: { [weak self] (i: int) in
+                self?.show(groups: i == 1);
+            }).called("Shown"),
+            TOHStack([
+                TOEmbed(table).room(10, 24).fillDown(),
+                TOVStack([
+                    self.form(),
+                    TOSpacer(),
+                    TOHStack(buttons).spacing(2)
+                ]).spacing(3).fill()
+            ]).spacing(4).fill(),
+            TOHStack([
+                TOText(problem.length() > 0 ? problem
+                       : open ? "Unlocked: changes are made as root."
+                       : "Locked: a change asks for the password of root.").quiet().fillAcross(),
+                TOPush(open ? "Lock" : "Unlock", action: { [weak self] () in
+                    if (open) {
+                        self?.lock();
+                    } else {
+                        self?.unlock();
+                    }
+                })
+            ]).spacing(2)
+        ]).spacing(3);
+    }
+}
+
+class UsersProgram : TOProgram {
+    private UsersWindow? window;
+
+    // It has one window.
+    func open(path p: TOString?) {
+        guard let there = window else {
+            UsersWindow w = UsersWindow(for: self);
+            window = w;
+            self.open(w);
+            return;
+        }
+        self.show(there);
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Users", arguments) else {
+        return 1;
+    }
+    UsersProgram program = UsersProgram(name: "Users", link: link);
+    program.run(arguments);
+    return 0;
+}

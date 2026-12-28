@@ -132,6 +132,12 @@ int main(void) {
             get(fd, 0, 0);
         }
         close(fd);
+    } else if (strcmp(what, "leaves") == 0) {
+        /* The program lets go of what the other side has no room for. */
+        int fd = waits(80);
+        put(fd, total, 0);
+        close(fd);
+        nap(3600000);
     } else if (strcmp(what, "slow") == 0) {
         int fd = server ? waits(80) : calls("10.0.0.1", 80);
         if (server) {

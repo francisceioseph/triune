@@ -1,7 +1,16 @@
 // The users and groups of the machine (ADR-0125): the lines of /etc/passwd, /etc/shadow
-// and /etc/group, as useradd and its kind change them and the window Users shows them.
+// and /etc/group, as useradd and its kind change them and the window Users shows them;
+// and a talk with su or passwd, which ask for passwords.
 module Accounts;
 
+cimport "errno.h";
+cimport "fcntl.h";
+cimport "signal.h";
+cimport "spawn.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "sys/wait.h";
+cimport "unistd.h";
 import System;
 
 private const int LONGEST = 510;       // octets of a line that the C library reads
@@ -499,5 +508,157 @@ public class TOAccounts {
         self.forget(name);
         find(old, shadow, 9)?.set(0, to: name);
         u.set(0, to: name);
+    }
+}
+
+// Text as one word of the shell.
+public func shellWord(_ text: TOString) -> TOString {
+    return "'\(text.components(separatedBy: "'").joined(separator: "'\\''"))'";
+}
+
+// A shell that runs commands, and maybe asks on the way. It has no terminal, so that su
+// and passwd ask this program.
+public class TOTalk {
+    private int pid;
+    private int into;
+    private int from;
+    private TOString said;
+    // What the last command gave, or -1 while it runs; and whether the shell ended.
+    public readonly int status;
+    public readonly bool ended;
+
+    init(process p: int, writing w: int, reading r: int) {
+        super.init();
+        pid = p;
+        into = w;
+        from = r;
+        said = "";
+        _status = -1;
+        _ended = false;
+    }
+
+    // One with the rights of this program, or of root, for which su will ask.
+    public class func start(asRoot root: bool) throws -> TOTalk {
+        // Who writes to one that ended gets an error, and does not end too.
+        signal(SIGPIPE, SIG_IGN);
+        int in[2];
+        int out[2];
+        if (pipe2(in, O_CLOEXEC) < 0) {
+            throw TOSystemError(code: errno, name: "pipe");
+        }
+        if (pipe2(out, O_CLOEXEC) < 0) {
+            int why = errno;
+            close(in[0]);
+            close(in[1]);
+            throw TOSystemError(code: why, name: "pipe");
+        }
+        posix_spawnattr_t attr;
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, (short)(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF));
+        sigset_t usual;
+        sigemptyset(&usual);
+        sigaddset(&usual, SIGPIPE);
+        posix_spawnattr_setsigdefault(&attr, &usual);
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+        posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+        posix_spawn_file_actions_adddup2(&actions, out[1], 2);
+        char *argv[5];
+        const char *program = root ? c"/bin/su" : c"/bin/sh";
+        int n = 0;
+        argv[n++] = root ? c"su" : c"sh";
+        if (root) {
+            argv[n++] = c"root";
+        }
+        argv[n++] = c"-c";
+        argv[n++] = c"echo =0; exec sh";
+        argv[n] = (char *)0;
+        int child = 0;
+        int code = posix_spawn(&child, program, &actions, &attr, argv, environ);
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attr);
+        close(in[0]);
+        close(out[1]);
+        if (code != 0) {
+            close(in[1]);
+            close(out[0]);
+            throw TOSystemError(code: code, name: TOString(cString: program));
+        }
+        return TOTalk(process: child, writing: in[1], reading: out[0]);
+    }
+
+    // Runs a command.
+    public func run(_ command: TOString) {
+        _status = -1;
+        self.say("{ \(command)\n}; echo =$?");
+    }
+
+    // Answers what was asked, or writes any other line.
+    public func say(_ line: TOString) {
+        TOString whole = line.appending("\n");
+        const char *p = whole.cString();
+        int left = whole.length();
+        while (left > 0) {
+            long n = write(into, p, (size_t)left);
+            if (n <= 0) {
+                break;
+            }
+            p += n;
+            left -= (int)n;
+        }
+    }
+
+    private func endsWith(_ end: TOString) -> bool {
+        int n = said.length() - end.length();
+        return n >= 0 && said.substring(from: n).isEqual(end);
+    }
+
+    // Waits until a password is asked for, a command ends or the shell does, and gives
+    // what was written before.
+    public func hear() -> TOString {
+        char piece[256];
+        said = "";
+        while (!_ended) {
+            if (self.endsWith("assword: ") || self.endsWith("again: ")) {
+                return said;
+            }
+            // The last line may be "=STATUS".
+            int n = said.length();
+            if (n > 1 && said.octet(at: n - 1) == '\n') {
+                int at = n - 1;
+                while (at > 0 && said.octet(at: at - 1) != '\n') {
+                    at--;
+                }
+                if (said.octet(at: at) == '=') {
+                    _status = (int)said.substring(from: at + 1, to: n - 1).longValue();
+                    return said.substring(from: 0, to: at);
+                }
+            }
+            long got = read(from, piece, 255);
+            if (got <= 0) {
+                self.end();
+                break;
+            }
+            piece[got] = (char)0;
+            said = said.appending(TOString(cString: piece));
+        }
+        return said;
+    }
+
+    // Ends the shell.
+    public func end() {
+        if (_ended) {
+            return;
+        }
+        _ended = true;
+        close(into);
+        close(from);
+        int how = 0;
+        waitpid(pid, &how, 0);
+    }
+
+    func dealloc() {
+        self.end();
     }
 }

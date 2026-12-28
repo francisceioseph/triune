@@ -839,14 +839,21 @@ pub fn system_disk_at(seconds: i64) -> Result<Vec<u8>, Vec<String>> {
 /// If `root` has a password on it.
 #[must_use]
 pub fn without_password(mut disk: Vec<u8>) -> Vec<u8> {
-    let octets = |s: &str| s.bytes().flat_map(|b| [b, 0]).collect::<Vec<u8>>();
-    let old = octets("root:!:::::::\n");
-    let at = disk
-        .windows(old.len())
-        .position(|w| w == old)
-        .expect("root has no password yet");
-    disk[at..at + old.len()].copy_from_slice(&octets("root:::::::: \n"));
+    replace_text(&mut disk, "root:!:::::::\n", "root:::::::: \n");
     disk
+}
+
+/// Puts `new` in place of the first `old` on a disk, in whatever file it is.
+///
+/// # Panics
+///
+/// If there is no `old`, or `new` is not as long.
+pub fn replace_text(disk: &mut [u8], old: &str, new: &str) {
+    let octets = |s: &str| s.bytes().flat_map(|b| [b, 0]).collect::<Vec<u8>>();
+    let (old, new) = (octets(old), octets(new));
+    let at = disk.windows(old.len()).position(|w| w == old);
+    let at = at.expect("the text is on the disk");
+    disk[at..at + old.len()].copy_from_slice(&new);
 }
 
 /// The maps of programs, each with the path of its file on the disk.

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-28
-- **Affects:** `os/kernel/`, the C library, `login`, `su`, `passwd`, `id`, `/etc/shadow`, [os/interface.md](../../os/interface.md)
+- **Affects:** `os/kernel/`, the C library, `login`, `su`, `passwd`, `id`, `useradd` and its kind, `welcome`, `Users.app`, `/etc/shadow`, [os/interface.md](../../os/interface.md)
 
 ## Context
 
@@ -41,6 +41,18 @@ A process has up to 27 more groups. `getgroups` (158) and `setgroups` (159) have
 - **The three files change together.** Each command first makes `/etc/passwd.new`, `/etc/shadow.new` and `/etc/group.new`, which no two can do at once, and `passwd` makes the second one too. Then it reads, writes the new files whole, and renames them, `/etc/passwd` last: a machine that stops in the middle has no user without a password entry that says so.
 - A line that a command does not understand stays as it is.
 
+### The window Users
+
+`/apps/Users.app` shows users and groups to everybody. To change something it starts `su`, answers what that asks with a password typed in the window, and keeps the shell of `root` that it gets until its user locks it again. It runs the five commands and `passwd`, so there is one place that writes the files, and no program with a window runs as `root`. A user changes their own password without `root`.
+
+A field for a password shows a star for each character, and a reader of the screen hears only that it is hidden.
+
+### The login screen
+
+`login -w` asks in a window. `login` itself stays as small as it was: it starts the program `welcome` as the user `welcome`, who owns nothing and may do nothing else, and talks with it over two pipes. `welcome` sends a name and a password; `login` checks them, and answers `no` or takes the screen back. The session is then the workspace. A button stops the machine. `welcome` is in a session of its own, so that nothing of it can reach the terminal of the session that follows.
+
+If there is no screen, `login` asks in the terminal. The system disk does not use `-w`; one line of `/etc/inittab` does. Such a machine runs in a window with `tos run --display --shell`, because without `--shell` the host types the command that opens the workspace.
+
 ## Alternatives considered
 
 ### Ask for a password of root at the first start
@@ -55,6 +67,10 @@ Then the password of `me` is that of the machine, and `me` has none. `sudo` is a
 
 It protects nothing, and people do not change it.
 
+### A window that runs as root
+
+The kit, the fonts and the link to the window server are some 20 000 lines, and all of them would have the rights of `root`.
+
 ### Edit the files with an editor
 
 It works, and will. But one slip in `/etc/passwd` locks everybody out, and the home, its owner and three files belong together.
@@ -67,5 +83,6 @@ It also makes the console free. But it ends a server or a long computation that 
 
 - Positive: a program that `me` runs cannot become `root` any more, once the password is chosen. Until then it can, and could choose the password: the first `su` is worth doing early.
 - Positive: groups let users share a folder, and nobody else.
+- Negative: the window server lets any program of the same user draw what looks like the question for a password. An unlocked Users window is also open to other programs of that user, as any shell of `root` in a terminal is.
 - Negative: `su user` in a session does not give that user the screen.
 - Negative: the disk is still a file of the host, which reads all of it.

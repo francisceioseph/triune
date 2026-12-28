@@ -450,11 +450,11 @@ These steps need little from the others, and each can come earlier.
 The session began as `me` without a password, and `root` had none either ([ADR-0093](../adr/0093-init-sessions-and-passwords.md)).
 
 - [x] A `root` that is apart: a password, which the first `su` asks for, and without which nobody becomes `root` ([ADR-0125](../adr/0125-users-who-share-a-machine.md))
-- [ ] Making, changing and removing users and groups, with commands and with a window
+- [x] Making, changing and removing users and groups, with `useradd` and its kind and with the window Users
 - [x] Supplementary groups, which [ADR-0086](../adr/0086-owners-and-modes.md) left out
-- [ ] A login screen, for a machine that several people use
+- [x] A login screen, for a machine that several people use: `login -w`
 
-**Demo:** two users share a machine. Neither reads the files of the other, and neither becomes `root` without its password.
+**Demo:** two users share a machine. Neither reads the files of the other, and neither becomes `root` without its password. [Tutorial 6](../tutorial/06-two-people-one-machine.md) does it.
 
 ### The order, and why
 

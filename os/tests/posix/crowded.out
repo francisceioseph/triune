@@ -1,0 +1,12 @@
+passwd: me: no such user
+0 left: failed, 3 lines, nothing stays
+New password: 
+The same again: 
+passwd: /etc/shadow: Too many open files
+1 left: failed, 3 lines, nothing stays
+New password: 
+The same again: 
+2 left: changed, 3 lines, nothing stays
+New password: 
+The same again: 
+3 left: changed, 3 lines, nothing stays
