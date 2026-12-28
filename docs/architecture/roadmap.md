@@ -440,7 +440,8 @@ These steps need little from the others, and each can come earlier.
 - [x] A debugger that goes back in time, [`tdb`](../../tdb/README.md): without real time TVM repeats every run exactly, so the state before any instruction can be found again ([ADR-0120](../adr/0120-a-debugger-that-goes-back.md))
 - [x] A trace of system calls, and counters and samples for each process: `trace`, `profile` and `ps` ([ADR-0121](../adr/0121-traces-counters-and-samples.md))
 - [x] TISA Explorer and Logic Lab, over one module that knows the instructions ([ADR-0122](../adr/0122-tisa-explorer-and-logic-lab.md))
-- [ ] `tas` and `tld` on Triune OS, then a compiler of a small C: the first program built there
+- [x] `tas` and `tld` on Triune OS, which write what those in Rust write ([ADR-0123](../adr/0123-assembler-and-linker-on-triune-os.md))
+- [ ] A compiler of a small C: the first C program built there
 
 **Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it. [Tutorial 4](../tutorial/04-find-a-bug-backwards.md) does it step by step.
 

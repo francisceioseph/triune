@@ -1,0 +1,75 @@
+// tld: links objects of tas into a program (spec §12.6, ADR-0123). -l NAME uses the
+// library NAME, whose symbols are in /usr/lib/NAME.sym; a NAME with a / is the file
+// itself. -t ADDRESS puts the program there and not at 0h3000000. -o PROGRAM names what it
+// writes, a.out if not given. Sections that the program does not reach are left out. The
+// status is 1 if something is wrong.
+module Tld;
+
+import Linker;
+import Objects;
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "l:o:t:");
+    TOString how = "tld [-l LIBRARY]... [-t ADDRESS] [-o PROGRAM] OBJECT...";
+    TOString output = "a.out";
+    tword origin = programStart;
+    TOArray<TOString> libraries = TOArray();
+    for (int c = options.next(); c != 0; c = options.next()) {
+        TOString v = options.value();
+        if (c == 'l') {
+            libraries.add(v.contains("/") ? v : "/usr/lib/\(v).sym");
+        } else if (c == 'o') {
+            output = v;
+        } else if (c == 't') {
+            origin = readNumber(v.cString(), v.length());
+            if (numberProblem.length() > 0) {
+                return usage(how);
+            }
+        } else {
+            return usage(how);
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        return usage(how);
+    }
+    TOLinker linker = TOLinker();
+    TOString path = "";
+    TOFile err = TOFile.standardError();
+    do {
+        for (int i = 0; i < args.count() + libraries.count(); i++) {
+            bool object = i < args.count();
+            path = object ? args.at(i) : libraries.at(i - args.count());
+            TOData all = try TOFile.contents(of: path);
+            do {
+                if (object) {
+                    TOObjectFile o = try TOObjectFile.read(all.string());
+                    linker.add(object: o, name: path);
+                } else {
+                    try linker.add(library: all.string());
+                }
+            } catch let problem {
+                try err.write("\(path): \(problem.description())\n");
+                return 1;
+            }
+        }
+        if (!linker.link(at: origin)) {
+            for (int i = 0; i < linker.errors.count(); i++) {
+                try err.write("error: \(linker.errors.at(i))\n");
+            }
+            return 1;
+        }
+        // A new file, for one that is there may run, or have a mode of its own.
+        TOFileStatus? there = try? TOFileStatus.of(output);
+        if (there != nil && !there?.isDevice) {
+            try TOFile.remove(output);
+        }
+        TOFile out = try TOFile.writing(output, mode: 511);
+        try linker.write(to: out);
+    } catch let e {
+        e.report(program: "tld");
+        return 1;
+    }
+    return 0;
+}

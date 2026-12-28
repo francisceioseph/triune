@@ -96,7 +96,7 @@ public class TOOperation {
         return out;
     }
 
-    func has(_ letter: int) -> bool {
+    public func has(_ letter: int) -> bool {
         return strchr(_operands.cString(), letter) != NULL;
     }
 

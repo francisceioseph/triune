@@ -767,6 +767,22 @@ fn set_imm15(field: &mut [Tryte], v: i128, what: &str) -> Result<(), String> {
             rs1,
             imm: new,
         },
+        Instruction::LoadReal {
+            format, fd, rs1, ..
+        } => Instruction::LoadReal {
+            format,
+            fd,
+            rs1,
+            imm: new,
+        },
+        Instruction::StoreReal {
+            format, fs2, rs1, ..
+        } => Instruction::StoreReal {
+            format,
+            fs2,
+            rs1,
+            imm: new,
+        },
         Instruction::Jalr { rd, rs1, .. } => Instruction::Jalr { rd, rs1, imm: new },
         other => return Err(format!("{other} has no imm15")),
     };
@@ -896,7 +912,8 @@ pub fn apply(kind: RelocKind, field: &mut [Tryte], s: i128, p: i128) -> Result<(
 mod tests {
     use super::*;
     use crate::instruction::{ImmOp, UpperOp};
-    use crate::reg::Reg;
+    use crate::real::Format;
+    use crate::reg::{FReg, Reg};
 
     const SAMPLE: &str = "\
 TRIUNE-OBJECT 1
@@ -1062,6 +1079,30 @@ entry .text.f 0
             "LUI t0, 110051"
         );
         assert!(apply(RelocKind::Jal, &mut lui, 3, 0).is_err(), "not a JAL");
+
+        // The loads and stores of real numbers have an imm15 too (spec §13.6).
+        for (text, format) in [("FLW", Format::F27), ("FLD", Format::F54)] {
+            let load = Instruction::LoadReal {
+                format,
+                fd: FReg::new(1).unwrap(),
+                rs1: Reg::T0,
+                imm: Imm::new(0).unwrap(),
+            };
+            let mut field = load.encode().to_trytes();
+            apply(RelocKind::Lo, &mut field, 2_166_136_261, 0).unwrap();
+            let done = Instruction::decode(word_at(&field)).unwrap();
+            assert_eq!(done.to_string(), format!("{text} f1, 2428(t0)"));
+        }
+        let store = Instruction::StoreReal {
+            format: Format::F27,
+            fs2: FReg::new(1).unwrap(),
+            rs1: Reg::T0,
+            imm: Imm::new(0).unwrap(),
+        };
+        let mut field = store.encode().to_trytes();
+        apply(RelocKind::I15, &mut field, -6, 0).unwrap();
+        let done = Instruction::decode(word_at(&field)).unwrap();
+        assert_eq!(done.to_string(), "FSW f1, -6(t0)");
     }
 
     #[test]

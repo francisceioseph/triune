@@ -1294,7 +1294,7 @@ impl Pass2<'_> {
             }
             (Value::Rel(t, a), Some(kind)) => Ok(Fill::Reloc(kind, t, a)),
             (Value::Rel(..), None) => Err(format!(
-                "{} of a label does not fit a {trits}-trit immediate",
+                "{} of a label does not fit imm{trits}",
                 if matches!(e, Expr::Hi(_)) {
                     "%hi"
                 } else {

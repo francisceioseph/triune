@@ -1,0 +1,51 @@
+// tas: assembles a file of TRIUNE assembly (spec chapter 10) into an object for tld
+// (ADR-0123). It writes the object to standard output, or with -o to a file. With -g the
+// object says the line of each instruction, for a debugger. -c changes nothing: an object
+// is all that it makes. The status is 1 if the file has errors.
+module Tas;
+
+import Assembler;
+import System;
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cgo:");
+    bool debugging = false;
+    TOString? output = nil;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'g') {
+            debugging = true;
+        } else if (c == 'o') {
+            output = options.value();
+        } else if (c != 'c') {
+            return usage("tas [-g] [-o OBJECT] FILE");
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() != 1) {
+        return usage("tas [-g] [-o OBJECT] FILE");
+    }
+    TOString path = args.at(0);
+    TOAssembler a = TOAssembler();
+    do {
+        try a.assemble(path: path, debugging: debugging);
+        if (a.errors.count() > 0) {
+            TOFile err = TOFile.standardError();
+            for (int i = 0; i < a.errors.count(); i++) {
+                TODiagnostic d = a.errors.at(i);
+                try err.write("\(d.file ?? path):\(d.line): error: \(d.message)\n");
+            }
+            return 1;
+        }
+        TOString text = a.object.text(comment: "Assembled by tas from \(TOPath.last(of: path)).");
+        guard let to = output else {
+            try TOFile.standardOutput().write(text);
+            return 0;
+        }
+        TOFile out = try TOFile.writing(to);
+        try out.write(text);
+    } catch let e {
+        e.report(program: "tas");
+        return 1;
+    }
+    return 0;
+}

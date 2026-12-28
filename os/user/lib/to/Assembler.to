@@ -1,0 +1,1956 @@
+// Assembler: assembly language into an object (spec chapter 10; milestone M31,
+// ADR-0123). First macros and inclusions become plain lines. Pass 1 then reads each
+// line, defines labels and encodes what it can; what depends on an expression with a
+// name waits for pass 2, which fills it in or leaves a relocation for the linker.
+//
+// Every error is kept, each with its file and line, and says the same as that of
+// the assembler outside.
+module Assembler;
+
+import Numbers;
+import Objects;
+import System;
+import TISA;
+
+cimport "ctype.h";
+cimport "stdlib.h";
+cimport "string.h";
+cimport "tmath.h";
+
+// The pseudo-instructions that are another instruction with some operands given
+// (spec §10.6): the name, its operands, that instruction, and what goes in each of
+// its operands: 1 to 3 is one of those written, N the number written with the other
+// sign, z zero, r ra, f f0, and 0, +, -, a, b and c the numbers 0, 1, -1, 8, 16 and 32.
+private const char *shorter[33] = {
+    c"NOP||ADDI|zz0", c"MV|rd, rs|ADDI|120", c"NEG|rd, rs|SUB|1z2", c"SIGN|rd, rs|CMP|12z",
+    c"SHL|rd, rs, n|SHI|12n", c"SHR|rd, rs, n|SHI|12N", c"BSHL|rd, rs, n|BSHI|12n",
+    c"BSHR|rd, rs, n|BSHI|12N", c"BNOT|rd, rs|BXORI|12-", c"ZEXT8|rd, rs|WRAPU|12a",
+    c"SEXT8|rd, rs|WRAPS|12a", c"ZEXT16|rd, rs|WRAPU|12b", c"SEXT16|rd, rs|WRAPS|12b",
+    c"ZEXT32|rd, rs|WRAPU|12c", c"SEXT32|rd, rs|WRAPS|12c", c"J|target|JAL|z1", c"CALL|target|JAL|r1",
+    c"RET||JALR|zr0", c"BEQ|rs1, rs2, target|B3|12+3+", c"BNE|rs1, rs2, target|B3|123+3",
+    c"BLT|rs1, rs2, target|B3|123++", c"BLE|rs1, rs2, target|B3|1233+",
+    c"BGT|rs1, rs2, target|B3|12++3", c"BGE|rs1, rs2, target|B3|12+33", c"CSRR|rd, csr|CSRRS|12z",
+    c"CSRW|csr, rs|CSRRW|z12", c"CSRS|csr, rs|CSRRS|z12", c"CSRC|csr, rs|CSRRC|z12",
+    c"FMV|fd, fs|FADD.D|12f", c"FNEG|fd, fs|FSUB.D|1f2", c"FCUT|fd, fs|FADD.W|12f", c"LI|rd, number||",
+    c"LA|rd, value||"
+};
+
+private class Pseudo {
+    readonly TOString signature;
+    readonly TOString name;
+    readonly TOString form;
+
+    init(_ part: TOArray<TOString>) {
+        super.init();
+        _signature = part.at(1);
+        _name = part.at(2);
+        _form = part.at(3);
+    }
+}
+
+private TODictionary<TOString, Pseudo>? pseudos = nil;
+
+private func pseudoNamed(_ name: TOString) -> Pseudo? {
+    if (pseudos == nil) {
+        TODictionary<TOString, Pseudo> all = TODictionary();
+        for (int i = 0; i < 33; i++) {
+            TOArray<TOString> part = TOString(cString: shorter[i]).components(separatedBy: "|");
+            all.set(Pseudo(part), forKey: part.at(0));
+        }
+        pseudos = all;
+    }
+    return pseudos?.object(forKey: name);
+}
+
+// Whether a macro must not have this name, in capitals (spec §10.8).
+private func isMnemonic(_ name: TOString) -> bool {
+    return operationNamed(name) != nil || operationNamed(name.appending(".D")) != nil || pseudoNamed(name) != nil;
+}
+
+private func isLabel(_ name: TOString) -> bool {
+    return isSpelledAsLabel(name) && registerNumber(name) == noRegister;
+}
+
+// What is wrong with a program, and where.
+public class TODiagnostic {
+    // The included file it is in, or nil for the main one.
+    public readonly TOString? file;
+    // Its line, or 0 if it is about the whole program.
+    public readonly int line;
+    public readonly TOString message;
+
+    init(_ f: TOString?, _ l: int, _ m: TOString) {
+        super.init();
+        _file = f;
+        _line = l;
+        _message = m;
+    }
+}
+
+// A line to assemble, and where it was written.
+private class SourceLine {
+    readonly TOString text;
+    readonly TOString? file;
+    readonly int line;
+
+    init(_ t: TOString, _ f: TOString?, _ l: int) {
+        super.init();
+        _text = t;
+        _file = f;
+        _line = l;
+    }
+}
+
+private class Macro {
+    readonly TOArray<TOString> parameters;
+    readonly TOArray<TOString> body;
+
+    init(_ p: TOArray<TOString>, _ b: TOArray<TOString>) {
+        super.init();
+        _parameters = p;
+        _body = b;
+    }
+}
+
+private func startsName(_ c: int) -> bool {
+    return isalpha(c) || c == '_' || c == '.';
+}
+
+private func isInName(_ c: int) -> bool {
+    return isalnum(c) || c == '_' || c == '.';
+}
+
+private func afterBlanks(_ p: const char *) -> const char * {
+    while (isspace((unsigned char)*p)) {
+        p++;
+    }
+    return p;
+}
+
+// The end of the code of a line: its ; outside of strings, or its end (spec §10.1).
+private func codeEnd(_ p: const char *) -> const char * {
+    int quote = 0;
+    for (; *p; p++) {
+        if (quote != 0) {
+            if (*p == '\\' && p[1]) {
+                p++;
+            } else if (*p == quote) {
+                quote = 0;
+            }
+        } else if (*p == '"' || *p == '\'') {
+            quote = *p;
+        } else if (*p == ';') {
+            break;
+        }
+    }
+    return p;
+}
+
+// The first c from p on, or the end.
+private func find(_ p: const char *, _ c: int) -> const char * {
+    while (*p && *p != c) {
+        p++;
+    }
+    return p;
+}
+
+private func piece(_ from: const char *, _ to: const char *) -> TOString {
+    return TOString(octets: from, count: (int)(to - from));
+}
+
+// Splits the arguments of a macro at the commas outside of parentheses and strings.
+private func splitArguments(_ s: TOString) -> TOArray<TOString> {
+    TOArray<TOString> out = TOArray();
+    TOString text = s.trimmed();
+    if (text.length() == 0) {
+        return out;
+    }
+    const char *from = text.cString();
+    const char *p = from;
+    int depth = 0;
+    int quote = 0;
+    for (; *p; p++) {
+        if (quote != 0) {
+            if (*p == '\\' && p[1]) {
+                p++;
+            } else if (*p == quote) {
+                quote = 0;
+            }
+        } else if (*p == '"' || *p == '\'') {
+            quote = *p;
+        } else if (*p == '(') {
+            depth++;
+        } else if (*p == ')') {
+            depth--;
+        } else if (*p == ',' && depth == 0) {
+            out.add(piece(from, p).trimmed());
+            from = p + 1;
+        }
+    }
+    out.add(piece(from, p).trimmed());
+    return out;
+}
+
+private func folderOf(_ path: TOString) -> TOString {
+    int i = path.length();
+    while (i > 0 && path.octet(at: i - 1) != '/') {
+        i--;
+    }
+    return path.substring(from: 0, to: i);
+}
+
+// Expands the macros and the inclusions (spec §10.8).
+private class Expander {
+    readonly TOArray<SourceLine> lines;
+    readonly TOArray<TODiagnostic> errors;
+    private TODictionary<TOString, Macro> macros;
+    private int expansions;
+    private TOArray<TOString> including;
+    private TOArray<TOString> expanding;
+    // The file and the line at hand.
+    private TOString? file;
+    private int number;
+    // What a line begins with: its labels, its name in capitals, or nothing, the name
+    // as it is written, and the text after it.
+    private TOString labels;
+    private TOString name;
+    private TOString written;
+    private TOString rest;
+
+    init() {
+        super.init();
+        _lines = TOArray();
+        _errors = TOArray();
+        macros = TODictionary();
+        including = TOArray();
+        expanding = TOArray();
+        labels = "";
+        name = "";
+        written = "";
+        rest = "";
+    }
+
+    private func error(_ message: TOString) {
+        _errors.add(TODiagnostic(file, number, message));
+    }
+
+    private func emit(_ text: TOString) {
+        _lines.add(SourceLine(text, file, number));
+    }
+
+    // Reads the beginning of a line. The name is only made if it can matter here.
+    private func readHead(_ line: TOString) {
+        const char *begin = afterBlanks(line.cString());
+        const char *p = begin;
+        labels = "";
+        name = "";
+        for (;;) {
+            const char *from = p;
+            while (isInName((unsigned char)*p) && (p > from || startsName((unsigned char)*p))) {
+                p++;
+            }
+            if (p == from) {
+                return;
+            }
+            const char *after = afterBlanks(p);
+            if (*after != ':') {
+                if (*from == '.' || macros.count() > 0) {
+                    labels = piece(begin, from);
+                    written = piece(from, p);
+                    name = written.uppercased();
+                    rest = piece(p, codeEnd(p));
+                }
+                return;
+            }
+            p = afterBlanks(after + 1);
+        }
+    }
+
+    // Reads a whole file: its macros, and its other lines.
+    func read(_ text: TOString, _ path: TOString?, in folder: TOString) {
+        const char *p = text.cString();
+        TOString? before = file;
+        int was = number;
+        file = path;
+        number = 0;
+        // The macro that is being defined: where, its header and its lines.
+        TOArray<TOString>? body = nil;
+        TOString header = "";
+        int begun = 0;
+        while (*p) {
+            const char *end = find(p, '\n');
+            const char *last = end > p && end[-1] == '\r' ? end - 1 : end;
+            TOString line = piece(p, last);
+            number++;
+            self.readHead(line);
+            p = *end ? end + 1 : end;
+            guard let lines = body else {
+                if (name.isEqual(".MACRO")) {
+                    if (labels.length() > 0) {
+                        self.error("a label cannot precede .macro");
+                    }
+                    body = TOArray();
+                    header = rest;
+                    begun = number;
+                } else {
+                    self.line(line, in: folder);
+                }
+                continue;
+            }
+            if (name.isEqual(".ENDM")) {
+                int here = number;
+                number = begun;
+                self.define(header, lines);
+                number = here;
+                body = nil;
+            } else if (name.isEqual(".MACRO")) {
+                int here = number;
+                number = begun;
+                self.error("a macro body cannot contain .macro");
+                number = here;
+            } else {
+                lines.add(line);
+            }
+        }
+        guard let lines = body else {
+            file = before;
+            number = was;
+            return;
+        }
+        number = begun;
+        self.error(".macro without .endm");
+        self.define(header, lines);
+        file = before;
+        number = was;
+    }
+
+    private func define(_ header: TOString, _ body: TOArray<TOString>) {
+        TOString s = header.trimmed();
+        const char *p = s.cString();
+        const char *end = p;
+        while (*end && !isspace((unsigned char)*end)) {
+            end++;
+        }
+        TOString called = piece(p, end);
+        TOArray<TOString> parameters = splitArguments(s.substring(from: (int)(end - p)));
+        if (!isLabel(called)) {
+            self.error("\"\(called)\" is not a valid macro name");
+            return;
+        }
+        for (int i = 0; i < parameters.count(); i++) {
+            if (!isLabel(parameters.at(i))) {
+                self.error("\"\(parameters.at(i))\" is not a valid parameter name");
+                return;
+            }
+        }
+        TOString key = called.uppercased();
+        if (isMnemonic(key)) {
+            self.error("macro \(called) has the name of an instruction");
+        } else if (macros.object(forKey: key) != nil) {
+            self.error("macro \(called) is defined twice");
+        } else {
+            macros.set(Macro(parameters, body), forKey: key);
+        }
+    }
+
+    // One line that defines no macro, whose head is read.
+    private func line(_ text: TOString, in folder: TOString) {
+        if (name.length() == 0) {
+            self.emit(text);
+            return;
+        }
+        if (name.isEqual(".ENDM")) {
+            self.error(".endm without .macro");
+            return;
+        }
+        bool includes = name.isEqual(".INCLUDE");
+        guard let m = macros.object(forKey: name) else {
+            if (!includes) {
+                self.emit(text);
+                return;
+            }
+            if (labels.length() > 0) {
+                self.emit(labels);
+            }
+            self.include(rest, in: folder);
+            return;
+        }
+        if (labels.length() > 0) {
+            self.emit(labels);
+        }
+        self.expand(m, name, rest, in: folder);
+    }
+
+    private func include(_ operand: TOString, in folder: TOString) {
+        TOString path = "";
+        do {
+            Scanner s = Scanner();
+            try s.scan(operand);
+            if (s.count != 1 || s.kind(0) != tokenString) {
+                throw TOError(message: "expected one string");
+            }
+            path = s.octets(0).string();
+        } catch let e {
+            self.error(".include: \(e.description())");
+            return;
+        }
+        path = path.hasPrefix("/") ? path : folder.appending(path);
+        if (including.contains(path)) {
+            self.error("\(path) includes itself");
+            return;
+        }
+        TOString text = "";
+        do {
+            TOData all = try TOFile.contents(of: path);
+            text = all.string();
+        } catch let e {
+            self.error("cannot read \(e.description())");
+            return;
+        }
+        including.add(path);
+        self.read(text, path, in: folderOf(path));
+        including.removeLast();
+    }
+
+    private func expand(_ m: Macro, _ key: TOString, _ text: TOString, in folder: TOString) {
+        if (expanding.contains(key)) {
+            self.error("macro \(written) expands itself");
+            return;
+        }
+        TOArray<TOString> given = splitArguments(text);
+        if (given.count() != m.parameters.count()) {
+            self.error("macro \(written) takes \(m.parameters.count()) arguments, found \(given.count())");
+            return;
+        }
+        expansions++;
+        TOString unique = "\(expansions)";
+        expanding.add(key);
+        for (int i = 0; i < m.body.count(); i++) {
+            TOString line = self.substitute(m.body.at(i), m.parameters, given, unique);
+            self.readHead(line);
+            self.line(line, in: folder);
+        }
+        expanding.removeLast();
+    }
+
+    // Puts the arguments in place of \parameter, and unique in place of \@. Any other
+    // backslash stays, as that of a string.
+    private func substitute(_ line: TOString, _ parameters: TOArray<TOString>, _ given: TOArray<TOString>,
+                            _ unique: TOString) -> TOString {
+        const char *p = line.cString();
+        if (!strchr(p, '\\')) {
+            return line;
+        }
+        TOData out = TOData(string: "");
+        while (*p) {
+            const char *from = p;
+            p = find(p, '\\');
+            out.append(octets: from, count: (int)(p - from));
+            if (!*p) {
+                break;
+            }
+            p++;
+            if (*p == '@') {
+                out.append(string: unique);
+                p++;
+                continue;
+            }
+            from = p;
+            while (isalnum((unsigned char)*p) || *p == '_') {
+                p++;
+            }
+            TOString name = piece(from, p);
+            int which = 0;
+            while (which < parameters.count() && !parameters.at(which).isEqual(name)) {
+                which++;
+            }
+            if (which < parameters.count()) {
+                out.append(string: given.at(which));
+            } else {
+                out.append(octets: c"\\", count: 1);
+                p = from;
+            }
+        }
+        return out.string();
+    }
+}
+
+// The kinds of tokens. A large number does not fit a word.
+private const int tokenName = 1;
+private const int tokenNumber = 2;
+private const int tokenReal = 3;
+private const int tokenString = 4;
+private const int tokenPercent = 5;
+private const int tokenLarge = 6;
+
+// Splits a line into tokens (spec §10.2). A sign is a token of its own kind, its
+// character.
+private class Scanner {
+    readonly int count;
+    private int room;
+    private int *kinds;
+    private int *starts;
+    private int *ends;
+    private tword *values;
+    private TOString line;
+    private TOArray<TOData> strings;
+
+    init() {
+        super.init();
+        line = "";
+        strings = TOArray();
+    }
+
+    func dealloc() {
+        free(kinds);
+        free(starts);
+        free(ends);
+        free(values);
+    }
+
+    // The kind of token i, or 0 past the last.
+    func kind(_ i: int) -> int {
+        return i < _count ? kinds[i] : 0;
+    }
+
+    func value(_ i: int) -> tword {
+        return values[i];
+    }
+
+    func text(_ i: int) -> TOString {
+        return piece(line.cString() + starts[i], line.cString() + ends[i]);
+    }
+
+    func octets(_ i: int) -> TOData {
+        return strings.at((int)values[i]);
+    }
+
+    private func add(_ kind: int, _ from: const char *, _ to: const char *, _ v: tword) {
+        if (_count == room) {
+            room = 2 * room + 32;
+            kinds = (int *)realloc(kinds, room * sizeof(int));
+            starts = (int *)realloc(starts, room * sizeof(int));
+            ends = (int *)realloc(ends, room * sizeof(int));
+            values = (tword *)realloc(values, room * sizeof(tword));
+            if (!kinds || !starts || !ends || !values) {
+                abort();
+            }
+        }
+        kinds[_count] = kind;
+        starts[_count] = (int)(from - line.cString());
+        ends[_count] = (int)(to - line.cString());
+        values[_count] = v;
+        _count++;
+    }
+
+    func scan(_ s: TOString) throws {
+        line = s;
+        _count = 0;
+        if (strings.count() > 0) {
+            strings = TOArray();
+        }
+        const char *p = s.cString();
+        for (;;) {
+            p = afterBlanks(p);
+            int c = (unsigned char)*p;
+            const char *from = p;
+            if (c == 0 || c == ';') {
+                return;
+            }
+            if (startsName(c)) {
+                while (isInName((unsigned char)*p)) {
+                    p++;
+                }
+                self.add(tokenName, from, p, 0);
+            } else if (c >= '0' && c <= '9') {
+                p = try self.number(p);
+            } else if (c == '"' || c == '\'') {
+                p = try self.string(p);
+                if (c == '\'') {
+                    TOData octets = strings.at(strings.count() - 1);
+                    if (octets.count() != 1) {
+                        throw TOError(message: "a character literal must be one octet");
+                    }
+                    kinds[_count - 1] = tokenNumber;
+                    values[_count - 1] = octets.octet(at: 0);
+                }
+            } else if (c == '%' && startsName((unsigned char)p[1])) {
+                p++;
+                while (isInName((unsigned char)*p)) {
+                    p++;
+                }
+                self.add(tokenPercent, from + 1, p, 0);
+            } else if (strchr(c",:()+-*/%", c)) {
+                p++;
+                self.add(c, from, p, 0);
+            } else {
+                throw TOError(message: "unexpected character '\(s.substring(from: (int)(p - s.cString())).firstCharacter())'");
+            }
+        }
+    }
+
+    // A number, with a point and the sign of an exponent if it has them.
+    private func number(_ p: const char *) throws -> const char * {
+        const char *from = p;
+        bool ternary = p[0] == '0' && p[1] == 't';
+        while (isalnum((unsigned char)*p) || *p == '_') {
+            p++;
+        }
+        if (!(from[0] == '0' && from[1] == 'h')) {
+            if (*p == '.') {
+                p++;
+                while (isalnum((unsigned char)*p) || *p == '_') {
+                    p++;
+                }
+            }
+            int mark = tolower((unsigned char)p[-1]);
+            if (mark == (ternary ? 'p' : 'e') && (*p == '+' || *p == '-')) {
+                p++;
+                while (isalnum((unsigned char)*p) || *p == '_') {
+                    p++;
+                }
+            }
+        }
+        tword v = readNumber(from, (int)(p - from));
+        if (numberProblem.length() == 0) {
+            self.add(tokenNumber, from, p, v);
+            return p;
+        }
+        TOString s = piece(from, p);
+        if (numberProblem.isEqual("value out of range")) {
+            self.add(tokenLarge, from, p, 0);
+            return p;
+        }
+        char *end;
+        strtotd(s.cString(), &end);
+        if (*end) {
+            throw TOError(message: "invalid number \"\(s)\": \(numberProblem)");
+        }
+        self.add(tokenReal, from, p, 0);
+        return p;
+    }
+
+    // A string or a character, from its quote on.
+    private func string(_ p: const char *) throws -> const char * {
+        const char *from = p;
+        char quote = *p;
+        TOData out = TOData(string: "");
+        p++;
+        while (*p != quote) {
+            char c = *p;
+            if (c == '\\') {
+                p++;
+                c = *p;
+                const char *which = c ? strchr(c"ntr0\\\"'", c) : NULL;
+                if (c == 'x') {
+                    int high = p[1] ? hexDigit(p[1]) : -1;
+                    int low = high >= 0 && p[2] ? hexDigit(p[2]) : -1;
+                    if (low < 0) {
+                        throw TOError(message: "invalid escape \\\(TOString(octets: p, count: (int)strnlen(p, 3)))");
+                    }
+                    c = (char)(16 * high + low);
+                    p = p + 2;
+                } else if (which) {
+                    c = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == '0' ? 0 : c;
+                } else if (c) {
+                    throw TOError(message: "unknown escape \\\(TOString(cString: p).firstCharacter())");
+                }
+            }
+            if (!*p) {
+                throw TOError(message: "unterminated literal");
+            }
+            out.append(octets: &c, count: 1);
+            p++;
+        }
+        p++;
+        strings.add(out);
+        self.add(tokenString, from, p, strings.count() - 1);
+        return p;
+    }
+}
+
+private func hexDigit(_ c: int) -> int {
+    c = tolower(c);
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+private extension TOString {
+    func firstCharacter() -> TOString {
+        return self.substring(from: 0, to: self.index(after: 0));
+    }
+}
+
+// An expression (spec §10.4): a number, a real or a large number as it is written, a
+// name, %hi or %lo of a, -a, or a and b with a sign between them.
+private class Expression {
+    readonly int kind;
+    readonly tword value;
+    readonly TOString name;
+    readonly Expression? a;
+    readonly Expression? b;
+
+    init(number v: tword) {
+        super.init();
+        _kind = tokenNumber;
+        _value = v;
+        _name = "";
+    }
+
+    init(_ k: int, name n: TOString) {
+        super.init();
+        _kind = k;
+        _name = n;
+    }
+
+    init(_ k: int, _ x: Expression, _ y: Expression?) {
+        super.init();
+        _kind = k;
+        _name = "";
+        _a = x;
+        _b = y;
+    }
+}
+
+private const int half18 = 'H';
+private const int half9 = 'L';
+private const int minus = 'n';
+
+// One operand: a register, a value, imm(rs1) or a string.
+private class Operand {
+    readonly int kind;
+    readonly int register;
+    readonly Expression? value;
+    readonly TOData? octets;
+
+    init(_ k: int, register r: int, value v: Expression?, octets o: TOData?) {
+        super.init();
+        _kind = k;
+        _register = r;
+        _value = v;
+        _octets = o;
+    }
+
+    func called() -> TOString {
+        return _kind == 'r' ? "a register" : _kind == 'v' ? "a value" : _kind == 'm' ? "a memory operand" : "a string";
+    }
+}
+
+private func numberOperand(_ v: tword) -> Operand {
+    return Operand('v', register: 0, value: Expression(number: v), octets: nil);
+}
+
+private func registerOperand(_ n: int) -> Operand {
+    return Operand('r', register: n, value: nil, octets: nil);
+}
+
+// The labels and the statement of a line.
+private class Parser {
+    readonly TOArray<TOString> labels;
+    // The statement in capitals, or nothing.
+    readonly TOString name;
+    readonly TOArray<Operand> operands;
+    private Scanner tokens;
+    private int at;
+
+    init() {
+        super.init();
+        _labels = TOArray();
+        _name = "";
+        _operands = TOArray();
+        tokens = Scanner();
+    }
+
+    func read(_ line: TOString) throws {
+        if (_labels.count() > 0) {
+            _labels = TOArray();
+        }
+        _name = "";
+        _operands = TOArray();
+        at = 0;
+        try tokens.scan(line);
+        while (tokens.kind(at) == tokenName && tokens.kind(at + 1) == ':') {
+            TOString label = tokens.text(at);
+            if (!isLabel(label)) {
+                throw TOError(message: "\"\(label)\" is not a valid label name");
+            }
+            _labels.add(label);
+            at = at + 2;
+        }
+        if (tokens.kind(at) == 0) {
+            return;
+        }
+        if (tokens.kind(at) != tokenName) {
+            throw TOError(message: "expected an instruction or a directive");
+        }
+        TOString called = tokens.text(at).uppercased();
+        at++;
+        if (tokens.kind(at) != 0) {
+            for (;;) {
+                Operand o = try self.operand();
+                _operands.add(o);
+                if (tokens.kind(at) == 0) {
+                    break;
+                }
+                if (tokens.kind(at) != ',') {
+                    throw TOError(message: "expected \",\" between operands");
+                }
+                at++;
+            }
+        }
+        _name = called;
+    }
+
+    // The register that token i names, or noRegister.
+    private func register(_ i: int) -> int {
+        return tokens.kind(i) == tokenName ? registerNumber(tokens.text(i)) : noRegister;
+    }
+
+    private func operand() throws -> Operand {
+        int kind = tokens.kind(at);
+        if (kind == tokenString) {
+            at++;
+            return Operand('s', register: 0, value: nil, octets: tokens.octets(at - 1));
+        }
+        int after = tokens.kind(at + 1);
+        if (kind == tokenName && (after == 0 || after == ',')) {
+            int r = self.register(at);
+            if (r != noRegister) {
+                at++;
+                return registerOperand(r);
+            }
+        }
+        if (kind == '(' && tokens.kind(at + 2) == ')' && self.register(at + 1) != noRegister) {
+            at = at + 3;
+            return Operand('m', register: self.register(at - 2), value: nil, octets: nil);
+        }
+        Expression e = try self.expression();
+        if (tokens.kind(at) != '(') {
+            return Operand('v', register: 0, value: e, octets: nil);
+        }
+        at++;
+        if (tokens.kind(at) != tokenName) {
+            throw TOError(message: "expected a base register");
+        }
+        int base = self.register(at);
+        if (base == noRegister) {
+            throw TOError(message: "\"\(tokens.text(at))\" is not a register");
+        }
+        at++;
+        try self.expect(')', "\")\"");
+        return Operand('m', register: base, value: e, octets: nil);
+    }
+
+    private func expect(_ kind: int, _ what: TOString) throws {
+        if (tokens.kind(at) != kind) {
+            throw TOError(message: "expected \(what)");
+        }
+        at++;
+    }
+
+    // expression = term {(+|-) term}, term = unary {(*|/|%) unary}
+    private func expression() throws -> Expression {
+        Expression e = try self.term();
+        while (tokens.kind(at) == '+' || tokens.kind(at) == '-') {
+            int op = tokens.kind(at);
+            at++;
+            Expression b = try self.term();
+            e = Expression(op, e, b);
+        }
+        return e;
+    }
+
+    private func term() throws -> Expression {
+        Expression e = try self.unary();
+        while (tokens.kind(at) == '*' || tokens.kind(at) == '/' || tokens.kind(at) == '%') {
+            int op = tokens.kind(at);
+            at++;
+            Expression b = try self.unary();
+            e = Expression(op, e, b);
+        }
+        return e;
+    }
+
+    private func unary() throws -> Expression {
+        int kind = tokens.kind(at);
+        if (kind == '+') {
+            at++;
+            return try self.unary();
+        }
+        if (kind == '-') {
+            at++;
+            Expression e = try self.unary();
+            return e.kind == tokenNumber ? Expression(number: -e.value) : Expression(minus, e, nil);
+        }
+        return try self.primary();
+    }
+
+    private func primary() throws -> Expression {
+        int i = at;
+        int kind = tokens.kind(i);
+        at++;
+        if (kind == tokenNumber) {
+            return Expression(number: tokens.value(i));
+        }
+        if (kind == tokenReal || kind == tokenLarge) {
+            return Expression(kind, name: tokens.text(i));
+        }
+        if (kind == tokenName) {
+            if (self.register(i) != noRegister) {
+                throw TOError(message: "register \(tokens.text(i)) in an expression");
+            }
+            return Expression(tokenName, name: tokens.text(i));
+        }
+        if (kind == '(') {
+            Expression e = try self.expression();
+            try self.expect(')', "\")\"");
+            return e;
+        }
+        if (kind != tokenPercent) {
+            throw TOError(message: "expected a value");
+        }
+        TOString op = tokens.text(i).lowercased();
+        try self.expect('(', "\"(\" after %");
+        Expression e = try self.expression();
+        try self.expect(')', "\")\"");
+        if (!op.isEqual("hi") && !op.isEqual("lo")) {
+            throw TOError(message: "unknown operator %\(op)");
+        }
+        return Expression(op.isEqual("hi") ? half18 : half9, e, nil);
+    }
+}
+
+// a op b, for numbers.
+private func arithmetic(_ op: int, _ a: tword, _ b: tword) throws -> tword {
+    tword r = 0;
+    bool fits = true;
+    if (op == '-') {
+        b = -b;
+        op = '+';
+    }
+    if (op == '+') {
+        r = a + b;
+        fits = !(a > 0 && b > 0 && r < 0) && !(a < 0 && b < 0 && r > 0);
+    } else if (op == '*') {
+        tword large = a < 0 ? -a : a;
+        r = a * b;
+        fits = b == 0 || large <= largestWord / (b < 0 ? -b : b);
+    } else if (b == 0) {
+        throw TOError(message: "division by zero");
+    } else {
+        r = op == '/' ? a / b : a % b;
+    }
+    if (!fits) {
+        throw TOError(message: "the value is too large");
+    }
+    return r;
+}
+
+private func notAnInteger(_ e: Expression) -> TOError {
+    if (e.kind == tokenLarge) {
+        return TOError(message: "the value is too large");
+    }
+    return TOError(message: "\(e.name) is not an integer; only .tfloat and .tdouble take it");
+}
+
+// A field that waits for pass 2: the letter of the operand as in the module TISA, or
+// that of a data directive, and its expression.
+private class Fixup {
+    readonly int offset;
+    // Where its statement starts, and the line it is in.
+    readonly int start;
+    readonly int line;
+    readonly int letter;
+    readonly Expression value;
+
+    init(_ l: int, at o: int, in s: int, line n: int, _ v: Expression) {
+        super.init();
+        _letter = l;
+        _offset = o;
+        _start = s;
+        _line = n;
+        _value = v;
+    }
+}
+
+private const int dataTryte = '1';
+private const int dataWord = '3';
+private const int dataOctets = '4';
+private const int dataOctets16 = '5';
+private const int dataOctets32 = '6';
+private const int dataOctets64 = '7';
+// The two halves of an LA, and an immediate that a message calls an offset.
+private const int farHigh = 'h';
+private const int farLow = 'l';
+private const int offsetLetter = 'o';
+
+// A section as it grows.
+private class Growing {
+    readonly TOSection section;
+    readonly TOArray<Fixup> fixups;
+    // The line that a .loc or -g says for each instruction: file, line and offset.
+    readonly TOArray<TOCodeLine> places;
+    int counter;
+    bool isUsed;
+
+    init(_ name: TOString) {
+        super.init();
+        _section = TOSection(name);
+        _fixups = TOArray();
+        _places = TOArray();
+    }
+}
+
+// What a name stands for: a number, or an offset in a section.
+private class Meaning {
+    readonly Growing? section;
+    readonly tword value;
+
+    init(_ s: Growing?, _ v: tword) {
+        super.init();
+        _section = s;
+        _value = v;
+    }
+}
+
+public class TOAssembler {
+    // What is wrong with the program, in the order of its lines.
+    public readonly TOArray<TODiagnostic> errors;
+    public readonly TOObjectFile object;
+    private TOArray<SourceLine> lines;
+    private TODictionary<TOString, Growing> sections;
+    private TOArray<Growing> order;
+    private Growing current;
+    private TODictionary<TOString, Meaning> meanings;
+    private TOArray<TOString> names;
+    private TOArray<TOString> globals;
+    private TOArray<TONumber> globalLines;
+    private Expression? entry;
+    private int entryLine;
+    // The line at hand, and what a .loc said.
+    private int at;
+    private int placeFile;
+    private int placeLine;
+    // The name of the main file for -g, or nil.
+    private TOString? debug;
+    // The statement at hand.
+    private Parser statement;
+    // What the target of the last expression is, or nil for a number.
+    private TOString? target;
+
+    // Nothing is assembled yet.
+    public init() {
+        super.init();
+        _errors = TOArray();
+        _object = TOObjectFile();
+        lines = TOArray();
+        sections = TODictionary();
+        order = TOArray();
+        meanings = TODictionary();
+        names = TOArray();
+        globals = TOArray();
+        globalLines = TOArray();
+        placeFile = -1;
+        statement = Parser();
+        current = Growing(".text");
+    }
+
+    private func error(_ message: TOString) {
+        _errors.add(TODiagnostic(lines.at(at).file, lines.at(at).line, message));
+    }
+
+    // Assembles the file at path; debugging adds the line of each instruction. Throws
+    // only if the file cannot be read.
+    public func assemble(path: TOString, debugging: bool) throws {
+        TOData all = try TOFile.contents(of: path);
+        debug = debugging ? path : nil;
+        Expander plain = Expander();
+        plain.read(all.string(), nil, in: folderOf(path));
+        if (plain.errors.count() > 0) {
+            _errors = plain.errors;
+            return;
+        }
+        lines = plain.lines;
+        for (int k = 0; k < 4; k++) {
+            self.go(to: sectionName(k));
+        }
+        self.go(to: ".text");
+        for (at = 0; at < lines.count(); at++) {
+            do {
+                try statement.read(lines.at(at).text);
+                self.defineLabels();
+                if (statement.name.length() > 0) {
+                    try self.perform();
+                }
+            } catch let e {
+                self.error(e.description());
+            }
+        }
+        self.finish();
+        _errors.sort(by: { (a: TODiagnostic, b: TODiagnostic) -> trit in
+            trit t = (a.file == nil ? 0 : 1) <=> (b.file == nil ? 0 : 1);
+            return t != 0 ? t : a.line <=> b.line;
+        });
+    }
+
+    // Pass 1.
+
+    // Continues in a section, which starts empty the first time.
+    private func go(to name: TOString) {
+        guard let there = sections.object(forKey: name) else {
+            Growing g = Growing(name);
+            sections.set(g, forKey: name);
+            order.add(g);
+            current = g;
+            return;
+        }
+        current = there;
+    }
+
+    private func define(_ name: TOString, _ m: Meaning) throws {
+        if (meanings.object(forKey: name) != nil) {
+            throw TOError(message: "\"\(name)\" is defined twice");
+        }
+        meanings.set(m, forKey: name);
+        names.add(name);
+    }
+
+    private func defineLabels() {
+        for (int i = 0; i < statement.labels.count(); i++) {
+            current.isUsed = true;
+            do {
+                try self.define(statement.labels.at(i), Meaning(current, current.counter));
+            } catch let e {
+                self.error("label \(e.description())");
+            }
+        }
+    }
+
+    // The value of an expression whose constants are defined already.
+    private func known(_ e: Expression) throws -> tword {
+        guard let a = e.a else {
+            if (e.kind == tokenNumber) {
+                return e.value;
+            }
+            if (e.kind != tokenName) {
+                throw notAnInteger(e);
+            }
+            guard let m = meanings.object(forKey: e.name) else {
+                throw TOError(message: "\(e.name) is not a constant defined on an earlier line");
+            }
+            if (m.section != nil) {
+                throw TOError(message: "\(e.name) is not a constant defined on an earlier line");
+            }
+            return m.value;
+        }
+        tword v = try self.known(a);
+        guard let b = e.b else {
+            return e.kind == minus ? -v : e.kind == half18 ? highTrits(v, 9) : lowTrits(v, 9);
+        }
+        tword w = try self.known(b);
+        return try arithmetic(e.kind, v, w);
+    }
+
+    private func checkCount(_ signature: TOString) throws {
+        int wanted = signature.length() == 0 ? 0 : signature.components(separatedBy: ", ").count();
+        int found = statement.operands.count();
+        if (found == wanted) {
+            return;
+        }
+        if (wanted == 0) {
+            throw TOError(message: "\(statement.name) takes no operands");
+        }
+        throw TOError(message: "\(statement.name) takes \(wanted) operands (\(signature)), found \(found)");
+    }
+
+    private func wrong(_ i: int, _ o: Operand, _ expected: TOString) -> TOError {
+        return TOError(message: "operand \(i + 1) of \(statement.name) must be \(expected), not \(o.called())");
+    }
+
+    // The value that operand i writes; what says what it must be.
+    private func value(_ i: int, _ o: Operand, _ what: TOString) throws -> Expression {
+        guard let e = o.value else {
+            throw self.wrong(i, o, what);
+        }
+        if (o.kind != 'v') {
+            throw self.wrong(i, o, what);
+        }
+        return e;
+    }
+
+    // The number that operand i of the statement writes.
+    private func number(_ i: int) throws -> tword {
+        Expression e = try self.value(i, statement.operands.at(i), "a number");
+        return try self.known(e);
+    }
+
+    private func register(_ i: int, _ o: Operand) throws -> int {
+        if (o.kind != 'r') {
+            throw self.wrong(i, o, "a register");
+        }
+        return o.register;
+    }
+
+    private func perform() throws {
+        TOString name = statement.name;
+        if (name.octet(at: 0) == '.') {
+            try self.directive(name);
+            return;
+        }
+        try self.refuseSpace("an instruction");
+        if (current.counter % 3 != 0) {
+            throw TOError(message: "instruction at offset \(current.counter) of \(current.section.name) is not at a multiple of 3; use .align");
+        }
+        self.align(3);
+        guard let o = operationNamed(name) else {
+            guard let p = pseudoNamed(name) else {
+                throw TOError(message: "unknown instruction \(name)");
+            }
+            try self.checkCount(p.signature);
+            if (name.isEqual("LI")) {
+                try self.loadNumber();
+            } else if (name.isEqual("LA")) {
+                try self.loadAddress();
+            } else {
+                try self.expand(p);
+            }
+            return;
+        }
+        try self.checkCount(signatureOf(o));
+        try self.encode(o, statement.operands, nil);
+    }
+
+    private func refuseSpace(_ what: TOString) throws {
+        if (current.section.kind == 3) {
+            throw TOError(message: "\(what) in \(current.section.name), which holds only space");
+        }
+    }
+
+    private func align(_ n: int) {
+        int a = current.section.alignment;
+        int both = a;
+        while (both % n != 0) {
+            both = both + a;
+        }
+        current.section.alignment = both;
+    }
+
+    // Emits a word of an instruction.
+    private func emit(_ w: tword) {
+        if (placeFile >= 0) {
+            current.places.add(TOCodeLine(at: current.counter, file: placeFile, line: placeLine));
+        } else if (debug != nil) {
+            current.places.add(TOCodeLine(at: current.counter, file: -1, line: at));
+        }
+        current.section.data.add(word: w);
+        current.counter = current.counter + 3;
+        current.isUsed = true;
+    }
+
+    private func wait(_ letter: int, at offset: int, in start: int, _ e: Expression) {
+        current.fixups.add(Fixup(letter, at: offset, in: start, line: at, e));
+    }
+
+    // The operands of a pseudo-instruction, as those of the instruction it stands for.
+    private func expand(_ p: Pseudo) throws {
+        guard let o = operationNamed(p.name) else {
+            return;
+        }
+        TOArray<Operand> all = TOArray();
+        for (int i = 0; i < p.form.length(); i++) {
+            int c = p.form.octet(at: i);
+            if (c >= '1' && c <= '3') {
+                all.add(statement.operands.at(c - '1'));
+            } else if (c == 'n' || c == 'N') {
+                tword n = try self.number(2);
+                all.add(numberOperand(c == 'n' ? n : -n));
+            } else if (c == 'z' || c == 'r') {
+                all.add(registerOperand(c == 'z' ? 0 : 1));
+            } else if (c == 'f') {
+                all.add(Operand('v', register: 0, value: Expression(tokenName, name: "f0"), octets: nil));
+            } else {
+                all.add(numberOperand(c == '0' ? 0 : c == '+' ? 1 : c == '-' ? -1 : c == 'a' ? 8 : c == 'b' ? 16 : 32));
+            }
+        }
+        try self.encode(o, all, p.form);
+    }
+
+    // Emits an instruction. form is that of a pseudo-instruction, so that a message
+    // counts the operands as they are written.
+    private func encode(_ o: TOOperation, _ operands: TOArray<Operand>, _ form: TOString?) throws {
+        TOString shown = form ?? "";
+        tword w = (tword)o.code + (o.has('w') ? 0 : (tword)o.fn * powerOfThree(15));
+        int waiting = current.fixups.count();
+        do {
+            for (int i = 0; i < operands.count(); i++) {
+                int digit = i < shown.length() ? shown.octet(at: i) - '1' : i;
+                tword v = try self.field(o, o.operands.octet(at: i), operands.at(i), digit >= 0 && digit < 5 ? digit : i);
+                w = w + v;
+            }
+        } catch let e {
+            while (current.fixups.count() > waiting) {
+                current.fixups.removeLast();
+            }
+            throw e;
+        }
+        self.emit(w);
+    }
+
+    // What operand x adds to the word of an instruction. A message calls it number n.
+    private func field(_ o: TOOperation, _ letter: int, _ x: Operand, _ n: int) throws -> tword {
+        tword v = 0;
+        Expression? e = nil;
+        switch (letter) {
+        case 'A':
+        case 'B':
+        case 'C':
+        case 'D':
+            v = realRegister(x);
+            if (v == noRegister) {
+                throw self.wrong(n, x, "a register of real numbers");
+            }
+            break;
+        case 'M':
+            if (x.kind != 'm') {
+                throw self.wrong(n, x, "a memory operand imm(rs1)");
+            }
+            if (x.value != nil) {
+                v = try self.immediate(offsetLetter, (Expression)x.value, at: current.counter, in: current.counter);
+            }
+            return v + placed(x.register, 'a');
+        case 'm':
+            if (x.kind != 'm') {
+                throw self.wrong(n, x, "an address (rs1)");
+            }
+            if (x.value != nil) {
+                v = try self.known((Expression)x.value);
+            }
+            if (v != 0) {
+                throw TOError(message: "\(statement.name) takes no offset: write (\(registerName(x.register)))");
+            }
+            v = x.register;
+            break;
+        case 'c':
+            v = try self.control(n, x);
+            break;
+        case 'w':
+            e = try self.value(n, x, "a number");
+            v = try self.known((Expression)e);
+            if (v < 1 || v > 32) {
+                throw TOError(message: "width \(decimal(v)) is not in 1 … 32");
+            }
+            v = v * o.fn;
+            break;
+        case 'i':
+        case 'u':
+        case 'j':
+        case 'n':
+        case 'z':
+        case 'p':
+            e = try self.value(n, x, "a value");
+            return try self.immediate(letter == 'i' && o.name.isEqual("JALR") ? offsetLetter : letter, (Expression)e,
+                                      at: current.counter, in: current.counter);
+        default:
+            v = try self.register(n, x);
+        }
+        return placed(v, letter);
+    }
+
+    // The field of an immediate, or 0 if it waits for pass 2.
+    private func immediate(_ letter: int, _ e: Expression, at offset: int, in start: int) throws -> tword {
+        if (e.kind == tokenNumber) {
+            return try fitted(e.value, letter);
+        }
+        current.fixups.add(Fixup(letter, at: offset, in: start, line: at, e));
+        return 0;
+    }
+
+    // A CSR: its name in small letters, or its number (spec §10.5).
+    private func control(_ n: int, _ x: Operand) throws -> tword {
+        Expression e = try self.value(n, x, "a number");
+        if (e.kind == tokenName && controlNumber(e.name) != 0) {
+            return controlNumber(e.name);
+        }
+        tword v = try self.known(e);
+        if (v > 10000 || v < -10000 || controlName((int)v) == nil) {
+            throw TOError(message: "\(decimal(v)) is not the number of a CSR");
+        }
+        return v;
+    }
+
+    private func emit(_ name: TOString, _ a: int, _ b: int, _ v: tword) {
+        guard let o = operationNamed(name) else {
+            return;
+        }
+        self.emit((tword)o.code + placed(a, 'd') + placed(b, 'a') + placed(v, o.operands.octet(at: o.operands.length() - 1)));
+    }
+
+    private func loadNumber() throws {
+        int r = try self.register(0, statement.operands.at(0));
+        tword v = try self.number(1);
+        if (v <= 7174453 && v >= -7174453) {
+            self.emit("ADDI", r, 0, v);
+        } else {
+            self.emit("LUI", r, 0, highTrits(v, 9));
+            self.emit("ADDI", r, r, lowTrits(v, 9));
+        }
+    }
+
+    private func loadAddress() throws {
+        int r = try self.register(0, statement.operands.at(0));
+        Expression e = try self.value(1, statement.operands.at(1), "a value");
+        do {
+            tword v = try self.known(e);
+            self.emit("LUI", r, 0, highTrits(v, 9));
+            self.emit("ADDI", r, r, lowTrits(v, 9));
+        } catch {
+            int start = current.counter;
+            current.fixups.add(Fixup(farHigh, at: start, in: start, line: at, e));
+            self.emit("AUIPC", r, 0, 0);
+            current.fixups.add(Fixup(farLow, at: start + 3, in: start + 3, line: at, e));
+            self.emit("ADDI", r, r, 0);
+        }
+    }
+
+    // The name that operand i of a directive writes.
+    private func name(_ i: int) throws -> TOString {
+        Operand o = statement.operands.at(i);
+        Expression e = try self.value(i, o, "a value");
+        if (e.kind != tokenName || !isLabel(e.name)) {
+            throw self.wrong(i, o, "a name");
+        }
+        return e.name;
+    }
+
+    private func zeros(_ n: int) {
+        if (n == 0) {
+            return;
+        }
+        current.isUsed = true;
+        current.counter = current.counter + n;
+        if (current.section.kind != 3) {
+            current.section.data.add(zeros: n);
+        }
+    }
+
+    private func directive(_ name: TOString) throws {
+        TOString small = name.lowercased();
+        if (sectionKind(small) >= 0 && strrchr(small.cString(), '.') == small.cString()) {
+            try self.checkCount("");
+            self.go(to: small);
+            return;
+        }
+        int count = statement.operands.count();
+        if (name.isEqual(".SECTION")) {
+            try self.checkCount("v");
+            Expression e = try self.value(0, statement.operands.at(0), "a value");
+            if (e.kind != tokenName) {
+                throw self.wrong(0, statement.operands.at(0), "a section name");
+            }
+            if (sectionKind(e.name) < 0) {
+                throw TOError(message: "unknown section \"\(e.name)\"");
+            }
+            self.go(to: e.name);
+        } else if (name.isEqual(".GLOBAL") || name.isEqual(".GLOBL")) {
+            if (count == 0) {
+                throw TOError(message: "\(name) needs at least one name");
+            }
+            for (int i = 0; i < count; i++) {
+                TOString s = try self.name(i);
+                globals.add(s);
+                globalLines.add(#(at));
+            }
+        } else if (name.isEqual(".EQU")) {
+            try self.checkCount("name, value");
+            TOString s = try self.name(0);
+            tword v = try self.number(1);
+            try self.define(s, Meaning(nil, v));
+        } else if (name.isEqual(".ORG")) {
+            try self.checkCount("offset");
+            tword n = try self.number(0);
+            if (n < current.counter) {
+                throw TOError(message: ".org \(decimal(n)) is below the location counter, \(current.counter)");
+            }
+            try self.space(n - current.counter);
+        } else if (name.isEqual(".ALIGN")) {
+            tword n = 3;
+            if (count > 0) {
+                try self.checkCount("n");
+                n = try self.number(0);
+            }
+            if (n <= 0 || largestAlignment % n != 0) {
+                throw TOError(message: ".align \(decimal(n)): the alignment must divide 24");
+            }
+            self.align((int)n);
+            self.zeros(((int)n - current.counter % (int)n) % (int)n);
+        } else if (name.isEqual(".SPACE")) {
+            try self.checkCount("count");
+            tword n = try self.number(0);
+            if (n < 0) {
+                throw TOError(message: "the count must be a non-negative number");
+            }
+            try self.space(n);
+        } else if (name.isEqual(".LOC")) {
+            try self.locate();
+        } else if (name.isEqual(".ENTRY")) {
+            try self.checkCount("address");
+            if (entry != nil) {
+                throw TOError(message: "a second .entry");
+            }
+            entry = try self.value(0, statement.operands.at(0), "a value");
+            entryLine = at;
+        } else {
+            try self.data(name);
+        }
+    }
+
+    private func space(_ n: tword) throws {
+        if (n > 1000000000) {
+            throw TOError(message: "the space runs past the end of the address space");
+        }
+        self.zeros((int)n);
+    }
+
+    private func locate() throws {
+        TOArray<Operand> all = statement.operands;
+        if (all.count() != 1) {
+            try self.checkCount("line, file");
+        }
+        tword n = try self.number(0);
+        if (n < 0 || n > 2000000000) {
+            throw TOError(message: "the line must be a non-negative number");
+        }
+        if (all.count() == 1) {
+            if (placeFile < 0) {
+                throw TOError(message: "the first .loc needs a file");
+            }
+        } else {
+            guard let octets = all.at(1).octets else {
+                throw self.wrong(1, all.at(1), "a string");
+            }
+            placeFile = self.file(octets.string());
+        }
+        placeLine = (int)n;
+    }
+
+    // The number of a source file.
+    private func file(_ name: TOString) -> int {
+        int i = _object.files.count() - 1;
+        while (i >= 0 && !_object.files.at(i).isEqual(name)) {
+            i--;
+        }
+        if (i < 0) {
+            _object.files.add(name);
+            i = _object.files.count() - 1;
+        }
+        return i;
+    }
+
+    // The directives that emit data (spec §10.7).
+    private func data(_ name: TOString) throws {
+        TOArray<Operand> all = statement.operands;
+        int letter = name.isEqual(".WORD") ? dataWord : name.isEqual(".O32") ? dataOctets32
+                     : name.isEqual(".OCTET") ? dataOctets : name.isEqual(".TRYTE") ? dataTryte
+                     : name.isEqual(".O64") ? dataOctets64 : name.isEqual(".O16") ? dataOctets16 : 0;
+        bool text = name.isEqual(".ASCII") || name.isEqual(".ASCIZ");
+        bool real = name.isEqual(".TFLOAT") || name.isEqual(".TDOUBLE");
+        if (letter == 0 && !text && !real) {
+            throw TOError(message: "unknown directive \(name.lowercased())");
+        }
+        try self.refuseSpace("data");
+        if (all.count() == 0) {
+            throw TOError(message: "\(name) needs at least one \(text ? "string" : "value")");
+        }
+        TOTrytes out = current.section.data;
+        int start = current.counter;
+        int room = letter == dataWord ? 3 : letter == dataOctets16 ? 2 : letter == dataOctets32 ? 4
+                   : letter == dataOctets64 ? 8 : 1;
+        for (int i = 0; i < all.count(); i++) {
+            Operand o = all.at(i);
+            if (text) {
+                guard let octets = o.octets else {
+                    throw self.wrong(i, o, "a string");
+                }
+                for (int k = 0; k < octets.count(); k++) {
+                    out.add((tryte)octets.octet(at: k));
+                }
+                if (name.isEqual(".ASCIZ")) {
+                    out.add((tryte)0);
+                }
+                continue;
+            }
+            Expression e = try self.value(i, o, "a value");
+            if (real) {
+                try addReal(out, e, name.isEqual(".TFLOAT"));
+                continue;
+            }
+            int place = out.count();
+            out.add(zeros: room);
+            if (e.kind == tokenNumber) {
+                try store(out, place, letter, e.value);
+            } else if (letter == dataOctets64 && (e.kind == tokenLarge || (e.kind == minus && e.a?.kind == tokenLarge))) {
+                long v = try largeNumber(e);
+                out.setOctets(at: place, v, 8);
+            } else {
+                current.fixups.add(Fixup(letter, at: place, in: start, line: at, e));
+            }
+        }
+        current.counter = out.count();
+        current.isUsed = true;
+    }
+
+    // Pass 2.
+
+    // The value of an expression; target says what it is counted from, or nil.
+    private func value(of e: Expression) throws -> tword {
+        guard let a = e.a else {
+            target = nil;
+            if (e.kind == tokenNumber) {
+                return e.value;
+            }
+            if (e.kind != tokenName) {
+                throw notAnInteger(e);
+            }
+            guard let m = meanings.object(forKey: e.name) else {
+                target = e.name;
+                return 0;
+            }
+            target = m.section?.section?.name;
+            return m.value;
+        }
+        tword v = try self.value(of: a);
+        TOString? from = target;
+        guard let b = e.b else {
+            if (from == nil) {
+                return e.kind == minus ? -v : e.kind == half18 ? highTrits(v, 9) : lowTrits(v, 9);
+            }
+            throw TOError(message: e.kind == minus ? "a label cannot be negated"
+                                                   : "%hi or %lo of a label can only be a whole immediate");
+        }
+        tword w = try self.value(of: b);
+        if (from == nil && target == nil) {
+            return try arithmetic(e.kind, v, w);
+        }
+        if (e.kind != '+' && e.kind != '-') {
+            throw TOError(message: "a label cannot be an operand of \(characterString(e.kind))");
+        }
+        if (from != nil && target != nil) {
+            if (e.kind == '+') {
+                throw TOError(message: "a label cannot be an operand of +");
+            }
+            if (!((TOString)from).isEqual((TOString)target)) {
+                throw TOError(message: "the difference of labels in different sections");
+            }
+            target = nil;
+        } else if (from == nil && e.kind == '-') {
+            throw TOError(message: "a label cannot be an operand of -");
+        } else {
+            target = from ?? target;
+        }
+        return e.kind == '+' ? v + w : v - w;
+    }
+
+    // Fills in what waited, or leaves it to the linker.
+    private func fill(_ g: Growing, _ f: Fixup) throws {
+        TOTrytes out = g.section.data;
+        Expression e = f.value;
+        int letter = f.letter;
+        bool wide = letter == 'u';
+        int kind = wide ? 4 : 3;
+        int half = 0;
+        if ((wide || letter == 'i' || letter == offsetLetter) && (e.kind == half18 || e.kind == half9)) {
+            half = e.kind;
+            e = (Expression)e.a;
+            kind = wide && half == half18 ? 5 : !wide && half == half9 ? 6 : -1;
+        }
+        tword v = try self.value(of: e);
+        bool here = target != nil && ((TOString)target).isEqual(g.section.name);
+        switch (letter) {
+        case 'j':
+        case 'n':
+        case 'z':
+        case 'p':
+            kind = letter == 'j' ? 8 : letter == 'n' ? 9 : letter == 'z' ? 10 : 11;
+            if (here) {
+                if (v % 3 != 0) {
+                    throw TOError(message: "the target \(e.name) is not a multiple of 3");
+                }
+                v = (v - f.start) / 3;
+                target = nil;
+            }
+            break;
+        case 'h':
+        case 'l':
+            if (target == nil) {
+                throw TOError(message: "LA of an absolute value must use constants defined on earlier lines");
+            }
+            kind = 7;
+            if (here) {
+                v = v - (letter == farHigh ? f.start : f.start - 3);
+                half = letter == farHigh ? half18 : half9;
+                target = nil;
+            } else if (letter == farLow) {
+                // The relocation of the AUIPC fills in both.
+                return;
+            }
+            break;
+        case '1':
+        case '3':
+        case '4':
+        case '5':
+        case '6':
+        case '7':
+            if (target == nil) {
+                try store(out, f.offset, letter, v);
+                return;
+            }
+            if (letter != dataWord && letter != dataOctets32 && letter != dataOctets64) {
+                throw TOError(message: "only .word, .o32 and .o64 accept a label");
+            }
+            kind = letter == dataWord ? 0 : letter == dataOctets32 ? 1 : 2;
+            break;
+        default:
+            if (target != nil && kind < 0) {
+                throw TOError(message: "\(half == half18 ? "%hi" : "%lo") of a label does not fit \(wide ? "imm18" : "imm15")");
+            }
+        }
+        guard let to = target else {
+            v = half == half18 ? highTrits(v, 9) : half == half9 ? lowTrits(v, 9) : v;
+            tword w = try fitted(v, letter);
+            out.setWord(at: f.offset, out.word(at: f.offset) + w);
+            return;
+        }
+        g.section.relocations.add(TORelocation(kind, at: f.offset, to: to, plus: v));
+    }
+
+    private func finish() {
+        TOString own = debug ?? "";
+        if (debug != nil && _object.files.count() == 0) {
+            _object.files.add(own);
+        }
+        // Those of each kind together, in the order that they first appear.
+        for (int k = 0; k < 4; k++) {
+            for (int i = 0; i < order.count(); i++) {
+                Growing g = order.at(i);
+                if (g.section.kind != k) {
+                    continue;
+                }
+                int failed = -1;
+                for (int n = 0; n < g.fixups.count(); n++) {
+                    Fixup f = g.fixups.at(n);
+                    if (f.start == failed) {
+                        continue;
+                    }
+                    at = f.line;
+                    do {
+                        try self.fill(g, f);
+                    } catch let e {
+                        self.error(e.description());
+                        failed = f.start;
+                    }
+                }
+                self.addLines(g, own);
+                g.section.size = g.counter;
+                if (g.isUsed) {
+                    _object.add(section: g.section);
+                }
+            }
+        }
+        self.addSymbols();
+        self.addEntry();
+        self.addExternals();
+    }
+
+    // The lines of the instructions of a section, each when it differs from the last.
+    private func addLines(_ g: Growing, _ own: TOString) {
+        int file = -1;
+        int line = -1;
+        for (int i = 0; i < g.places.count(); i++) {
+            TOCodeLine p = g.places.at(i);
+            int f = p.file;
+            int l = p.line;
+            if (f < 0) {
+                f = self.file(lines.at(l).file ?? own);
+                l = lines.at(l).line;
+            }
+            if (f != file || l != line) {
+                g.section.lines.add(TOCodeLine(at: p.offset, file: f, line: l));
+            }
+            file = f;
+            line = l;
+        }
+    }
+
+    private func addSymbols() {
+        TODictionary<TOString, TOString> seen = TODictionary();
+        for (int i = 0; i < globals.count(); i++) {
+            TOString s = globals.at(i);
+            seen.set(s, forKey: s);
+            if (meanings.object(forKey: s) == nil) {
+                at = (int)globalLines.at(i).longValue;
+                self.error(".global \(s): nothing of that name is defined here");
+            }
+        }
+        TOArray<TOString> all = names.sorted();
+        for (int i = 0; i < all.count(); i++) {
+            TOString s = all.at(i);
+            bool global = seen.object(forKey: s) != nil;
+            guard let m = meanings.object(forKey: s) else {
+                continue;
+            }
+            if (m.section != nil || global) {
+                _object.add(symbol: TOSymbol(s, global: global, in: m.section?.section, m.value));
+            }
+        }
+    }
+
+    private func addEntry() {
+        guard let e = entry else {
+            guard let m = meanings.object(forKey: "_start") else {
+                return;
+            }
+            if (m.section != nil) {
+                _object.hasEntry = true;
+                _object.entryTarget = m.section?.section?.name;
+                _object.entryValue = m.value;
+            }
+            return;
+        }
+        at = entryLine;
+        do {
+            tword v = try self.value(of: e);
+            guard let to = target else {
+                if (v % 3 != 0) {
+                    throw TOError(message: "the entry point \(hept(v)) is not a multiple of 3");
+                }
+                _object.hasEntry = true;
+                _object.entryValue = v;
+                return;
+            }
+            if (v % 3 != 0 && to.hasPrefix(".") && sections.object(forKey: to)?.section?.alignment % 3 == 0) {
+                throw TOError(message: "the entry point, offset \(decimal(v)) of \(to), is not a multiple of 3");
+            }
+            _object.hasEntry = true;
+            _object.entryTarget = to;
+            _object.entryValue = v;
+        } catch let problem {
+            self.error(problem.description());
+        }
+    }
+
+    private func addExternals() {
+        TODictionary<TOString, TOString> seen = TODictionary();
+        TOArray<TOString> all = TOArray();
+        for (int i = 0; i <= _object.sections.count(); i++) {
+            bool last = i == _object.sections.count();
+            int n = last ? 1 : _object.sections.at(i).relocations.count();
+            for (int k = 0; k < n; k++) {
+                TOString s = last ? _object.entryTarget ?? "." : _object.sections.at(i).relocations.at(k).target;
+                if (!s.hasPrefix(".") && meanings.object(forKey: s) == nil && seen.object(forKey: s) == nil) {
+                    seen.set(s, forKey: s);
+                    all.add(s);
+                }
+            }
+        }
+        all = all.sorted();
+        for (int i = 0; i < all.count(); i++) {
+            _object.externals.add(all.at(i));
+        }
+    }
+}
+
+// What the operands of an instruction are called in messages (spec §10.5).
+private func signatureOf(_ o: TOOperation) -> TOString {
+    TOString out = "";
+    for (int i = 0; i < o.operands.length(); i++) {
+        int c = o.operands.octet(at: i);
+        TOString s = c == 'i' || c == 'u' ? "value" : c == 'j' ? "target" : c == 'M' ? "imm(rs1)" : c == 'w' ? "n"
+                     : c == 'A' && o.name.hasPrefix("FS") && o.has('M') ? "fs2" : calledOperand(c);
+        out = "\(out)\(i > 0 ? ", " : "")\(s)";
+    }
+    return out;
+}
+
+private func realRegister(_ o: Operand) -> int {
+    return o.kind == 'v' && o.value?.kind == tokenName ? realRegisterNumber(((Expression)o.value).name) : noRegister;
+}
+
+// v in the field of an immediate, if it fits.
+private func fitted(_ v: tword, _ letter: int) throws -> tword {
+    int as = letter == offsetLetter || letter == farLow ? 'i' : letter == farHigh ? 'u' : letter;
+    tword most = (powerOfThree(tritsOf(as)) - 1) / 2;
+    if (v > most || v < -most) {
+        TOString what = letter == 'i' ? "immediate" : letter == offsetLetter ? "offset" : letter == 'u' ? "upper immediate"
+                        : letter == 'j' ? "JAL offset" : "B3 offset";
+        throw TOError(message: "\(what) \(decimal(v)) is out of range (±\(decimal(most)))");
+    }
+    return placed(v, as);
+}
+
+// Puts a number in data, as its directive says.
+private func store(_ out: TOTrytes, _ i: int, _ letter: int, _ v: tword) throws {
+    int bits = letter == dataOctets ? 8 : letter == dataOctets16 ? 16 : letter == dataOctets32 ? 32 : 0;
+    if (letter == dataWord) {
+        out.setWord(at: i, v);
+    } else if (letter == dataTryte) {
+        if (v > 9841 || v < -9841) {
+            throw TOError(message: "\(decimal(v)) does not fit a tryte (±9841)");
+        }
+        out.trytes()[i] = (tryte)v;
+    } else {
+        tword most = bits == 8 ? 256 : bits == 16 ? 65536 : 4294967296;
+        if (bits > 0 && (v >= most || v < -(most / 2))) {
+            throw TOError(message: "\(decimal(v)) does not fit \(bits) bits");
+        }
+        out.setOctets(at: i, (long)v, bits > 0 ? bits / 8 : 8);
+    }
+}
+
+// A decimal number of 64 bits, larger than a word.
+private func largeNumber(_ e: Expression) throws -> long {
+    bool negative = e.kind == minus;
+    TOString s = negative ? ((Expression)e.a).name : e.name;
+    unsigned long v = 0;
+    unsigned long most = 18446744073709551615ul;
+    for (int i = 0; i < s.length(); i++) {
+        int d = s.octet(at: i) - '0';
+        if (d < 0 || d > 9 || v > (most - d) / 10) {
+            throw TOError(message: "\(negative ? "-" : "")\(s) does not fit 64 bits");
+        }
+        v = 10 * v + d;
+    }
+    if (negative && v > 9223372036854775808ul) {
+        throw TOError(message: "-\(s) does not fit 64 bits");
+    }
+    return negative ? -(long)v : (long)v;
+}
+
+// The value of an operand of .tfloat or .tdouble, cut to its format.
+private func realValue(_ e: Expression, _ single: bool) throws -> __tdouble {
+    if (e.kind == minus) {
+        __tdouble v = try realValue((Expression)e.a, single);
+        return -v;
+    }
+    TOString s = e.kind == tokenNumber ? decimal(e.value) : e.name;
+    if (e.kind == tokenName) {
+        if (s.isEqual("inf")) {
+            return TINFINITY;
+        }
+        if (s.isEqual("nan")) {
+            return TNAN;
+        }
+    }
+    if (e.kind != tokenNumber && e.kind != tokenReal && e.kind != tokenLarge) {
+        throw TOError(message: "expected a number, inf or nan");
+    }
+    return single ? (__tdouble)strtotf(s.cString(), NULL) : strtotd(s.cString(), NULL);
+}
+
+private func addReal(_ out: TOTrytes, _ e: Expression, _ single: bool) throws {
+    __tdouble v = try realValue(e, single);
+    __tfloat f = (__tfloat)v;
+    tword *p = single ? (tword *)&f : (tword *)&v;
+    out.add(word: p[0]);
+    if (!single) {
+        out.add(word: p[1]);
+    }
+}

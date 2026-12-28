@@ -50,11 +50,18 @@ const STATIC: [&str; 3] = ["init", "true", "false"];
 const SYSTEM: &str = "System";
 /// The modules in `libtisa`, about the machine itself: few programs use them, and each
 /// that uses a library promises memory for all of it. The others make `libkit`.
-const ABOUT_TISA: [&str; 3] = ["TISA", "Explorer", "Circuit"];
+const ABOUT_TISA: [&str; 6] = [
+    "TISA",
+    "Explorer",
+    "Circuit",
+    "Objects",
+    "Assembler",
+    "Linker",
+];
 /// The most threads that compile programs: more would help little, and take memory.
 const BUILDERS: usize = 6;
-/// The blocks of the system disk, 3⁸: its programs take about a third
-/// (ADR-0077).
+/// The blocks of the system disk, 3⁸ (ADR-0077): its programs, their names
+/// and the documents take under half.
 pub const DISK_BLOCKS: usize = 6561;
 
 /// What `tos run --display` types first, so that the session is the Workspace:
@@ -912,7 +919,26 @@ fn make_disk(seconds: i64, maps: &mut Maps) -> Result<Vec<u8>, Vec<String>> {
         add_tree(&mut fs, &ports().join(name).join("root"), "")?;
     }
     add_names(&mut fs, maps).map_err(err)?;
+    add_link_files(&mut fs)?;
     fs.image().map_err(err)
+}
+
+/// Adds what a C program is linked with on Triune OS (ADR-0123): `/usr/lib/crt0.tob`, its
+/// start, and `/usr/lib/libc.sym`, the names of the C library and their addresses.
+///
+/// # Errors
+///
+/// As [`libraries`], or returns the file system's message.
+pub fn add_link_files(fs: &mut mkfs::Fs) -> Result<(), Vec<String>> {
+    let err = |e: mkfs::FsError| vec![e.to_string()];
+    let start = c_start()?.object.to_text("");
+    fs.add_file("/usr/lib/crt0.tob", start.as_bytes())
+        .map_err(err)?;
+    let library = &libraries()?[0].library.stub;
+    let path = format!("/usr/lib/{}.sym", library.name);
+    fs.add_file(&path, library.to_string().as_bytes())
+        .map_err(err)?;
+    Ok(())
 }
 
 /// Adds the names of the functions of `maps` in `/usr/lib/names`, for `profile`

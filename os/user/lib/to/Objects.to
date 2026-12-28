@@ -1,0 +1,820 @@
+// Objects: the object files of the assembler and the linker (spec chapter 12), read,
+// written and joined (milestone M31, ADR-0123). A section, a symbol and a relocation
+// are named as in the file; numbers are words.
+module Objects;
+
+import Numbers;
+import System;
+import TISA;
+
+cimport "ctype.h";
+cimport "stdlib.h";
+cimport "string.h";
+
+public int largestAlignment = 24;
+
+// The kinds of sections, in the order that the linker places them, and of relocations.
+private const char *kinds[4] = { c".text", c".rodata", c".data", c".bss" };
+private const char *relocations[12] = {
+    c"word", c"o32", c"o64", c"i15", c"u18", c"hi", c"lo", c"pcrel", c"jal", c"b3n", c"b3z", c"b3p"
+};
+
+// Trytes in a row, which grow.
+public class TOTrytes {
+    private tryte *store;
+    private int used;
+    private int room;
+
+    public init() {
+        super.init();
+    }
+
+    func dealloc() {
+        free(store);
+    }
+
+    public func count() -> int {
+        return used;
+    }
+
+    private func grow(_ n: int) {
+        if (used + n > room) {
+            room = 2 * (used + n) + 24;
+            store = (tryte *)realloc(store, room * sizeof(tryte));
+            if (!store) {
+                abort();
+            }
+        }
+    }
+
+    public func add(_ v: tryte) {
+        self.grow(1);
+        store[used] = v;
+        used++;
+    }
+
+    public func add(zeros n: int) {
+        self.grow(n);
+        memset(store + used, 0, n * sizeof(tryte));
+        used = used + n;
+    }
+
+    // Three trytes, the lowest first (spec §3.2).
+    public func add(word w: tword) {
+        self.grow(3);
+        used = used + 3;
+        self.setWord(at: used - 3, w);
+    }
+
+    // The trytes themselves, valid until more are added.
+    public func trytes() -> tryte * {
+        return store;
+    }
+
+    public func word(at i: int) -> tword {
+        return store[i] + 19683 * (store[i + 1] + 19683 * (tword)store[i + 2]);
+    }
+
+    public func setWord(at i: int, _ w: tword) {
+        store[i] = (tryte)w;
+        w = highTrits(w, 9);
+        store[i + 1] = (tryte)w;
+        store[i + 2] = (tryte)highTrits(w, 9);
+    }
+
+    // The n lowest octets of v as trytes, the lowest first (spec §6.2).
+    public func setOctets(at i: int, _ v: long, _ n: int) {
+        for (int k = 0; k < n; k++) {
+            store[i + k] = (tryte)(int)(v & 255);
+            v = v >> 8;
+        }
+    }
+}
+
+// The number that a text of n octets says in any notation of spec §1.4.
+// numberProblem says why there is none, or nothing.
+public TOString numberProblem = "";
+
+// The digits for -1 to -13.
+private const char *negatives = c"ZYXWVUSRQPNML";
+
+private func digitOf(_ c: int, _ base: int) -> int {
+    if (base == 3) {
+        return c == 'T' ? -1 : c == '0' || c == '1' ? c - '0' : 99;
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (base == 10 || c == 0) {
+        return 99;
+    }
+    c = toupper(c);
+    if (c >= 'A' && c <= 'D') {
+        return c - 'A' + 10;
+    }
+    const char *at = strchr(negatives, c);
+    return at ? (int)(negatives - at) - 1 : 99;
+}
+
+public func readNumber(_ p: const char *, _ n: int) -> tword {
+    int base = 10;
+    bool negative = false;
+    int i = 0;
+    if (n >= 2 && p[0] == '0' && (p[1] == 't' || p[1] == 'h')) {
+        base = p[1] == 't' ? 3 : 27;
+        i = 2;
+    } else if (n > 0 && (p[0] == '-' || p[0] == '+')) {
+        negative = p[0] == '-';
+        i = 1;
+    }
+    numberProblem = "";
+    tword v = 0;
+    // The largest value that has room for one more digit.
+    tword most = largestWord / base;
+    bool any = false;
+    for (; i < n; i++) {
+        int c = (unsigned char)p[i];
+        if (c == '_' && base == 3) {
+            continue;
+        }
+        int d = digitOf(c, base);
+        if (d == 99) {
+            numberProblem = "invalid digit '\(characterString(c))'";
+            return 0;
+        }
+        tword next = v * base + d;
+        if (v > most || v < -most || (v > 0 && next < 0) || (v < 0 && next > 0)) {
+            numberProblem = "value out of range";
+            return 0;
+        }
+        v = next;
+        any = true;
+    }
+    if (!any) {
+        numberProblem = "no digits";
+    }
+    return negative ? -v : v;
+}
+
+// v as a heptavintimal literal.
+public func hept(_ v: tword) -> TOString {
+    return "0h".appending(balanced(v, 27));
+}
+
+// Whether s is a letter or _, and then letters, digits and _ (spec §10.2).
+public func isSpelledAsLabel(_ s: TOString) -> bool {
+    const char *p = s.cString();
+    if (!isalpha((unsigned char)*p) && *p != '_') {
+        return false;
+    }
+    while (isalnum((unsigned char)*p) || *p == '_') {
+        p++;
+    }
+    return *p == 0;
+}
+
+// The kind of the section of a name, .text or .text.main, or -1 if none is called so.
+public func sectionKind(_ name: TOString) -> int {
+    const char *s = name.cString();
+    const char *dot = *s ? strchr(s + 1, '.') : NULL;
+    int n = dot ? (int)(dot - s) : name.length();
+    for (int k = 0; k < 4; k++) {
+        if ((int)strlen(kinds[k]) == n && memcmp(kinds[k], s, n) == 0) {
+            return !dot || isSpelledAsLabel(name.substring(from: n + 1)) ? k : -1;
+        }
+    }
+    return -1;
+}
+
+public func sectionName(_ kind: int) -> TOString {
+    return TOString(cString: kinds[kind]);
+}
+
+public func relocationName(_ kind: int) -> TOString {
+    return TOString(cString: relocations[kind]);
+}
+
+// How many trytes a field of a kind of relocation has.
+private func fieldSize(_ kind: int) -> int {
+    return kind == 1 ? 4 : kind == 2 ? 8 : kind == 7 ? 6 : 3;
+}
+
+// A field to fill in when addresses are known: that at offset of its section.
+public class TORelocation {
+    public readonly int offset;
+    public readonly int kind;
+    // A symbol, or a section of the object.
+    public readonly TOString target;
+    public readonly tword addend;
+
+    public init(_ k: int, at o: int, to t: TOString, plus a: tword) {
+        super.init();
+        _kind = k;
+        _offset = o;
+        _target = t;
+        _addend = a;
+    }
+}
+
+// Where the code of a line of a source file begins.
+public class TOCodeLine {
+    public readonly int offset;
+    public readonly int file;
+    public readonly int line;
+
+    public init(at o: int, file f: int, line l: int) {
+        super.init();
+        _offset = o;
+        _file = f;
+        _line = l;
+    }
+}
+
+public class TOSection {
+    public readonly TOString name;
+    public readonly int kind;
+    // Its size in trytes; past the end of its data it holds zeros.
+    public int size;
+    public int alignment;
+    public readonly TOTrytes data;
+    public readonly TOArray<TORelocation> relocations;
+    public readonly TOArray<TOCodeLine> lines;
+    // Where the linker puts it, and whether it does.
+    public tword base;
+    public bool isKept;
+
+    public init(_ n: TOString) {
+        super.init();
+        _name = n;
+        _kind = sectionKind(n);
+        _alignment = 1;
+        _data = TOTrytes();
+        _relocations = TOArray();
+        _lines = TOArray();
+    }
+}
+
+public class TOSymbol {
+    public readonly TOString name;
+    public readonly bool isGlobal;
+    // The section that value is an offset in, or nil for a number.
+    public readonly TOSection? section;
+    public readonly tword value;
+
+    public init(_ n: TOString, global g: bool, in s: TOSection?, _ v: tword) {
+        super.init();
+        _name = n;
+        _isGlobal = g;
+        _section = s;
+        _value = v;
+    }
+
+    // Its address, once its section has one.
+    public func address() -> tword {
+        guard let s = _section else {
+            return _value;
+        }
+        return s.base + _value;
+    }
+}
+
+public class TOObjectFile {
+    public readonly TOArray<TOSection> sections;
+    public readonly TOArray<TOSymbol> symbols;
+    public readonly TOArray<TOString> externals;
+    // The entry point: none, a target and an addend, or an address and no target.
+    public bool hasEntry;
+    public TOString? entryTarget;
+    public tword entryValue;
+    public readonly TOArray<TOString> files;
+    private TODictionary<TOString, TOSection> sectionNamed;
+    private TODictionary<TOString, TOSymbol> symbolNamed;
+
+    public init() {
+        super.init();
+        _sections = TOArray();
+        _symbols = TOArray();
+        _externals = TOArray();
+        _files = TOArray();
+        sectionNamed = TODictionary();
+        symbolNamed = TODictionary();
+    }
+
+    public func section(_ name: TOString) -> TOSection? {
+        return sectionNamed.object(forKey: name);
+    }
+
+    public func symbol(_ name: TOString) -> TOSymbol? {
+        return symbolNamed.object(forKey: name);
+    }
+
+    public func add(section s: TOSection) {
+        _sections.add(s);
+        sectionNamed.set(s, forKey: s.name);
+    }
+
+    public func add(symbol s: TOSymbol) {
+        _symbols.add(s);
+        symbolNamed.set(s, forKey: s.name);
+    }
+
+    // The object as text (spec §12.2).
+    public func text(comment: TOString) -> TOString {
+        TOData out = TOData(string: "TRIUNE-OBJECT 1\n");
+        if (comment.length() > 0) {
+            out.append(string: "# \(comment)\n");
+        }
+        for (int i = 0; i < _sections.count(); i++) {
+            TOSection s = _sections.at(i);
+            out.append(string: "section \(s.name) \(s.size) \(s.alignment)\n");
+            if (s.kind == 0) {
+                writeCode(out, s.data);
+            } else {
+                writeTrytes(out, s.data, 0, s.data.count());
+            }
+        }
+        for (int i = 0; i < _symbols.count(); i++) {
+            TOSymbol s = _symbols.at(i);
+            TOString binding = s.isGlobal ? "global" : "local";
+            out.append(string: "symbol \(s.name) \(binding) \(s.section?.name ?? "abs") \(decimal(s.value))\n");
+        }
+        for (int i = 0; i < _externals.count(); i++) {
+            out.append(string: "extern \(_externals.at(i))\n");
+        }
+        for (int i = 0; i < _sections.count(); i++) {
+            TOSection s = _sections.at(i);
+            for (int k = 0; k < s.relocations.count(); k++) {
+                TORelocation r = s.relocations.at(k);
+                out.append(string: "reloc \(s.name) \(r.offset) \(relocationName(r.kind)) \(r.target) ");
+                out.append(string: "\(decimal(r.addend))\n");
+            }
+        }
+        if (_hasEntry) {
+            guard let target = _entryTarget else {
+                out.append(string: "entry abs \(hept(_entryValue))\n");
+                self.write(lines: out);
+                return out.string();
+            }
+            out.append(string: "entry \(target) \(decimal(_entryValue))\n");
+        }
+        self.write(lines: out);
+        return out.string();
+    }
+
+    private func write(lines out: TOData) {
+        for (int i = 0; i < _files.count(); i++) {
+            out.append(string: "file \(quoted(_files.at(i)))\n");
+        }
+        for (int i = 0; i < _sections.count(); i++) {
+            TOSection s = _sections.at(i);
+            for (int k = 0; k < s.lines.count(); k++) {
+                TOCodeLine l = s.lines.at(k);
+                out.append(string: "line \(s.name) \(l.offset) \(l.file) \(l.line)\n");
+            }
+        }
+    }
+
+    // Reads an object and checks it (spec §12.2).
+    public class func read(_ text: TOString) throws -> TOObjectFile {
+        TOObjectReader r = TOObjectReader(text);
+        return try r.object();
+    }
+}
+
+// The name of a file as one word: %20 for a blank, and so on (spec §12.1).
+private func quoted(_ name: TOString) -> TOString {
+    TOData out = TOData(string: "");
+    for (int i = 0; i < name.length(); i++) {
+        int c = name.octet(at: i);
+        if (c <= ' ' || c == '#' || c == '%' || c >= 127) {
+            char text[4];
+            snprintf(text, 4, c"%%%02X", c);
+            out.append(octets: text, count: 3);
+        } else {
+            char one = (char)c;
+            out.append(octets: &one, count: 1);
+        }
+    }
+    return out.string();
+}
+
+// The trytes from i to end, twelve in a line, and runs of zeros by their length.
+private func writeTrytes(_ out: TOData, _ data: TOTrytes, _ i: int, _ end: int) {
+    const tryte *p = data.trytes();
+    int inLine = 0;
+    while (i < end) {
+        int zeros = 0;
+        while (i + zeros < end && p[i + zeros] == 0) {
+            zeros++;
+        }
+        if (zeros >= 12) {
+            out.append(string: inLine > 0 ? "\n" : "");
+            inLine = 0;
+            out.append(string: "z \(zeros)\n");
+            i = i + zeros;
+            continue;
+        }
+        char text[12];
+        int n = snprintf(text, 12, inLine == 0 ? c"t %d" : c" %d", (int)p[i]);
+        out.append(octets: text, count: n);
+        inLine++;
+        i++;
+        if (inLine == 12) {
+            out.append(octets: c"\n", count: 1);
+            inLine = 0;
+        }
+    }
+    out.append(string: inLine > 0 ? "\n" : "");
+}
+
+// Words with their instructions, and as trytes what is none.
+private func writeCode(_ out: TOData, _ data: TOTrytes) {
+    int start = 0;
+    int i = 0;
+    while (i < data.count()) {
+        tword w = 0;
+        TOString? line = nil;
+        if (i % 3 == 0 && i + 3 <= data.count()) {
+            w = data.word(at: i);
+            line = disassembled(w);
+        }
+        if (line == nil) {
+            i++;
+            continue;
+        }
+        writeTrytes(out, data, start, i);
+        char text[40];
+        int n = snprintf(text, 40, c"w %-12s # %5d  ", hept(w).cString(), i);
+        out.append(octets: text, count: n);
+        out.append(string: line ?? "");
+        out.append(octets: c"\n", count: 1);
+        i = i + 3;
+        start = i;
+    }
+    writeTrytes(out, data, start, i);
+}
+
+private class TOObjectReader {
+    private TOObjectFile file;
+    private char *text;
+    // The word at hand, and what is after it in its line.
+    private char *word;
+    private char *next;
+    private TOSection? section;
+
+    init(_ s: TOString) {
+        super.init();
+        file = TOObjectFile();
+        text = strdup(s.cString());
+        if (!text) {
+            abort();
+        }
+    }
+
+    func dealloc() {
+        free(text);
+    }
+
+    // Goes to the next word of the line; whether there is one.
+    private func advance() -> bool {
+        while (isspace((unsigned char)*next)) {
+            next++;
+        }
+        word = next;
+        while (*next && !isspace((unsigned char)*next)) {
+            next++;
+        }
+        if (*next) {
+            *next = 0;
+            next++;
+        }
+        return *word != 0;
+    }
+
+    private func isWord(_ s: const char *) -> bool {
+        return strcmp(word, s) == 0;
+    }
+
+    private func string() throws -> TOString {
+        if (!self.advance()) {
+            throw TOError(message: "the line ends too soon");
+        }
+        return TOString(cString: word);
+    }
+
+    private func value() throws -> tword {
+        tword v = readNumber(word, (int)strlen(word));
+        if (numberProblem.length() > 0) {
+            throw TOError(message: "\"\(TOString(cString: word))\": \(numberProblem)");
+        }
+        return v;
+    }
+
+    private func number() throws -> tword {
+        try self.string();
+        return try self.value();
+    }
+
+    private func size() throws -> int {
+        tword v = try self.number();
+        if (v < 0 || v > 2000000000) {
+            throw TOError(message: "\"\(TOString(cString: word))\" is not a size");
+        }
+        return (int)v;
+    }
+
+    private func sectionHere() throws -> TOSection {
+        TOString name = try self.string();
+        guard let s = file.section(name) else {
+            throw TOError(message: "there is no section \(name)");
+        }
+        return s;
+    }
+
+    func object() throws -> TOObjectFile {
+        char *p = text;
+        int number = 0;
+        bool begun = false;
+        while (*p) {
+            number++;
+            char *end = p + strcspn(p, c"\n");
+            bool last = *end == 0;
+            *end = 0;
+            p[strcspn(p, c"#")] = 0;
+            next = p;
+            if (self.advance()) {
+                if (!begun) {
+                    bool right = self.isWord(c"TRIUNE-OBJECT") && self.advance() && self.isWord(c"1");
+                    if (!right || self.advance()) {
+                        throw TOError(message: "line \(number): expected the header \"TRIUNE-OBJECT 1\"");
+                    }
+                    begun = true;
+                } else {
+                    do {
+                        try self.line();
+                    } catch let e {
+                        throw TOError(message: "line \(number): \(e.description())");
+                    }
+                }
+            }
+            p = last ? end : end + 1;
+        }
+        if (!begun) {
+            throw TOError(message: "expected the header \"TRIUNE-OBJECT 1\"");
+        }
+        try self.check();
+        return file;
+    }
+
+    // The contents of the section at hand.
+    private func contents(_ what: int) throws {
+        guard let s = section else {
+            throw TOError(message: "data before the first section line");
+        }
+        if (s.kind == 3) {
+            throw TOError(message: "data in .bss");
+        }
+        if (!self.advance()) {
+            throw TOError(message: "\(characterString(what)) needs values");
+        }
+        do {
+            tword v = try self.value();
+            if (what == 'w') {
+                s.data.add(word: v);
+            } else if (what == 'z') {
+                if (v < 0 || v > s.size) {
+                    throw TOError(message: "\"\(TOString(cString: word))\" is not a size");
+                }
+                s.data.add(zeros: (int)v);
+            } else {
+                if (v > 9841 || v < -9841) {
+                    throw TOError(message: "\"\(TOString(cString: word))\" is not a tryte");
+                }
+                s.data.add((tryte)v);
+            }
+        } while (self.advance());
+    }
+
+    private func line() throws {
+        if (word[0] && !word[1] && strchr(c"twz", word[0])) {
+            try self.contents(word[0]);
+            return;
+        }
+        if (self.isWord(c"section")) {
+            TOString name = try self.string();
+            TOSection s = TOSection(name);
+            if (s.kind < 0) {
+                throw TOError(message: "unknown section \"\(s.name)\"");
+            }
+            if (file.section(s.name) != nil) {
+                throw TOError(message: "section \(s.name) appears twice");
+            }
+            s.size = try self.size();
+            s.alignment = try self.size();
+            if (s.alignment == 0 || largestAlignment % s.alignment != 0) {
+                throw TOError(message: "alignment \(s.alignment) does not divide 24");
+            }
+            file.add(section: s);
+            section = s;
+        } else if (self.isWord(c"symbol")) {
+            try self.symbol();
+        } else if (self.isWord(c"extern")) {
+            TOString name = try self.string();
+            file.externals.add(name);
+        } else if (self.isWord(c"reloc")) {
+            TOSection s = try self.sectionHere();
+            int offset = try self.size();
+            TOString name = try self.string();
+            int kind = 11;
+            while (kind >= 0 && !relocationName(kind).isEqual(name)) {
+                kind--;
+            }
+            if (kind < 0) {
+                throw TOError(message: "unknown relocation kind \"\(name)\"");
+            }
+            TOString target = try self.string();
+            tword addend = try self.number();
+            s.relocations.add(TORelocation(kind, at: offset, to: target, plus: addend));
+        } else if (self.isWord(c"entry")) {
+            if (file.hasEntry) {
+                throw TOError(message: "a second entry line");
+            }
+            TOString target = try self.string();
+            file.entryTarget = target.isEqual("abs") ? nil : target;
+            file.entryValue = try self.number();
+            file.hasEntry = true;
+        } else if (self.isWord(c"file")) {
+            // The names are for a debugger only, which reads them elsewhere.
+            TOString name = try self.string();
+            file.files.add(name);
+        } else if (self.isWord(c"line")) {
+            TOSection s = try self.sectionHere();
+            int offset = try self.size();
+            int name = try self.size();
+            int line = try self.size();
+            s.lines.add(TOCodeLine(at: offset, file: name, line: line));
+        } else {
+            throw TOError(message: "unknown keyword \"\(TOString(cString: word))\"");
+        }
+        if (self.advance()) {
+            throw TOError(message: "\"\(TOString(cString: word))\" is too much in the line");
+        }
+    }
+
+    private func symbol() throws {
+        TOString name = try self.string();
+        TOString binding = try self.string();
+        bool global = binding.isEqual("global");
+        if (!global && !binding.isEqual("local")) {
+            throw TOError(message: "unknown binding \"\(binding)\"");
+        }
+        if (file.symbol(name) != nil) {
+            throw TOError(message: "symbol \"\(name)\" is defined twice");
+        }
+        TOString place = try self.string();
+        if (place.isEqual("abs")) {
+            if (!global) {
+                throw TOError(message: "an absolute symbol must be global");
+            }
+            tword v = try self.number();
+            file.add(symbol: TOSymbol(name, global: true, in: nil, v));
+            return;
+        }
+        guard let s = file.section(place) else {
+            throw TOError(message: "there is no section \(place)");
+        }
+        int offset = try self.size();
+        // A label may be at the end of its section.
+        if (offset > s.size) {
+            throw TOError(message: "symbol \"\(name)\" lies outside \(place)");
+        }
+        file.add(symbol: TOSymbol(name, global: global, in: s, offset));
+    }
+
+    // The rules that span several lines.
+    private func check() throws {
+        TODictionary<TOString, TOString> known = TODictionary();
+        for (int i = 0; i < file.externals.count(); i++) {
+            TOString name = file.externals.at(i);
+            if (file.symbol(name) != nil) {
+                throw TOError(message: "symbol \"\(name)\" is both defined and extern");
+            }
+            known.set(name, forKey: name);
+        }
+        for (int i = 0; i < file.sections.count(); i++) {
+            TOSection s = file.sections.at(i);
+            if (s.data.count() > s.size) {
+                throw TOError(message: "section \(s.name) holds \(s.data.count()) trytes but its size is \(s.size)");
+            }
+            for (int k = 0; k < s.relocations.count(); k++) {
+                TORelocation r = s.relocations.at(k);
+                if (s.kind == 3 || r.offset + fieldSize(r.kind) > s.size) {
+                    throw TOError(message: "relocation at \(s.name) \(r.offset) lies outside the section");
+                }
+                if (!self.knows(r.target, known)) {
+                    throw TOError(message: "relocation target \(r.target) is not declared");
+                }
+            }
+        }
+        TOString entry = file.entryTarget ?? "";
+        if (entry.length() > 0 && !self.knows(entry, known)) {
+            throw TOError(message: "entry target \(entry) is not declared");
+        }
+    }
+
+    private func knows(_ name: TOString, _ externals: TODictionary<TOString, TOString>) -> bool {
+        return file.symbol(name) != nil || file.section(name) != nil || externals.object(forKey: name) != nil;
+    }
+}
+
+// Puts v in the field at place of the instruction w, if it fits: the new word, with
+// wrong saying why not.
+private TOString wrong = "";
+
+private func put(_ w: tword, _ v: tword, _ letter: int, _ what: TOString) -> tword {
+    int trits = tritsOf(letter);
+    tword most = (powerOfThree(trits) - 1) / 2;
+    if (v > most || v < -most) {
+        wrong = "\(what) \(decimal(v)) is out of range (±\(decimal(most)))";
+        return w;
+    }
+    return w + placed(v - tritField(w, placeOf(letter), trits), letter);
+}
+
+// The instruction w with v in its imm15, if it has one.
+private func putLow(_ w: tword, _ v: tword, _ what: TOString) -> tword {
+    TOOperation? o = operationOf(w);
+    if (o == nil || (!o?.has('i') && !o?.has('M'))) {
+        wrong = "the field holds no instruction with an imm15";
+        return w;
+    }
+    return put(w, v, 'i', what);
+}
+
+private func putHigh(_ w: tword, _ v: tword, _ what: TOString) -> tword {
+    if (!operationOf(w)?.has('u')) {
+        wrong = "the field holds no U-format instruction";
+        return w;
+    }
+    return put(w, v, 'u', what);
+}
+
+// Fills in the field of a relocation in data: s is the address of its target with the
+// addend, and p that of the field (spec §12.3). Returns what is wrong, or nothing.
+public func applyRelocation(_ r: TORelocation, _ data: TOTrytes, _ s: tword, _ p: tword) -> TOString {
+    wrong = "";
+    int at = r.offset;
+    tword w = data.word(at: at);
+    switch (r.kind) {
+    case 0:
+        w = s;
+        break;
+    case 1:
+        if (s >= 4294967296 || s < -2147483648) {
+            return "\(decimal(s)) does not fit 32 bits";
+        }
+        data.setOctets(at: at, (long)s, 4);
+        return "";
+    case 2:
+        data.setOctets(at: at, (long)s, 8);
+        return "";
+    case 3:
+        w = putLow(w, s, "immediate");
+        break;
+    case 4:
+        w = putHigh(w, s, "upper immediate");
+        break;
+    case 5:
+        w = putHigh(w, highTrits(s, 9), "%hi");
+        break;
+    case 6:
+        w = putLow(w, lowTrits(s, 9), "%lo");
+        break;
+    case 7:
+        w = putHigh(w, highTrits(s - p, 9), "%hi");
+        if (wrong.length() == 0) {
+            data.setWord(at: at + 3, putLow(data.word(at: at + 3), lowTrits(s - p, 9), "%lo"));
+        }
+        break;
+    default:
+        w = putTarget(w, r.kind, s, p);
+    }
+    if (wrong.length() == 0) {
+        data.setWord(at: at, w);
+    }
+    return wrong;
+}
+
+// The target of a JAL or of one way of a B3, in instructions from p.
+private func putTarget(_ w: tword, _ kind: int, _ s: tword, _ p: tword) -> tword {
+    bool jump = kind == 8;
+    if (!operationOf(w)?.has(jump ? 'j' : 'n')) {
+        wrong = jump ? "the field holds no JAL" : "the field holds no B3";
+        return w;
+    }
+    if (s % 3 != 0) {
+        wrong = "the target \(hept(s)) is not a multiple of 3";
+        return w;
+    }
+    return put(w, (s - p) / 3, jump ? 'j' : kind == 9 ? 'n' : kind == 10 ? 'z' : 'p', jump ? "JAL offset" : "B3 offset");
+}

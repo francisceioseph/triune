@@ -1,0 +1,432 @@
+// Linker: joins objects into a program that uses shared libraries (spec §12.4 and §12.6;
+// milestone M31, ADR-0123). It puts sections where they belong, finds what every name
+// is, and fills in what the assembler left open.
+module Linker;
+
+import Numbers;
+import Objects;
+import System;
+
+cimport "string.h";
+
+private const int page = 2187;
+private const int mostLibraries = 4;
+
+// Where programs start: 0h3000000 (ADR-0028).
+public const tword programStart = 1162261467;
+
+// An object, and the file it is from.
+private class Input {
+    readonly TOString name;
+    readonly TOObjectFile object;
+
+    init(_ n: TOString, _ o: TOObjectFile) {
+        super.init();
+        _name = n;
+        _object = o;
+    }
+}
+
+// A section, and the object it is in.
+private class Place {
+    readonly TOSection section;
+    readonly TOObjectFile object;
+
+    init(_ s: TOSection, _ o: TOObjectFile) {
+        super.init();
+        _section = s;
+        _object = o;
+    }
+}
+
+// A library that is used, by its name and its stamp.
+private class Library {
+    readonly TOString name;
+    readonly tword stamp;
+    // Those that it uses itself.
+    readonly TOArray<Library> uses;
+
+    init(_ n: TOString, _ s: tword) {
+        super.init();
+        _name = n;
+        _stamp = s;
+        _uses = TOArray();
+    }
+}
+
+// Whether name may be that of a library.
+private func isLibraryName(_ name: TOString) -> bool {
+    if (name.length() < 1 || name.length() > 9) {
+        return false;
+    }
+    for (int i = 0; i < name.length(); i++) {
+        int c = name.octet(at: i);
+        if (c < '!' || c > '~' || c == '/') {
+            return false;
+        }
+    }
+    return true;
+}
+
+private func roundUp(_ v: tword, _ to: int) -> tword {
+    tword rest = v % to;
+    if (rest < 0) {
+        rest = rest + to;
+    }
+    return rest == 0 ? v : v - rest + to;
+}
+
+public class TOLinker {
+    // What is wrong, each with the file it is about, if it is about one.
+    public readonly TOArray<TOString> errors;
+    private TOArray<Input> inputs;
+    private TOArray<Library> libraries;
+    // What the libraries define.
+    private TODictionary<TOString, TOSymbol> outside;
+    // The global symbols of the objects, and the objects that define them.
+    private TODictionary<TOString, TOSymbol> globals;
+    private TODictionary<TOString, Input> definers;
+    // The three parts of the file, and where each starts.
+    private TOArray<TOTrytes> parts;
+    private tword textBase;
+    private tword constantBase;
+    private tword dataBase;
+    private tword end;
+    private tword entry;
+
+    public init() {
+        super.init();
+        _errors = TOArray();
+        inputs = TOArray();
+        libraries = TOArray();
+        outside = TODictionary();
+        globals = TODictionary();
+        definers = TODictionary();
+        parts = [TOTrytes(), TOTrytes(), TOTrytes()];
+    }
+
+    public func add(object o: TOObjectFile, name: TOString) {
+        inputs.add(Input(name, o));
+    }
+
+    // Adds a library by the text of its symbols, which tld --symbols writes.
+    public func add(library text: TOString) throws {
+        TOArray<TOString> lines = text.components(separatedBy: "\n");
+        if (lines.count() == 0 || !lines.at(0).isEqual("TRIUNE-LIBRARY 1")) {
+            throw TOError(message: "not a library's symbols: no `TRIUNE-LIBRARY 1`");
+        }
+        Library? found = nil;
+        for (int i = 1; i < lines.count(); i++) {
+            TOArray<TOString> w = lines.at(i).words();
+            if (w.count() == 0 && i + 1 == lines.count()) {
+                break;
+            }
+            tword v = w.count() == 3 ? readNumber(w.at(2).cString(), w.at(2).length()) : 0;
+            if (w.count() != 3 || numberProblem.length() > 0) {
+                throw TOError(message: "line \(i + 1): \"\(lines.at(i))\" is not valid");
+            }
+            TOString name = w.at(1);
+            if (w.at(0).isEqual("library") && found == nil) {
+                found = Library(name, v);
+            } else if (w.at(0).isEqual("uses") && found != nil) {
+                found?.uses?.add(Library(name, v));
+            } else if (w.at(0).isEqual("symbol") && found != nil) {
+                if (outside.object(forKey: name) != nil) {
+                    _errors.add("\(found?.name ?? ""): symbol \"\(name)\" is also in another library");
+                }
+                outside.set(TOSymbol(name, global: true, in: nil, v), forKey: name);
+            } else {
+                throw TOError(message: "line \(i + 1): \"\(lines.at(i))\" is not valid");
+            }
+        }
+        guard let l = found else {
+            throw TOError(message: "no library named, or no stamp");
+        }
+        if (l.stamp == 0 || !isLibraryName(l.name)) {
+            throw TOError(message: "no library named, or no stamp");
+        }
+        libraries.add(l);
+    }
+
+    private func checkLibraries() {
+        for (int i = 0; i < libraries.count(); i++) {
+            Library l = libraries.at(i);
+            for (int k = 0; k < i; k++) {
+                if (libraries.at(k).name.isEqual(l.name)) {
+                    _errors.add("\(l.name): the library is given twice");
+                }
+            }
+            for (int k = 0; k < l.uses.count(); k++) {
+                Library u = l.uses.at(k);
+                bool there = false;
+                for (int n = 0; n < libraries.count(); n++) {
+                    there = there || (libraries.at(n).name.isEqual(u.name) && libraries.at(n).stamp == u.stamp);
+                }
+                if (!there) {
+                    _errors.add("\(l.name): needs the library \(u.name) it was linked with");
+                }
+            }
+        }
+        if (libraries.count() > mostLibraries) {
+            _errors.add("\(libraries.count()) libraries, and at most \(mostLibraries) may be used");
+        }
+    }
+
+    private func defineGlobals() {
+        for (int i = 0; i < inputs.count(); i++) {
+            Input f = inputs.at(i);
+            for (int k = 0; k < f.object.symbols.count(); k++) {
+                TOSymbol s = f.object.symbols.at(k);
+                if (!s.isGlobal) {
+                    continue;
+                }
+                guard let first = definers.object(forKey: s.name) else {
+                    definers.set(f, forKey: s.name);
+                    globals.set(s, forKey: s.name);
+                    continue;
+                }
+                _errors.add("\(f.name): symbol \"\(s.name)\" is also defined in \(first.name)");
+            }
+        }
+        for (int i = 0; i < inputs.count(); i++) {
+            Input f = inputs.at(i);
+            for (int k = 0; k < f.object.externals.count(); k++) {
+                TOString name = f.object.externals.at(k);
+                if (globals.object(forKey: name) == nil && outside.object(forKey: name) == nil) {
+                    _errors.add("\(f.name): undefined symbol \"\(name)\"");
+                }
+            }
+        }
+    }
+
+    // What a name of an object is: its own symbol, that of another or of a library.
+    private func meaning(of name: TOString, in o: TOObjectFile) -> TOSymbol? {
+        return o.symbol(name) ?? globals.object(forKey: name) ?? outside.object(forKey: name);
+    }
+
+    // The address of a target of an object, whose names all have a meaning.
+    private func address(of target: TOString, in o: TOObjectFile) -> tword {
+        guard let s = o.section(target) else {
+            return self.meaning(of: target, in: o)?.address();
+        }
+        return s.base;
+    }
+
+    // The section that a target of an object lies in, or nil.
+    private func place(of target: TOString, in o: TOObjectFile) -> Place? {
+        guard let own = o.section(target) else {
+            guard let s = self.meaning(of: target, in: o)?.section else {
+                return nil;
+            }
+            if (o.symbol(target) != nil) {
+                return Place(s, o);
+            }
+            guard let f = definers.object(forKey: target) else {
+                return nil;
+            }
+            return Place(s, f.object);
+        }
+        return Place(own, o);
+    }
+
+    // Keeps the sections that the entry point reaches, or all if it is in none.
+    private func collect(_ first: Place?) {
+        guard let root = first else {
+            for (int i = 0; i < inputs.count(); i++) {
+                TOArray<TOSection> all = inputs.at(i).object.sections;
+                for (int k = 0; k < all.count(); k++) {
+                    all.at(k).isKept = true;
+                }
+            }
+            return;
+        }
+        TOArray<Place> todo = [root];
+        root.section.isKept = true;
+        while (todo.count() > 0) {
+            Place p = todo.at(todo.count() - 1);
+            todo.removeLast();
+            TOArray<TORelocation> all = p.section.relocations;
+            for (int i = 0; i < all.count(); i++) {
+                guard let there = self.place(of: all.at(i).target, in: p.object) else {
+                    continue;
+                }
+                if (!there.section.isKept) {
+                    there.section.isKept = true;
+                    todo.add(there);
+                }
+            }
+        }
+    }
+
+    // Gives each section its address: those of a kind together, in the order of the
+    // files, and the constants and the data on pages of their own (spec §12.6).
+    private func layOut(from origin: tword) {
+        tword at = origin;
+        for (int kind = 0; kind < 4; kind++) {
+            if (kind == 1 || kind == 2) {
+                at = roundUp(end, page);
+                end = at;
+            }
+            if (kind == 0) {
+                textBase = at;
+                end = at;
+            } else if (kind == 1) {
+                constantBase = at;
+            } else if (kind == 2) {
+                dataBase = at;
+            }
+            if (kind > 0) {
+                at = roundUp(at, largestAlignment);
+            }
+            for (int i = 0; i < inputs.count(); i++) {
+                TOArray<TOSection> all = inputs.at(i).object.sections;
+                for (int k = 0; k < all.count(); k++) {
+                    TOSection s = all.at(k);
+                    if (s.kind == kind && s.isKept) {
+                        s.base = roundUp(at, s.alignment);
+                        at = s.base + s.size;
+                        end = at;
+                    }
+                }
+            }
+            if (kind < 3) {
+                tword base = kind == 0 ? textBase : kind == 1 ? constantBase : dataBase;
+                if (end - base > 100000000) {
+                    _errors.add("the program is too large");
+                    return;
+                }
+                parts.at(kind).add(zeros: (int)(end - base));
+            }
+        }
+        if (end - 1 > 423644304721) {
+            _errors.add("the data segment ends past the last virtual address");
+        }
+    }
+
+    // Fills in the fields of a section, and puts it in the file.
+    private func finish(_ s: TOSection, of f: Input) {
+        TOTrytes data = s.data;
+        if (s.kind == 3) {
+            return;
+        }
+        data.add(zeros: s.size - data.count());
+        for (int i = 0; i < s.relocations.count(); i++) {
+            TORelocation r = s.relocations.at(i);
+            tword p = s.base + r.offset;
+            TOString problem = applyRelocation(r, data, self.address(of: r.target, in: f.object) + r.addend, p);
+            if (problem.length() > 0) {
+                TOString what = "\(relocationName(r.kind)) relocation at \(s.name) \(r.offset)";
+                _errors.add("\(f.name): \(what) (address \(hept(p))) to \(r.target): \(problem)");
+            }
+        }
+        tword base = s.kind == 0 ? textBase : s.kind == 1 ? constantBase : dataBase;
+        if (s.size > 0) {
+            memcpy(parts.at(s.kind).trytes() + (int)(s.base - base), data.trytes(), s.size * sizeof(tryte));
+        }
+    }
+
+    // Links what was added into a program at origin, and leaves out the sections that it
+    // does not reach. Returns whether nothing is wrong.
+    public func link(at origin: tword) -> bool {
+        if (origin % page != 0 || origin < page) {
+            _errors.add("the origin \(hept(origin)) of an executable must be a multiple of \(page) above 0");
+            return false;
+        }
+        self.checkLibraries();
+        self.defineGlobals();
+        Input? starts = nil;
+        TOString names = "";
+        for (int i = 0; i < inputs.count(); i++) {
+            Input f = inputs.at(i);
+            if (f.object.hasEntry) {
+                names = starts == nil ? f.name : "\(names), \(f.name)";
+                starts = f;
+            }
+        }
+        guard let start = starts else {
+            _errors.add("no entry point: no object has .entry or _start");
+            return false;
+        }
+        if (!names.isEqual(start.name)) {
+            _errors.add("more than one entry point, in \(names)");
+        }
+        if (_errors.count() > 0) {
+            return false;
+        }
+        TOString target = start.object.entryTarget ?? "";
+        self.collect(target.length() > 0 ? self.place(of: target, in: start.object) : nil);
+        self.layOut(from: origin);
+        if (_errors.count() > 0) {
+            return false;
+        }
+        for (int i = 0; i < inputs.count(); i++) {
+            TOArray<TOSection> all = inputs.at(i).object.sections;
+            for (int k = 0; k < all.count(); k++) {
+                if (all.at(k).isKept) {
+                    self.finish(all.at(k), of: inputs.at(i));
+                }
+            }
+        }
+        entry = start.object.entryValue;
+        if (target.length() > 0) {
+            entry = entry + self.address(of: target, in: start.object);
+        }
+        if (entry % 3 != 0) {
+            _errors.add("the entry point \(hept(entry)) is not a multiple of 3");
+        } else if (parts.at(0).count() == 0) {
+            _errors.add("the text segment is empty");
+        } else if (entry < textBase || entry >= textBase + parts.at(0).count()) {
+            _errors.add("the entry is not a multiple of 3 in the text segment");
+        }
+        return _errors.count() == 0;
+    }
+
+    // Writes the program: its header, and its trytes in two octets each (spec §12.6).
+    public func write(to out: TOFile) throws {
+        TOTrytes head = TOTrytes();
+        head.add((tryte)'T');
+        head.add((tryte)'X');
+        head.add((tryte)'E');
+        head.add(word: 2);
+        head.add(word: 0);
+        head.add(word: entry);
+        head.add(word: textBase);
+        head.add(word: parts.at(0).count());
+        head.add(word: constantBase);
+        head.add(word: parts.at(1).count());
+        head.add(word: dataBase);
+        head.add(word: parts.at(2).count());
+        head.add(word: end - dataBase - parts.at(2).count());
+        head.add(word: libraries.count());
+        for (int i = 0; i < mostLibraries; i++) {
+            Library? l = i < libraries.count() ? libraries.at(i) : nil;
+            TOString name = l?.name ?? "";
+            for (int k = 0; k < 9; k++) {
+                head.add((tryte)(k < name.length() ? name.octet(at: k) : 0));
+            }
+            head.add(word: l?.stamp);
+        }
+        try writeOctets(head, out);
+        for (int i = 0; i < 3; i++) {
+            try writeOctets(parts.at(i), out);
+        }
+    }
+}
+
+// Each tryte in two octets, the low one first.
+private func writeOctets(_ t: TOTrytes, _ out: TOFile) throws {
+    const tryte *p = t.trytes();
+    char some[1024];
+    int n = 0;
+    for (int i = 0; i < t.count(); i++) {
+        int v = (int)p[i];
+        some[n] = (char)(v & 255);
+        some[n + 1] = (char)(v >> 8 & 255);
+        n = n + 2;
+        if (n == 1024) {
+            try out.write(octets: some, count: n);
+            n = 0;
+        }
+    }
+    try out.write(octets: some, count: n);
+}

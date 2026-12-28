@@ -1,0 +1,24 @@
+same
+minus 6 1 0.50
+minus 9 2 1.00
+plus 11 3 1.50
+81
+-rwxr-xr-x   1 0     0         1318 1970-01-01 count
+error: count.tob: undefined symbol "count"
+error: count.tob: undefined symbol "pick"
+error: no entry point: no object has .entry or _start
+crt0.s: line 1: expected the header "TRIUNE-OBJECT 1"
+error: length.tob: symbol "calls" is also defined in length.tob
+error: length.tob: symbol "count" is also defined in length.tob
+error: count.tob: undefined symbol "__floatdidf"
+error: count.tob: undefined symbol "__muldf3"
+error: count.tob: undefined symbol "pick"
+error: count.tob: undefined symbol "printf"
+error: length.tob: undefined symbol "strlen"
+error: length.tob: undefined symbol "strlen"
+error: /usr/lib/crt0.tob: undefined symbol "__first"
+error: /usr/lib/crt0.tob: undefined symbol "__start"
+error: the origin 0h5 of an executable must be a multiple of 2187 above 0
+tld: /usr/lib/libm.sym: No such file or directory
+usage: tld [-l LIBRARY]... [-t ADDRESS] [-o PROGRAM] OBJECT...
+2

@@ -132,3 +132,4 @@ Rules:
 | [0120](0120-a-debugger-that-goes-back.md) | A debugger outside the machine that goes back in time | Proposed |
 | [0121](0121-traces-counters-and-samples.md) | Traces, counters and samples of processes | Proposed |
 | [0122](0122-tisa-explorer-and-logic-lab.md) | TISA Explorer and Logic Lab | Proposed |
+| [0123](0123-assembler-and-linker-on-triune-os.md) | An assembler and a linker on Triune OS | Proposed |
