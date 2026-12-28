@@ -2,7 +2,7 @@
 
 **A balanced-ternary computer architecture, virtual machine and operating system: specified in the open, built from first principles.**
 
-> **Status:** TISA 0.1-draft. The specification, the emulator, the toolchain and a Unix-like system that boots to a shell all work: milestones M0 to M10 are done. Nothing is stable yet; expect breaking changes until version 1.0.
+> **Status:** TISA 0.1-draft. The specification, the emulator, the toolchain and a Unix-like system that boots to a shell all work: the milestones of the [roadmap](docs/architecture/roadmap.md) are done, but for a run of a public POSIX test suite and a port of Lua. Nothing is stable yet; expect breaking changes until version 1.0.
 
 ---
 
@@ -40,20 +40,18 @@ cargo run --release -p tos -- run
 `tos run` builds the firmware, the kernel and a disk image into `os/build/`, then boots Triune OS on TVM with the console in your terminal. A short session:
 
 ```
-/ $ ls /bin | wc -l
-     42
-/ $ for f in /bin/c*; do echo found $f; done
+/home/me $ ls /bin | wc -l
+     95
+/home/me $ for f in /bin/ca*; do echo found $f; done
 found /bin/calc
 found /bin/cat
-found /bin/clear
-found /bin/cp
-/ $ date
-Sat Dec 12 20:04:32 UTC 2026
-/ $ spin
+/home/me $ date
+Mon Dec 28 20:04:32 UTC 2026
+/home/me $ spin
 ^C
-/ $ echo $?
+/home/me $ echo $?
 130
-/ $ exit
+/home/me $ exit
 ```
 
 `spin` loops until Ctrl-C interrupts it; the shell goes on. The shell edits its line: the cursor keys, a history with Up and Down, and Tab to complete names. Full-screen programs fill the terminal:
@@ -129,6 +127,7 @@ New to ternary computing? Read in this order:
 5. The [specification](spec/README.md) itself.
 6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
 7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt with `tos run`.
+8. The [tutorials](docs/README.md): a program with a window, work for three harts, two machines on a network, a debugger that goes back in time, a program made on the machine, and two people who share one.
 
 ## Roadmap
 
@@ -151,6 +150,13 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M19 | Files anew, with Undo, a Bin, a shelf and an Inspector, and Edit on the screen, which keeps what was not saved |
 | M20 | Paint as a window of the Workspace, with pictures kept in PPM |
 | M21 | software we did not write: shell scripts, zForth and the editor kilo |
+| M22–M24 | firm ground: faults that end one program and not the machine, memory given when it is used, shared libraries, a file system with a journal, owners and modes |
+| M25–M26 | POSIX by measure: job control, pseudo-terminals, the shell that scripts expect, `awk`, `sed` and `make`; the rest of C11, binary floating point and UTF-8 |
+| M27–M28 | a window server, a process for each program, a pasteboard; bundles, services, documents, Preferences and Interface Builder |
+| M29–M30 | several harts, threads, tasks and actors; a network card, TCP/IP, DNS and HTTP |
+| M31 | seeing inside: a debugger that goes back in time, traces, TISA Explorer, Logic Lab, and the assembler, the linker and a C compiler on the machine itself |
+| M32 | real numbers in balanced ternary, with instructions and types of their own |
+| M33 | users who share a machine: a password for `root`, groups, and a login screen |
 
 ## Contributing
 

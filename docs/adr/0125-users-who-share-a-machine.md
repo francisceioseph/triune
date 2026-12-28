@@ -49,7 +49,7 @@ A field for a password shows a star for each character, and a reader of the scre
 
 ### The login screen
 
-`login -w` asks in a window. `login` itself stays as small as it was: it starts the program `welcome` as the user `welcome`, who owns nothing and may do nothing else, and talks with it over two pipes. `welcome` sends a name and a password; `login` checks them, and answers `no` or takes the screen back. The session is then the workspace. A button stops the machine. `welcome` is in a session of its own, so that nothing of it can reach the terminal of the session that follows.
+`login -w` asks in a window. `login` itself draws nothing: it starts the program `welcome` as the user `welcome`, who owns nothing and may do nothing else, and talks with it over two pipes. `welcome` sends a name and a password; `login` checks them, and answers `no` or takes the screen back. The session is then the workspace. A button stops the machine. `welcome` is in a session of its own, so that nothing of it can reach the terminal of the session that follows.
 
 If there is no screen, `login` asks in the terminal. The system disk does not use `-w`; one line of `/etc/inittab` does. Such a machine runs in a window with `tos run --display --shell`, because without `--shell` the host types the command that opens the workspace.
 
@@ -69,7 +69,7 @@ It protects nothing, and people do not change it.
 
 ### A window that runs as root
 
-The kit, the fonts and the link to the window server are some 20 000 lines, and all of them would have the rights of `root`.
+The kit, the fonts and the link to the window server are more than 10 000 lines, and all of them would have the rights of `root`.
 
 ### Edit the files with an editor
 

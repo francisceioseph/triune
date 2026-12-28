@@ -297,6 +297,15 @@ impl Fs {
         Ok(inum)
     }
 
+    /// The number of the inode that `path` names, if there is one.
+    #[must_use]
+    pub fn number_of(&self, path: &str) -> Option<usize> {
+        let mut names = path.split('/').filter(|p| !p.is_empty());
+        names.try_fold(ROOT, |dir, name| {
+            self.inodes[dir].as_ref()?.entries.get(name).copied()
+        })
+    }
+
     /// Makes the directory `path` and its parents.
     ///
     /// # Errors

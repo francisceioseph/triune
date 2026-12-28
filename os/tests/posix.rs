@@ -857,9 +857,11 @@ fn fuzz(calls: u64, seed: u64) {
     );
     let mut wrong = tos::mkfs::check(&disk);
     // A call may find a path in the memory and take its name away: that of the
-    // console, inode 3 of this disk, or of /bin/init, inode 9. Init has the one
-    // open and runs the other, to the end.
-    let held = [3, 9].map(|inode| format!("inode {inode} {}", tos::mkfs::NO_NAME));
+    // console, or of /bin/init. Init has the one open and runs the other, to the end.
+    let held = ["/dev/console", "/bin/init"].map(|path| {
+        let inode = fs.number_of(path).unwrap();
+        format!("inode {inode} {}", tos::mkfs::NO_NAME)
+    });
     wrong.retain(|w| !held.contains(w));
     assert!(wrong.is_empty(), "seed {seed}: {wrong:#?}");
 }
@@ -3418,8 +3420,8 @@ fn librarian_finds_what_is_written() {
         settle_desk(system)?;
         keep("librarian-0", &system.picture());
         let keys: [&[u8]; 7] = [
-            // The second link, and what it leads to.
-            b"\x1b[C\x1b[C",
+            // The third link, and what it leads to.
+            b"\x1b[C\x1b[C\x1b[C",
             b"\r",
             b"\x1b[6~\x1b[6~",
             b"\x1bb",

@@ -50,10 +50,10 @@ static const char *const paths[] = {
     "/0123456/0123456/0123456/0123456/0123456/0123456",
     "/bin/true", "/dev/null", "/dev/console", "/dev/screen", "/dev/pointer",
     "/dev/tty", "/dev/ptmx", "/dev/ptmx", "/dev/pts/0", "/dev/pts/0", "/dev/pts/1",
-    "/dev/trace", "/dev/trace",
+    "/dev/trace", "/dev/trace", "/dev/network",
 };
 #define NPATHS ((word)(sizeof paths / sizeof paths[0]))
-#define KEPT 13                   /* the last ones, not to be removed */
+#define KEPT 14                   /* the last ones, not to be removed */
 
 static int followed;
 
@@ -63,7 +63,8 @@ static const int calls[] = {
     64, 73, 78, 79, 80, 82, 88, 101, 103, 113, 124, 129, 132, 133, 134, 135, 136, 139, 143, 144,
     145, 146, 154, 155, 156, 157, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
     220, 221, 222, 226, 227, 260, 439,
-    198, 199, 199, 200, 201, 203, 204, 205, 209, 210, 211, 211, 212, 212, 242,
+    58, 81, 83, 96, 98, 98, 158, 159, 208, 208,
+    198, 198, 199, 199, 200, 200, 201, 203, 204, 205, 209, 210, 211, 211, 212, 212, 242,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
 
@@ -190,8 +191,23 @@ static word close_on_exec(void) {
     return pick(9) == 0 ? odd_number() : pick(2) * 524288;
 }
 
-/* The address of a socket, in *n octets. Three names, so that they meet. */
+/* The address of a socket, in *n octets. Three names, or ports of this machine, so that
+   they meet. */
 static word socket_name(word *n) {
+    static unsigned char place[16];
+    if (pick(2) == 0) {
+        word port = pick(20) == 0 ? pick(65536) : 5000 + pick(3);
+        memset(place, 0, sizeof place);
+        place[0] = 2;
+        place[2] = (unsigned char)(int)(port / 256);
+        place[3] = (unsigned char)(int)(port % 256);
+        if (pick(4) != 0) {
+            place[4] = 127;
+            place[7] = 1;
+        }
+        *n = pick(20) == 0 ? odd_number() : 16;
+        return (word)place;
+    }
     static char name[40];
     static const char *const at[] = {"/w/s", "/w/t", "/w/d/u"};
     name[0] = (char)(pick(20) == 0 ? (int)pick(256) : 1);
@@ -336,7 +352,7 @@ static void call(word depth) {
         break;
     case 198:
     case 199:
-        a = pick(20) != 0;
+        a = pick(20) == 0 ? small() : 1 + (n == 198 && pick(3) != 0);
         b = pick(20) == 0 ? odd_number() : 1 + 2048 * pick(2) + 524288 * pick(2);
         c = pick(20) == 0;
         d = address();
@@ -345,6 +361,29 @@ static void call(word depth) {
     case 203:
         a = descriptor();
         b = socket_name(&c);
+        break;
+    case 96:
+        a = 0;                    /* at the end of a thread the kernel writes there */
+        break;
+    case 98:
+        a = (word)space + 3 * pick(3);
+        if (pick(9) == 0)
+            a = address();
+        b = pick(9) == 0 ? odd_number() : pick(3) == 0 ? 0 : pick(3) == 0 ? 9 + 256 * pick(2) : 1;
+        c = pick(3) != 0 ? 0 : small();
+        d = pick(3) == 0 ? address() : 0;
+        break;
+    case 158:
+    case 159:
+        a = pick(9) == 0 ? odd_number() : pick(30);
+        b = address();
+        break;
+    case 208:
+        a = descriptor();
+        b = pick(2) == 0 ? 1 : 6;
+        c = pick(3) == 0 ? pick(32) : 1 + pick(2);
+        d = address();
+        e = pick(9) == 0 ? odd_number() : 4;
         break;
     case 201:
     case 210:
@@ -490,7 +529,7 @@ static void call(word depth) {
         break;
     }
     if (n == 63 || n == 64 || n == 73 || n == 101 || n == 133 || n == 260 || n == 203
-        || n == 211 || n == 212 || n == 242 || followed) {
+        || n == 211 || n == 212 || n == 242 || n == 98 || followed) {
         static long soon[4] = {0, 0, 0, 20000};
         signal(SIGALRM, on_signal);
         sigprocmask(SIG_SETMASK, &no_signals, NULL);
@@ -672,7 +711,8 @@ int main(void) {
             chdir("/");
         }
     }
-    sleep(1);
+    /* An end of a connection remembers it for a minute. */
+    sleep(70);
     /* The system still works. */
     int fd = open("/after", O_RDWR | O_CREAT, 0644);
     char buf[6] = "";
