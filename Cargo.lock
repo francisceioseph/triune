@@ -12,6 +12,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tdb"
+version = "0.1.0"
+dependencies = [
+ "tisa",
+ "tos",
+ "tricc",
+ "tvm",
+]
+
+[[package]]
 name = "tdisplay"
 version = "0.1.0"
 

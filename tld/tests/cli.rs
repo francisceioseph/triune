@@ -131,7 +131,7 @@ fn writes_a_map_for_a_debugger() {
     let main = dir.join("main.tob");
     std::fs::write(
         &main,
-        "TRIUNE-OBJECT 1\nsection .text 9 3\nw 0h91 0h91 0h91\nsymbol _start local .text 0\nsymbol __B12 local .text 3\nentry .text 0\nfile a%20b.c\nline .text 0 0 4\nline .text 6 0 5\n",
+        "TRIUNE-OBJECT 1\nsection .text 9 3\nw 0h91 0h91 0h91\nsymbol _start local .text 0\nsymbol __B12x local .text 3\nentry .text 0\nfile a%20b.c\nline .text 0 0 4\nline .text 6 0 5\n",
     )
     .unwrap();
     let other = dir.join("other.tob");
@@ -143,7 +143,7 @@ fn writes_a_map_for_a_debugger() {
     let map = dir.join("map");
     let files = [main.to_str().unwrap(), other.to_str().unwrap()];
     let expected = "TRIUNE-MAP 1
-symbol 19683 _start
+symbol 19683 _start 0
 symbol 19692 f
 file a%20b.c
 line 19683 0 4

@@ -129,3 +129,4 @@ Rules:
 | [0117](0117-the-network-in-the-kernel.md) | IP, UDP and TCP in the kernel, behind the sockets of POSIX | Proposed |
 | [0118](0118-names-and-pages.md) | Ask for names with DNS, and for pages with HTTP/1.1 | Proposed |
 | [0119](0119-names-and-lines-for-a-debugger.md) | Names and lines for a debugger, in a map beside the program | Proposed |
+| [0120](0120-a-debugger-that-goes-back.md) | A debugger outside the machine that goes back in time | Proposed |

@@ -21,7 +21,7 @@ use tisa::{Reg, Tryte, Word};
 use crate::bus::{Bus, Ram, Unbacked};
 use crate::device::{
     Console, Disk, ENABLE, HARTS, Input, InterruptController, MAX_HARTS, Offset, PENDING, Power,
-    Rtc, Source, TIME, TVM_FREQUENCY, Timer, WindowSize, source_mask,
+    Rtc, Source, Storage, TIME, TVM_FREQUENCY, Timer, WindowSize, source_mask,
 };
 use crate::hart::Hart;
 use crate::image::{self, Image};
@@ -301,6 +301,24 @@ pub struct System<R, W> {
     since_poll: u32,
     /// Whether the last step waited in a `WFI`.
     waited: bool,
+    /// What [`System::advance`] counts.
+    events: u64,
+    /// The hart of the last of them.
+    last: usize,
+    /// The round that [`System::advance`] left in its middle.
+    open: Option<Round>,
+}
+
+/// Where a round of several harts is.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    /// How many instructions each may execute.
+    turn: u32,
+    /// Whose turn it is, and how many it has executed.
+    hart: usize,
+    done: u32,
+    /// The most that one has executed.
+    most: u32,
 }
 
 /// How many instructions a hart may execute in its turn, when there are
@@ -369,6 +387,9 @@ impl<R: Input, W: Write> System<R, W> {
             since_sync: 0,
             since_poll: 0,
             waited: false,
+            events: 0,
+            last: 0,
+            open: None,
         })
     }
 
@@ -521,8 +542,9 @@ impl<R: Input, W: Write> System<R, W> {
     /// Returns a host I/O error from the console.
     pub fn step(&mut self) -> io::Result<Option<Stop>> {
         if self.harts.len() > 1 {
-            return self.round(TURN);
+            return self.round(TURN, &mut { u64::MAX });
         }
+        self.events += 1;
         self.board.advance_disk();
         let hart = &mut self.harts[0];
         if core::mem::take(&mut self.board.dma) {
@@ -622,20 +644,34 @@ impl<R: Input, W: Write> System<R, W> {
 
     /// One round of several harts (ADR-0112): each in turn executes up to
     /// `turn` instructions, or up to its `WFI`. `TIME` stands still meanwhile,
-    /// and then moves by as many as the hart that executed most did.
-    fn round(&mut self, turn: u32) -> io::Result<Option<Stop>> {
-        if self.board.power.exit().is_some() {
-            return self.outcome(None); // it has stopped for good
-        }
-        self.board.advance_disk();
-        self.look();
-        let mut most = 0;
-        for i in 0..self.harts.len() {
+    /// and then moves by as many as the hart that executed most did. Stops in
+    /// the middle, to go on at the next call, when `limit` events are over.
+    fn round(&mut self, turn: u32, limit: &mut u64) -> io::Result<Option<Stop>> {
+        let mut round = if let Some(round) = self.open.take() {
+            round
+        } else {
+            if self.board.power.exit().is_some() {
+                return self.outcome(None); // it has stopped for good
+            }
+            self.board.advance_disk();
+            self.look();
             // What the others stored since its last turn may have been to the
             // word that it reserved (spec §8.11).
-            self.harts[i].clear_reservation();
-            let mut done = 0;
-            while done < turn {
+            self.harts[0].clear_reservation();
+            Round {
+                turn,
+                hart: 0,
+                done: 0,
+                most: 0,
+            }
+        };
+        while round.hart < self.harts.len() {
+            let i = round.hart;
+            while round.done < round.turn {
+                if *limit == 0 {
+                    self.open = Some(round);
+                    return Ok(None);
+                }
                 if self.board.touched.get() {
                     self.look();
                 }
@@ -645,13 +681,23 @@ impl<R: Input, W: Write> System<R, W> {
                 }
                 self.parked[i] = false;
                 if hart.pending_interrupt().is_none() {
-                    done += hart.run_blocks(&mut self.board, turn - done);
-                    if done >= turn {
-                        break;
+                    let left = u64::from(round.turn - round.done).min(*limit);
+                    let done = hart.run_blocks(&mut self.board, left as u32);
+                    if done > 0 {
+                        self.last = i;
+                    }
+                    self.events += u64::from(done);
+                    round.done += done;
+                    *limit -= u64::from(done);
+                    if u64::from(done) == left {
+                        continue;
                     }
                 }
                 let (stop, _) = one(hart, &mut self.board);
-                done += 1;
+                self.last = i;
+                self.events += 1;
+                round.done += 1;
+                *limit -= 1;
                 if core::mem::take(&mut self.board.dma) {
                     hart.clear_reservation();
                 }
@@ -659,16 +705,25 @@ impl<R: Input, W: Write> System<R, W> {
                 if stop.is_some() || self.board.touched.get() {
                     let stop = self.outcome(stop)?;
                     if stop.is_some() {
-                        self.steps += u64::from(most.max(done));
+                        self.steps += u64::from(round.most.max(round.done));
                         return Ok(stop);
                     }
                 }
             }
-            most = most.max(done);
+            round.most = round.most.max(round.done);
+            round.done = 0;
+            round.hart += 1;
+            if let Some(next) = self.harts.get_mut(round.hart) {
+                next.clear_reservation();
+            }
         }
         // While all wait, the time goes on as if one did not.
-        let waited = most == 0;
-        let ticks = if waited { turn } else { most };
+        let waited = round.most == 0;
+        if waited {
+            self.events += 1;
+            *limit = limit.saturating_sub(1);
+        }
+        let ticks = if waited { round.turn } else { round.most };
         self.steps += u64::from(ticks);
         self.waited = waited;
         self.poll_host(ticks);
@@ -715,6 +770,7 @@ impl<R: Input, W: Write> System<R, W> {
         }
         let done = hart.run_blocks(&mut self.board, budget as u32);
         self.steps += u64::from(done);
+        self.events += u64::from(done);
         self.since_poll += done;
         match self.realtime {
             None => self.board.timer.advance(done),
@@ -748,6 +804,78 @@ impl<R: Input, W: Write> System<R, W> {
         }
     }
 
+    /// How many events [`System::advance`] and the other ways to run have gone
+    /// through: an instruction of a hart, an interrupt that it takes, or, when
+    /// all of several harts wait, a round.
+    pub const fn events(&self) -> u64 {
+        self.events
+    }
+
+    /// The hart of the last event.
+    pub const fn last_hart(&self) -> usize {
+        self.last
+    }
+
+    /// Runs `count` events, or until the machine stops. Without real time, a
+    /// machine goes through the same states however the events are divided into
+    /// calls, so that a debugger can come back to any of them (ADR-0120).
+    ///
+    /// # Errors
+    ///
+    /// Returns a host I/O error from the console.
+    pub fn advance(&mut self, count: u64) -> io::Result<Option<Stop>> {
+        let mut left = count;
+        while left > 0 {
+            let stop = if self.harts.len() > 1 {
+                self.round(TURN, &mut left)?
+            } else {
+                let before = self.events;
+                // One is left for `step`.
+                self.run_blocks(left - 1);
+                let stop = self.step()?;
+                left -= self.events - before;
+                stop
+            };
+            if stop.is_some() {
+                return Ok(stop);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Another machine in the same state, whose disk is kept in `storage`,
+    /// which holds what that of this one does. It has no cable, and nobody
+    /// moves its pointer.
+    #[must_use]
+    pub fn copy(&self, storage: Option<Box<dyn Storage>>) -> Self
+    where
+        R: Clone,
+        W: Clone,
+    {
+        let b = &self.board;
+        Self {
+            harts: self.harts.clone(),
+            parked: self.parked,
+            board: Board {
+                ram: b.ram.clone(),
+                console: b.console.copy(),
+                timer: b.timer,
+                power: b.power,
+                interrupts: b.interrupts,
+                disk: b.disk.copy(storage),
+                rtc: b.rtc,
+                screen: b.screen.clone(),
+                pointer: b.pointer.copy(),
+                network: b.network.copy(),
+                harts: b.harts,
+                dma: b.dma,
+                touched: b.touched.clone(),
+            },
+            realtime: None,
+            ..*self
+        }
+    }
+
     /// Runs until software writes `EXIT`, a trap cannot be taken, or `limit`
     /// instructions have run.
     ///
@@ -762,7 +890,9 @@ impl<R: Input, W: Write> System<R, W> {
             }
             if self.harts.len() > 1 {
                 let left = limit.map_or(u64::MAX, |limit| limit - self.steps);
-                if let Some(stop) = self.round(left.min(u64::from(TURN)) as u32)? {
+                if let Some(stop) =
+                    self.round(left.min(u64::from(TURN)) as u32, &mut { u64::MAX })?
+                {
                     return Ok(stop);
                 }
                 continue;

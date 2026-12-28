@@ -95,6 +95,16 @@ impl Network {
         }
     }
 
+    /// Another card in the same state, without a cable.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        Self {
+            cable: None,
+            queue: self.queue.clone(),
+            ..*self
+        }
+    }
+
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {

@@ -1568,6 +1568,9 @@ fn pass2(
         files: p1.files.clone(),
         ..Object::default()
     };
+    if let (Some(name), true) = (debug, object.files.is_empty()) {
+        object.files.push(name.to_owned());
+    }
     // The line of a statement in the files that were read, if that is asked for.
     let mut own_line = |i: usize| {
         let name = lines[i].file.as_deref().unwrap_or(debug?);

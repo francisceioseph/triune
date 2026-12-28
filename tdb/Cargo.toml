@@ -1,0 +1,20 @@
+[package]
+name = "tdb"
+description = "A debugger for Triune OS on TVM that goes back in time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tisa.workspace = true
+tricc = { path = "../tricc" }
+tvm = { path = "../tvm" }
+
+[dev-dependencies]
+tos = { path = "../os" }
+
+[lints]
+workspace = true

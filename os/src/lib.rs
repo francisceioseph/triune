@@ -153,9 +153,18 @@ pub fn kernel() -> Result<Image, Vec<String>> {
 ///
 /// As [`kernel`].
 pub fn kernel_with_map() -> Result<(Image, Map), Vec<String>> {
-    let dir = os_dir().join("kernel");
+    kernel_of(&os_dir().join("kernel"))
+}
+
+/// As [`kernel_with_map`], from the sources in `dir`: a changed copy of the kernel's,
+/// as a test or a lesson needs.
+///
+/// # Errors
+///
+/// As [`kernel`].
+pub fn kernel_of(dir: &Path) -> Result<(Image, Map), Vec<String>> {
     let mut inputs = vec![object(&dir.join("start.s"), &[])?];
-    for c in files(&dir, "c")? {
+    for c in files(dir, "c")? {
         inputs.push(object(&c, &[])?);
     }
     // Without floating point: the kernel uses none.

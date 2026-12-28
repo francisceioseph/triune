@@ -238,7 +238,8 @@ A map is ASCII text. Files use the extension `.map`. Addresses are those where t
 | Line | Meaning |
 |------|---------|
 | `TRIUNE-MAP 1` | the header; it MUST be the first line |
-| `symbol` *address* *name* | a label, local or global |
+| `symbol` *address* *name* | a global label |
+| `symbol` *address* *name* *file* | a local label, and the first file of its object; without *file* if the object has none |
 | `file` *path* | a source file, numbered and written as in an object (§12.2) |
 | `line` *address* *file* *line* | the instructions from *address* to that of the next `line` come from this line of this file; line 0 says that their source is not known |
 

@@ -102,6 +102,7 @@ triune/
 ├── tld/                   Rust: the TLD linker
 ├── tricc/                 Rust: the tricc compiler for Tri-C, with its runtime and headers
 ├── tref/                  Rust: a trit-by-trit reference model, the test oracle for TVM
+├── tdb/                   Rust: a debugger for Triune OS that goes back in time
 ├── tdisplay/              Rust: a window for TVM's screen, over the X11 protocol, with only std
 ├── conformance/           Self-checking assembly programs for every base instruction
 ├── firmware/              The firmware of the full platform, in TAS, and example kernels

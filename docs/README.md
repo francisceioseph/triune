@@ -17,6 +17,7 @@ Each makes something with the system, and grows with it.
 1. [A program with a window](tutorial/01-a-program-with-a-window.md)
 2. [Work for three harts](tutorial/02-work-for-three-harts.md)
 3. [Two machines](tutorial/03-two-machines.md)
+4. [Find a bug backwards](tutorial/04-find-a-bug-backwards.md)
 
 ## Architecture
 

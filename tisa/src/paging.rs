@@ -284,6 +284,13 @@ impl Mapping {
     }
 
     /// The physical address of `va`, in the page this mapping was made for,
+    /// whatever accesses it allows: for a debugger.
+    #[must_use]
+    pub fn physical(self, va: Word) -> Option<Word> {
+        Word::new((va.value() + self.delta).into())
+    }
+
+    /// The physical address of `va`, in the page this mapping was made for,
     /// or `None` if `ctx` does not allow an access of `kind`.
     #[must_use]
     #[inline]

@@ -291,6 +291,22 @@ impl<R: Input, W: Write> Console<R, W> {
         }
     }
 
+    /// Another console in the same state.
+    #[must_use]
+    pub fn copy(&self) -> Self
+    where
+        R: Clone,
+        W: Clone,
+    {
+        let input = self.input.borrow();
+        let (rows, columns) = self.size.get();
+        let copy = Self::new(input.reader.clone(), self.output.borrow().clone());
+        copy.input.borrow_mut().next = input.next;
+        copy.size.set(rows, columns);
+        copy.unflushed.set(self.unflushed.get());
+        copy
+    }
+
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {
@@ -773,6 +789,17 @@ impl Disk {
             latency: 0,
             going: None,
             error: None,
+        }
+    }
+
+    /// Another disk in the same state, kept in `storage`, which holds the same
+    /// image.
+    #[must_use]
+    pub fn copy(&self, storage: Option<Box<dyn Storage>>) -> Self {
+        Self {
+            storage,
+            error: None,
+            ..*self
         }
     }
 

@@ -49,6 +49,7 @@ A software implementation of TISA and of two platforms ([spec/09](../../spec/09-
 |------|------|
 | **TAS** | Assembler and disassembler |
 | **TLD** | Linker: combines TRIUNE objects into program images, and leaves out the sections a program cannot reach ([spec/12](../../spec/12-objects-and-linking.md), [ADR-0040](../adr/0040-sections-collection-and-method-pruning.md), [tld/](../../tld/README.md)) |
+| **`tdb`** | Debugger: runs the whole machine inside it, and goes back in its time ([ADR-0120](../adr/0120-a-debugger-that-goes-back.md), [tdb/](../../tdb/README.md)) |
 | **tricc** | The Tri-C compiler, written in Rust, implementing the BiT model and the C ABI of [spec/11](../../spec/11-c-abi.md) ([ADR-0018](../adr/0018-tricc-compiler.md), [ADR-0022](../adr/0022-tricc-design.md), [tricc/](../../tricc/README.md)) |
 | **tobjc** | The compiler of Triune Objective-C to Tri-C, and its runtime `libtobjc` ([tobjc/language.md](../../tobjc/language.md), [ADR-0030](../adr/0030-triune-objective-c.md)) |
 | **tos** | Builds the kernel, the programs and the disk image, and boots them on TVM with `tos run` ([os/README.md](../../os/README.md)) |

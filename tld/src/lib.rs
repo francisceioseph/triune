@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tisa::exec::{Executable, MAX_USES, PAGE, Uses};
 use tisa::image::{Image, Segment};
-use tisa::map::{Line, Map};
+use tisa::map::{Line, Map, Symbol};
 use tisa::notation::Hept;
 use tisa::object::{
     Binding, Entry, MAX_ALIGN, Object, SectionKind, SectionName, SymbolValue, Target, apply,
@@ -456,18 +456,6 @@ pub fn debug_map(inputs: &[Input], bases: &Bases) -> Map {
     let mut files: HashMap<&str, usize> = HashMap::new();
     for (input, bases) in inputs.iter().zip(bases) {
         let o = &input.object;
-        for sym in &o.symbols {
-            // The labels of the compiler's basic blocks say nothing.
-            let block = sym.name.strip_prefix("__B");
-            if block.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
-                continue;
-            }
-            if let SymbolValue::Section(section, offset) = &sym.value
-                && let Some(base) = bases.get(section)
-            {
-                map.symbols.push((base + *offset as i128, sym.name.clone()));
-            }
-        }
         let numbers: Vec<usize> = o
             .files
             .iter()
@@ -478,6 +466,25 @@ pub fn debug_map(inputs: &[Input], bases: &Bases) -> Map {
                 })
             })
             .collect();
+        for sym in &o.symbols {
+            // The labels of the compiler's basic blocks say nothing.
+            let block = sym.name.strip_prefix("__B");
+            if block.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
+                continue;
+            }
+            if let SymbolValue::Section(section, offset) = &sym.value
+                && let Some(base) = bases.get(section)
+            {
+                map.symbols.push(Symbol {
+                    addr: base + *offset as i128,
+                    name: sym.name.clone(),
+                    file: numbers
+                        .first()
+                        .copied()
+                        .filter(|_| sym.binding == Binding::Local),
+                });
+            }
+        }
         // Code without lines does not get those of the code before it.
         for s in &o.sections {
             let first = o.lines.iter().find(|l| l.section == s.name);

@@ -620,6 +620,16 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    /// Another pointer in the same state, to which nobody gives events.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        Self {
+            queue: self.queue.clone(),
+            held: self.held,
+            events: None,
+        }
+    }
+
     /// Whether `offset` is a register.
     #[must_use]
     pub const fn has(offset: Offset) -> bool {

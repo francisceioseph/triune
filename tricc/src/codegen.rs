@@ -72,6 +72,11 @@ const B3_REACH: i64 = 121;
 /// Returns an error if a frame is too large for the immediates of TISA.
 pub fn emit(m: &Module, source: &str, debug: bool) -> Result<String> {
     let mut out = format!("; Compiled by tricc from {source}.\n");
+    if debug {
+        // The first file of the object is its source, whatever comes first in it.
+        let name = crate::lex::quote(source.as_bytes());
+        let _ = writeln!(out, "        .loc    0, {name}");
+    }
     let mut labels = 0;
     let mut constants = Constants::new();
     // Each function and each item of data in a section of its own, so that

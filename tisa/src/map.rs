@@ -10,6 +10,18 @@ use crate::notation::parse_int;
 /// The first line of every map.
 pub const HEADER: &str = "TRIUNE-MAP 1";
 
+/// A label of a linked program.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Symbol {
+    /// Its address.
+    pub addr: i128,
+    /// Its name.
+    pub name: String,
+    /// Of a local one, the index in [`Map::files`] of the first file of its
+    /// object, if that has any. Several files may have local labels of a name.
+    pub file: Option<usize>,
+}
+
 /// Where the lines of a stretch of code begin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Line {
@@ -24,8 +36,8 @@ pub struct Line {
 /// The names and lines of a linked program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Map {
-    /// Every label with its address, sorted.
-    pub symbols: Vec<(i128, String)>,
+    /// The labels, sorted by address.
+    pub symbols: Vec<Symbol>,
     /// The source files.
     pub files: Vec<String>,
     /// The lines, sorted by address; each lasts until the next one.
@@ -90,7 +102,16 @@ impl Map {
             let number = |w: &str| parse_int(w).map_err(|e| at(format!("{w:?}: {e}")));
             match words[..] {
                 [] => {}
-                ["symbol", addr, name] => map.symbols.push((number(addr)?, name.to_owned())),
+                ["symbol", addr, name] => map.symbols.push(Symbol {
+                    addr: number(addr)?,
+                    name: name.to_owned(),
+                    file: None,
+                }),
+                ["symbol", addr, name, file] => map.symbols.push(Symbol {
+                    addr: number(addr)?,
+                    name: name.to_owned(),
+                    file: Some(usize::try_from(number(file)?).unwrap_or(usize::MAX)),
+                }),
                 ["file", name] => map.files.push(file_name(name).map_err(at)?),
                 ["line", addr, file, line] => {
                     let file = usize::try_from(number(file)?).unwrap_or(usize::MAX);
@@ -107,6 +128,14 @@ impl Map {
                 _ => return Err(at(format!("{line:?} is no line of a map"))),
             }
         }
+        let files = map.files.len();
+        if map
+            .symbols
+            .iter()
+            .any(|s| s.file.is_some_and(|f| f >= files))
+        {
+            return Err("a symbol names a file that is not there".to_owned());
+        }
         map.symbols.sort();
         map.lines.sort();
         Ok(map)
@@ -115,18 +144,29 @@ impl Map {
     /// The label at or below `addr`, and how far `addr` is from it.
     #[must_use]
     pub fn symbol(&self, addr: i128) -> Option<(&str, i128)> {
-        let i = self.symbols.partition_point(|(a, _)| *a <= addr);
+        let i = self.symbols.partition_point(|s| s.addr <= addr);
         // Of several at one address, the first by name.
-        let at = self.symbols[..i].last()?.0;
-        let first = self.symbols.partition_point(|(a, _)| *a < at);
-        Some((&self.symbols[first].1, addr - at))
+        let at = self.symbols[..i].last()?.addr;
+        let first = self.symbols.partition_point(|s| s.addr < at);
+        Some((&self.symbols[first].name, addr - at))
     }
 
     /// The address of a label. A local name that several files have gives the
     /// lowest.
     #[must_use]
     pub fn address(&self, name: &str) -> Option<i128> {
-        self.symbols.iter().find(|(_, n)| n == name).map(|s| s.0)
+        self.symbols.iter().find(|s| s.name == name).map(|s| s.addr)
+    }
+
+    /// The address of a label as the code of `file` means it: its own local
+    /// one, or else the global one.
+    #[must_use]
+    pub fn address_in(&self, name: &str, file: &str) -> Option<i128> {
+        let of_name = || self.symbols.iter().filter(|s| s.name == name);
+        of_name()
+            .find(|s| s.file.is_some_and(|f| self.files[f] == file))
+            .or_else(|| of_name().find(|s| s.file.is_none()))
+            .map(|s| s.addr)
     }
 
     /// The source file and line of the instruction at `addr`.
@@ -158,8 +198,12 @@ impl Map {
 impl fmt::Display for Map {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{HEADER}")?;
-        for (addr, name) in &self.symbols {
-            writeln!(f, "symbol {addr} {name}")?;
+        for Symbol { addr, name, file } in &self.symbols {
+            write!(f, "symbol {addr} {name}")?;
+            match file {
+                Some(file) => writeln!(f, " {file}")?,
+                None => writeln!(f)?,
+            }
         }
         for name in &self.files {
             writeln!(f, "file {}", file_word(name))?;
@@ -178,7 +222,13 @@ mod tests {
     #[test]
     fn a_map_is_read_as_it_is_written() {
         let map = Map {
-            symbols: vec![(-3, "low".into()), (30, "a".into()), (30, "b".into())],
+            symbols: [(-3, "low", Some(1)), (30, "a", None), (30, "low", Some(0))]
+                .map(|(addr, name, file)| Symbol {
+                    addr,
+                    name: name.into(),
+                    file,
+                })
+                .into(),
             files: vec!["/x y/é#1%.c".into(), "lib/b.c".into()],
             lines: vec![
                 Line {
@@ -208,7 +258,10 @@ mod tests {
         assert_eq!(Map::parse(&text).unwrap(), map);
         assert_eq!(map.symbol(35), Some(("a", 5)));
         assert_eq!(map.symbol(-4), None);
-        assert_eq!(map.address("b"), Some(30));
+        assert_eq!(map.address("low"), Some(-3));
+        assert_eq!(map.address_in("low", "/x y/é#1%.c"), Some(30));
+        assert_eq!(map.address_in("a", "lib/b.c"), Some(30));
+        assert_eq!(map.address_in("low", "c.c"), None);
         assert_eq!(map.line(29), None);
         assert_eq!(map.line(39), Some(("/x y/é#1%.c", 9)));
         assert_eq!(map.line(100), None);
@@ -227,6 +280,7 @@ mod tests {
             "TRIUNE-MAP 1\nfile a%FF",
             "TRIUNE-MAP 1\nfile a\nline 3 0 -1",
             "TRIUNE-MAP 1\nsymbol x y",
+            "TRIUNE-MAP 1\nsymbol 3 y 0",
             "TRIUNE-MAP 1\nother",
         ] {
             assert!(Map::parse(text).is_err(), "{text:?}");
