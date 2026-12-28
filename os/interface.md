@@ -23,6 +23,7 @@ A program may use up to four shared libraries ([spec §12.6](../spec/12-objects-
 | `/lib/libc` | `0h3400000` (= 1219657095) | the C library |
 | `/lib/libtobjc` | `0h3500000` (= 1234006002) | the runtime of Triune Objective-C, the Foundation and `System` |
 | `/lib/libkit` | `0h3600000` (= 1248354909) | the other library modules |
+| `/lib/libtisa` | `0h3650000` (= 1251012114) | the modules about the machine itself ([ADR-0122](../docs/adr/0122-tisa-explorer-and-logic-lab.md)) |
 
 `execve` maps them with the program. It fails with `ENOEXEC`, and the console says why, if one is not there, is no library, or has not the stamp that the program names. Each process has its own copy of a library's data. A file that is a library or a program in use cannot be written: `ETXTBSY`.
 

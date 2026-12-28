@@ -272,22 +272,12 @@ public func balanced(_ v: tword, _ base: tword) -> TOString {
 
 // 3 to the power n.
 public func powerOfThree(_ n: int) -> tword {
-    tword p = 1;
-    for (int i = 0; i < n; i++) {
-        p = p * 3;
-    }
-    return p;
+    return (tword)1 << n;
 }
 
 // The n lowest trits of v, as a number.
 public func lowTrits(_ v: tword, _ n: int) -> tword {
-    if (n >= 27) {
-        return v;
-    }
-    tword size = powerOfThree(n);
-    tword half = size / 2;
-    tword low = v % size;
-    return low > half ? low - size : low < -half ? low + size : low;
+    return v - (v >> n << n);
 }
 
 // v in n trits moved one to the left: the highest is lost, and 0 comes in.
@@ -302,5 +292,5 @@ public func shiftedRight(_ v: tword) -> tword {
 
 // v without its n lowest trits: n places to the right.
 public func highTrits(_ v: tword, _ n: int) -> tword {
-    return (v - lowTrits(v, n)) / powerOfThree(n);
+    return v >> n;
 }

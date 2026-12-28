@@ -157,7 +157,7 @@ fn state(s: &Session) -> u64 {
 fn a_wrong_value_leads_to_who_wrote_it() {
     let mut d = debugger("planted");
     let said = after(&mut d, &["c 6000000", "type echo hello\\n", "c 9000000"]);
-    has(&said, &["for sh (process 2)"]);
+    has(&said, &["sh (process 2)"]);
     assert!(!said.contains("hello"), "{said}");
     let said = after(&mut d, &["b may_use", "c"]);
     has(

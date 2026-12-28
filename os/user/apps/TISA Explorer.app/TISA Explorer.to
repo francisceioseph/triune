@@ -1,0 +1,35 @@
+// TISA Explorer: instructions as their trits, and a machine that runs them (milestone
+// M31, ADR-0122). Its arguments are paths.
+module Main;
+
+import Document;
+import Explorer;
+import Link;
+import Programs;
+import System;
+import TUI;
+
+class ExplorerProgram : TODocumentProgram {
+    func document(path p: TOString?) -> TODocument? {
+        return TOExplorer(path: p);
+    }
+
+    func opens(_ name: TOString) -> bool {
+        return name.hasSuffix(".tisa");
+    }
+
+    func given(text s: TOString) {
+        TOExplorer w = TOExplorer(path: nil);
+        w.take(s);
+        self.open(document: w);
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("TISA Explorer", arguments) else {
+        return 1;
+    }
+    ExplorerProgram(name: "TISA Explorer", link: link).run(arguments);
+    return 0;
+}

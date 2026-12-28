@@ -868,7 +868,8 @@ fn the_system_disk_has_room() {
 /// kit has grown with bundles, documents and services (ADR-0106 to ADR-0108),
 /// and with the windows that are texts, which took it past 3 100 000 (ADR-0111).
 /// The programs of the network and the pages of HTML took it past 3 300 000
-/// (ADR-0118).
+/// (ADR-0118), and TISA Explorer, Logic Lab and the table of the instructions past
+/// 3 500 000 (ADR-0122).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -880,7 +881,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 3_400_000, "{total} octets");
+    assert!(total < 3_600_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -3054,7 +3055,7 @@ fn services_take_what_is_selected() {
         step(system, b"\x1bs", &[])?;
         // The Trit Inspector starts, and has the number.
         assert_eq!(at(system, 958, 325), look::RAISED);
-        step(system, b"\x1ba25\x1ba", &[(60, 120), (201, 312)])?;
+        step(system, b"\x1ba25\x1ba", &[(60, 120), (201, 336)])?;
         assert_eq!(at(system, 958, 325), look::ACCENT);
         // A filter leaves nothing behind.
         step(system, b"", &[(982, 40), (900, 96)])?;
@@ -3117,7 +3118,7 @@ fn the_desktop_by_keys() {
         "\nmenu \"Workspace\"\n  | File, has more\n",
         "\nwindow \"/\"\n  button \"Back\", off\n",
         "  list: apps/, 1 of 8, has the keys\n    | apps/\n    | bin/\n",
-        "  list \"apps/\": none of 11\n    | Calculator.app\n",
+        "  list \"apps/\": none of 13\n    | Calculator.app\n",
         "\nWorkspace: menu: Edit, has more, 3 of 8\n",
         "\nEdit: window \"Untitled\": changed; text area: Hello\n",
         "\nEdit: menu: Move by Keys, 3 of 5\n",
@@ -3463,13 +3464,13 @@ fn every_control_has_a_name() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     // The server has the keyboard, so the programs come from a script.
     let session = b"cat >all <<'END'\n\
-        for a in Calculator Gallery Librarian Monitor Paint Preferences 'Trit Inspector'; do\n\
+        for a in Calculator Gallery Librarian 'Logic Lab' Monitor Paint Preferences 'TISA Explorer' 'Trit Inspector'; do\n\
         \"/apps/$a.app/$a\" & sleep 25; describe \"$a\"; kill $!; wait\ndone >said\nEND\n\
         windows sh all; cat said; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, _| system.run(Some(4 * LIMIT)));
     assert_eq!(stop, Stop::Exit(0), "{output}");
     let output = output.replace('\r', "");
-    assert_eq!(output.matches("\nwindow \"").count(), 7, "{output}");
+    assert_eq!(output.matches("\nwindow \"").count(), 9, "{output}");
     let kinds = [
         "button",
         "check box",
@@ -3487,6 +3488,56 @@ fn every_control_has_a_name() {
         });
         assert!(!nameless, "{line}\nhas no name in\n{output}");
     }
+}
+
+/// TISA Explorer and Logic Lab (ADR-0122): what they show at first, and after what
+/// a user does to a program and to a circuit.
+#[test]
+fn the_labs_show_what_they_do() {
+    use tvm::screen::PointerEvent;
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"cat >all <<'END'\n\
+        show() { describe \"$1\" | grep -v '^  text: [a-z0-9]* = 0$'; }\n\
+        for a in 'TISA Explorer' 'Logic Lab'; do\n\
+        \"/apps/$a.app/$a\" & sleep 25; show \"$a\"; sleep 70; show \"$a\"; kill $!; wait\ndone\nEND\n\
+        windows sh all >said; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        let press = |system: &mut System<Typed, Vec<u8>>, from: (i64, i64), to: (i64, i64)| {
+            let ((x, y), button) = (from, 1);
+            system.push_pointer(PointerEvent::Press { x, y, button });
+            settle_after(system, 2_000_000)?;
+            let (x, y) = to;
+            system.push_pointer(PointerEvent::Move { x, y });
+            system.push_pointer(PointerEvent::Release { x, y, button });
+            settle_after(system, 6_000_000)
+        };
+        let click = |system: &mut System<Typed, Vec<u8>>, at| press(system, at, at);
+        // The program runs, and one trit makes its last addition a subtraction.
+        system.run(Some(45_000_000))?;
+        keep("labs-explorer", &system.picture());
+        click(system, (690, 303))?; // Run
+        keep("labs-ran", &system.picture());
+        click(system, (240, 142))?; // ADD a1, a1, a0
+        click(system, (903, 405))?; // its t0
+        keep("labs-trit", &system.picture());
+        click(system, (240, 97))?;
+        click(system, (500, 343))?;
+        input.type_in(b"\x1b[F\x7f\x7f4x");
+        settle_after(system, 6_000_000)?;
+        keep("labs-typed", &system.picture());
+        system.run(Some(155_000_000))?;
+        keep("labs-lab", &system.picture());
+        // x and y are 1; and g5 takes from x in place of g2.
+        click(system, (244, 148))?;
+        click(system, (244, 231))?;
+        press(system, (244, 148), (640, 220))?;
+        keep("labs-joined", &system.picture());
+        system.run(Some(system.steps() + 2 * LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    let from = output.find("menu \"").unwrap_or(0);
+    assert_eq!(&output[from..], include_str!("posix/labs.out"));
 }
 
 /// What goes from one program to another (ADR-0100): a file that the mouse drags

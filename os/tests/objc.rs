@@ -415,6 +415,124 @@ fn views_nest_and_pass_keys_on() {
     );
 }
 
+/// The instructions of the module TISA (ADR-0122), against `tisa` and TVM: which
+/// words are one, how each is written and read back, and what it does.
+#[test]
+fn instructions_agree_with_the_architecture() {
+    use tisa::{Instruction, Reg, Word};
+    use tvm::bus::{Bus, Ram};
+    use tvm::hart::Hart;
+
+    /// The numbers of `instructions.to`, from the same seeds.
+    struct Numbers(i64);
+    impl Numbers {
+        fn next(&mut self) -> i64 {
+            self.0 = (self.0 * 1597 + 51_749) % 244_944;
+            self.0 / 8
+        }
+
+        fn number(&mut self) -> Word {
+            let v = match self.next() % 4 {
+                0 => self.next() % 81 - 40,
+                1 => 19_683 + self.next() % 90 - 4,
+                kind => {
+                    let v = self.next() * 124_000_000 + self.next() * 4000 + self.next();
+                    if kind == 2 { v } else { -v }
+                }
+            };
+            Word::wrapping(v.into())
+        }
+    }
+
+    let word = |v: i64| Word::new(v.into()).expect("a word");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/objc/instructions.to");
+    let program = tos::objc_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let (stop, output) = boot_until(&program, b"", 4 * LIMIT);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let (wrong, lines): (Vec<&str>, Vec<&str>) = output.lines().partition(|l| l.starts_with('?'));
+    assert_eq!(lines.len(), 3000);
+    let (mut ran, mut illegal) = (0, 0);
+    for (trial, line) in (0_i64..).zip(lines) {
+        let field: Vec<&str> = line.split('|').collect();
+        let w = word(field[0].parse().expect("a number"));
+        let instruction = Instruction::decode(w);
+        let text = instruction.map_or(String::new(), |i| i.to_string());
+        assert_eq!(field[1], text, "{line}");
+        assert_eq!(
+            field[2],
+            if text.is_empty() { "-" } else { "same" },
+            "{line}"
+        );
+
+        let mut numbers = Numbers(trial);
+        let mut ram = Ram::new(word(19_683), 81);
+        let mut hart = Hart::new(word(19_683));
+        for r in Reg::all() {
+            hart.regs.set(r, numbers.number());
+        }
+        let mut words: Vec<Word> = (1..27).map(|_| numbers.number()).collect();
+        words[0] = word(1 + 200 * 19_683);
+        words.insert(0, w);
+        let trytes = words.iter().flat_map(|w| w.to_trytes());
+        for (at, t) in (19_683..).zip(trytes) {
+            ram.write(word(at), t).expect("memory");
+        }
+        let left_out = instruction.is_ok_and(|i| {
+            let op = i.opcode();
+            op.is_privileged() || op.is_extension_f() || op.mnemonic().contains(".W")
+        });
+        if left_out {
+            assert!(field[3].starts_with("this machine does not run "), "{line}");
+        } else {
+            let cause = hart
+                .step(&mut ram)
+                .map_or_else(|t| t.cause.name(), |()| "ran");
+            assert_eq!(field[3], cause, "{line}");
+            ran += i32::from(cause == "ran");
+            illegal += i32::from(cause == "illegal-instruction");
+        }
+        assert_eq!(field[4], hart.pc().to_string(), "{line}");
+        let trytes = ram.as_slice();
+        let memory = trytes
+            .chunks(3)
+            .map(|t| Word::from_trytes([t[0], t[1], t[2]]));
+        let sum = Reg::all()
+            .map(|r| hart.regs.get(r))
+            .chain(memory)
+            .fold(0_i128, |sum, v| {
+                (sum * 31 + i128::from(v) % 1_000_003) % 1_000_003
+            });
+        assert_eq!(field[5], sum.to_string(), "{line}");
+    }
+    assert!(ran > 1000 && illegal > 150, "{ran} ran, {illegal} illegal");
+    assert_eq!(
+        wrong,
+        [
+            "? add a0, a1, a2: 3841858",
+            "? FOO a0: no instruction is called FOO",
+            "? ADD a0, a1: ADD has the operands rd, rs1, rs2",
+            "? ADDI a0, a1, 7174454: imm15 holds -7174453 to 7174453",
+            "? ADDI a0, q1, 1: q1 is no register for rs1",
+            "? LW a0, a1: imm15(rs1) is wanted, not a1",
+            "? WRAPU a0, a1, 33: a width is 1 to 32 bits, not 33",
+            "? LR.W a0, 3(a1): this address has no offset",
+            "? CSRRS a0, foo, zero: foo is no CSR",
+            "? ECALL a0: ECALL has no operands",
+            "? JAL ra, +0t10: 59887",
+            "? B3 n1,p1, 1,2,-122: offP holds -121 to 121",
+        ]
+    );
+}
+
+/// The gates of the Logic Lab are the instructions, and its circuits come from a text
+/// and go back to it (ADR-0122).
+#[test]
+fn circuits_have_the_values_of_their_gates() {
+    let (stop, output) = run_to("circuits");
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output, include_str!("objc/circuits.expected"));
+}
+
 /// What the Trit Inspector does with a number (ADR-0066), against the
 /// reference model, which works trit by trit.
 #[test]

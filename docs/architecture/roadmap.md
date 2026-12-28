@@ -249,8 +249,8 @@ The terminal versions of `files`, `edit`, `calc` and `snake` exist today. *Statu
 | **Ternary** | | |
 | Trit Inspector | Shows a number in decimal, balanced ternary and heptavintimal; a click on a trit changes it | `trits`, and in `workspace` (M18) |
 | Librarian | Searches and reads the specification and the teaching material inside Triune OS | in `workspace` (M28) |
-| Logic Lab | Connects ternary gates and shows their truth tables | idea |
-| TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | idea |
+| Logic Lab | Connects ternary gates and shows their truth tables | in `workspace` (M31) |
+| TISA Explorer | Assembles an instruction, shows its encoding, and runs it step by step | in `workspace` (M31) |
 | **Play** | | |
 | Paint | Draws pictures with the mouse, and keeps them in PPM | `paint`, and in `workspace` (M20) |
 | Icon Builder | Draws icons as ternary masks | idea |
@@ -439,7 +439,7 @@ These steps need little from the others, and each can come earlier.
 - [x] Lines and names for a debugger: in objects, and in a map beside each program ([ADR-0119](../adr/0119-names-and-lines-for-a-debugger.md))
 - [x] A debugger that goes back in time, [`tdb`](../../tdb/README.md): without real time TVM repeats every run exactly, so the state before any instruction can be found again ([ADR-0120](../adr/0120-a-debugger-that-goes-back.md))
 - [x] A trace of system calls, and counters and samples for each process: `trace`, `profile` and `ps` ([ADR-0121](../adr/0121-traces-counters-and-samples.md))
-- [ ] TISA Explorer and Logic Lab
+- [x] TISA Explorer and Logic Lab, over one module that knows the instructions ([ADR-0122](../adr/0122-tisa-explorer-and-logic-lab.md))
 - [ ] `tas` and `tld` on Triune OS, then a compiler of a small C: the first program built there
 
 **Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it. [Tutorial 4](../tutorial/04-find-a-bug-backwards.md) does it step by step.

@@ -123,6 +123,32 @@ public extension TOString {
         return out.string();
     }
 
+    // The string with capitals in place of the small letters of ASCII.
+    public func uppercased() -> TOString {
+        TOData out = TOData(string: self);
+        for (int i = 0; i < out.count(); i++) {
+            int c = out.octet(at: i);
+            if (c >= 'a' && c <= 'z') {
+                out.set(octet: c - 32, at: i);
+            }
+        }
+        return out.string();
+    }
+
+    // The string without the blanks and tabs at its ends.
+    public func trimmed() -> TOString {
+        const char *p = self.cString();
+        int from = 0;
+        int to = self.length();
+        while (from < to && isspace((unsigned char)p[from])) {
+            from++;
+        }
+        while (to > from && isspace((unsigned char)p[to - 1])) {
+            to--;
+        }
+        return to - from == self.length() ? self : self.substring(from: from, to: to);
+    }
+
     // The string without the new line at its end, if it has one.
     public func hasSuffix(_ end: TOString) -> bool {
         int n = self.length() - end.length();
@@ -177,6 +203,12 @@ public class TOData {
             abort();
         }
         return (unsigned char)store[i];
+    }
+
+    // Puts another octet in place of the one at i, which must be there.
+    public func set(octet c: int, at i: int) {
+        self.octet(at: i);
+        store[i] = (char)c;
     }
 
     // Leaves it empty.

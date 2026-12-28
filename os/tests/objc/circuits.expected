@@ -1,0 +1,16 @@
+the gates are the instructions
+the full adder adds
+SUM x y
+CONS x y
+SUM g1 z
+CONS g1 z
+SUM g2 g4
+
+a gate takes from itself
+no gate is called NAND
+gate 1 has not what it takes from
+a table is -9841 to 9841, not 9842
+nothing is called g2
+TABLE -9841 +1 0
+NEG g1
+

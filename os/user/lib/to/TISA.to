@@ -1,0 +1,1023 @@
+// TISA: the instructions of the machine as numbers and as text, and a small machine
+// that runs them one at a time (milestone M31, ADR-0122).
+//
+// The table below is that of spec §5.2, §6.4, §7.8, §8.10, §8.11 and §13.5: a line
+// for each name, with its opcode, its operands and the value of its field fn. An
+// operand is a letter, which says where in the word it is and how it is written:
+//
+//   d s x   slot A, a register: the result, what is stored, the first compared
+//   a y     slot B, a register
+//   b       slot C, a register
+//   A B C D slots A, B and C and t15 to t17, registers of real numbers
+//   i       imm15            u  imm18            j  imm18, a jump
+//   n z p   the offsets of a B3
+//   M       imm15 and slot B, as imm(rs1)        m  slot B, as (rs1)
+//   w       a width, in fn with the sign of the table's fn
+//   c       a CSR, in imm15
+module TISA;
+
+import Numbers;
+import System;
+
+cimport "stdlib.h";
+cimport "string.h";
+
+private const char *table[18] = {
+    c"ADD 28 dab 0|SUB 29 dab 0|MUL 30 dab 0|MULH 31 dab 0|DIV 32 dab 0|DIV.N 32 dab 1",
+    c"DIV.F 32 dab -1|REM 33 dab 0|REM.N 33 dab 1|REM.F 33 dab -1|CMP 34 dab 0|SH 35 dab 0",
+    c"ADDI -26 dai 0|CMPI -20 dai 0|SHI -19 dai 0|TMIN 55 dab 0|TMAX 56 dab 0|TMUL 57 dab 0",
+    c"TSUM 58 dab 0|TCONS 59 dab 0|TMINI -53 dai 0|TMAXI -52 dai 0|TMULI -51 dai 0",
+    c"TSUMI -50 dai 0|TCONSI -49 dai 0|LT 82 dM 0|LW 84 dM 0|ST -80 sM 0|SW -78 sM 0",
+    c"JAL 109 dj 0|JALR 110 dai 0|B3 111 xynzp 0|LUI 136 du 0|AUIPC 137 du 0",
+    c"BAND 163 dab 0|BOR 164 dab 0|BXOR 165 dab 0|BSH 166 dab 0|WRAPU 167 daw 1",
+    c"WRAPS 167 daw -1|BMULU 168 dabw 1|BMULS 168 dabw -1|BMULH 169 dabw 1|BANDI -161 dai 0",
+    c"BORI -160 dai 0|BXORI -159 dai 0|BSHI -158 dai 0|LO8U 190 dM 0|LO16U 191 dM 0",
+    c"LO32U 193 dM 0|LO8S 188 dM 0|LO16S 187 dM 0|LO32S 185 dM 0|SO8 -188 sM 0",
+    c"SO16 -187 sM 0|SO32 -185 sM 0|LR.W 219 dm 0|SC.W -213 dbm 0|ECALL 244 - 0",
+    c"EBREAK 245 - 0|CSRRW 246 dca 0|CSRRS 247 dca 0|CSRRC 248 dca 0|SRET 249 - 0",
+    c"MRET 250 - 0|WFI 251 - 0|SFENCE.VMA 252 a 0|FADD.D 271 ABC 0|FADD.W 271 ABC 27",
+    c"FSUB.D 272 ABC 0|FSUB.W 272 ABC 27|FMUL.D 273 ABC 0|FMUL.W 273 ABC 27",
+    c"FMA.D 274 ABCD 0|FMA.W 274 ABCD 27|FDIV.D 275 ABC 0|FDIV.W 275 ABC 27",
+    c"FSQRT.D 276 AB 0|FSQRT.W 276 AB 27|FCMP 277 dBC 0|FTOW 278 dB 0|FTOW.N 278 dB 1",
+    c"FTOW.F 278 dB -1|WTOF.D 279 Aa 0|WTOF.W 279 Aa 27|FLW 300 AM 0|FLD 303 AM 0",
+    c"FSW -294 AM 0|FSD -291 AM 0"
+};
+
+// The registers of -13 to 13, and the CSRs (spec §2.2, §7.8).
+private const char *registers[27] = {
+    c"t5", c"t4", c"t3", c"s9", c"s8", c"s7", c"s6", c"s5", c"s4", c"s3", c"s2", c"s1", c"s0", c"zero",
+    c"ra", c"sp", c"gp", c"tp", c"a0", c"a1", c"a2", c"a3", c"a4", c"a5", c"t0", c"t1", c"t2"
+};
+private const char *controls[22] = {
+    c"sstatus", c"sie", c"stvec", c"sscratch", c"sepc", c"scause", c"stval", c"sip", c"satp",
+    c"mstatus", c"medeleg", c"mideleg", c"mie", c"mtvec", c"mscratch", c"mepc", c"mcause",
+    c"mtval", c"mip", c"mhartid", c"cycle", c"instret"
+};
+private const int controlNumbers[22] = {
+    1, 4, 5, 28, 29, 30, 31, 32, 55, 6562, 6563, 6564, 6565, 6566, 6589, 6590, 6591, 6592, 6593, 8749,
+    -4373, -4372
+};
+
+// What no register is.
+public int noRegister = 99;
+
+// One name of the table.
+public class TOOperation {
+    public readonly TOString name;
+    public readonly int code;
+    // Its operands, a letter each.
+    public readonly TOString operands;
+    public readonly int fn;
+    // The slots of three trits that its operands are in: 4 for A, 8 for B, 16 for C
+    // and 32 for fn.
+    readonly int slots;
+
+    init(_ line: TOString) {
+        super.init();
+        TOArray<TOString> part = line.components(separatedBy: " ");
+        _name = part.at(0);
+        _code = atoi(part.at(1).cString());
+        _operands = part.at(2).isEqual("-") ? "" : part.at(2);
+        _fn = atoi(part.at(3).cString());
+        _slots = 0;
+        for (int i = 6; i <= 15; i = i + 3) {
+            if (self.uses(i)) {
+                _slots = _slots | 1 << i / 3;
+            }
+        }
+    }
+
+    // What its operands are called.
+    public func signature() -> TOString {
+        TOString out = "";
+        for (int i = 0; i < _operands.length(); i++) {
+            out = out.appending(i > 0 ? ", " : "").appending(calledOperand(_operands.octet(at: i)));
+        }
+        return out;
+    }
+
+    func has(_ letter: int) -> bool {
+        return strchr(_operands.cString(), letter) != NULL;
+    }
+
+    // Whether its operands use the field at t(place) of so many trits.
+    func uses(_ place: int) -> bool {
+        for (int i = 0; i < _operands.length(); i++) {
+            int c = _operands.octet(at: i);
+            int from = placeOf(c);
+            if (c == 'M' ? place >= 9 : place >= from && place < from + tritsOf(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+private TOArray<TOOperation>? every = nil;
+private TODictionary<TOString, TOOperation>? named = nil;
+// Where in the table each opcode of -364 to 364 begins, counted from 1.
+private short begins[729];
+
+// The whole table.
+public func operations() -> TOArray<TOOperation> {
+    guard let there = every else {
+        TOArray<TOOperation> all = TOArray();
+        TODictionary<TOString, TOOperation> names = TODictionary();
+        for (int i = 0; i < 18; i++) {
+            TOArray<TOString> lines = TOString(cString: table[i]).components(separatedBy: "|");
+            for (int j = 0; j < lines.count(); j++) {
+                TOOperation o = TOOperation(lines.at(j));
+                all.add(o);
+                if (begins[o.code + 364] == 0) {
+                    begins[o.code + 364] = (short)all.count();
+                }
+                names.set(o, forKey: o.name);
+            }
+        }
+        every = all;
+        named = names;
+        return all;
+    }
+    return there;
+}
+
+// The operation of a name in capitals, or nil.
+public func operationNamed(_ name: TOString) -> TOOperation? {
+    operations();
+    return named?.object(forKey: name);
+}
+
+// Where the field of an operand starts, and its trits. M has two: this is that of
+// the immediate.
+public func placeOf(_ letter: int) -> int {
+    switch (letter) {
+    case 'd':
+    case 's':
+    case 'x':
+    case 'A':
+        return 6;
+    case 'a':
+    case 'y':
+    case 'B':
+    case 'm':
+    case 'u':
+    case 'j':
+        return 9;
+    case 'D':
+    case 'w':
+        return 15;
+    case 'z':
+        return 17;
+    case 'p':
+        return 22;
+    default:
+        return 12;
+    }
+}
+
+public func tritsOf(_ letter: int) -> int {
+    switch (letter) {
+    case 'i':
+    case 'M':
+    case 'c':
+        return 15;
+    case 'u':
+    case 'j':
+        return 18;
+    case 'n':
+    case 'z':
+    case 'p':
+        return 5;
+    case 'w':
+        return 12;
+    default:
+        return 3;
+    }
+}
+
+public func calledOperand(_ letter: int) -> TOString {
+    switch (letter) {
+    case 'd':
+        return "rd";
+    case 's':
+    case 'b':
+    case 'y':
+        return "rs2";
+    case 'x':
+    case 'a':
+        return "rs1";
+    case 'A':
+        return "fd";
+    case 'B':
+        return "fs1";
+    case 'C':
+        return "fs2";
+    case 'D':
+        return "fs3";
+    case 'i':
+        return "imm15";
+    case 'u':
+        return "imm18";
+    case 'j':
+        return "offset";
+    case 'n':
+        return "offN";
+    case 'z':
+        return "offZ";
+    case 'p':
+        return "offP";
+    case 'M':
+        return "imm15(rs1)";
+    case 'm':
+        return "(rs1)";
+    case 'w':
+        return "bits";
+    default:
+        return "csr";
+    }
+}
+
+// Trits of w from t(place), as a number.
+public func tritField(_ w: tword, _ place: int, _ count: int) -> tword {
+    return lowTrits(highTrits(w, place), count);
+}
+
+private func field(_ w: tword, _ letter: int) -> int {
+    return (int)tritField(w, placeOf(letter), tritsOf(letter));
+}
+
+// What v adds to a word as the field of an operand.
+public func placed(_ v: tword, _ letter: int) -> tword {
+    return v * powerOfThree(placeOf(letter));
+}
+
+public func registerName(_ n: int) -> TOString {
+    return TOString(cString: registers[n + 13]);
+}
+
+// 1 to 13 as the text p1 to p13 and so on: the number after a letter, or 0.
+private func numberAfter(_ s: TOString) -> int {
+    int n = 0;
+    for (int i = 1; i < s.length(); i++) {
+        int c = s.octet(at: i);
+        if (c < '0' || c > '9' || (i == 1 && c == '0') || i > 2) {
+            return 0;
+        }
+        n = 10 * n + c - '0';
+    }
+    return n <= 13 ? n : 0;
+}
+
+private TODictionary<TOString, TONumber>? numbers = nil;
+
+// The number of a register by either of its names, or noRegister.
+public func registerNumber(_ name: TOString) -> int {
+    TOString s = name.lowercased();
+    if (numbers == nil) {
+        TODictionary<TOString, TONumber> all = TODictionary();
+        for (int i = 0; i < 27; i++) {
+            all.set(TONumber(long: i - 13), forKey: registerName(i - 13));
+        }
+        all.set(TONumber(long: 0), forKey: "r0");
+        for (int i = 1; i <= 13; i++) {
+            all.set(TONumber(long: i), forKey: "p\(i)");
+            all.set(TONumber(long: -i), forKey: "n\(i)");
+        }
+        numbers = all;
+    }
+    guard let n = numbers?.object(forKey: s) else {
+        return noRegister;
+    }
+    return (int)n.longValue;
+}
+
+// The same for the registers of real numbers: f0, f1 to f13 and g1 to g13.
+public func realRegisterNumber(_ name: TOString) -> int {
+    TOString s = name.lowercased();
+    if (s.isEqual("f0")) {
+        return 0;
+    }
+    int c = s.length() > 1 ? s.octet(at: 0) : 0;
+    int n = numberAfter(s);
+    return n == 0 || (c != 'f' && c != 'g') ? noRegister : c == 'f' ? n : -n;
+}
+
+// The number of a CSR, or 0, which none has.
+public func controlNumber(_ name: TOString) -> int {
+    for (int i = 0; i < 22; i++) {
+        if (strcmp(controls[i], name.cString()) == 0) {
+            return controlNumbers[i];
+        }
+    }
+    return 0;
+}
+
+// The name of the CSR n, or nil.
+public func controlName(_ n: int) -> TOString? {
+    for (int i = 0; i < 22; i++) {
+        if (controlNumbers[i] == n) {
+            return TOString(cString: controls[i]);
+        }
+    }
+    return nil;
+}
+
+// Why w is no instruction (spec §5.1), or nil if it is one.
+public func problemOf(_ w: tword) -> TOString? {
+    int code = (int)lowTrits(w, 6);
+    int fn = (int)tritField(w, 15, 12);
+    TOArray<TOOperation> all = operations();
+    int first = begins[code + 364] - 1;
+    if (first < 0) {
+        return "no instruction has the opcode \(code)";
+    }
+    for (int i = first; i < all.count() && all.at(i).code == code; i++) {
+        TOOperation o = all.at(i);
+        if (o.has('c') && controlName(field(w, 'c')) == nil) {
+            return "no CSR has the number \(field(w, 'c'))";
+        }
+        for (int slot = 6; slot < 15; slot = slot + 3) {
+            if ((o.slots & 1 << slot / 3) == 0 && tritField(w, slot, 3) != 0) {
+                return "slot \(slot == 6 ? "A" : slot == 9 ? "B" : "C") is not used, and is not 0";
+            }
+        }
+        if (fits(o, w)) {
+            return nil;
+        }
+    }
+    return "\(fn) has no meaning in fn";
+}
+
+// Whether the field fn of w is one of o.
+private func fits(_ o: TOOperation, _ w: tword) -> bool {
+    int fn = (int)tritField(w, 15, 12);
+    if (o.has('w')) {
+        int bits = o.fn * fn;
+        return bits >= 1 && bits <= 32;
+    }
+    if (o.has('D')) {
+        return (int)tritField(w, 18, 9) * 27 == o.fn;
+    }
+    // Under an immediate there is no fn.
+    return (o.slots & 32) != 0 || fn == o.fn;
+}
+
+// The operation of the instruction w, or nil if it is none.
+public func operationOf(_ w: tword) -> TOOperation? {
+    if (problemOf(w) != nil) {
+        return nil;
+    }
+    int code = (int)lowTrits(w, 6);
+    TOArray<TOOperation> all = operations();
+    int i = begins[code + 364] - 1;
+    while (!fits(all.at(i), w)) {
+        i++;
+    }
+    return all.at(i);
+}
+
+private func signed(_ n: int) -> TOString {
+    return n < 0 ? "\(n)" : "+\(n)";
+}
+
+private func realName(_ n: int) -> TOString {
+    return n < 0 ? "g\(-n)" : "f\(n)";
+}
+
+// An operand of w as it is written.
+public func operandText(_ letter: int, _ w: tword) -> TOString {
+    int v = field(w, letter);
+    switch (letter) {
+    case 'A':
+    case 'B':
+    case 'C':
+    case 'D':
+        return realName(v);
+    case 'i':
+    case 'u':
+        return "\(v)";
+    case 'j':
+    case 'n':
+    case 'z':
+    case 'p':
+        return signed(v);
+    case 'M':
+        return "\(v)(\(registerName((int)tritField(w, 9, 3))))";
+    case 'm':
+        return "(\(registerName(v)))";
+    case 'w':
+        return "\(v < 0 ? -v : v)";
+    case 'c':
+        return controlName(v) ?? "\(v)";
+    default:
+        return registerName(v);
+    }
+}
+
+// The instruction w in assembly language, or nil if it is none.
+public func disassembled(_ w: tword) -> TOString? {
+    guard let o = operationOf(w) else {
+        return nil;
+    }
+    TOString out = o.name;
+    for (int i = 0; i < o.operands.length(); i++) {
+        out = out.appending(i == 0 ? " " : ", ").appending(operandText(o.operands.octet(at: i), w));
+    }
+    return out;
+}
+
+// A field of an instruction word: where it is, what it is called and what it says.
+public class TOInstructionField {
+    public readonly TOString name;
+    public readonly int place;
+    public readonly int trits;
+    public readonly TOString says;
+
+    init(_ n: TOString, place p: int, trits t: int, says s: TOString) {
+        super.init();
+        _name = n;
+        _place = p;
+        _trits = t;
+        _says = s;
+    }
+}
+
+// The fields of w, from the highest: those of its operation, or those of the first
+// one with its opcode if it is no instruction, or slots and fn if there is none.
+public func fieldsOf(_ w: tword) -> TOArray<TOInstructionField> {
+    TOArray<TOOperation> all = operations();
+    int first = begins[(int)lowTrits(w, 6) + 364] - 1;
+    TOOperation? like = operationOf(w) ?? (first < 0 ? nil : (TOOperation?)all.at(first));
+    TOArray<TOInstructionField> out = TOArray();
+    out.add(TOInstructionField("op", place: 0, trits: 6, says: like?.name ?? "none"));
+    TOString operands = like?.operands ?? "";
+    int slots = like?.slots;
+    for (int i = 0; i < operands.length(); i++) {
+        int c = operands.octet(at: i);
+        if (c == 'M') {
+            out.add(TOInstructionField("rs1", place: 9, trits: 3, says: operandText('a', w)));
+            out.add(TOInstructionField("imm15", place: 12, trits: 15, says: operandText('i', w)));
+        } else {
+            out.add(TOInstructionField(c == 'm' ? "rs1" : calledOperand(c), place: placeOf(c), trits: tritsOf(c),
+                                       says: operandText(c, w)));
+        }
+    }
+    for (int i = 2; i <= 5; i++) {
+        if ((slots & 1 << i) == 0) {
+            tword v = tritField(w, 3 * i, i == 5 ? 12 : 3);
+            out.add(TOInstructionField(i == 5 ? "fn" : i == 2 ? "A" : i == 3 ? "B" : "C", place: 3 * i,
+                                       trits: i == 5 ? 12 : 3, says: decimal(v)));
+        }
+    }
+    if (like?.has('D')) {
+        out.add(TOInstructionField("fn", place: 18, trits: 9, says: decimal(tritField(w, 18, 9))));
+    }
+    return out.sorted(by: { (a: TOInstructionField, b: TOInstructionField) -> trit in
+        return b.place <=> a.place;
+    });
+}
+
+// One instruction read from a line of text, with numbers in place of labels: the
+// offsets of jumps count instructions.
+public class TOInstructionReader {
+    // The instruction, or why there is none.
+    public readonly tword word;
+    public readonly TOString? problem;
+
+    public init(_ line: TOString) {
+        super.init();
+        _word = 0;
+        _problem = nil;
+        TOString s = line.trimmed();
+        int end = 0;
+        while (end < s.length() && s.octet(at: end) != ' ') {
+            end++;
+        }
+        TOString name = s.substring(from: 0, to: end).uppercased();
+        guard let o = operationNamed(name) else {
+            _problem = "no instruction is called \(name)";
+            return;
+        }
+        TOString rest = s.substring(from: end, to: s.length()).trimmed();
+        TOArray<TOString> given = TOArray();
+        if (rest.length() > 0) {
+            given = rest.components(separatedBy: ",");
+        }
+        if (given.count() != o.operands.length()) {
+            _problem = o.operands.length() == 0 ? "\(name) has no operands"
+                                                : "\(name) has the operands \(o.signature())";
+            return;
+        }
+        _word = (tword)o.code + (o.has('w') ? 0 : (tword)o.fn * powerOfThree(15));
+        for (int i = 0; i < given.count() && _problem == nil; i++) {
+            self.take(given.at(i).trimmed(), o.operands.octet(at: i), sign: o.fn);
+        }
+    }
+
+    // Adds what an operand says to the word.
+    private func take(_ s: TOString, _ letter: int, sign: int) {
+        switch (letter) {
+        case 'A':
+        case 'B':
+        case 'C':
+        case 'D':
+            self.register(realRegisterNumber(s), s, letter);
+            break;
+        case 'i':
+        case 'u':
+        case 'j':
+        case 'n':
+        case 'z':
+        case 'p':
+            self.number(s, letter);
+            break;
+        case 'w':
+            self.width(s, sign: sign);
+            break;
+        case 'c':
+            if (controlNumber(s.lowercased()) == 0) {
+                _problem = "\(s) is no CSR";
+                return;
+            }
+            _word = _word + placed(controlNumber(s.lowercased()), letter);
+            break;
+        case 'M':
+        case 'm':
+            self.memory(s, letter);
+            break;
+        default:
+            self.register(registerNumber(s), s, letter);
+            break;
+        }
+    }
+
+    private func width(_ s: TOString, sign: int) {
+        TOExpression e = TOExpression(s, base: 10);
+        tword bits = e.value();
+        if (e.problem != nil || bits < 1 || bits > 32) {
+            _problem = "a width is 1 to 32 bits, not \(s)";
+            return;
+        }
+        _word = _word + placed(bits * sign, 'w');
+    }
+
+    private func memory(_ s: TOString, _ letter: int) {
+        int open = 0;
+        while (open < s.length() && s.octet(at: open) != '(') {
+            open++;
+        }
+        if (open >= s.length() || s.octet(at: s.length() - 1) != ')') {
+            _problem = "\(calledOperand(letter)) is wanted, not \(s)";
+            return;
+        }
+        TOString base = s.substring(from: open + 1, to: s.length() - 1).trimmed();
+        self.register(registerNumber(base), base, 'a');
+        TOString before = s.substring(from: 0, to: open).trimmed();
+        if (_problem != nil || before.length() == 0) {
+            return;
+        }
+        if (letter == 'm') {
+            _problem = "this address has no offset";
+            return;
+        }
+        self.number(before, letter);
+    }
+
+    private func register(_ n: int, _ s: TOString, _ letter: int) {
+        if (n == noRegister) {
+            _problem = "\(s) is no register for \(calledOperand(letter))";
+            return;
+        }
+        _word = _word + placed(n, letter);
+    }
+
+    private func number(_ s: TOString, _ letter: int) {
+        TOExpression e = TOExpression(s.hasPrefix("+") ? s.substring(from: 1, to: s.length()) : s, base: 10);
+        tword v = e.value();
+        tword most = (powerOfThree(tritsOf(letter)) - 1) / 2;
+        if (e.problem != nil) {
+            _problem = "\(s) is no number";
+        } else if (v > most || v < -most) {
+            _problem = "\(calledOperand(letter)) holds \(decimal(-most)) to \(decimal(most))";
+        } else {
+            _word = _word + placed(v, letter);
+        }
+    }
+}
+
+// The high word of a product: the digits of base 3^9, as a word holds no more of it.
+private func productDigits(_ a: tword, _ b: tword, _ digit: tword *) {
+    for (int i = 0; i < 6; i++) {
+        digit[i] = 0;
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            digit[i + j] = digit[i + j] + tritField(a, 9 * i, 9) * tritField(b, 9 * j, 9);
+        }
+    }
+    for (int i = 0; i < 5; i++) {
+        tword low = lowTrits(digit[i], 9);
+        digit[i + 1] = digit[i + 1] + (digit[i] - low) / 19683;
+        digit[i] = low;
+    }
+}
+
+private func highOfProduct(_ a: tword, _ b: tword) -> tword {
+    tword digit[6];
+    productDigits(a, b, digit);
+    return digit[3] + digit[4] * 19683 + digit[5] * 387420489;
+}
+
+// v divided by 2 to the power n, rounded down.
+private func halved(_ v: tword, _ n: int) -> tword {
+    for (int i = 0; i < n && i < 64; i++) {
+        v = v < 0 ? (v - 1) / 2 : v / 2;
+    }
+    return v;
+}
+
+// The product divided by 2 to the power n, rounded down: at most 16 places at a
+// time, so that what is left over and a digit fit a word.
+private func highBits(_ a: tword, _ b: tword, _ n: int) -> tword {
+    tword digit[6];
+    productDigits(a, b, digit);
+    while (n > 0) {
+        int k = n > 16 ? 16 : n;
+        tword size = (tword)(1 << k);
+        tword left = 0;
+        for (int i = 5; i >= 0; i--) {
+            tword v = left * 19683 + digit[i];
+            left = wrapped(v, k, false);
+            digit[i] = (v - left) / size;
+        }
+        n = n - k;
+    }
+    tword out = 0;
+    for (int i = 5; i >= 0; i--) {
+        out = out * 19683 + digit[i];
+    }
+    return out;
+}
+
+// v as n bits, without a sign or with one.
+private func wrapped(_ v: tword, _ n: int, _ sign: bool) -> tword {
+    tword size = 1;
+    for (int i = 0; i < n; i++) {
+        size = size * 2;
+    }
+    tword r = v % size;
+    r = r < 0 ? r + size : r;
+    return sign && 2 * r >= size ? r - size : r;
+}
+
+private func shifted(_ v: tword, _ k: tword) -> tword {
+    if (k >= 27 || k <= -27) {
+        return 0;
+    }
+    return k >= 0 ? v * powerOfThree((int)k) : highTrits(v, (int)-k);
+}
+
+private func shiftedBits(_ v: tword, _ k: tword) -> tword {
+    if (k >= 64) {
+        return 0;
+    }
+    if (k < 0) {
+        return halved(v, k < -64 ? 64 : (int)-k);
+    }
+    for (int i = 0; i < (int)k; i++) {
+        v = v + v;
+    }
+    return v;
+}
+
+// The quotient of a and b, rounded as mode says: toward 0, to the nearest for 1,
+// down for -1.
+private func quotient(_ a: tword, _ b: tword, _ mode: int) -> tword {
+    tword q = a / b;
+    tword r = a % b;
+    if (r == 0 || mode == 0) {
+        return q;
+    }
+    tword away = (r < 0) == (b < 0) ? 1 : -1;
+    if (mode < 0) {
+        return away < 0 ? q - 1 : q;
+    }
+    tword half = r < 0 ? -r : r;
+    tword size = b < 0 ? -b : b;
+    return half > size - half ? q + away : q;
+}
+
+// A machine with the registers, a memory of its own and the instructions of the base
+// set and of extension B, which it runs one at a time. Any other stops it, as does an
+// exception.
+public class TOMachine {
+    public readonly tword pc;
+    // How many instructions it ran.
+    public readonly long count;
+    // Why it stopped, or nil.
+    public readonly TOString? stopped;
+    // Where its memory starts, and its trytes.
+    public readonly tword start;
+    public readonly int size;
+    private tword *x;
+    private tryte *memory;
+
+    public init(start s: tword, size n: int) {
+        super.init();
+        _start = s;
+        _size = n;
+        x = (tword *)calloc(27, sizeof(tword));
+        memory = (tryte *)calloc(n, sizeof(tryte));
+        if (!x || !memory) {
+            abort();
+        }
+        self.reset();
+    }
+
+    // Registers at 0, except for the stack, at the end of the memory, which stays.
+    public func reset() {
+        for (int i = 0; i < 27; i++) {
+            x[i] = 0;
+        }
+        x[2 + 13] = _start + _size;
+        _pc = _start;
+        _count = 0;
+        _stopped = nil;
+    }
+
+    public func clearMemory() {
+        for (int i = 0; i < _size; i++) {
+            memory[i] = 0;
+        }
+    }
+
+    public func register(_ n: int) -> tword {
+        return x[n + 13];
+    }
+
+    public func setRegister(_ n: int, _ v: tword) {
+        if (n != 0) {
+            x[n + 13] = v;
+        }
+    }
+
+    public func jump(to a: tword) {
+        _pc = a;
+        _stopped = nil;
+    }
+
+    private func holds(_ a: tword, _ n: int) -> bool {
+        return a >= _start && a <= _start + _size - n;
+    }
+
+    // The word at a, or 0 outside the memory.
+    public func word(at a: tword) -> tword {
+        if (!self.holds(a, 3)) {
+            return 0;
+        }
+        int i = (int)(a - _start);
+        return (tword)memory[i] + (tword)memory[i + 1] * 19683 + (tword)memory[i + 2] * 387420489;
+    }
+
+    public func setWord(at a: tword, _ v: tword) {
+        if (self.holds(a, 3)) {
+            for (int k = 0; k < 3; k++) {
+                memory[(int)(a - _start) + k] = (tryte)tritField(v, 9 * k, 9);
+            }
+        }
+    }
+
+    // Stops it, and changes nothing else.
+    private func stop(_ why: TOString) -> bool {
+        _stopped = why;
+        return false;
+    }
+
+    // Runs one instruction, and says whether it did.
+    public func step() -> bool {
+        if (_stopped != nil) {
+            return false;
+        }
+        if (!self.holds(_pc, 3)) {
+            return self.stop("instruction-access-fault");
+        }
+        tword w = self.word(at: _pc);
+        guard let o = operationOf(w) else {
+            return self.stop("illegal-instruction");
+        }
+        if (!self.run(o, w)) {
+            return false;
+        }
+        _count++;
+        return true;
+    }
+
+    private func run(_ o: TOOperation, _ w: tword) -> bool {
+        int d = (int)tritField(w, 6, 3);
+        tword a = self.register((int)tritField(w, 9, 3));
+        tword b = self.register((int)tritField(w, 12, 3));
+        tword imm = tritField(w, 12, 15);
+        int bits = (int)tritField(w, 15, 12);
+        bits = bits < 0 ? -bits : bits;
+        if (o.has('i')) {
+            b = imm;
+        }
+        tword next = _pc + 3;
+        tword v = 0;
+        unsigned int p = 0;
+        int place = 0;
+        switch (o.code) {
+        case 28:
+        case -26:
+            v = a + b;
+            break;
+        case 29:
+            v = a - b;
+            break;
+        case 30:
+            v = a * b;
+            break;
+        case 31:
+            v = highOfProduct(a, b);
+            break;
+        case 32:
+        case 33:
+            if (b == 0) {
+                return self.stop("integer-divide-by-zero");
+            }
+            v = quotient(a, b, o.fn);
+            if (o.code == 33) {
+                v = a - v * b;
+            }
+            break;
+        case 34:
+        case -20:
+            v = a < b ? -1 : a > b ? 1 : 0;
+            break;
+        case 35:
+        case -19:
+            v = shifted(a, b);
+            break;
+        case 55:
+        case -53:
+            v = __builtin_tmin(a, b);
+            break;
+        case 56:
+        case -52:
+            v = __builtin_tmax(a, b);
+            break;
+        case 57:
+        case -51:
+            v = __builtin_tmul(a, b);
+            break;
+        case 58:
+        case -50:
+            v = __builtin_tsum(a, b);
+            break;
+        case 59:
+        case -49:
+            v = __builtin_tcons(a, b);
+            break;
+        case 109:
+            v = _pc + 3;
+            next = _pc + 3 * tritField(w, 9, 18);
+            break;
+        case 110:
+            next = a + b;
+            if (next % 3 != 0) {
+                return self.stop("instruction-address-misaligned");
+            }
+            v = _pc + 3;
+            break;
+        case 111:
+            place = self.register(d) < a ? 12 : self.register(d) > a ? 22 : 17;
+            _pc = _pc + 3 * tritField(w, place, 5);
+            return true;
+        case 136:
+            v = tritField(w, 9, 18) * 19683;
+            break;
+        case 137:
+            v = _pc + tritField(w, 9, 18) * 19683;
+            break;
+        case 163:
+        case -161:
+            v = (tword)((long)a & (long)b);
+            break;
+        case 164:
+        case -160:
+            v = (tword)((long)a | (long)b);
+            break;
+        case 165:
+        case -159:
+            v = (tword)((long)a ^ (long)b);
+            break;
+        case 166:
+        case -158:
+            v = shiftedBits(a, b);
+            break;
+        case 167:
+            v = wrapped(a, bits, o.fn < 0);
+            break;
+        case 168:
+            p = (unsigned int)wrapped(a, 32, false) * (unsigned int)wrapped(b, 32, false);
+            v = wrapped((tword)p, bits, o.fn < 0);
+            break;
+        case 169:
+            v = highBits(a, b, bits);
+            break;
+        case 244:
+            return self.stop("environment-call");
+        case 245:
+            return self.stop("breakpoint");
+        default:
+            if (!o.has('M') || o.has('A')) {
+                return self.stop("this machine does not run \(o.name)");
+            }
+            if (o.code < 0) {
+                if (!self.store(o.code, self.register(d), at: a + imm)) {
+                    return false;
+                }
+                _pc = next;
+                return true;
+            }
+            if (!self.load(o.code, at: a + imm, into: &v)) {
+                return false;
+            }
+            break;
+        }
+        self.setRegister(d, v);
+        _pc = next;
+        return true;
+    }
+
+    // How many trytes a load or a store of a code moves.
+    private func trytes(_ code: int) -> int {
+        switch (code) {
+        case 84:
+        case -78:
+            return 3;
+        case 191:
+        case 187:
+        case -187:
+            return 2;
+        case 193:
+        case 185:
+        case -185:
+            return 4;
+        default:
+            return 1;
+        }
+    }
+
+    private func load(_ code: int, at a: tword, into out: tword *) -> bool {
+        int n = self.trytes(code);
+        if (code == 84 && a % 3 != 0) {
+            return self.stop("load-address-misaligned");
+        }
+        if (!self.holds(a, n)) {
+            return self.stop("load-access-fault");
+        }
+        int i = (int)(a - _start);
+        if (code == 84 || code == 82) {
+            *out = code == 84 ? self.word(at: a) : (tword)memory[i];
+            return true;
+        }
+        tword v = 0;
+        for (int k = n - 1; k >= 0; k--) {
+            if (memory[i + k] < 0 || memory[i + k] > 255) {
+                return self.stop("invalid-octet");
+            }
+            v = v * 256 + memory[i + k];
+        }
+        *out = code < 190 ? wrapped(v, 8 * n, true) : v;
+        return true;
+    }
+
+    private func store(_ code: int, _ v: tword, at a: tword) -> bool {
+        int n = self.trytes(code);
+        if (code == -78 && a % 3 != 0) {
+            return self.stop("store-address-misaligned");
+        }
+        if (!self.holds(a, n)) {
+            return self.stop("store-access-fault");
+        }
+        int i = (int)(a - _start);
+        if (code == -78) {
+            self.setWord(at: a, v);
+        } else if (code == -80) {
+            memory[i] = (tryte)lowTrits(v, 9);
+        } else {
+            tword left = wrapped(v, 8 * n, false);
+            for (int k = 0; k < n; k++) {
+                memory[i + k] = (tryte)(left % 256);
+                left = left / 256;
+            }
+        }
+        return true;
+    }
+
+    func dealloc() {
+        free(x);
+        free(memory);
+    }
+}

@@ -1,0 +1,63 @@
+// The gates and the circuits of the Logic Lab (ADR-0122), for the test to compare with
+// the instructions of the machine and with a sum.
+module Main;
+
+import Circuit;
+import Numbers;
+import System;
+
+func main() -> int {
+    // Each gate on each two values: the operators, and the table of the gate.
+    TOArray<TOString> names = gateNames();
+    bool right = true;
+    for (int k = 0; k < names.count(); k++) {
+        do {
+            TOCircuit c = try readCircuit("\(names.at(k)) x\(k == 5 ? "" : " y")");
+            for (int a = -1; a <= 1; a++) {
+                for (int b = -1; b <= 1; b++) {
+                    tword x = (tword)a;
+                    tword y = (tword)b;
+                    c.setInput(0, x);
+                    c.setInput(1, y);
+                    tword want = k == 0 ? __builtin_tmin(x, y) : k == 1 ? __builtin_tmax(x, y)
+                                 : k == 2 ? __builtin_tmul(x, y) : k == 3 ? __builtin_tsum(x, y)
+                                 : k == 4 ? __builtin_tcons(x, y) : -x;
+                    right = right && c.value(6) == want && lowTrits(c.table(of: 6) >> 3 * a + b + 4, 1) == want;
+                }
+            }
+        } catch let e {
+            "\(names.at(k)): \(e.description())".print();
+        }
+    }
+    (right ? "the gates are the instructions" : "a gate is wrong").print();
+
+    // Three trits added.
+    do {
+        TOCircuit c = try readCircuit("SUM x y\nCONS x y\nSUM g1 z\nCONS g1 z\nSUM g2 g4\n");
+        right = true;
+        for (int i = 0; i < 27; i++) {
+            int x = i % 3 - 1;
+            int y = i / 3 % 3 - 1;
+            int z = i / 9 - 1;
+            c.setInput(0, (tword)x);
+            c.setInput(1, (tword)y);
+            c.setInput(2, (tword)z);
+            right = right && (int)(c.value(8) + 3 * c.value(10)) == x + y + z;
+        }
+        (right ? "the full adder adds" : "the full adder is wrong").print();
+        c.text().print();
+    } catch let e {
+        e.description().print();
+    }
+    TOArray<TOString> texts = ["MIN g2 x\nMAX x g1", "NAND x y", "MIN x", "TABLE 9842 x y", "MIN x g2",
+                               "TABLE -9841 +1 0\nNEG g1\n# a comment\n"];
+    for (int i = 0; i < texts.count(); i++) {
+        do {
+            TOCircuit c = try readCircuit(texts.at(i));
+            c.text().print();
+        } catch let e {
+            e.description().print();
+        }
+    }
+    return 0;
+}

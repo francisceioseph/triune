@@ -1,0 +1,338 @@
+// Explorer: a window that shows instructions as what they are, words of 27 trits, and
+// runs them one at a time (milestone M31, ADR-0122).
+//
+// It holds a short program. The chosen instruction is there as text and as its fields,
+// and each can be changed: typing the text sets the trits, and a click on a trit says
+// what the word is now. The program runs in a machine of its own (module TISA), so that
+// nothing it does can go wrong elsewhere.
+module Explorer;
+
+import Document;
+import Numbers;
+import System;
+import TISA;
+import TUI;
+import Views;
+
+cimport "stdlib.h";
+
+// Where the program starts, as every program does (spec §12.4), and the machine's memory.
+private tword origin = 19683;
+private int memorySize = 729;
+private int mostInstructions = 81;
+// How many instructions a click on Run runs at most.
+private int stretch = 2000;
+
+private TOString example = "ADDI a0, zero, 10\nADDI a1, zero, 0\nADD a1, a1, a0\nADDI a0, a0, -1\nB3 a0, zero, +1, +1, -2\nECALL\n";
+
+public class TOExplorer : TOTextDocument {
+    private TOArray<TONumber> program;
+    private TOMachine machine;
+    private int chosen;
+    // The text of the chosen instruction, as it was typed, and why it is none.
+    private TOString typed;
+    private TOString problem;
+    private TOString message;
+    // What was wrong with the line that was read last.
+    private TOString wrong;
+    // The registers before the last time that the machine ran.
+    private tword *before;
+
+    public init(path p: TOString?) {
+        super.init(title: "Untitled", drafts: ".explorer");
+        program = TOArray();
+        machine = TOMachine(start: origin, size: memorySize);
+        chosen = 0;
+        typed = "";
+        problem = "";
+        message = "";
+        before = (tword *)calloc(27, sizeof(tword));
+        if (!before) {
+            abort();
+        }
+        try? self.take(text: example);
+        self.begin(path: p);
+        self.load();
+        self.choose(0);
+    }
+
+    func dealloc() {
+        free(before);
+    }
+
+    // What a document says.
+
+    // An instruction in each line; a word that is none is a .word.
+    public func text() -> TOString {
+        TOString out = "";
+        for (int i = 0; i < program.count(); i++) {
+            out = out.appending(self.line(i)).appending("\n");
+        }
+        return out;
+    }
+
+    public func take(text t: TOString) throws {
+        TOArray<TONumber> next = TOArray();
+        TOArray<TOString> lines = t.components(separatedBy: "\n");
+        for (int i = 0; i < lines.count(); i++) {
+            TOString s = lines.at(i).components(separatedBy: ";").at(0).trimmed();
+            if (s.length() == 0) {
+                continue;
+            }
+            tword w = self.read(s);
+            TOString why = wrong;
+            if (why.length() == 0 && next.count() == mostInstructions) {
+                why = "only \(mostInstructions) instructions fit";
+            }
+            if (why.length() > 0) {
+                throw TOError(message: "line \(i + 1): \(why)");
+            }
+            next.add(TONumber(long: (long)w));
+        }
+        if (next.count() == 0) {
+            next.add(TONumber(long: (long)nop()));
+        }
+        program = next;
+        if (machine != nil) {
+            self.load();
+            self.choose(chosen < program.count() ? chosen : program.count() - 1);
+        }
+    }
+
+    public func ending() -> TOString {
+        return ".tisa";
+    }
+
+    public func say(_ s: TOString) {
+        message = s;
+        self.changed();
+    }
+
+    public func size() -> TOString {
+        return "Saved \(program.count()) instructions";
+    }
+
+    // The program.
+
+    private func word(_ i: int) -> tword {
+        return (tword)program.at(i).longValue;
+    }
+
+    private func line(_ i: int) -> TOString {
+        return disassembled(self.word(i)) ?? ".word \(decimal(self.word(i)))";
+    }
+
+    // The word that a line is; wrong says why it is none, or nothing.
+    private func read(_ s: TOString) -> tword {
+        if (s.lowercased().hasPrefix(".word ")) {
+            TOExpression e = TOExpression(s.substring(from: 6), base: 10);
+            tword v = e.value();
+            wrong = e.problem ?? "";
+            return v;
+        }
+        TOInstructionReader r = TOInstructionReader(s);
+        wrong = r.problem ?? "";
+        return r.word;
+    }
+
+    // Shows the instruction that a text of another program says, or the word that its
+    // number is.
+    public func take(_ s: TOString) {
+        TOString t = s.components(separatedBy: "\n").at(0).trimmed();
+        TOExpression e = TOExpression(t, base: 10);
+        tword v = e.value();
+        self.type(e.problem == nil ? ".word ".appending(decimal(v)) : t);
+        if (e.problem == nil) {
+            self.choose(chosen);
+        }
+    }
+
+    func choose(_ i: int) {
+        if (i < 0 || i >= program.count()) {
+            return;
+        }
+        chosen = i;
+        typed = self.line(i);
+        problem = problemOf(self.word(i)) ?? "";
+        self.changed();
+    }
+
+    // Takes the text as the chosen instruction if it is one, and keeps it as it was
+    // typed.
+    func type(_ s: TOString) {
+        tword w = self.read(s.trimmed());
+        TOString why = wrong;
+        if (why.length() == 0) {
+            self.set(w, key: "text \(chosen)");
+        }
+        typed = s;
+        problem = why;
+        self.changed();
+    }
+
+    private func set(_ w: tword, key: TOString) {
+        TOString was = self.text();
+        program.remove(at: chosen);
+        program.insert(TONumber(long: (long)w), at: chosen);
+        machine.setWord(at: origin + 3 * chosen, w);
+        self.changed("Change", key: key, from: was);
+    }
+
+    // Puts v in the trits of the chosen word from t(place) on.
+    func setField(_ place: int, _ trits: int, _ v: tword) {
+        tword w = self.word(chosen);
+        self.set(w + ((v - tritField(w, place, trits)) << place), key: "");
+        self.choose(chosen);
+    }
+
+    func add() {
+        if (program.count() == mostInstructions) {
+            self.say("No more than \(mostInstructions) instructions fit");
+            return;
+        }
+        TOString was = self.text();
+        program.insert(TONumber(long: (long)nop()), at: chosen + 1);
+        self.load();
+        self.choose(chosen + 1);
+        self.changed("Add", key: "", from: was);
+    }
+
+    func removeChosen() {
+        if (program.count() == 1) {
+            return;
+        }
+        TOString was = self.text();
+        program.remove(at: chosen);
+        self.load();
+        self.choose(chosen < program.count() ? chosen : chosen - 1);
+        self.changed("Remove", key: "", from: was);
+    }
+
+    // The machine.
+
+    private func keepRegisters() {
+        for (int i = 0; i < 27; i++) {
+            before[i] = machine.register(i - 13);
+        }
+    }
+
+    // Puts the program in a machine that is as new.
+    func load() {
+        machine.clearMemory();
+        machine.reset();
+        for (int i = 0; i < program.count(); i++) {
+            machine.setWord(at: origin + 3 * i, self.word(i));
+        }
+        self.keepRegisters();
+        message = "";
+        self.changed();
+    }
+
+    // Runs at most n instructions, and says how it went.
+    func run(_ n: int) {
+        if (machine.stopped != nil) {
+            self.load();
+        }
+        self.keepRegisters();
+        for (int i = 0; i < n && machine.step(); i++) {
+        }
+        TOString ran = machine.count == 1 ? "1 instruction ran" : "\(machine.count) instructions ran";
+        tword at = (machine.pc - origin) / 3;
+        if (machine.stopped != nil) {
+            message = "\(ran), and it stopped: \(machine.stopped ?? "")";
+        } else {
+            message = n > 1 ? "\(ran), and it still runs" : ran;
+        }
+        if (at >= 0 && at < program.count()) {
+            self.choose((int)at);
+        }
+        self.changed();
+    }
+
+    // What the window shows.
+
+    private func registerTexts() -> TOArray<TONode> {
+        TOArray<TONode> out = TOArray();
+        for (int row = 0; row < 9; row++) {
+            for (int column = 0; column < 3; column++) {
+                // zero to a3, then a4 to s2, then s3 to s9 and t3 to t5: the program's own
+                // come first.
+                int k = 9 * column + row;
+                int n = k <= 13 ? k : 13 - k;
+                tword v = machine.register(n);
+                TOText t = TOText("\(registerName(n)) = \(decimal(v))");
+                out.add((v != before[n + 13] ? t.strong() : v == 0 ? t.quiet() : t).fillAcross());
+            }
+        }
+        return out;
+    }
+
+    private func fields() -> TONode {
+        TOArray<TONode> out = TOArray();
+        TOArray<TOInstructionField> all = fieldsOf(self.word(chosen));
+        for (int i = 0; i < all.count(); i++) {
+            TOInstructionField f = all.at(i);
+            tword v = tritField(self.word(chosen), f.place, f.trits);
+            int place = f.place;
+            int trits = f.trits;
+            out.add(TOVStack([
+                TOText("\(f.name), t\(place)").quiet(),
+                TOTrits(v, count: trits, changed: { [weak self] (n: tword) in
+                    self?.setField(place, trits, n);
+                }).called(f.name),
+                TOText(f.says).strong()
+            ]).spacing(1).key("\(place) \(trits)"));
+        }
+        return TOHStack(out).spacing(3);
+    }
+
+    public func menuItems() -> TOArray<TOMenuItem> {
+        return [self.fileMenu(), TOMenuItem(title: "Edit", items: self.undoItems())];
+    }
+
+    public func body() -> TONode {
+        TOArray<TOString> lines = TOArray();
+        tword at = (machine.pc - origin) / 3;
+        for (int i = 0; i < program.count(); i++) {
+            lines.add("\(i == (int)at ? "> " : "")\(self.line(i))");
+        }
+        TOString w = balanced(self.word(chosen), 27);
+        TOArray<TONode> out = TOArray();
+        TONode? strip = self.choice();
+        if (strip != nil) {
+            out.add((TONode)strip);
+        }
+        out.add(TOHStack([
+            TOVStack([
+                TORows(lines, selected: chosen).lines(9).changed({ [weak self] (i: int) in
+                    self?.choose(i);
+                }).called("Program").width(34),
+                TOHStack([
+                    TOPush("Add", action: { [weak self] () in self?.add(); }),
+                    TOPush("Remove", action: { [weak self] () in self?.removeChosen(); })
+                        .enabled(program.count() > 1)
+                ]).spacing(2)
+            ]).spacing(2),
+            TOVStack([
+                TOGrid(columns: 3, self.registerTexts()).spacing(1).fillAcross(),
+                TOHStack([
+                    TOPush("Step", action: { [weak self] () in self?.run(1); }),
+                    TOPush("Run", action: { [weak self] () in self?.run(stretch); }).primary(),
+                    TOPush("Reset", action: { [weak self] () in self?.load(); })
+                ]).spacing(2)
+            ]).spacing(2).fillAcross()
+        ]).spacing(4));
+        out.add(TOForm([
+            TOLabeled("Instruction", TOField(typed, changed: { [weak self] (t: TOString) in self?.type(t); }))
+        ]));
+        out.add(self.fields());
+        out.add(TOText(problem.length() > 0 ? problem : "0h\(w), which is \(decimal(self.word(chosen)))").fillAcross());
+        out.add(TOText(message).quiet().fillAcross());
+        return TOVStack(out).spacing(3);
+    }
+}
+
+// ADDI zero, zero, 0.
+private func nop() -> tword {
+    return TOInstructionReader("ADDI zero, zero, 0").word;
+}

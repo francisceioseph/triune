@@ -40,15 +40,6 @@ private func blanks(_ line: TOString) -> int {
     return i;
 }
 
-private func trimmed(_ s: TOString) -> TOString {
-    int a = blanks(s);
-    int b = s.length();
-    while (b > a && (s.octet(at: b - 1) == ' ' || s.octet(at: b - 1) == '\t')) {
-        b--;
-    }
-    return s.substring(from: a, to: b);
-}
-
 // How many octets the marker of a list item takes, with the blank after it, or 0.
 private func markerLength(_ s: TOString) -> int {
     int n = s.length();
@@ -105,7 +96,7 @@ private func isTableRule(_ s: TOString) -> bool {
 // What a link to a heading with these words names.
 public func markdownAnchor(_ words: TOString) -> TOString {
     TOData out = TOData(string: "");
-    const char *s = trimmed(words).cString();
+    const char *s = words.trimmed().cString();
     int n = (int)strlen(s);
     int i = 0;
     while (i < n) {
@@ -322,7 +313,7 @@ class Marks {
 // The cells of a line of a table.
 private func cells(_ line: TOString) -> TOArray<TOString> {
     TOArray<TOString> out = TOArray();
-    TOString s = trimmed(line);
+    TOString s = line.trimmed();
     int i = s.hasPrefix("|") ? 1 : 0;
     int from = i;
     bool code = false;
@@ -333,12 +324,12 @@ private func cells(_ line: TOString) -> TOArray<TOString> {
         } else if (c == '`') {
             code = !code;
         } else if (c == '|' && !code) {
-            out.add(trimmed(s.substring(from: from, to: i)));
+            out.add(s.substring(from: from, to: i).trimmed());
             from = i + 1;
         }
     }
     if (from < s.length()) {
-        out.add(trimmed(s.substring(from: from)));
+        out.add(s.substring(from: from).trimmed());
     }
     return out;
 }
@@ -370,7 +361,7 @@ class Reader {
 
     private func heading(_ line: TOString, _ level: int, _ quotes: int) {
         TOPageBlock b = self.block(pageText, 0, quotes);
-        TOString text = trimmed(line.substring(from: level + 1));
+        TOString text = line.substring(from: level + 1).trimmed();
         bool large = level == 1;
         // The large letters are only those of ASCII.
         for (int i = 0; i < text.length(); i++) {
@@ -414,7 +405,7 @@ class Reader {
         int i = 0;
         while (i < n) {
             TOString s = without(lines.at(i), 3);
-            if (trimmed(s).length() == 0) {
+            if (s.trimmed().length() == 0) {
                 i++;
             } else if (s.hasPrefix("```")) {
                 int in = blanks(lines.at(i));
@@ -455,7 +446,7 @@ class Reader {
             } else if (markerLength(s) > 0) {
                 i = self.item(lines, i, indent, quotes);
             } else {
-                i = self.paragraph(lines, i, indent, quotes, marker: nil, first: trimmed(s));
+                i = self.paragraph(lines, i, indent, quotes, marker: nil, first: s.trimmed());
             }
         }
     }
@@ -465,7 +456,7 @@ class Reader {
         TOPageBlock b = self.block(pageCode, indent, quotes);
         int end = i;
         for (int k = i; k < lines.count(); k++) {
-            bool empty = trimmed(lines.at(k)).length() == 0;
+            bool empty = lines.at(k).trimmed().length() == 0;
             if (!empty && blanks(lines.at(k)) < 4) {
                 break;
             }
@@ -481,7 +472,7 @@ class Reader {
     func readPlain(_ lines: TOArray<TOString>) {
         int i = 0;
         while (i < lines.count()) {
-            if (trimmed(lines.at(i)).length() == 0) {
+            if (lines.at(i).trimmed().length() == 0) {
                 i++;
                 continue;
             }
@@ -489,11 +480,11 @@ class Reader {
                 i = self.indented(lines, i, 0, 0);
                 continue;
             }
-            TOData text = TOData(string: trimmed(lines.at(i)));
+            TOData text = TOData(string: lines.at(i).trimmed());
             i++;
-            while (i < lines.count() && trimmed(lines.at(i)).length() > 0 && blanks(lines.at(i)) < 4) {
+            while (i < lines.count() && lines.at(i).trimmed().length() > 0 && blanks(lines.at(i)) < 4) {
                 text.append(string: " ");
-                text.append(string: trimmed(lines.at(i)));
+                text.append(string: lines.at(i).trimmed());
                 i++;
             }
             self.block(pageText, 0, 0).add(text.string(), style: 0, link: nil);
@@ -505,12 +496,12 @@ class Reader {
                            marker m: TOString?, first s: TOString) -> int {
         TOData text = TOData(string: s);
         i++;
-        while (i < lines.count() && !self.starts(trimmed(lines.at(i)))) {
+        while (i < lines.count() && !self.starts(lines.at(i).trimmed())) {
             // Two blanks at the end of a line end it.
             int n = lines.at(i - 1).length();
             bool ends = n > 2 && lines.at(i - 1).octet(at: n - 1) == ' ' && lines.at(i - 1).octet(at: n - 2) == ' ';
             text.append(string: ends ? "\n" : " ");
-            text.append(string: trimmed(lines.at(i)));
+            text.append(string: lines.at(i).trimmed());
             i++;
         }
         self.words(text.string(), indent, quotes, marker: m);
@@ -526,7 +517,7 @@ class Reader {
         int deep = start + length;
         bool bullet = length == 2 && !(s.octet(at: 0) >= '0' && s.octet(at: 0) <= '9');
         TOString marker = bullet ? (indent % 2 == 0 ? "•" : "-") : s.substring(from: 0, to: length - 1);
-        TOString text = trimmed(s.substring(from: length));
+        TOString text = s.substring(from: length).trimmed();
         if (text.hasPrefix("[ ] ") || text.hasPrefix("[x] ")) {
             marker = text.substring(from: 0, to: 3);
             text = text.substring(from: 4);
@@ -535,7 +526,7 @@ class Reader {
         int next = self.paragraph(lines, i, indent + 1, quotes, marker: marker, first: text);
         while (next < lines.count()) {
             TOString l = lines.at(next);
-            if (trimmed(l).length() > 0 && blanks(l) < deep && blanks(l) <= start) {
+            if (l.trimmed().length() > 0 && blanks(l) < deep && blanks(l) <= start) {
                 break;
             }
             in.add(without(l, blanks(l) < deep ? blanks(l) : deep));

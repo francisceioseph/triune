@@ -1,0 +1,100 @@
+// The instructions of the module TISA (ADR-0122), for the test to compare with the
+// architecture's own: a line for each, with the word, what it is in assembly
+// language or why it is nothing, whether that text gives the word again, and what a
+// machine does with it.
+module Main;
+
+cimport "stdio.h";
+import Numbers;
+import System;
+import TISA;
+
+// Words, as the processor divides them.
+private tword seed = 1;
+
+func next() -> tword {
+    seed = (seed * 1597 + 51749) % 244944;
+    return seed / 8;
+}
+
+// A number for a register or for the memory: small, near the memory, or any.
+func number() -> tword {
+    tword kind = next() % 4;
+    if (kind == 0) {
+        return next() % 81 - 40;
+    }
+    if (kind == 1) {
+        return 19683 + next() % 90 - 4;
+    }
+    tword v = next() * 124000000 + next() * 4000 + next();
+    return kind == 2 ? v : -v;
+}
+
+// Any trits, or an operation with operands that it may have.
+func instruction() -> tword {
+    TOArray<TOOperation> all = operations();
+    TOOperation o = all.at((int)(next() % all.count()));
+    if (next() % 8 == 0) {
+        return lowTrits(number(), 21) * 729 + o.code;
+    }
+    tword w = (tword)o.code;
+    for (int i = 0; i < o.operands.length(); i++) {
+        int c = o.operands.octet(at: i);
+        if (c == 'w') {
+            w = w + placed(((tword)o.fn * (1 + next() % 32)), c);
+        } else if (c == 'c') {
+            w = w + placed((tword)controlNumber(next() % 2 == 0 ? "sepc" : "cycle"), c);
+        } else {
+            tword v = next() % 2 == 0 ? number() : next() % 27 - 13;
+            w = w + placed(lowTrits(v, tritsOf(c)), c);
+            if (c == 'M') {
+                w = w + placed(next() % 27 - 13, 'a');
+            }
+        }
+    }
+    return w + (o.operands.length() > 0 && o.operands.octet(at: o.operands.length() - 1) == 'w'
+                ? 0 : placed((tword)o.fn, 'w'));
+}
+
+func main() -> int {
+    TOMachine m = TOMachine(start: 19683, size: 81);
+    for (int trial = 0; trial < 3000; trial++) {
+        seed = trial;
+        tword w = instruction();
+        seed = trial;
+        m.reset();
+        for (int i = -13; i <= 13; i++) {
+            m.setRegister(i, number());
+        }
+        for (int i = 1; i < 27; i++) {
+            m.setWord(at: 19683 + 3 * i, number());
+        }
+        // Some trytes that are octets.
+        m.setWord(at: 19686, 1 + 200 * 19683);
+        m.setWord(at: 19683, w);
+        m.step();
+        tword sum = 0;
+        for (int i = -13; i <= 13; i++) {
+            sum = (sum * 31 + m.register(i) % 1000003) % 1000003;
+        }
+        for (int i = 0; i < 27; i++) {
+            sum = (sum * 31 + m.word(at: 19683 + 3 * i) % 1000003) % 1000003;
+        }
+        TOString text = disassembled(w) ?? "";
+        TOString again = "-";
+        if (text.length() > 0) {
+            TOInstructionReader r = TOInstructionReader(text);
+            again = r.problem ?? (r.word == w ? "same" : "other");
+        }
+        printf(c"%ld|%s|%s|%s|%ld|%ld\n", (long)w, text.cString(), again.cString(),
+               (m.stopped ?? "ran").cString(), (long)m.pc, (long)sum);
+    }
+    TOArray<TOString> wrong = ["add a0, a1, a2", "FOO a0", "ADD a0, a1", "ADDI a0, a1, 7174454",
+                               "ADDI a0, q1, 1", "LW a0, a1", "WRAPU a0, a1, 33", "LR.W a0, 3(a1)",
+                               "CSRRS a0, foo, zero", "ECALL a0", "JAL ra, +0t10", "B3 n1,p1, 1,2,-122"];
+    for (int i = 0; i < wrong.count(); i++) {
+        TOInstructionReader r = TOInstructionReader(wrong.at(i));
+        printf(c"? %s: %s\n", wrong.at(i).cString(), (r.problem ?? decimal(r.word)).cString());
+    }
+    return 0;
+}

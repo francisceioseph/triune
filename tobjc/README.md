@@ -93,9 +93,9 @@ A `do` ends with `goto TO_done_<n>`, then the label `TO_catch_<n>`, where `to_ca
 [`tos`](../os/README.md) builds the programs:
 
 1. It compiles each library module `os/user/lib/to/M.to` after those it imports.
-2. It links the shared libraries: `libtobjc` holds the runtime, the Foundation and `System`, and `libkit` every other module, each with the selectors that those before it lack.
+2. It links the shared libraries: `libtobjc` holds the runtime, the Foundation and `System`, `libtisa` those about the machine itself, and `libkit` every other module, each with the selectors that those before it lack.
 3. It builds each `os/user/bin/NAME.to` as the program `/bin/NAME`, linking it with:
-   - `libc`, `libtobjc` and, if it imports a module of it, `libkit`;
+   - `libc`, `libtobjc` and, if it imports modules of them, `libkit` and `libtisa`;
    - the program module: the selectors that no library defines, and the extensions of the program and of the libraries.
 4. It leaves out the program's methods that no selector reaches ([ADR-0040](../docs/adr/0040-sections-collection-and-method-pruning.md)). `tobjc` reports, for each module, the selectors named outside its methods (`Output::mentions`) and those each method names (`Output::method_mentions`). `tobjc::named_selectors` follows them from what the program, the modules it imports and `libtobjc` name. `tos` compiles the program again with `tobjc::compile_keeping`, which puts only the methods of those selectors in the tables. The bodies of the others are still written and checked. Nothing refers to them, so the linker's collection drops them.
 

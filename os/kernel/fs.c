@@ -83,26 +83,31 @@ static word bzero_block(word bn) {
     return 0;
 }
 
-/* A free block, zeroed and marked used; 0 if the disk is full, or −EIO.
+static word full_below; /* every block below it is used: where to look for a free one */
+
+/* The first free block, zeroed and marked used; 0 if the disk is full, or −EIO.
    The map holds one tryte per block: 0 free, 1 used. */
 static word balloc(void) {
-    for (word base = 0; base < sb_size; base = base + PAGE) {
+    word from = full_below % PAGE;
+    for (word base = full_below - from; base < sb_size; base = base + PAGE) {
         struct buf *b = bread(sb_bmapstart + base / PAGE);
         if (b == NULL)
             return -EIO;
         tryte *map = (tryte *)b->data;
-        for (word i = 0; i < PAGE && base + i < sb_size; i++) {
+        for (word i = from; i < PAGE && base + i < sb_size; i++) {
             if (map[i] == 0) {
                 word r = bzero_block(base + i);
                 if (r == 0) {
                     map[i] = 1;
                     bwrite(b);
+                    full_below = base + i + 1;
                 }
                 brelse(b);
                 return r < 0 ? r : base + i;
             }
         }
         brelse(b);
+        from = 0;
     }
     return 0;
 }
@@ -117,6 +122,8 @@ static void bfree(word bn) {
         return;
     tryte *map = (tryte *)b->data;
     map[bn % PAGE] = 0;
+    if (bn < full_below)
+        full_below = bn;
     bwrite(b);
     brelse(b);
 }

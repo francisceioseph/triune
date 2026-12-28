@@ -542,6 +542,109 @@ public class TODocument : TOScene, TOWritten {
     }
 }
 
+// A document whose contents are a short text, all of which Undo keeps before and
+// after each change. A subclass says the text, and takes one.
+public class TOTextDocument : TODocument {
+    // Whether what is typed next may join the change before it.
+    private bool joins;
+
+    public init(title t: TOString, drafts folder: TOString) {
+        super.init(title: t, drafts: folder);
+    }
+
+    // The contents as the file has them.
+    public func text() -> TOString {
+        return "";
+    }
+
+    // Shows other contents, or throws and changes nothing.
+    public func take(text t: TOString) throws {
+    }
+
+    public func read(from file: TOString) throws {
+        TOData all = try TOFile.contents(of: file);
+        try self.take(text: all.string());
+    }
+
+    public func write(to path: TOString) throws {
+        TOFile f = try TOFile.writing(path);
+        defer { f.close(); }
+        try f.write(self.text());
+    }
+
+    public func takeAgain(from file: TOString) throws {
+        TOString before = self.text();
+        try self.read(from: file);
+        self.changed("Reverted", key: "", from: before);
+    }
+
+    // Says that the subclass changed its contents, which were before. Changes one after
+    // another with the same key, if it has one, are one for Undo, as those that typing
+    // makes.
+    public func changed(_ title: TOString, key: TOString, from before: TOString) {
+        TOString now = self.text();
+        if (self.readOnly) {
+            try? self.take(text: before);
+            return;
+        }
+        if (now.isEqual(before)) {
+            return;
+        }
+        TOChange? last = self.undo.last();
+        if (joins && key.length() > 0 && last != nil && !self.undo.isAtMark() && !self.undo.canRedo()) {
+            TextChange c = (TextChange)last;
+            if (c.key.isEqual(key)) {
+                c.grow(now);
+                self.follow();
+                return;
+            }
+        }
+        joins = true;
+        try? self.undo.perform(TextChange(self, title: title, key: key, before: before, after: now));
+        self.undo.keep(atMost: 200000);
+        self.follow();
+    }
+
+    public func takeBack(again: bool) {
+        joins = false;
+        super.takeBack(again: again);
+    }
+}
+
+class TextChange : TOChange {
+    private weak TOTextDocument? document;
+    readonly TOString key;
+    private TOString before;
+    private TOString after;
+
+    init(_ d: TOTextDocument, title: TOString, key k: TOString, before a: TOString, after b: TOString) {
+        super.init(title: title);
+        document = d;
+        _key = k;
+        before = a;
+        after = b;
+        self.cost = a.length() + b.length();
+    }
+
+    func grow(_ b: TOString) {
+        after = b;
+    }
+
+    // The document has it already the first time.
+    func again() throws {
+        guard let d = document else {
+            return;
+        }
+        if (!d.text().isEqual(after)) {
+            try d.take(text: after);
+        }
+    }
+
+    func back() throws {
+        try document?.take(text: before);
+    }
+}
+
 // A program whose windows are documents. A subclass makes them.
 public class TODocumentProgram : TOProgram {
     // Those that were opened, as a program may have other windows too.

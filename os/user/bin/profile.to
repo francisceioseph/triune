@@ -143,7 +143,7 @@ private func add(_ f: TOString, _ home: TOString, _ count: long, _ all: TODictio
 
 // The functions of the spots, the most frequent first.
 func functions(_ spots: TOArray<Spot>) -> TOArray<Function> {
-    TOArray<Names> libraries = [Names("libc"), Names("libtobjc"), Names("libkit")];
+    TOArray<Names> libraries = [Names("libc"), Names("libtobjc"), Names("libkit"), Names("libtisa")];
     spots.sort(by: { (a: Spot, b: Spot) -> trit in
         trit t = a.program.compare(b.program);
         return t != 0 ? t : a.address <=> b.address;

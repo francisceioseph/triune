@@ -395,6 +395,7 @@ func main(argc: int, argv: char **) -> int {
 ### Documents
 
 - **`TODocument`**, of [Document](user/lib/to/Document.to), is a window on a file ([ADR-0107](../docs/adr/0107-documents.md)). A subclass has `read(from:)`, `write(to:)` and `takeAgain(from:)`, puts its changes into `undo`, and calls `follow()` after each. Its `init` ends with `begin(path:)`.
+- **`TOTextDocument`** is a document whose file is a text. A subclass has only `text()` and `take(text:)`, and after each change of its own calls `changed(_:key:from:)` with the text of before. Changes with the same key are undone together.
 - It has the menu File and the first items of Edit, as `fileMenu()` and `undoItems()`. What is not saved is kept as a draft when the window closes. `choice()` is a strip to show over the contents, if there is one.
 - **`TODocumentProgram`** makes such windows with `document(path:)`.
 

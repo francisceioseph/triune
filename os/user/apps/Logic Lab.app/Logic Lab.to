@@ -1,0 +1,29 @@
+// Logic Lab: gates of three values, joined by wires (milestone M31, ADR-0122). Its
+// arguments are paths.
+module Main;
+
+import Circuit;
+import Document;
+import Link;
+import Programs;
+import System;
+import TUI;
+
+class LabProgram : TODocumentProgram {
+    func document(path p: TOString?) -> TODocument? {
+        return TOLogicLab(path: p);
+    }
+
+    func opens(_ name: TOString) -> bool {
+        return name.hasSuffix(".gates");
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOArray<TOString> arguments = TOProcess.arguments(argc: argc, argv: argv);
+    guard let link = connectProgram("Logic Lab", arguments) else {
+        return 1;
+    }
+    LabProgram(name: "Logic Lab", link: link).run(arguments);
+    return 0;
+}

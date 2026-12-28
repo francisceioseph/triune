@@ -703,6 +703,17 @@ public class TOContext {
                  style: selected ? styleReverse : 0);
     }
 
+    // A piece of a wire that has the value t: across if it is wider than high.
+    public func drawWire(_ t: trit, row: int, column: int, height: int, width: int) {
+        self.fill(row: row, column: column, height: height, width: width, octet: height > width ? '|' : '-',
+                  style: t == 0 ? styleQuiet : styleBold);
+    }
+
+    // How thick a wire is.
+    public func wireWidth() -> int {
+        return 1;
+    }
+
     // How a graph of n readings of 0 to 1000 stands, the last at the right: a bar
     // for each, as wide as graphStep() says.
     public func drawGraph(_ values: const int *, count n: int, height: int, width: int) {

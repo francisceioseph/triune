@@ -1,0 +1,769 @@
+// Circuit: a window where gates of three values are joined, and what they do is there
+// to see (milestone M31, ADR-0122).
+//
+// A circuit has three inputs, x, y and z, and gates of two inputs each, which take
+// from the inputs, from other gates or from a constant. Every wire has the color of
+// its value. The nine values of the chosen gate are a table that a click changes, so
+// that a gate can be any of the 19 683 there are.
+module Circuit;
+
+import Document;
+import Numbers;
+import System;
+import TUI;
+import Views;
+
+cimport "stdlib.h";
+
+private int mostGates = 26;
+
+// What a gate takes from: 0 to 2 are x, y and z, 3 to 5 are the constants −1, 0 and 1,
+// and 6 on are the gates.
+private int firstGate = 6;
+
+// The known gates. The table of a gate is a word: its trit t(3a + b + 4) is the value
+// for a and b.
+private TOArray<TOString>? names = nil;
+private TOArray<TONumber>? tables = nil;
+
+private func valueOf(_ kind: int, _ a: tword, _ b: tword) -> tword {
+    switch (kind) {
+    case 0:
+        return a & b;
+    case 1:
+        return a | b;
+    case 2:
+        return a * b;
+    case 3:
+        return a ^ b;
+    case 4:
+        return a == b ? a : 0;
+    default:
+        return -a;
+    }
+}
+
+public func gateNames() -> TOArray<TOString> {
+    guard let there = names else {
+        TOArray<TOString> all = ["MIN", "MAX", "TIMES", "SUM", "CONS", "NEG"];
+        TOArray<TONumber> made = TOArray();
+        for (int k = 0; k < all.count(); k++) {
+            tword t = 0;
+            for (int a = -1; a <= 1; a++) {
+                for (int b = -1; b <= 1; b++) {
+                    t = t + (valueOf(k, (tword)a, (tword)b) << 3 * a + b + 4);
+                }
+            }
+            made.add(TONumber(long: (long)t));
+        }
+        names = all;
+        tables = made;
+        return all;
+    }
+    return there;
+}
+
+private func tableOf(_ kind: int) -> tword {
+    gateNames();
+    guard let all = tables else {
+        return 0;
+    }
+    return (tword)all.at(kind).longValue;
+}
+
+// Which of the known gates has a table, or how many there are if none has.
+private func kindOf(_ t: tword) -> int {
+    int n = gateNames().count();
+    for (int k = 0; k < n; k++) {
+        if (tableOf(k) == t) {
+            return k;
+        }
+    }
+    return n;
+}
+
+private func kindNamed(_ s: TOString) -> int {
+    int k = gateNames().count() - 1;
+    while (k >= 0 && !gateNames().at(k).isEqual(s)) {
+        k--;
+    }
+    return k;
+}
+
+private func isOneSided(_ t: tword) -> bool {
+    return kindOf(t) == 5;
+}
+
+public class TOGate {
+    public tword table;
+    public int first;
+    public int second;
+
+    init(_ t: tword, _ a: int, _ b: int) {
+        super.init();
+        _table = t;
+        _first = a;
+        _second = b;
+    }
+
+    func value(_ a: tword, _ b: tword) -> tword {
+        return tritField(_table, 3 * (int)a + (int)b + 4);
+    }
+}
+
+private func tritField(_ v: tword, _ i: int) -> tword {
+    return lowTrits(v >> i, 1);
+}
+
+private func sourceName(_ i: int) -> TOString {
+    switch (i) {
+    case 0:
+        return "x";
+    case 1:
+        return "y";
+    case 2:
+        return "z";
+    case 3:
+        return "-1";
+    case 4:
+        return "0";
+    case 5:
+        return "+1";
+    default:
+        return "g\(i - firstGate + 1)";
+    }
+}
+
+// The gates and the inputs of a circuit, without a circle: no gate takes, through
+// others, from itself.
+public class TOCircuit {
+    public readonly TOArray<TOGate> gates;
+    // The value of each source, and how far each gate is from the inputs.
+    private tryte *values;
+    private tryte *depths;
+
+    public init() {
+        super.init();
+        _gates = TOArray();
+        values = (tryte *)calloc(firstGate + mostGates, sizeof(tryte));
+        depths = (tryte *)calloc(firstGate + mostGates, sizeof(tryte));
+        if (!values || !depths) {
+            abort();
+        }
+        values[3] = -1;
+        values[5] = 1;
+    }
+
+    func dealloc() {
+        free(values);
+        free(depths);
+    }
+
+    public func value(_ source: int) -> tword {
+        return (tword)values[source];
+    }
+
+    func depth(_ gate: int) -> int {
+        return (int)depths[firstGate + gate];
+    }
+
+    public func setInput(_ i: int, _ v: tword) {
+        values[i] = (tryte)v;
+        self.settle();
+    }
+
+    // Gives every wire its value. Returns whether there is no circle.
+    func settle() -> bool {
+        int n = _gates.count();
+        for (int i = 0; i < n; i++) {
+            depths[firstGate + i] = 0;
+        }
+        int left = n;
+        // Each round settles the gates whose sources are known: at least one, if there is
+        // no circle.
+        while (left > 0) {
+            int was = left;
+            for (int i = 0; i < n; i++) {
+                TOGate g = _gates.at(i);
+                bool ready = depths[firstGate + i] == 0 && (g.first < firstGate || depths[g.first] > 0)
+                             && (g.second < firstGate || depths[g.second] > 0);
+                if (ready) {
+                    values[firstGate + i] = (tryte)g.value(self.value(g.first), self.value(g.second));
+                    int a = (int)depths[g.first];
+                    int b = (int)depths[g.second];
+                    depths[firstGate + i] = (tryte)(1 + (a > b ? a : b));
+                    left--;
+                }
+            }
+            if (left == was) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Changes what gate i takes from; nothing changes if that would make a circle.
+    func connect(_ i: int, second: bool, to source: int) -> bool {
+        TOGate g = _gates.at(i);
+        int was = second ? g.second : g.first;
+        if (second) {
+            g.second = source;
+        } else {
+            g.first = source;
+        }
+        if (self.settle()) {
+            return true;
+        }
+        if (second) {
+            g.second = was;
+        } else {
+            g.first = was;
+        }
+        self.settle();
+        return false;
+    }
+
+    // Takes gate i away: who took from it takes 0.
+    func remove(_ i: int) {
+        _gates.remove(at: i);
+        int gone = firstGate + i;
+        for (int k = 0; k < _gates.count(); k++) {
+            TOGate g = _gates.at(k);
+            g.first = g.first == gone ? 4 : g.first > gone ? g.first - 1 : g.first;
+            g.second = g.second == gone ? 4 : g.second > gone ? g.second - 1 : g.second;
+        }
+        self.settle();
+    }
+
+    // The values of a source for each x and y, with z as it is, as the table of a gate.
+    public func table(of source: int) -> tword {
+        tword x = self.value(0);
+        tword y = self.value(1);
+        tword out = 0;
+        for (int a = -1; a <= 1; a++) {
+            for (int b = -1; b <= 1; b++) {
+                values[0] = (tryte)a;
+                values[1] = (tryte)b;
+                self.settle();
+                out = out + (self.value(source) << 3 * a + b + 4);
+            }
+        }
+        values[0] = (tryte)x;
+        values[1] = (tryte)y;
+        self.settle();
+        return out;
+    }
+
+    // A line for each gate: its name, or TABLE and the number of its table, and what it
+    // takes from.
+    public func text() -> TOString {
+        TOString out = "";
+        for (int i = 0; i < _gates.count(); i++) {
+            TOGate g = _gates.at(i);
+            int k = kindOf(g.table);
+            TOString name = k < gateNames().count() ? gateNames().at(k) : "TABLE \(decimal(g.table))";
+            TOString rest = isOneSided(g.table) ? "" : " ".appending(sourceName(g.second));
+            out = out.appending("\(name) \(sourceName(g.first))\(rest)\n");
+        }
+        return out;
+    }
+}
+
+private func sourceNamed(_ s: TOString, _ count: int) throws -> int {
+    for (int i = 0; i < firstGate + count; i++) {
+        if (sourceName(i).isEqual(s)) {
+            return i;
+        }
+    }
+    throw TOError(message: "nothing is called \(s)");
+}
+
+// The circuit that a text says.
+public func readCircuit(_ text: TOString) throws -> TOCircuit {
+    TOCircuit out = TOCircuit();
+    TOArray<TOArray<TOString>> lines = TOArray();
+    TOArray<TOString> all = text.components(separatedBy: "\n");
+    for (int i = 0; i < all.count(); i++) {
+        TOArray<TOString> words = all.at(i).words();
+        if (words.count() > 0 && !words.at(0).hasPrefix("#")) {
+            lines.add(words);
+        }
+    }
+    if (lines.count() > mostGates) {
+        throw TOError(message: "a circuit has at most \(mostGates) gates");
+    }
+    for (int i = 0; i < lines.count(); i++) {
+        TOArray<TOString> words = lines.at(i);
+        int k = kindNamed(words.at(0));
+        bool own = words.at(0).isEqual("TABLE");
+        int at = own ? 2 : 1;
+        if (!own && k < 0) {
+            throw TOError(message: "no gate is called \(words.at(0))");
+        }
+        if (words.count() != at + (k == 5 ? 1 : 2)) {
+            throw TOError(message: "gate \(i + 1) has not what it takes from");
+        }
+        tword t = own ? 0 : tableOf(k);
+        if (own) {
+            TOExpression e = TOExpression(words.at(1), base: 10);
+            t = e.value();
+            if (e.problem != nil || t > 9841 || t < -9841) {
+                throw TOError(message: "a table is -9841 to 9841, not \(words.at(1))");
+            }
+        }
+        int a = try sourceNamed(words.at(at), lines.count());
+        int b = 4;
+        if (k != 5) {
+            b = try sourceNamed(words.at(at + 1), lines.count());
+        }
+        out.gates.add(TOGate(t, a, b));
+    }
+    if (!out.settle()) {
+        throw TOError(message: "a gate takes from itself");
+    }
+    return out;
+}
+
+// The picture of a circuit: the inputs at the left, and each gate to the right of what
+// it takes from.
+class CircuitView : TOView {
+    private weak TOLogicLab? lab;
+    // Where the mouse went down, and where it is, or −1.
+    private int held;
+    private int atRow;
+    private int atColumn;
+
+    init(for l: TOLogicLab) {
+        super.init(row: 0, column: 0, height: 0, width: 0);
+        lab = l;
+        held = -1;
+    }
+
+    func part() -> TOString {
+        return "circuit";
+    }
+
+    func spokenValue() -> TOString {
+        TOString out = "";
+        guard let c = lab?.circuit else {
+            return out;
+        }
+        for (int i = 0; i < c.gates.count(); i++) {
+            out = out.appending("\(i > 0 ? ", " : "")\(sourceName(firstGate + i)) = \(decimal(c.value(firstGate + i)))");
+        }
+        return out;
+    }
+
+    // Where things are.
+
+    private func boxWidth() -> int {
+        return drawingContext().cell(11);
+    }
+
+    private func boxHeight() -> int {
+        return drawingContext().drawsPixels() ? 40 : 2;
+    }
+
+    // How far a column is from the next.
+    private func across() -> int {
+        TOContext x = drawingContext();
+        int most = 1;
+        guard let c = lab?.circuit else {
+            return 1;
+        }
+        for (int i = 0; i < c.gates.count(); i++) {
+            most = c.depth(i) > most ? c.depth(i) : most;
+        }
+        int wanted = self.boxWidth() + x.tritWidth() + x.cell(6);
+        int room = (self.width - self.boxWidth() - x.tritWidth() - x.cell(8)) / most;
+        return room < wanted ? room : wanted;
+    }
+
+    private func column(_ source: int) -> int {
+        TOContext x = drawingContext();
+        if (source < 3) {
+            return x.cell(4);
+        }
+        return x.cell(12) + ((lab?.circuit?.depth(source - firstGate)) - 1) * self.across();
+    }
+
+    // The middle of a source, down the view: those of a column share its height.
+    private func middle(_ source: int) -> int {
+        if (source < 3) {
+            return self.height * (2 * source + 1) / 6;
+        }
+        guard let c = lab?.circuit else {
+            return 0;
+        }
+        int before = 0;
+        int all = 0;
+        int depth = c.depth(source - firstGate);
+        for (int i = 0; i < c.gates.count(); i++) {
+            if (c.depth(i) == depth) {
+                before = before + (i < source - firstGate ? 1 : 0);
+                all++;
+            }
+        }
+        // Every other column is lower, for a wire that goes on past it.
+        int lower = 2 * self.boxHeight() / 3;
+        return (self.height - lower) * (2 * before + 1) / (2 * all) + (depth % 2 == 0 ? lower : 0);
+    }
+
+    // Where the wire of a source starts.
+    private func end(_ source: int) -> int {
+        TOContext x = drawingContext();
+        return self.column(source) + (source < 3 ? 0 : self.boxWidth() + 1) + x.tritWidth();
+    }
+
+    private func pin(_ gate: int, second: bool) -> int {
+        int h = self.boxHeight();
+        return self.middle(firstGate + gate) - h / 2 + (second ? 3 * h / 4 : h / 4);
+    }
+
+    // The source at a place, or −1.
+    private func source(at r: int, _ c: int) -> int {
+        guard let circuit = lab?.circuit else {
+            return -1;
+        }
+        TOContext x = drawingContext();
+        for (int i = 0; i < firstGate + circuit.gates.count(); i++) {
+            if (i >= 3 && i < firstGate) {
+                continue;
+            }
+            int h = i < 3 ? x.tritHeight() : self.boxHeight();
+            int from = self.column(i) - (i < 3 ? x.cell(2) : 0);
+            int top = self.middle(i) - h / 2;
+            if (r >= top && r < top + h && c >= from && c < self.end(i)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // What the mouse does: a click changes an input or chooses a gate, and a drag from
+    // one source to a gate joins them.
+
+    func mouseDown(row r: int, column c: int, clicks n: int) -> bool {
+        held = self.source(at: r, c);
+        atRow = r;
+        atColumn = c;
+        return true;
+    }
+
+    func mouseDragged(row r: int, column c: int) -> bool {
+        atRow = r;
+        atColumn = c;
+        return true;
+    }
+
+    func mouseUp(row r: int, column c: int) -> bool {
+        int from = held;
+        held = -1;
+        int to = self.source(at: r, c);
+        if (from < 0 || to < 0) {
+            return true;
+        }
+        if (from == to) {
+            lab?.clicked(from);
+        } else if (to >= firstGate) {
+            lab?.join(to - firstGate, second: r >= self.middle(to), from);
+        }
+        return true;
+    }
+
+    // A wire of three pieces: along, down or up at column bend, and along.
+    private func wire(_ x: TOContext, _ v: tword, row r: int, column c: int, bend b: int, toRow s: int,
+                      column d: int) {
+        trit t = v <=> 0;
+        int w = x.wireWidth();
+        x.drawWire(t, row: r, column: c, height: w, width: b - c);
+        x.drawWire(t, row: r < s ? r : s, column: b, height: (r < s ? s - r : r - s) + w, width: w);
+        x.drawWire(t, row: s, column: b, height: w, width: d - b);
+    }
+
+    func draw(on x: TOContext) {
+        x.drawWell(height: self.height, width: self.width);
+        guard let owner = lab else {
+            return;
+        }
+        TOCircuit c = owner.circuit;
+        int n = c.gates.count();
+        int gap = x.cell(1);
+        for (int i = 0; i < n; i++) {
+            TOGate g = c.gates.at(i);
+            for (int k = 0; k < (isOneSided(g.table) ? 1 : 2); k++) {
+                int from = k == 0 ? g.first : g.second;
+                int row = self.pin(i, second: k == 1);
+                int left = self.column(firstGate + i);
+                if (from >= 3 && from < firstGate) {
+                    x.drawWire(c.value(from) <=> 0, row: row, column: left - gap, height: x.wireWidth(), width: gap);
+                    continue;
+                }
+                // Each has a place of its own to turn, as far as there are.
+                int bend = left - gap * (1 + (2 * i + k) % 5);
+                self.wire(x, c.value(from), row: self.middle(from), column: self.end(from), bend: bend,
+                          toRow: row, column: left);
+            }
+        }
+        for (int i = 0; i < firstGate + n; i++) {
+            if (i >= 3 && i < firstGate) {
+                continue;
+            }
+            int row = self.middle(i);
+            int column = self.column(i);
+            if (i < 3) {
+                x.put(sourceName(i), row: row - x.lineHeight() / 2, column: column - x.cell(2), style: styleBold);
+            } else {
+                // Before the button: it clears what is inside it.
+                if (owner.isChosen(i - firstGate)) {
+                    x.drawFocus(row: row - self.boxHeight() / 2, column: column, height: self.boxHeight(),
+                                width: self.boxWidth());
+                }
+                x.push(row: row - self.boxHeight() / 2, column: column, height: self.boxHeight(), width: self.boxWidth());
+                x.drawButton(title: "\(sourceName(i)) \(owner.title(of: i - firstGate))",
+                             kind: buttonDefault, height: self.boxHeight(), width: self.boxWidth(),
+                             focused: false, enabled: true, pressed: false);
+                x.pop();
+            }
+            x.drawTrit(c.value(i) <=> 0, row: row - x.tritHeight() / 2, column: self.end(i) - x.tritWidth(),
+                       selected: false);
+        }
+        if (held >= 0 && self.source(at: atRow, atColumn) != held) {
+            self.wire(x, c.value(held), row: self.middle(held), column: self.end(held), bend: atColumn, toRow: atRow,
+                      column: atColumn);
+        }
+    }
+}
+
+// The full adder: x + y + z is g3 and three times g5.
+private TOString example = "SUM x y\nCONS x y\nSUM g1 z\nCONS g1 z\nSUM g2 g4\n";
+
+public class TOLogicLab : TOTextDocument {
+    readonly TOCircuit circuit;
+    private CircuitView picture;
+    private int chosen;
+    private TOString message;
+
+    public init(path p: TOString?) {
+        super.init(title: "Untitled", drafts: ".gates");
+        self.resizable = true;
+        _circuit = TOCircuit();
+        chosen = 0;
+        message = "";
+        try? self.take(text: example);
+        picture = CircuitView(for: self);
+        picture.label = "Circuit";
+        self.begin(path: p);
+        self.changed();
+    }
+
+    // What a document says.
+
+    public func text() -> TOString {
+        return _circuit.text();
+    }
+
+    public func take(text t: TOString) throws {
+        TOCircuit next = try readCircuit(t);
+        for (int i = 0; i < 3; i++) {
+            next.setInput(i, _circuit.value(i));
+        }
+        _circuit = next;
+        chosen = chosen < next.gates.count() ? chosen : 0;
+        self.changed();
+    }
+
+    public func ending() -> TOString {
+        return ".gates";
+    }
+
+    public func say(_ s: TOString) {
+        message = s;
+        self.changed();
+    }
+
+    // What the user does.
+
+    func title(of i: int) -> TOString {
+        int k = kindOf(_circuit.gates.at(i).table);
+        return k < gateNames().count() ? gateNames().at(k) : "\(decimal(_circuit.gates.at(i).table))";
+    }
+
+    func isChosen(_ i: int) -> bool {
+        return i == chosen;
+    }
+
+    func clicked(_ source: int) {
+        if (source < 3) {
+            tword v = _circuit.value(source);
+            self.setInput(source, v == 1 ? -1 : v + 1);
+        } else {
+            self.choose(source - firstGate);
+        }
+    }
+
+    func setInput(_ i: int, _ v: tword) {
+        _circuit.setInput(i, v);
+        self.changed();
+    }
+
+    func choose(_ i: int) {
+        chosen = i;
+        self.say("");
+    }
+
+    func join(_ gate: int, second: bool, _ source: int) {
+        TOString was = self.text();
+        chosen = gate;
+        bool one = isOneSided(_circuit.gates.at(gate).table);
+        if (!_circuit.connect(gate, second: second && !one, to: source)) {
+            self.say("\(sourceName(source)) takes from \(sourceName(firstGate + gate)) already: a circle has no value");
+            return;
+        }
+        self.changed("Join", key: "", from: was);
+        self.say("");
+    }
+
+    func setTable(_ t: tword) {
+        TOString was = self.text();
+        TOGate g = _circuit.gates.at(chosen);
+        g.table = t;
+        if (isOneSided(t)) {
+            g.second = 4;
+        }
+        _circuit.settle();
+        self.changed("Change Gate", key: "table \(chosen)", from: was);
+        self.say("");
+    }
+
+    func add() {
+        int n = _circuit.gates.count();
+        if (n == mostGates) {
+            self.say("No more than \(mostGates) gates fit");
+            return;
+        }
+        TOString was = self.text();
+        _circuit.gates.add(TOGate(tableOf(0), n > 0 ? firstGate + chosen : 0, 1));
+        _circuit.settle();
+        chosen = n;
+        self.changed("Add Gate", key: "", from: was);
+        self.say("");
+    }
+
+    func removeChosen() {
+        TOString was = self.text();
+        _circuit.remove(chosen);
+        chosen = chosen > 0 ? chosen - 1 : 0;
+        self.changed("Remove Gate", key: "", from: was);
+        self.say("");
+    }
+
+    // What the window shows.
+
+    // The nine values of a table, a row for each a; change gets the table after a click.
+    private func table(_ t: tword, _ down: TOString, _ along: TOString, _ name: TOString,
+                       change: (tword) -> void) -> TONode {
+        TOArray<TOLabeled> rows = [TOLabeled("", TOText("\(along) = +1, 0, -1").quiet())];
+        for (int a = 1; a >= -1; a--) {
+            int place = 3 * a + 3;
+            tword row = lowTrits(t >> place, 3);
+            TOString label = "\(down) = \(a > 0 ? "+1" : a < 0 ? "-1" : "0")";
+            rows.add(TOLabeled(label, TOTrits(row, count: 3, changed: { (v: tword) in
+                change(t + ((v - row) << place));
+            }).called("\(name), \(label)")));
+        }
+        return TOForm(rows);
+    }
+
+    private func sources() -> TOArray<TOString> {
+        TOArray<TOString> out = TOArray();
+        for (int i = 0; i < firstGate + _circuit.gates.count(); i++) {
+            out.add(sourceName(i));
+        }
+        return out;
+    }
+
+    public func menuItems() -> TOArray<TOMenuItem> {
+        return [self.fileMenu(), TOMenuItem(title: "Edit", items: self.undoItems())];
+    }
+
+    private func inputs() -> TONode {
+        TOArray<TONode> out = TOArray();
+        for (int i = 0; i < 3; i++) {
+            int k = i;
+            out.add(TOText(sourceName(i)));
+            out.add(TOTrits(_circuit.value(i), count: 1, changed: { [weak self] (v: tword) in
+                self?.setInput(k, v);
+            }).called(sourceName(i)));
+        }
+        out.add(TOSpacer());
+        out.add(TOPush("Add Gate", action: { [weak self] () in self?.add(); }));
+        out.add(TOPush("Remove Gate", action: { [weak self] () in self?.removeChosen(); })
+                    .enabled(_circuit.gates.count() > 0));
+        return TOHStack(out).spacing(2);
+    }
+
+    // The chosen gate: what it is, what it takes from and its values.
+    private func gate() -> TONode {
+        TOGate g = _circuit.gates.at(chosen);
+        TOArray<TOString> kinds = TOArray();
+        for (int k = 0; k < gateNames().count(); k++) {
+            kinds.add(gateNames().at(k));
+        }
+        int kind = kindOf(g.table);
+        kinds.add("Table");
+        TOArray<TOString> all = TOArray();
+        for (int i = 0; i < _circuit.gates.count(); i++) {
+            all.add("\(sourceName(firstGate + i)) \(self.title(of: i))");
+        }
+        TOArray<TOLabeled> rows = [
+            TOLabeled("Gate", TOPicker(all, selected: chosen, changed: { [weak self] (i: int) in self?.choose(i); })),
+            TOLabeled("Kind", TOPicker(kinds, selected: kind, changed: { [weak self] (i: int) in
+                if (i < gateNames().count()) {
+                    self?.setTable(tableOf(i));
+                }
+            })),
+            TOLabeled("a from", TOPicker(self.sources(), selected: g.first, changed: { [weak self] (i: int) in
+                self?.joinChosen(second: false, i);
+            }))
+        ];
+        if (!isOneSided(g.table)) {
+            rows.add(TOLabeled("b from", TOPicker(self.sources(), selected: g.second, changed: { [weak self] (i: int) in
+                self?.joinChosen(second: true, i);
+            })));
+        }
+        TOString name = sourceName(firstGate + chosen);
+        return TOHStack([
+            TOForm(rows).fillAcross(),
+            TOVStack([
+                TOText("Table of the gate"),
+                self.table(g.table, "a", "b", "Table", change: { [weak self] (t: tword) in self?.setTable(t); })
+            ]).spacing(1),
+            TOVStack([
+                TOText("\(name) by x and y, now"),
+                self.table(_circuit.table(of: firstGate + chosen), "x", "y", "Circuit",
+                           change: { [weak self] (t: tword) in self?.changed(); })
+            ]).spacing(1)
+        ]).spacing(4);
+    }
+
+    func joinChosen(second: bool, _ source: int) {
+        self.join(chosen, second: second, source);
+    }
+
+    public func body() -> TONode {
+        TOArray<TONode> out = TOArray();
+        TONode? strip = self.choice();
+        if (strip != nil) {
+            out.add((TONode)strip);
+        }
+        out.add(TOEmbed(picture).room(11, 84).fill());
+        out.add(self.inputs());
+        if (_circuit.gates.count() > 0) {
+            out.add(self.gate());
+        }
+        out.add(TOText(message.length() > 0 ? message : "Drag from an input or a gate to a gate to join them").quiet()
+                    .fillAcross());
+        return TOVStack(out).spacing(3);
+    }
+}

@@ -6,7 +6,7 @@
 //! |----------|--------|
 //! | [`firmware`] | the firmware, `firmware/firmware.s` |
 //! | [`kernel`] | the kernel image, from `os/kernel/`, linked at `0h2000` |
-//! | [`libraries`] | the shared libraries `libc`, `libtobjc` and `libkit` (ADR-0083) |
+//! | [`libraries`] | the shared libraries `libc`, `libtobjc`, `libkit` and `libtisa` (ADR-0083, ADR-0122) |
 //! | [`program`] | one program of `os/user/bin/`, as an executable linked at `0h3000000` that uses them |
 //! | [`objc_program`] | a Triune Objective-C module, as an executable that uses them |
 //! | [`objc_c_program`] | a C program with its own copy of the C library and `libtobjc`, the runtime of Triune Objective-C (ADR-0031) |
@@ -41,12 +41,16 @@ pub const LIBC_BASE: i128 = 1_219_657_095;
 pub const LIBTOBJC_BASE: i128 = 1_234_006_002;
 /// Where `libkit` is linked: `0h3600000`.
 pub const LIBKIT_BASE: i128 = 1_248_354_909;
+/// Where `libtisa` is linked: `0h3650000` (ADR-0122).
+pub const LIBTISA_BASE: i128 = 1_251_012_114;
 /// The programs that use no shared library: the first one, which must run
 /// whatever is in `/lib`, and two that need nothing of the C library.
 const STATIC: [&str; 3] = ["init", "true", "false"];
-/// The one module of `os/user/lib/to` that is in `libtobjc`; the others make
-/// `libkit`.
+/// The one module of `os/user/lib/to` that is in `libtobjc`.
 const SYSTEM: &str = "System";
+/// The modules in `libtisa`, about the machine itself: few programs use them, and each
+/// that uses a library promises memory for all of it. The others make `libkit`.
+const ABOUT_TISA: [&str; 3] = ["TISA", "Explorer", "Circuit"];
 /// The most threads that compile programs: more would help little, and take memory.
 const BUILDERS: usize = 6;
 /// The blocks of the system disk, 3⁸: its programs take about a third
@@ -292,6 +296,7 @@ pub struct Shared {
 /// | `libc` | the C library and the routines of `tricc` |
 /// | `libtobjc` | the runtime of Triune Objective-C, the Foundation and `System` |
 /// | `libkit` | every other module of `os/user/lib/to` |
+/// | `libtisa` | the modules about the machine itself: its instructions and gates |
 ///
 /// # Errors
 ///
@@ -328,8 +333,12 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
     )?];
 
     let modules = objc_modules()?;
-    let (system, kit): (Vec<&ObjcModule>, Vec<&ObjcModule>) =
-        modules.iter().partition(|m| m.name == SYSTEM);
+    let of = |library: &str| -> Vec<&ObjcModule> {
+        modules
+            .iter()
+            .filter(|m| library_of(&m.name) == library)
+            .collect()
+    };
     for (name, base, mut inputs, mut selectors, mut extensions, modules) in [
         (
             "libtobjc",
@@ -337,7 +346,7 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
             objc_runtime()?,
             runtime_selectors(),
             tobjc::foundation().extensions.clone(),
-            system,
+            of("libtobjc"),
         ),
         (
             "libkit",
@@ -345,7 +354,15 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
             Vec::new(),
             BTreeSet::new(),
             Vec::new(),
-            kit,
+            of("libkit"),
+        ),
+        (
+            "libtisa",
+            LIBTISA_BASE,
+            Vec::new(),
+            BTreeSet::new(),
+            Vec::new(),
+            of("libtisa"),
         ),
     ] {
         inputs.extend(each(modules.len(), |i| modules[i].object(&modules[i].out))?);
@@ -360,6 +377,17 @@ fn make_libraries() -> Result<Vec<Shared>, Vec<String>> {
         done.push(link(name, &inputs, base, &done, new, extensions)?);
     }
     Ok(done)
+}
+
+/// The library that holds the module `name` of `os/user/lib/to`.
+fn library_of(name: &str) -> &'static str {
+    if name == SYSTEM {
+        "libtobjc"
+    } else if ABOUT_TISA.contains(&name) {
+        "libtisa"
+    } else {
+        "libkit"
+    }
 }
 
 /// The selectors that the libraries `uses` define.
@@ -727,11 +755,15 @@ fn objc_program_parts(path: &Path) -> Result<Parts, Vec<String>> {
         }
         next += 1;
     }
-    let kit = modules
-        .iter()
-        .any(|m| m.name != SYSTEM && compiled.iter().any(|&o| std::ptr::eq(o, &raw const m.out)));
+    // The libraries of these modules, and those that they use in turn.
     let mut uses = libraries()?;
-    if !kit {
+    while uses.len() > 2
+        && !modules.iter().any(|m| {
+            uses.last()
+                .is_some_and(|l| l.library.stub.name == library_of(&m.name))
+                && compiled.iter().any(|&o| std::ptr::eq(o, &raw const m.out))
+        })
+    {
         uses.pop();
     }
     // The selectors that these modules name, and the program again with only

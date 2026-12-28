@@ -1,0 +1,147 @@
+menu "TISA Explorer"
+  | File, has more
+  | Edit, has more
+  | Windows, has more
+  | Quit, Alt Q
+window "Untitled"
+  list "Program": > ADDI a0, zero, 10, 1 of 6, has the keys
+    | > ADDI a0, zero, 10
+    | ADDI a1, zero, 0
+    | ADD a1, a1, a0
+    | ADDI a0, a0, -1
+    | B3 a0, zero, +1, +1, -2
+    | ECALL
+  button "Add"
+  button "Remove"
+  text: sp = 20412
+  button "Step"
+  button "Run"
+  button "Reset"
+  text: Instruction
+  text field "Instruction": ADDI a0, zero, 10
+  text: imm15, t12
+  trits "imm15": 000000000000101, at t0
+  text: 10
+  text: rs1, t9
+  trits "rs1": 000, at t0
+  text: zero
+  text: rd, t6
+  trits "rd": 1TT, at t0
+  text: a0
+  text: op, t0
+  trits "op": 00T001, at t0
+  text: ADDI
+  text: 0hA05Z1, which is 5318029
+menu "TISA Explorer"
+  | File, has more
+  | Edit, has more
+  | Windows, has more
+  | Quit, Alt Q
+window "Untitled": changed
+  list "Program": ADDI a0, zero, 4, 1 of 6
+    | ADDI a0, zero, 4
+    | ADDI a1, zero, 0
+    | .word 2779703
+    | ADDI a0, a0, -1
+    | B3 a0, zero, +1, +1, -2
+    | > ECALL
+  button "Add"
+  button "Remove"
+  text: sp = 20412
+  text: a1 = 55
+  button "Step"
+  button "Run"
+  button "Reset"
+  text: Instruction
+  text field "Instruction": ADDI a0, zero, 4x, has the keys
+  text: imm15, t12
+  trits "imm15": 000000000000011, at t0
+  text: 4
+  text: rs1, t9
+  trits "rs1": 000, at t0
+  text: zero
+  text: rd, t6
+  trits "rd": 1TT, at t0
+  text: a0
+  text: op, t0
+  trits "op": 00T001, at t0
+  text: ADDI
+  text: 4x is no number
+  text: 32 instructions ran, and it stopped: environment-call
+[?1006l[?1000l[0m[?25h[?1049lmenu "Logic Lab"
+  | File, has more
+  | Edit, has more
+  | Windows, has more
+  | Quit, Alt Q
+window "Untitled"
+  circuit "Circuit": g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0
+  text: x
+  trits "x": 0, at t0, has the keys
+  text: y
+  trits "y": 0, at t0
+  text: z
+  trits "z": 0, at t0
+  button "Add Gate"
+  button "Remove Gate"
+  text: Gate
+  choice "Gate": g1 SUM, 1 of 5
+  text: Kind
+  choice "Kind": SUM, 4 of 7
+  text: a from
+  choice "a from": x, 1 of 11
+  text: b from
+  choice "b from": y, 2 of 11
+  text: Table of the gate
+  text: b = +1, 0, -1
+  text: a = +1
+  trits "Table, a = +1": T10, at t0
+  trits "Table, a = 0": 10T, at t0
+  text: a = -1
+  trits "Table, a = -1": 0T1, at t0
+  text: g1 by x and y, now
+  text: y = +1, 0, -1
+  text: x = +1
+  trits "Circuit, x = +1": T10, at t0
+  trits "Circuit, x = 0": 10T, at t0
+  text: x = -1
+  trits "Circuit, x = -1": 0T1, at t0
+  text: Drag from an input or a gate to a gate to join them
+menu "Logic Lab"
+  | File, has more
+  | Edit, has more
+  | Windows, has more
+  | Quit, Alt Q
+window "Untitled": changed
+  circuit "Circuit": g1 = -1, g2 = 1, g3 = -1, g4 = 0, g5 = -1
+  text: x
+  trits "x": 1, at t0, has the keys
+  text: y
+  trits "y": 1, at t0
+  text: z
+  trits "z": 0, at t0
+  button "Add Gate"
+  button "Remove Gate"
+  text: Gate
+  choice "Gate": g5 SUM, 5 of 5
+  text: Kind
+  choice "Kind": SUM, 4 of 7
+  text: a from
+  choice "a from": g2, 8 of 11
+  text: b from
+  choice "b from": x, 1 of 11
+  text: Table of the gate
+  text: b = +1, 0, -1
+  text: a = +1
+  trits "Table, a = +1": T10, at t0
+  trits "Table, a = 0": 10T, at t0
+  text: a = -1
+  trits "Table, a = -1": 0T1, at t0
+  text: g5 by x and y, now
+  text: y = +1, 0, -1
+  text: x = +1
+  trits "Circuit, x = +1": T11, at t0
+  trits "Circuit, x = 0": 000, at t0
+  text: x = -1
+  trits "Circuit, x = -1": TT1, at t0
+  text: Drag from an input or a gate to a gate to join them
+[?1006l[?1000l[0m[?25h[?1049l

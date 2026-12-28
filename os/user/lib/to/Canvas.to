@@ -1311,6 +1311,14 @@ public class TOCanvas : TOContext {
         self.paint(0, column, height, 1, divider);
     }
 
+    public func drawWire(_ t: trit, row: int, column: int, height: int, width: int) {
+        self.paint(row, column, height, width, t < 0 ? tritMinus : t > 0 ? accent : tritZero);
+    }
+
+    public func wireWidth() -> int {
+        return 2;
+    }
+
     public func drawGraph(_ values: const int *, count n: int, height: int, width: int) {
         int e = self.wellEdge();
         int step = self.graphStep();
