@@ -18,6 +18,7 @@ Each makes something with the system, and grows with it.
 2. [Work for three harts](tutorial/02-work-for-three-harts.md)
 3. [Two machines](tutorial/03-two-machines.md)
 4. [Find a bug backwards](tutorial/04-find-a-bug-backwards.md)
+5. [A program made on the machine](tutorial/05-a-program-made-on-the-machine.md)
 
 ## Architecture
 

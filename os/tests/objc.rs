@@ -76,7 +76,7 @@ fn boot_on(
     harts: usize,
 ) -> (Stop, String) {
     let init = tos::program("init").unwrap();
-    let mut fs = Fs::new(1500, 100);
+    let mut fs = Fs::new(2000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_file("/bin/init", &init.to_octets()).unwrap();
     fs.add_file("/bin/sh", &program.to_octets()).unwrap();

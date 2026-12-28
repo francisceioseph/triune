@@ -1,0 +1,2314 @@
+// CParser: reads a C program into the tree of CTree and checks its types (milestone M31,
+// ADR-0124). It is a small C: no real numbers, no bit-fields, no structures by value in
+// calls and no compound literals. The rest of the language is that of spec §11.7.
+module CParser;
+
+import Assembler;
+import CSource;
+import CTree;
+import Objects;
+import System;
+
+cimport "stdlib.h";
+cimport "string.h";
+
+private const int asterisk = 42;
+
+// The keywords, by their places in this list.
+private const char *keywords = c"void _Bool char signed short int unsigned long __trit __tryte __tword float double struct union enum typedef extern static const volatile register auto inline restrict _Noreturn __attribute__ if else while do for switch case default break continue return goto sizeof _Alignof __builtin_va_list __builtin_va_start __builtin_va_arg __builtin_va_end __builtin_va_copy __builtin_tmin __builtin_tmax __builtin_tmul __builtin_tsum __builtin_tcons __builtin_thread_pointer __tfloat __tdouble _Static_assert";
+private const int kwVoid = 1;
+private const int kwBool = 2;
+private const int kwChar = 3;
+private const int kwSigned = 4;
+private const int kwShort = 5;
+private const int kwInt = 6;
+private const int kwUnsigned = 7;
+private const int kwLong = 8;
+private const int kwTrit = 9;
+private const int kwTryte = 10;
+private const int kwWord = 11;
+private const int kwFloat = 12;
+private const int kwDouble = 13;
+private const int kwStruct = 14;
+private const int kwUnion = 15;
+private const int kwEnum = 16;
+private const int kwTypedef = 17;
+private const int kwExtern = 18;
+private const int kwStatic = 19;
+private const int kwConst = 20;
+private const int kwVolatile = 21;
+private const int kwRegister = 22;
+private const int kwAuto = 23;
+private const int kwInline = 24;
+private const int kwRestrict = 25;
+private const int kwNoreturn = 26;
+private const int kwAttribute = 27;
+private const int kwIf = 28;
+private const int kwElse = 29;
+private const int kwWhile = 30;
+private const int kwDo = 31;
+private const int kwFor = 32;
+private const int kwSwitch = 33;
+private const int kwCase = 34;
+private const int kwDefault = 35;
+private const int kwBreak = 36;
+private const int kwContinue = 37;
+private const int kwReturn = 38;
+private const int kwGoto = 39;
+private const int kwSizeof = 40;
+private const int kwAlignof = 41;
+private const int kwList = 42;
+private const int kwListStart = 43;
+private const int kwListArgument = 44;
+private const int kwListEnd = 45;
+private const int kwListCopy = 46;
+private const int kwMin = 47;
+private const int kwCons = 51;
+private const int kwThread = 52;
+private const int kwRealWord = 53;
+private const int kwRealDouble = 54;
+private const int kwAssert = 55;
+
+// What a name meant before a scope changed it.
+private class Shadow {
+    readonly CName name;
+    readonly id? meaning;
+    readonly id? tag;
+
+    init(_ n: CName) {
+        super.init();
+        _name = n;
+        _meaning = n.meaning;
+        _tag = n.tag;
+    }
+}
+
+// The structure, union or enumeration of a name.
+private class Tag {
+    readonly CType type;
+    readonly int depth;
+    // struct, union or enum.
+    readonly int keyword;
+
+    init(_ t: CType, _ d: int, _ k: int) {
+        super.init();
+        _type = t;
+        _depth = d;
+        _keyword = k;
+    }
+}
+
+// A part of a declarator: a pointer, an array or a function.
+private class Part {
+    readonly int kind;
+    readonly int count;
+    readonly TOArray<CSymbol>? parameters;
+    readonly bool takesMore;
+    readonly bool isVolatile;
+
+    init(_ k: int, _ n: int, _ p: TOArray<CSymbol>?, _ m: bool, _ v: bool) {
+        super.init();
+        _kind = k;
+        _count = n;
+        _parameters = p;
+        _takesMore = m;
+        _isVolatile = v;
+    }
+}
+
+// A name with its type, and the parameters if it is a function.
+private class Declared {
+    CName? name;
+    CType type;
+    TOArray<CSymbol>? parameters;
+    CToken at;
+    bool isVolatile;
+
+    init(_ t: CType, _ x: CToken) {
+        super.init();
+        _type = t;
+        _at = x;
+    }
+}
+
+private class Specifiers {
+    readonly CType type;
+    // typedef, extern, static, or 0.
+    readonly int storage;
+    readonly bool isVolatile;
+
+    init(_ t: CType, _ s: int, _ v: bool) {
+        super.init();
+        _type = t;
+        _storage = s;
+        _isVolatile = v;
+    }
+}
+
+// What a function or an object with static storage is.
+public class CFunction {
+    public readonly CSymbol symbol;
+    public readonly TOArray<CSymbol> parameters;
+    public readonly TOArray<CSymbol> locals;
+    public CNode? body;
+
+    init(_ s: CSymbol, _ p: TOArray<CSymbol>) {
+        super.init();
+        _symbol = s;
+        _parameters = p;
+        _locals = TOArray();
+    }
+}
+
+// Who takes the parts of the program as they are read.
+public protocol CSink {
+    func function(_ f: CFunction) throws;
+    func object(_ s: CSymbol, _ items: TOArray<CItem>) throws;
+}
+
+public class CParser {
+    private CSource source;
+    private CSink sink;
+    private CToken now;
+    private CToken after;
+    private bool hasAfter;
+    private int depth;
+    private TOArray<Shadow> shadows;
+    private TOArray<TONumber> marks;
+    private CFunction? function;
+    private int loops;
+    private int breaks;
+    private int continues;
+    private TOArray<CNode>? cases;
+    private CType? switched;
+    // An expression that was read to see its type, and is still to be used.
+    private CNode? kept;
+    // Objects declared without a value, which are filled with zeros at the end.
+    private TOArray<CSymbol> tentative;
+    private int strings;
+    private int statics;
+    private TOArray<CType> plain;
+
+    public init(_ s: CSource, _ k: CSink) {
+        super.init();
+        source = s;
+        sink = k;
+        shadows = TOArray();
+        marks = TOArray();
+        tentative = TOArray();
+        plain = TOArray();
+        for (int i = typeVoid; i <= typeWord; i++) {
+            plain.add(CType(i));
+        }
+        TOArray<TOString> all = TOString(cString: keywords).words();
+        for (int i = 0; i < all.count(); i++) {
+            source.name(all.at(i)).keyword = i + 1;
+        }
+        now = CToken.none();
+        after = now;
+    }
+
+    // The type of a kind up to __tword.
+    private func plainType(_ kind: int) -> CType {
+        return plain.at(kind);
+    }
+
+    // Reads the whole program.
+    public func read() throws {
+        now = try source.next();
+        while (now.kind != tokenEnd) {
+            try self.external();
+        }
+        for (int i = 0; i < tentative.count(); i++) {
+            CSymbol s = tentative.at(i);
+            if (!s.isDefined) {
+                if (s.type.kind == typeArray && s.type.count < 0) {
+                    s.type = CType.array(of: baseOf(s.type), 1);
+                }
+                s.isDefined = true;
+                try sink.object(s, TOArray());
+            }
+        }
+    }
+
+    // Tokens.
+
+    private func advance() throws {
+        if (hasAfter) {
+            now = after;
+            hasAfter = false;
+            return;
+        }
+        now = try source.next();
+    }
+
+    private func peek() throws -> CToken {
+        if (!hasAfter) {
+            after = try source.next();
+            hasAfter = true;
+        }
+        return after;
+    }
+
+    private func accept(_ kind: int) throws -> bool {
+        if (now.kind != kind) {
+            return false;
+        }
+        try self.advance();
+        return true;
+    }
+
+    private func expect(_ kind: int) throws {
+        if (now.kind != kind) {
+            throw now.error("expected \"\(characterString(kind & 255))\", found \(now.shown())");
+        }
+        try self.advance();
+    }
+
+    private func keyword() -> int {
+        guard let n = now.name else {
+            return 0;
+        }
+        return n.keyword;
+    }
+
+    private func takeName() throws -> CName {
+        guard let n = now.name else {
+            throw now.error("expected a name, found \(now.shown())");
+        }
+        if (n.keyword != 0) {
+            throw now.error("expected a name, found \(now.shown())");
+        }
+        try self.advance();
+        return n;
+    }
+
+    // Scopes.
+
+    private func enter() {
+        depth++;
+        marks.add(#(shadows.count()));
+    }
+
+    private func leave() {
+        int to = (int)marks.at(marks.count() - 1).longValue;
+        marks.removeLast();
+        while (shadows.count() > to) {
+            Shadow s = shadows.at(shadows.count() - 1);
+            s.name.meaning = s.meaning;
+            s.name.tag = s.tag;
+            shadows.removeLast();
+        }
+        depth--;
+    }
+
+    private func declare(_ n: CName, _ s: CSymbol, _ at: CPlace) throws {
+        CSymbol? old = meaningOf(n);
+        if (old != nil && old?.depth == depth) {
+            bool again = s.kind == symbolType && old?.kind == symbolType && s.type.isSame(((CSymbol)old).type);
+            if (!again) {
+                throw at.error("\(n.text) is declared twice");
+            }
+        }
+        s.depth = depth;
+        if (depth > 0) {
+            shadows.add(Shadow(n));
+        }
+        n.meaning = s;
+    }
+
+    // Types.
+
+    // Whether a token begins a type.
+    private func beginsType(_ t: CToken) -> bool {
+        guard let n = t.name else {
+            return false;
+        }
+        int k = n.keyword;
+        if (k != 0) {
+            return k <= kwAttribute || k == kwList || k == kwRealWord || k == kwRealDouble;
+        }
+        return meaningOf(n)?.kind == symbolType;
+    }
+
+    private func specifiers() throws -> Specifiers {
+        int storage = 0;
+        bool isVolatile = false;
+        CType? found = nil;
+        int longs = 0;
+        bool short_ = false;
+        bool isSigned = false;
+        bool isUnsigned = false;
+        int core = 0;
+        CToken at = now;
+        for (;;) {
+            int k = self.keyword();
+            if (k == 0) {
+                guard let n = now.name else {
+                    break;
+                }
+                CSymbol? s = meaningOf(n);
+                bool any = found != nil || core != 0 || longs > 0 || short_ || isSigned || isUnsigned;
+                if (any || s == nil || s?.kind != symbolType) {
+                    break;
+                }
+                found = s?.type;
+                try self.advance();
+                continue;
+            }
+            if (k == kwStruct || k == kwUnion) {
+                found = try self.record();
+                continue;
+            }
+            if (k == kwEnum) {
+                found = try self.enumeration();
+                continue;
+            }
+            if (k == kwTypedef || k == kwExtern || k == kwStatic) {
+                if (storage != 0) {
+                    throw now.error("a second storage class");
+                }
+                storage = k;
+            } else if (k == kwLong) {
+                longs++;
+            } else if (k == kwShort) {
+                short_ = true;
+            } else if (k == kwSigned) {
+                isSigned = true;
+            } else if (k == kwUnsigned) {
+                isUnsigned = true;
+            } else if (k == kwVolatile) {
+                isVolatile = true;
+            } else if (k == kwAttribute) {
+                try self.attribute();
+                continue;
+            } else if (k == kwList) {
+                found = self.plainType(typeWord).pointed();
+            } else if (k <= kwDouble || k == kwRealWord || k == kwRealDouble) {
+                if (core != 0) {
+                    throw now.error("two types in one declaration");
+                }
+                core = k;
+            } else if (k > kwNoreturn) {
+                break;
+            }
+            try self.advance();
+        }
+        guard let t = found else {
+            int kind = -1;
+            if (core == kwFloat || core == kwDouble || core == kwRealWord || core == kwRealDouble) {
+                CType real = CType(typeReal);
+                real.size = core == kwFloat ? 4 : core == kwRealWord ? 3 : core == kwDouble ? 8 : 6;
+                real.alignment = core >= kwRealWord ? 3 : real.size;
+                return Specifiers(real, storage, isVolatile);
+            }
+            if (core == kwChar) {
+                kind = isSigned ? typeSigned : typeChar;
+            } else if (core == 0 || core == kwInt) {
+                if (longs > 0) {
+                    kind = isUnsigned ? typeWide : typeLong;
+                } else if (short_) {
+                    kind = isUnsigned ? typeHalf : typeShort;
+                } else if (core != 0 || isSigned || isUnsigned) {
+                    kind = isUnsigned ? typeUnsigned : typeInt;
+                }
+            } else {
+                kind = core == kwVoid ? typeVoid : core == kwBool ? typeBool : core == kwTrit ? typeTrit
+                       : core == kwTryte ? typeTryte : typeWord;
+            }
+            if (kind < 0) {
+                throw at.error("expected a type, found \(now.shown())");
+            }
+            return Specifiers(self.plainType(kind), storage, isVolatile);
+        }
+        return Specifiers(t, storage, isVolatile);
+    }
+
+    // __attribute__((…)) says nothing that matters here.
+    private func attribute() throws {
+        try self.advance();
+        int open = 0;
+        do {
+            if (now.kind == tokenEnd) {
+                throw now.error("an attribute without an end");
+            }
+            open = open + (now.kind == '(' ? 1 : now.kind == ')' ? -1 : 0);
+            try self.advance();
+        } while (open > 0);
+    }
+
+    // The tag that a name has after struct, union or enum: that of this scope if it is
+    // defined here.
+    private func tagged(_ name: CName?, _ keyword: int, _ at: CToken) throws -> CType {
+        guard let n = name else {
+            CType fresh = CType(keyword == kwEnum ? typeInt : typeRecord);
+            fresh.called = keyword == kwStruct ? "struct" : "union";
+            return fresh;
+        }
+        Tag? old = (Tag?)n.tag;
+        bool defines = now.kind == '{';
+        if (old != nil && (!defines || old?.depth == depth)) {
+            if (old?.keyword != keyword) {
+                throw at.error("\(n.text) is another kind of type");
+            }
+            return ((Tag)old).type;
+        }
+        CType made = CType(keyword == kwEnum ? typeInt : typeRecord);
+        if (keyword != kwEnum) {
+            made.called = "\(keyword == kwStruct ? "struct" : "union") \(n.text)";
+            made.size = 0;
+        }
+        if (depth > 0) {
+            shadows.add(Shadow(n));
+        }
+        n.tag = Tag(made, depth, keyword);
+        return made;
+    }
+
+    private func record() throws -> CType {
+        int which = self.keyword();
+        CToken at = now;
+        try self.advance();
+        while (self.keyword() == kwAttribute) {
+            try self.attribute();
+        }
+        CName? n = nil;
+        if (now.name != nil && self.keyword() == 0) {
+            n = try self.takeName();
+        }
+        CType t = try self.tagged(n, which, at);
+        if (now.kind != '{') {
+            if (n == nil) {
+                throw at.error("a structure without a name or members");
+            }
+            return t;
+        }
+        if (t.members != nil) {
+            throw at.error("\(t.called) is defined twice");
+        }
+        try self.advance();
+        TOArray<CMember> members = TOArray();
+        int size = 0;
+        int largest = 0;
+        int alignment = 1;
+        while (now.kind != '}') {
+            Specifiers s = try self.specifiers();
+            if (now.kind == ';' && s.type.kind == typeRecord) {
+                // Its members count as those of this one.
+                int start = which == kwUnion ? 0 : rounded(size, s.type.alignment);
+                TOArray<CMember> inner = membersOf(s.type);
+                for (int i = 0; i < inner.count(); i++) {
+                    CMember m = inner.at(i);
+                    members.add(CMember(m.name, m.type, at: start + m.offset));
+                }
+                size = start + s.type.size;
+                largest = size > largest ? size : largest;
+                alignment = common(alignment, s.type.alignment);
+            }
+            while (now.kind != ';') {
+                Declared d = try self.declarator(s.type);
+                guard let called = d.name else {
+                    throw d.at.error("a member without a name");
+                }
+                if (now.kind == ':') {
+                    throw now.error("bit-fields are not in this small C");
+                }
+                if (d.type.isOpen() && !(d.type.kind == typeArray && which == kwStruct)) {
+                    throw d.at.error("the size of \(called.text) is not known");
+                }
+                for (int i = 0; i < members.count(); i++) {
+                    if (members.at(i).name.isEqual(called.text)) {
+                        throw d.at.error("a second member \(called.text)");
+                    }
+                }
+                int start = which == kwUnion ? 0 : rounded(size, d.type.alignment);
+                members.add(CMember(called.text, d.type, at: start));
+                size = start + d.type.size;
+                largest = size > largest ? size : largest;
+                alignment = common(alignment, d.type.alignment);
+                bool more = try self.accept(',');
+                if (!more) {
+                    break;
+                }
+            }
+            try self.expect(';');
+        }
+        try self.advance();
+        t.members = members;
+        t.alignment = alignment;
+        t.size = rounded(largest, alignment);
+        return t;
+    }
+
+    private func enumeration() throws -> CType {
+        CToken at = now;
+        try self.advance();
+        CName? n = nil;
+        if (now.name != nil && self.keyword() == 0) {
+            n = try self.takeName();
+        }
+        if (n != nil && now.kind != '{') {
+            try self.tagged(n, kwEnum, at);
+            return self.plainType(typeInt);
+        }
+        try self.tagged(n, kwEnum, at);
+        try self.expect('{');
+        long v = 0;
+        while (now.kind != '}') {
+            CToken x = now;
+            CName called = try self.takeName();
+            bool given = try self.accept('=');
+            if (given) {
+                v = try self.constant();
+            }
+            CSymbol s = CSymbol(symbolConstant, called.text, self.plainType(typeInt));
+            s.value = v;
+            try self.declare(called, s, x);
+            v++;
+            bool more = try self.accept(',');
+            if (!more) {
+                break;
+            }
+        }
+        try self.expect('}');
+        return self.plainType(typeInt);
+    }
+
+    // The parts of a declarator, the nearest to the name first.
+    private func parts(_ out: TOArray<Part>, _ d: Declared) throws {
+        int pointers = 0;
+        bool isVolatile = false;
+        for (;;) {
+            int k = self.keyword();
+            if (now.kind == asterisk) {
+                pointers++;
+                isVolatile = false;
+            } else if (k == kwConst || k == kwRestrict || k == kwVolatile) {
+                isVolatile = isVolatile || k == kwVolatile;
+            } else {
+                break;
+            }
+            try self.advance();
+        }
+        CToken next = now;
+        if (now.kind == '(') {
+            next = try self.peek();
+        }
+        if (now.kind == '(' && next.kind != ')' && !self.beginsType(next)) {
+            try self.advance();
+            try self.parts(out, d);
+            try self.expect(')');
+        } else if (now.name != nil && self.keyword() == 0) {
+            d.at = now;
+            CName n = try self.takeName();
+            d.name = n;
+        }
+        for (;;) {
+            bool array = try self.accept('[');
+            if (array) {
+                int n = -1;
+                while (self.keyword() == kwConst || self.keyword() == kwRestrict || self.keyword() == kwStatic) {
+                    try self.advance();
+                }
+                if (now.kind != ']') {
+                    CToken x = now;
+                    long v = try self.constant();
+                    if (v < 0 || v > 1000000000) {
+                        throw x.error("an array of \(v) elements");
+                    }
+                    n = (int)v;
+                }
+                try self.expect(']');
+                out.add(Part(typeArray, n, nil, false, false));
+                continue;
+            }
+            bool function = try self.accept('(');
+            if (!function) {
+                break;
+            }
+            Part p = try self.parameters();
+            out.add(p);
+        }
+        while (self.keyword() == kwAttribute) {
+            try self.attribute();
+        }
+        for (; pointers > 0; pointers--) {
+            out.add(Part(typePointer, 0, nil, false, isVolatile));
+            isVolatile = false;
+        }
+    }
+
+    private func parameters() throws -> Part {
+        TOArray<CSymbol> all = TOArray();
+        bool more = false;
+        if (now.kind == ')') {
+            try self.advance();
+            return Part(typeFunction, 0, nil, false, false);
+        }
+        self.enter();
+        for (;;) {
+            if (now.kind == 3026478) {
+                more = true;
+                try self.advance();
+                break;
+            }
+            Specifiers s = try self.specifiers();
+            Declared d = try self.declarator(s.type);
+            CType t = d.type;
+            if (t.kind == typeVoid && d.name == nil && all.count() == 0 && now.kind == ')') {
+                break;
+            }
+            if (t.kind == typeArray) {
+                t = baseOf(t).pointed();
+            } else if (t.kind == typeFunction) {
+                t = t.pointed();
+            }
+            if (t.isOpen()) {
+                throw d.at.error("a parameter of the type \(t.shown())");
+            }
+            all.add(CSymbol(symbolLocal, d.name?.text ?? "", t));
+            all.at(all.count() - 1).isTaken = s.isVolatile || d.isVolatile;
+            bool next = try self.accept(',');
+            if (!next) {
+                break;
+            }
+        }
+        self.leave();
+        try self.expect(')');
+        return Part(typeFunction, 0, all, more, false);
+    }
+
+    // A declarator over a type: *name[3], or none.
+    private func declarator(_ base: CType) throws -> Declared {
+        TOArray<Part> all = TOArray();
+        Declared d = Declared(base, now);
+        try self.parts(all, d);
+        CType t = base;
+        for (int i = all.count() - 1; i >= 0; i--) {
+            Part p = all.at(i);
+            if (p.kind == typePointer) {
+                t = t.pointed();
+                d.isVolatile = p.isVolatile;
+            } else if (p.kind == typeArray) {
+                if (t.isOpen()) {
+                    throw d.at.error("an array of \(t.shown())");
+                }
+                t = CType.array(of: t, p.count);
+            } else {
+                if (t.kind == typeArray || t.kind == typeFunction) {
+                    throw d.at.error("a function that returns \(t.shown())");
+                }
+                CType f = CType(typeFunction);
+                f.base = t;
+                f.takesMore = p.takesMore;
+                guard let given = p.parameters else {
+                    t = f;
+                    continue;
+                }
+                TOArray<CType> types = TOArray();
+                for (int k = 0; k < given.count(); k++) {
+                    types.add(given.at(k).type);
+                }
+                f.parameters = types;
+                t = f;
+            }
+        }
+        if (all.count() > 0) {
+            d.parameters = all.at(0).parameters;
+        }
+        d.type = t;
+        return d;
+    }
+
+    // A type in a cast or after sizeof.
+    private func typeName() throws -> CType {
+        Specifiers s = try self.specifiers();
+        Declared d = try self.declarator(s.type);
+        if (d.name != nil || s.storage != 0) {
+            throw d.at.error("a declaration where a type belongs");
+        }
+        return d.type;
+    }
+
+    // Declarations.
+
+    private func check(label s: TOString, _ at: CPlace) throws {
+        if (!isLabel(s)) {
+            throw at.error("\(s) cannot name a symbol: it is spelled like a register (spec §10.2)");
+        }
+    }
+
+    // A declaration outside of functions.
+    private func external() throws {
+        bool empty = try self.accept(';');
+        if (empty) {
+            return;
+        }
+        if (self.keyword() == kwAssert) {
+            try self.staticAssert();
+            return;
+        }
+        Specifiers s = try self.specifiers();
+        bool first = true;
+        while (now.kind != ';') {
+            Declared d = try self.declarator(s.type);
+            guard let n = d.name else {
+                throw d.at.error("a declaration without a name");
+            }
+            if (first && now.kind == '{' && d.type.kind == typeFunction && s.storage != kwTypedef) {
+                try self.define(n, d, s.storage);
+                return;
+            }
+            first = false;
+            try self.global(n, d, s);
+            bool more = try self.accept(',');
+            if (!more) {
+                break;
+            }
+        }
+        try self.expect(';');
+    }
+
+    private func staticAssert() throws {
+        CToken at = now;
+        try self.advance();
+        try self.expect('(');
+        long v = try self.constant();
+        TOString text = "";
+        bool more = try self.accept(',');
+        if (more) {
+            text = now.text;
+            try self.advance();
+        }
+        try self.expect(')');
+        try self.expect(';');
+        if (v == 0) {
+            throw at.error("an assertion is false: \(text)");
+        }
+    }
+
+    // The symbol of a name of the file, made or made to agree with another declaration.
+    private func shared(_ n: CName, _ d: Declared, _ storage: int) throws -> CSymbol {
+        CSymbol? old = meaningOf(n);
+        if (old != nil && old?.kind == symbolGlobal && (old?.depth == depth || depth > 0)) {
+            CSymbol s = (CSymbol)old;
+            if (!s.type.isSame(d.type)) {
+                throw d.at.error("\(n.text) was declared with another type: \(s.type.shown())");
+            }
+            if (s.type.kind == typeArray && s.type.count < 0) {
+                s.type = d.type;
+            } else if (s.type.kind == typeFunction && s.type.parameters == nil) {
+                s.type = d.type;
+            }
+            s.isStatic = s.isStatic || storage == kwStatic;
+            return s;
+        }
+        try self.check(label: n.text, d.at);
+        CSymbol s = CSymbol(symbolGlobal, n.text, d.type);
+        s.isStatic = storage == kwStatic;
+        try self.declare(n, s, d.at);
+        return s;
+    }
+
+    private func global(_ n: CName, _ d: Declared, _ s: Specifiers) throws {
+        if (s.storage == kwTypedef) {
+            try self.declare(n, CSymbol(symbolType, n.text, d.type), d.at);
+            return;
+        }
+        CSymbol g = try self.shared(n, d, s.storage);
+        bool given = try self.accept('=');
+        if (!given) {
+            if (d.type.kind != typeFunction && s.storage != kwExtern) {
+                if (d.type.isOpen() && d.type.kind != typeArray) {
+                    throw d.at.error("the size of \(n.text) is not known");
+                }
+                tentative.add(g);
+            }
+            return;
+        }
+        if (g.isDefined) {
+            throw d.at.error("\(n.text) is defined twice");
+        }
+        g.isDefined = true;
+        TOArray<CItem> items = TOArray();
+        g.type = try self.initial(g.type, items, d.at);
+        try sink.object(g, items);
+    }
+
+    private func define(_ n: CName, _ d: Declared, _ storage: int) throws {
+        CSymbol s = try self.shared(n, d, storage);
+        if (s.isDefined) {
+            throw d.at.error("\(n.text) is defined twice");
+        }
+        s.isDefined = true;
+        TOArray<CSymbol> parameters = d.parameters ?? TOArray();
+        CType back = baseOf(d.type);
+        if (back.kind == typeRecord) {
+            throw d.at.error("a structure returned by value is not in this small C");
+        }
+        CFunction f = CFunction(s, parameters);
+        function = f;
+        self.enter();
+        for (int i = 0; i < parameters.count(); i++) {
+            CSymbol p = parameters.at(i);
+            if (p.name.length() == 0) {
+                throw d.at.error("a parameter of \(n.text) has no name");
+            }
+            if (p.type.kind == typeRecord || p.type.kind == typeReal) {
+                throw d.at.error("\(p.type.shown()) as a parameter is not in this small C");
+            }
+            try self.declare(source.name(p.name), p, d.at);
+        }
+        f.body = try self.block();
+        self.leave();
+        function = nil;
+        try sink.function(f);
+    }
+
+    // A declaration in a function: the statements that give its values.
+    private func local(_ out: TOArray<CNode>) throws {
+        if (self.keyword() == kwAssert) {
+            try self.staticAssert();
+            return;
+        }
+        Specifiers s = try self.specifiers();
+        while (now.kind != ';') {
+            Declared d = try self.declarator(s.type);
+            guard let n = d.name else {
+                throw d.at.error("a declaration without a name");
+            }
+            if (s.storage == kwTypedef) {
+                try self.declare(n, CSymbol(symbolType, n.text, d.type), d.at);
+            } else if (s.storage == kwExtern || d.type.kind == typeFunction) {
+                try self.shared(n, d, s.storage);
+            } else if (s.storage == kwStatic) {
+                CSymbol g = CSymbol(symbolGlobal, n.text, d.type);
+                statics++;
+                g.label = "\(n.text)__\(statics)";
+                g.isStatic = true;
+                g.isDefined = true;
+                try self.declare(n, g, d.at);
+                TOArray<CItem> items = TOArray();
+                bool given = try self.accept('=');
+                if (given) {
+                    g.type = try self.initial(d.type, items, d.at);
+                }
+                if (g.type.isOpen()) {
+                    throw d.at.error("the size of \(n.text) is not known");
+                }
+                try sink.object(g, items);
+            } else {
+                try self.automatic(n, d, s, out);
+            }
+            bool more = try self.accept(',');
+            if (!more) {
+                break;
+            }
+        }
+        try self.expect(';');
+    }
+
+    private func automatic(_ n: CName, _ d: Declared, _ s: Specifiers, _ out: TOArray<CNode>) throws {
+        CSymbol v = CSymbol(symbolLocal, n.text, d.type);
+        v.isTaken = d.type.kind == typePointer ? d.isVolatile : s.isVolatile;
+        function?.locals?.add(v);
+        try self.declare(n, v, d.at);
+        bool given = try self.accept('=');
+        if (!given) {
+            if (d.type.isOpen()) {
+                throw d.at.error("the size of \(n.text) is not known");
+            }
+            return;
+        }
+        if (d.type.isScalar() && now.kind != '{') {
+            CNode e = try self.assignment();
+            CNode place = self.variable(v, d.at);
+            e = try self.converted(e, d.type);
+            out.add(self.assigned(place, e, d.at));
+            return;
+        }
+        if (d.type.kind == typeRecord && now.kind != '{') {
+            CNode e = try self.assignment();
+            if (!e.type.isSame(d.type)) {
+                throw d.at.error("a value of the type \(e.type.shown()) for \(d.type.shown())");
+            }
+            out.add(self.assigned(self.variable(v, d.at), e, d.at));
+            return;
+        }
+        TOArray<CItem> items = TOArray();
+        v.type = try self.initial(d.type, items, d.at);
+        v.isTaken = true;
+        CNode zero = CNode(nodeZero, v.type, d.at);
+        zero.symbol = v;
+        out.add(zero);
+        for (int i = 0; i < items.count(); i++) {
+            CItem x = items.at(i);
+            guard let octets = x.octets else {
+                CNode place = self.inside(self.variable(v, d.at), x.offset, x.node.type);
+                out.add(self.assigned(place, x.node, d.at));
+                continue;
+            }
+            for (int k = 0; k < octets.count(); k++) {
+                if (octets.octet(at: k) != 0) {
+                    CNode place = self.inside(self.variable(v, d.at), x.offset + k, self.plainType(typeChar));
+                    CNode c = self.number(octets.octet(at: k), self.plainType(typeChar), d.at);
+                    out.add(self.assigned(place, c, d.at));
+                }
+            }
+        }
+    }
+
+    // Initial values.
+
+    // Reads the value of an object of type t into items, and returns its type, which has
+    // the count of an array that had none.
+    private func initial(_ t: CType, _ items: TOArray<CItem>, _ at: CPlace) throws -> CType {
+        if (t.kind == typeArray && t.count < 0) {
+            if (now.kind != '{' && now.kind != tokenString) {
+                throw now.error("an array needs { or a string");
+            }
+            int n = try self.fill(t, 0, items);
+            return CType.array(of: baseOf(t), n);
+        }
+        if (t.isOpen()) {
+            throw at.error("the size of the object is not known");
+        }
+        try self.fill(t, 0, items);
+        return t;
+    }
+
+    // Fills what is at an offset, and returns how many elements an array got.
+    private func fill(_ t: CType, _ at: int, _ items: TOArray<CItem>) throws -> int {
+        bool text = t.kind == typeArray && baseOf(t).size == 1 && baseOf(t).isBinary();
+        CToken begin = now;
+        if (text && now.kind == '{') {
+            CToken next = try self.peek();
+            if (next.kind == tokenString) {
+                try self.advance();
+                int n = try self.fill(t, at, items);
+                try self.accept(',');
+                try self.expect('}');
+                return n;
+            }
+        }
+        if (text && now.kind == tokenString && kept == nil) {
+            TOData s = try self.octets();
+            int n = s.count() + 1;
+            if (t.count >= 0 && s.count() > t.count) {
+                throw begin.error("the string is longer than its array");
+            }
+            CItem x = CItem(at: at, self.number(0, baseOf(t), begin));
+            x.octets = s;
+            items.add(x);
+            return n;
+        }
+        if (now.kind == '{' && kept == nil) {
+            try self.advance();
+            if (t.kind == typeArray || t.kind == typeRecord) {
+                int n = try self.elements(t, at, items, true);
+                try self.expect('}');
+                return n;
+            }
+            try self.fill(t, at, items);
+            try self.accept(',');
+            try self.expect('}');
+            return 1;
+        }
+        if (t.kind == typeArray || t.kind == typeRecord) {
+            if (t.kind == typeRecord && kept == nil && now.kind != tokenString) {
+                kept = try self.assignment();
+            }
+            if (t.kind == typeRecord && kept?.type?.isSame(t)) {
+                items.add(CItem(at: at, (CNode)kept));
+                kept = nil;
+                return 1;
+            }
+            return try self.elements(t, at, items, false);
+        }
+        if (kept == nil) {
+            kept = try self.assignment();
+        }
+        CNode e = (CNode)kept;
+        kept = nil;
+        e = try self.converted(e, t);
+        items.add(CItem(at: at, e));
+        return 1;
+    }
+
+    // The elements of an array, or the members of a structure, up to } or to its end.
+    private func elements(_ t: CType, _ at: int, _ items: TOArray<CItem>, _ braced: bool) throws -> int {
+        bool array = t.kind == typeArray;
+        TOArray<CMember> members = array ? TOArray() : membersOf(t);
+        int count = array ? t.count : t.called.hasPrefix("union") && members.count() > 0 ? 1 : members.count();
+        int i = 0;
+        int most = 0;
+        while (now.kind != '}' || kept != nil) {
+            if (braced && kept == nil && (now.kind == '[' || now.kind == '.')) {
+                bool index = now.kind == '[';
+                CToken x = now;
+                try self.advance();
+                if (index != array) {
+                    throw x.error("this does not name a part of \(t.shown())");
+                }
+                if (index) {
+                    long v = try self.constant();
+                    i = (int)v;
+                    try self.expect(']');
+                } else {
+                    CName n = try self.takeName();
+                    i = members.count() - 1;
+                    while (i >= 0 && !members.at(i).name.isEqual(n.text)) {
+                        i--;
+                    }
+                    if (i < 0) {
+                        throw x.error("\(t.shown()) has no member \(n.text)");
+                    }
+                    count = members.count();
+                }
+                if (now.kind != '=') {
+                    throw now.error("only one part can be named here");
+                }
+                try self.advance();
+            }
+            if (count >= 0 && i >= count) {
+                throw now.error("too many values for \(t.shown())");
+            }
+            CType part = array ? baseOf(t) : members.at(i).type;
+            int offset = array ? i * part.size : members.at(i).offset;
+            try self.fill(part, at + offset, items);
+            i++;
+            most = i > most ? i : most;
+            if (now.kind != ',') {
+                break;
+            }
+            if (!braced) {
+                CToken next = try self.peek();
+                if (i == count || next.kind == '}' || next.kind == '.' || next.kind == '[') {
+                    break;
+                }
+            }
+            try self.advance();
+        }
+        return most;
+    }
+
+    // Statements.
+
+    private func block() throws -> CNode {
+        CNode out = CNode(nodeBlock, self.plainType(typeVoid), now);
+        TOArray<CNode> all = TOArray();
+        out.list = all;
+        try self.expect('{');
+        self.enter();
+        while (now.kind != '}') {
+            if (now.kind == tokenEnd) {
+                throw now.error("a { without its }");
+            }
+            CToken next = now;
+            if (now.kind == tokenName) {
+                next = try self.peek();
+            }
+            if ((self.beginsType(now) && next.kind != ':') || self.keyword() == kwAssert) {
+                try self.local(all);
+                continue;
+            }
+            CNode s = try self.command();
+            all.add(s);
+        }
+        self.leave();
+        try self.advance();
+        return out;
+    }
+
+    private func make(_ kind: int, _ at: CPlace) -> CNode {
+        return CNode(kind, self.plainType(typeVoid), at);
+    }
+
+    // The condition of an if or a loop, in parentheses.
+    private func condition() throws -> CNode {
+        try self.expect('(');
+        CNode e = try self.expression();
+        try self.expect(')');
+        return try self.truth(e);
+    }
+
+    private func body() throws -> CNode {
+        loops++;
+        breaks++;
+        continues++;
+        CNode b = try self.command();
+        loops--;
+        breaks--;
+        continues--;
+        return b;
+    }
+
+    private func command() throws -> CNode {
+        CToken at = now;
+        if (now.kind == '{') {
+            return try self.block();
+        }
+        bool empty = try self.accept(';');
+        if (empty) {
+            return self.make(nodeEmpty, at);
+        }
+        int k = self.keyword();
+        if (k == 0) {
+            if (now.kind == tokenName) {
+                CToken next = try self.peek();
+                if (next.kind == ':') {
+                    CNode l = self.make(nodeLabel, at);
+                    l.text = now.text;
+                    try self.advance();
+                    try self.advance();
+                    if (now.kind == '}') {
+                        l.a = self.make(nodeEmpty, at);
+                        return l;
+                    }
+                    l.a = try self.command();
+                    return l;
+                }
+            }
+            return try self.plainStatement();
+        }
+        if (k < kwIf || k >= kwSizeof) {
+            return try self.plainStatement();
+        }
+        try self.advance();
+        CNode s = self.make(nodeEmpty, at);
+        switch (k) {
+        case 28:
+            s = self.make(nodeIf, at);
+            s.a = try self.condition();
+            s.b = try self.command();
+            if (self.keyword() == kwElse) {
+                try self.advance();
+                s.c = try self.command();
+            }
+            return s;
+        case 30:
+            s = self.make(nodeLoop, at);
+            loops++;
+            s.a = try self.condition();
+            loops--;
+            s.c = try self.body();
+            return s;
+        case 31:
+            s = self.make(nodeLoop, at);
+            s.mark = 1;
+            s.c = try self.body();
+            if (self.keyword() != kwWhile) {
+                throw now.error("a do without its while");
+            }
+            try self.advance();
+            s.a = try self.condition();
+            break;
+        case 32:
+            return try self.loop(at);
+        case 33:
+            return try self.choice(at);
+        case 34:
+        case 35:
+            return try self.label(k == kwCase, at);
+        case 36:
+        case 37:
+            if ((k == kwBreak ? breaks : continues) == 0) {
+                throw at.error("\(at.text) outside of what it would leave");
+            }
+            s = self.make(k == kwBreak ? nodeBreak : nodeContinue, at);
+            break;
+        case 39:
+            s = self.make(nodeGoto, at);
+            s.text = now.text;
+            try self.takeName();
+            break;
+        case 38:
+            s = try self.giveBack(at);
+            break;
+        default:
+            throw at.error("\(at.shown()) is not expected here");
+        }
+        try self.expect(';');
+        return s;
+    }
+
+    private func giveBack(_ at: CPlace) throws -> CNode {
+        CNode s = self.make(nodeReturn, at);
+        CType back = baseOf(((CFunction)function).symbol.type);
+        if (now.kind == ';') {
+            if (back.kind != typeVoid) {
+                throw at.error("a return without a value");
+            }
+            return s;
+        }
+        if (back.kind == typeVoid) {
+            throw at.error("a value from a function that returns none");
+        }
+        CNode e = try self.expression();
+        s.a = try self.converted(e, back);
+        return s;
+    }
+
+    private func plainStatement() throws -> CNode {
+        CNode e = try self.expression();
+        try self.expect(';');
+        return e;
+    }
+
+    private func loop(_ at: CPlace) throws -> CNode {
+        CNode all = self.make(nodeBlock, at);
+        TOArray<CNode> list = TOArray();
+        all.list = list;
+        CNode s = self.make(nodeLoop, at);
+        self.enter();
+        try self.expect('(');
+        if (self.beginsType(now)) {
+            try self.local(list);
+        } else if (now.kind != ';') {
+            CNode e = try self.expression();
+            list.add(e);
+            try self.expect(';');
+        } else {
+            try self.advance();
+        }
+        loops++;
+        if (now.kind != ';') {
+            CNode e = try self.expression();
+            s.a = try self.truth(e);
+        }
+        try self.expect(';');
+        if (now.kind != ')') {
+            s.b = try self.expression();
+        }
+        loops--;
+        try self.expect(')');
+        s.c = try self.body();
+        list.add(s);
+        self.leave();
+        return all;
+    }
+
+    private func choice(_ at: CPlace) throws -> CNode {
+        CNode s = self.make(nodeSwitch, at);
+        try self.expect('(');
+        CNode e = try self.expression();
+        try self.expect(')');
+        if (!e.type.isInteger()) {
+            throw at.error("a switch over \(e.type.shown())");
+        }
+        e = self.promoted(e);
+        s.a = e;
+        TOArray<CNode>? before = cases;
+        CType? was = switched;
+        TOArray<CNode> mine = TOArray();
+        cases = mine;
+        switched = e.type;
+        breaks++;
+        s.b = try self.command();
+        breaks--;
+        cases = before;
+        switched = was;
+        s.list = mine;
+        return s;
+    }
+
+    private func label(_ valued: bool, _ at: CToken) throws -> CNode {
+        guard let all = cases else {
+            throw at.error("\(at.text) outside of a switch");
+        }
+        CNode s = self.make(nodeCase, at);
+        // The case that is taken without another has the mark 1.
+        s.mark = valued ? 0 : 1;
+        if (valued) {
+            long v = try self.constant();
+            s.value = normal(v, (CType)switched);
+        }
+        try self.expect(':');
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).mark == s.mark && all.at(i).value == s.value) {
+                throw at.error(valued ? "a second case \(s.value)" : "a second default");
+            }
+        }
+        all.add(s);
+        s.a = now.kind == '}' ? self.make(nodeEmpty, at) : s;
+        if (now.kind != '}') {
+            s.a = try self.command();
+        }
+        return s;
+    }
+
+    // Expressions.
+
+    private func number(_ v: long, _ t: CType, _ at: CPlace) -> CNode {
+        CNode n = CNode(nodeNumber, t, at);
+        n.value = v;
+        return n;
+    }
+
+    private func constant() throws -> long {
+        CToken at = now;
+        CNode e = try self.conditional();
+        if (e.kind != nodeNumber) {
+            throw at.error("the value must be a constant");
+        }
+        return e.value;
+    }
+
+    private func variable(_ s: CSymbol, _ at: CPlace) -> CNode {
+        CNode v = CNode(nodeVariable, s.type, at);
+        v.symbol = s;
+        int weight = 1;
+        for (int i = 0; i < loops && i < 4; i++) {
+            weight = weight * 8;
+        }
+        s.uses = s.uses + weight;
+        if (!s.type.isScalar()) {
+            s.isTaken = true;
+        }
+        return v;
+    }
+
+    // The part of a place that is offset trytes on.
+    private func inside(_ p: CNode, _ offset: int, _ t: CType) -> CNode {
+        CNode out = CNode(nodePlace, t, p.at);
+        if (p.kind == nodePlace) {
+            out.a = p.a;
+            out.value = p.value + offset;
+            return out;
+        }
+        out.a = self.address(of: p, t.pointed());
+        out.value = offset;
+        return out;
+    }
+
+    private func address(of p: CNode, _ t: CType) -> CNode {
+        if (p.kind == nodePlace && p.value == 0) {
+            return self.cast((CNode)p.a, t);
+        }
+        if (p.kind == nodeVariable) {
+            ((CSymbol)p.symbol).isTaken = true;
+        }
+        CNode out = CNode(nodeAddress, t, p.at);
+        out.a = p;
+        return out;
+    }
+
+    // What an address points to.
+    private func place(at p: CNode, _ t: CType) -> CNode {
+        CNode out = CNode(nodePlace, t, p.at);
+        out.a = p;
+        CNode? b = p.b;
+        if (p.kind == nodeBinary && p.mark == '+' && b?.kind == nodeNumber) {
+            out.a = p.a;
+            out.value = ((CNode)b).value;
+        } else if (p.kind == nodeAddress && p.a?.kind == nodePlace) {
+            out.a = p.a?.a;
+            out.value = ((CNode)p.a).value;
+        } else if (p.kind == nodeAddress && p.a?.kind == nodeVariable && p.a?.type == t && t.isScalar()) {
+            return (CNode)p.a;
+        }
+        return out;
+    }
+
+    private func assigned(_ p: CNode, _ e: CNode, _ at: CPlace) -> CNode {
+        CNode out = CNode(nodeAssign, p.type, at);
+        out.a = p;
+        out.b = e;
+        return out;
+    }
+
+    // An array as the address of its first element, and a function as its address.
+    private func decayed(_ e: CNode) -> CNode {
+        if (e.type.kind == typeArray) {
+            return self.address(of: e, baseOf(e.type).pointed());
+        }
+        return e.type.kind == typeFunction ? self.address(of: e, e.type.pointed()) : e;
+    }
+
+    private func cast(_ e: CNode, _ t: CType) -> CNode {
+        if (e.type == t || (e.type.isPointer() && t.isPointer())) {
+            if (e.type == t || e.kind == nodeNumber || e.kind == nodeAddress || e.kind == nodeBinary) {
+                e.type = t;
+                return e;
+            }
+        }
+        if (e.kind == nodeNumber && t.isScalar()) {
+            long v = e.value;
+            if (e.type.kind == typeWide && t.kind >= typeTrit) {
+                v = (long)(tword)(unsigned long)v;
+            }
+            return self.number(t.isInteger() ? normal(v, t) : v, t, e.at);
+        }
+        CNode out = CNode(nodeCast, t, e.at);
+        out.a = e;
+        return out;
+    }
+
+    private func promoted(_ e: CNode) -> CNode {
+        return e.type.isBinary() && e.type.kind < typeInt ? self.cast(e, self.plainType(typeInt)) : e;
+    }
+
+    // The value as one of type t, where C converts it by itself.
+    private func converted(_ x: CNode, _ t: CType) throws -> CNode {
+        CNode e = self.decayed(x);
+        CType from = e.type;
+        if (from == t) {
+            return e;
+        }
+        bool fits = false;
+        if (t.kind == typeBool) {
+            fits = from.isScalar();
+        } else if (t.isInteger() && from.isInteger()) {
+            fits = from.isTernary() == t.isTernary() && (!t.isTernary() || from.kind <= t.kind);
+            fits = fits || (t.kind == typeWord && from.isBinary() && !from.isLong());
+            // A constant that the type holds, or a choice between such ones.
+            fits = fits || (t.isTernary() || from.isTernary() ? self.holds(t, e) : false);
+        } else if (t.isPointer() && from.isPointer()) {
+            CType a = baseOf(t);
+            CType b = baseOf(from);
+            fits = a.kind == typeVoid || b.kind == typeVoid || a.isSame(b)
+                   || (a.isBinary() && b.isBinary() && a.size == b.size && a.kind != typeBool && b.kind != typeBool);
+        } else if (t.isPointer()) {
+            fits = e.kind == nodeNumber && e.value == 0 && from.isInteger();
+        }
+        if (from.kind == typeReal || t.kind == typeReal) {
+            throw e.at.error("real numbers are not in this small C");
+        }
+        if (!fits) {
+            throw e.at.error("\(from.shown()) to \(t.shown()) may lose its value: write a cast");
+        }
+        return self.cast(e, t);
+    }
+
+    private func holds(_ t: CType, _ e: CNode) -> bool {
+        if (e.kind == nodeChoice) {
+            return self.holds(t, (CNode)e.b) && self.holds(t, (CNode)e.c);
+        }
+        if (e.kind == nodeCast && e.a?.type?.isInteger()) {
+            return self.holds(t, (CNode)e.a);
+        }
+        return e.kind == nodeNumber && normal(e.value, t) == e.value;
+    }
+
+    // A value as true or false, for a condition.
+    private func truth(_ x: CNode) throws -> CNode {
+        CNode e = self.decayed(x);
+        if (!e.type.isScalar()) {
+            throw e.at.error("a condition of the type \(e.type.shown())");
+        }
+        return e;
+    }
+
+    private func expression() throws -> CNode {
+        CNode e = try self.assignment();
+        while (now.kind == ',') {
+            CNode out = CNode(nodeComma, e.type, now);
+            try self.advance();
+            out.a = e;
+            CNode b = try self.assignment();
+            b = self.decayed(b);
+            out.b = b;
+            out.type = b.type;
+            e = out;
+        }
+        return e;
+    }
+
+    private func checkPlace(_ e: CNode, _ at: CPlace) throws {
+        if ((e.kind != nodeVariable && e.kind != nodePlace) || e.type.kind == typeArray || e.type.isOpen()) {
+            throw at.error("this is no place to store a value");
+        }
+        if (e.type.kind == typeReal) {
+            throw at.error("real numbers are not in this small C");
+        }
+    }
+
+    private func assignment() throws -> CNode {
+        CNode left = try self.conditional();
+        CToken at = now;
+        int k = now.kind;
+        if (k == '=') {
+            try self.checkPlace(left, at);
+            try self.advance();
+            CNode e = try self.assignment();
+            if (left.type.kind == typeRecord) {
+                if (!e.type.isSame(left.type)) {
+                    throw at.error("a value of the type \(e.type.shown()) for \(left.type.shown())");
+                }
+                return self.assigned(left, e, at);
+            }
+            e = try self.converted(e, left.type);
+            return self.assigned(left, e, at);
+        }
+        // An operator and = in one mark, but for the comparisons.
+        int last = k >= 65536 ? k / 65536 : k / 256;
+        if (last != '=' || k == 15676 || k == 15678 || k == 15677 || k == 15649) {
+            return left;
+        }
+        try self.checkPlace(left, at);
+        try self.advance();
+        CNode e = try self.assignment();
+        return try self.updated(left, k >= 65536 ? k % 65536 : k % 256, e, false, at);
+    }
+
+    // p op= e, with the value that p had if old says so.
+    private func updated(_ p: CNode, _ op: int, _ e: CNode, _ old: bool, _ at: CPlace) throws -> CNode {
+        if (!p.type.isScalar()) {
+            throw at.error("this operator does not take \(p.type.shown())");
+        }
+        CNode held = CNode(nodeHeld, p.type, at);
+        CNode r = try self.combined(held, op, e, at);
+        CType t = p.type;
+        // The result goes back to the type of the place, as C has it for binary types.
+        if (t.isInteger() && r.type.isInteger() && t.isTernary() == r.type.isTernary()) {
+            r = self.cast(r, t);
+        } else {
+            r = try self.converted(r, t);
+        }
+        CNode out = CNode(nodeUpdate, t, at);
+        out.a = p;
+        out.b = r;
+        out.c = held;
+        out.mark = old ? 1 : 0;
+        return out;
+    }
+
+    private func conditional() throws -> CNode {
+        CNode e = try self.binary(0);
+        if (now.kind != '?') {
+            return e;
+        }
+        CToken at = now;
+        try self.advance();
+        CNode q = try self.truth(e);
+        CNode a = try self.expression();
+        try self.expect(':');
+        CNode b = try self.conditional();
+        a = self.decayed(a);
+        b = self.decayed(b);
+        CType t = a.type;
+        if (a.type.isInteger() && b.type.isInteger()) {
+            t = try self.commonType(a, b, at);
+            a = self.cast(a, t);
+            b = self.cast(b, t);
+        } else if (a.type.isPointer() || b.type.isPointer()) {
+            bool first = a.type.isPointer() && (!b.type.isPointer() || baseOf(b.type).kind != typeVoid || b.kind == nodeNumber
+                                                || baseOf(a.type).kind == typeVoid);
+            t = first ? a.type : b.type;
+            a = try self.converted(a, t);
+            b = try self.converted(b, t);
+        } else if (!a.type.isSame(b.type)) {
+            throw at.error("a choice between \(a.type.shown()) and \(b.type.shown())");
+        }
+        if (q.kind == nodeNumber && t.isScalar()) {
+            return q.value != 0 ? a : b;
+        }
+        CNode out = CNode(nodeChoice, t, at);
+        out.a = q;
+        out.b = a;
+        out.c = b;
+        return out;
+    }
+
+    private func binary(_ least: int) throws -> CNode {
+        CNode a = try self.unary();
+        for (;;) {
+            int k = now.kind;
+            int b = bindingOf(k);
+            if (b == 0 || b <= least) {
+                return a;
+            }
+            CToken at = now;
+            try self.advance();
+            CNode r = try self.binary(b);
+            a = try self.combined(a, k, r, at);
+        }
+        return a;
+    }
+
+    // The type in which an operator works on two integers.
+    private func commonType(_ a: CNode, _ b: CNode, _ at: CPlace) throws -> CType {
+        CType s = a.type;
+        CType t = b.type;
+        if (s.isTernary() || t.isTernary()) {
+            if (s.isTernary() && t.isTernary()) {
+                return s.kind > t.kind ? s : t;
+            }
+            CNode other = s.isTernary() ? b : a;
+            CType mine = s.isTernary() ? s : t;
+            if (other.kind == nodeNumber && self.holds(mine, other)) {
+                return mine;
+            }
+            if (other.type.isLong() && other.kind != nodeNumber) {
+                throw at.error("\(s.shown()) and \(t.shown()) in one operation: write a cast");
+            }
+            return self.plainType(typeWord);
+        }
+        int k = s.kind > t.kind ? s.kind : t.kind;
+        return self.plainType(k < typeInt ? typeInt : k);
+    }
+
+    private func compares(_ k: int) -> bool {
+        return k == '<' || k == '>' || k == 15676 || k == 15678 || k == 15677 || k == 15649;
+    }
+
+    // a op b, with the conversions of C.
+    private func combined(_ x: CNode, _ k: int, _ y: CNode, _ at: CPlace) throws -> CNode {
+        CNode a = self.decayed(x);
+        CNode b = self.decayed(y);
+        if (a.type.kind == typeReal || b.type.kind == typeReal) {
+            throw at.error("real numbers are not in this small C");
+        }
+        CType int_ = self.plainType(typeInt);
+        if (k == 9766 || k == 31868) {
+            a = try self.truth(a);
+            b = try self.truth(b);
+            if (a.kind == nodeNumber && ((a.value != 0) == (k == 31868) || b.kind == nodeNumber)) {
+                bool yes = (a.value != 0) == (k == 31868) ? k == 31868 : b.value != 0;
+                return self.number(yes ? 1 : 0, int_, at);
+            }
+            CNode out = CNode(k == 9766 ? nodeAnd : nodeOr, int_, at);
+            out.a = a;
+            out.b = b;
+            return out;
+        }
+        bool pa = a.type.isPointer();
+        bool pb = b.type.isPointer();
+        CType t = int_;
+        if (pa || pb) {
+            if (k == '+' && pb && !pa) {
+                return try self.moved(b, a, 1, at);
+            }
+            if ((k == '+' || k == '-') && !pb) {
+                return try self.moved(a, b, k == '+' ? 1 : -1, at);
+            }
+            if (k == '-' && pa && pb) {
+                return try self.distance(a, b, at);
+            }
+            if (!self.compares(k)) {
+                throw at.error("this operator does not take \(pa ? a.type.shown() : b.type.shown())");
+            }
+            if (pa && pb && baseOf(b.type).kind == typeVoid) {
+                a = try self.converted(a, b.type);
+            } else {
+                if (!pa) {
+                    a = try self.converted(a, b.type);
+                }
+                b = try self.converted(b, a.type);
+            }
+            t = a.type;
+        } else if (!a.type.isInteger() || !b.type.isInteger()) {
+            throw at.error("this operator does not take \(a.type.isInteger() ? b.type.shown() : a.type.shown())");
+        } else if (k == 15420 || k == 15934) {
+            // The count does not change the type.
+            a = self.promoted(a);
+            b = self.cast(b, self.plainType(b.type.isTernary() ? typeWord : typeInt));
+            t = a.type;
+        } else {
+            bool logic = k == '&' || k == '|' || k == '^';
+            if (logic && a.type.isTernary() != b.type.isTernary()
+                && (a.type.isTernary() ? b.kind : a.kind) != nodeNumber) {
+                throw at.error("\(a.type.shown()) and \(b.type.shown()) in one operation: write a cast");
+            }
+            t = try self.commonType(a, b, at);
+            a = self.cast(a, t);
+            b = self.cast(b, t);
+        }
+        CType out_ = self.compares(k) ? int_ : t;
+        if ((k == '/' || k == '%') && b.kind == nodeNumber && b.value == 0) {
+            throw at.error("division by zero");
+        }
+        if (a.kind == nodeNumber && b.kind == nodeNumber) {
+            return self.number(folded(a.value, k, b.value, t), out_, at);
+        }
+        CNode out = CNode(nodeBinary, out_, at);
+        out.a = a;
+        out.b = b;
+        out.mark = k;
+        return out;
+    }
+
+    // The address p with n elements added, or taken away.
+    private func moved(_ p: CNode, _ n: CNode, _ sign: int, _ at: CPlace) throws -> CNode {
+        CType to = baseOf(p.type);
+        if (to.isOpen() && to.kind != typeVoid) {
+            throw at.error("arithmetic on \(p.type.shown())");
+        }
+        if (!n.type.isInteger()) {
+            throw at.error("this operator does not take \(n.type.shown())");
+        }
+        CType word = self.plainType(typeWord);
+        CNode by = self.cast(n, word);
+        CNode size = self.number(to.size * sign, word, at);
+        if (by.kind == nodeNumber) {
+            by = self.number(by.value * size.value, word, at);
+            CNode? b = p.b;
+            if (p.kind == nodeBinary && p.mark == '+' && b?.kind == nodeNumber) {
+                by.value = by.value + ((CNode)b).value;
+                CNode base = (CNode)p.a;
+                return self.sum(base, by, p.type, at);
+            }
+            if (p.kind == nodeNumber) {
+                return self.number(p.value + by.value, p.type, at);
+            }
+            if (by.value == 0) {
+                return p;
+            }
+        } else if (size.value != 1) {
+            CNode m = CNode(nodeBinary, word, at);
+            m.a = by;
+            m.b = size;
+            m.mark = asterisk;
+            by = m;
+        }
+        return self.sum(p, by, p.type, at);
+    }
+
+    private func sum(_ a: CNode, _ b: CNode, _ t: CType, _ at: CPlace) -> CNode {
+        CNode out = CNode(nodeBinary, t, at);
+        out.a = a;
+        out.b = b;
+        out.mark = '+';
+        return out;
+    }
+
+    private func distance(_ a: CNode, _ b: CNode, _ at: CPlace) throws -> CNode {
+        CType to = baseOf(a.type);
+        if (!to.isSame(baseOf(b.type)) || (to.isOpen() && to.kind != typeVoid)) {
+            throw at.error("the distance of \(a.type.shown()) and \(b.type.shown())");
+        }
+        CType word = self.plainType(typeWord);
+        CNode d = CNode(nodeBinary, word, at);
+        d.a = self.cast(a, word);
+        d.b = self.cast(b, word);
+        d.mark = '-';
+        if (to.size > 1) {
+            CNode q = CNode(nodeBinary, word, at);
+            q.a = d;
+            q.b = self.number(to.size, word, at);
+            q.mark = '/';
+            d = q;
+        }
+        return self.cast(d, self.plainType(typeInt));
+    }
+
+    private func unary() throws -> CNode {
+        CToken at = now;
+        int k = now.kind;
+        if (k == '(') {
+            CToken next = try self.peek();
+            if (self.beginsType(next)) {
+                try self.advance();
+                CType t = try self.typeName();
+                try self.expect(')');
+                if (now.kind == '{') {
+                    throw now.error("compound literals are not in this small C");
+                }
+                CNode e = try self.unary();
+                return try self.explicit(self.decayed(e), t, at);
+            }
+        }
+        if (k == 11051 || k == 11565) {
+            try self.advance();
+            CNode p = try self.unary();
+            try self.checkPlace(p, at);
+            return try self.updated(p, k % 256, self.number(1, self.plainType(typeInt), at), false, at);
+        }
+        if (k == '&') {
+            try self.advance();
+            CNode p = try self.unary();
+            if (p.kind != nodeVariable && p.kind != nodePlace) {
+                throw at.error("this has no address");
+            }
+            return self.address(of: p, p.type.pointed());
+        }
+        if (k == asterisk) {
+            try self.advance();
+            CNode p = try self.unary();
+            p = self.decayed(p);
+            if (!p.type.isPointer() || baseOf(p.type).kind == typeVoid) {
+                throw at.error("* does not take \(p.type.shown())");
+            }
+            return self.place(at: p, baseOf(p.type));
+        }
+        if (k == '-' || k == '+' || k == '~') {
+            try self.advance();
+            CNode e = try self.unary();
+            if (!e.type.isInteger()) {
+                throw at.error("this operator does not take \(e.type.shown())");
+            }
+            e = self.promoted(e);
+            if (k == '+') {
+                return e;
+            }
+            if (k == '~' && e.type.isBinary()) {
+                return try self.combined(e, '^', self.number(normal(-1, e.type), e.type, at), at);
+            }
+            return try self.combined(self.number(0, e.type, at), '-', e, at);
+        }
+        if (k == '!') {
+            try self.advance();
+            CNode e = try self.unary();
+            e = try self.truth(e);
+            if (e.kind == nodeNumber) {
+                return self.number(e.value == 0 ? 1 : 0, self.plainType(typeInt), at);
+            }
+            CNode out = CNode(nodeNot, self.plainType(typeInt), at);
+            out.a = e;
+            return out;
+        }
+        int word = self.keyword();
+        if (word == kwSizeof || word == kwAlignof) {
+            return try self.measure(word == kwSizeof, at);
+        }
+        return try self.postfix();
+    }
+
+    private func explicit(_ e: CNode, _ t: CType, _ at: CPlace) throws -> CNode {
+        CType from = e.type;
+        if (t.kind == typeVoid) {
+            CNode out = CNode(nodeCast, t, at);
+            out.a = e;
+            return out;
+        }
+        if (from.kind == typeReal || t.kind == typeReal) {
+            throw at.error("real numbers are not in this small C");
+        }
+        bool small = (from.isPointer() && (t.kind == typeTrit || t.kind == typeTryte))
+                     || (t.isPointer() && (from.kind == typeTrit || from.kind == typeTryte));
+        if (!from.isScalar() || !t.isScalar() || small) {
+            throw at.error("a cast from \(from.shown()) to \(t.shown())");
+        }
+        return self.cast(e, t);
+    }
+
+    private func measure(_ size: bool, _ at: CPlace) throws -> CNode {
+        try self.advance();
+        CType? t = nil;
+        if (now.kind == '(') {
+            CToken next = try self.peek();
+            if (self.beginsType(next)) {
+                try self.advance();
+                t = try self.typeName();
+                try self.expect(')');
+            }
+        }
+        if (t == nil) {
+            CNode e = try self.unary();
+            t = e.type;
+        }
+        CType found = (CType)t;
+        if (found.isOpen()) {
+            throw at.error("the size of \(found.shown()) is not known");
+        }
+        return self.number(size ? found.size : found.alignment, self.plainType(typeUnsigned), at);
+    }
+
+    private func postfix() throws -> CNode {
+        CNode e = try self.primary();
+        for (;;) {
+            CToken at = now;
+            int k = now.kind;
+            if (k == '[') {
+                try self.advance();
+                CNode i = try self.expression();
+                try self.expect(']');
+                CNode p = try self.combined(e, '+', i, at);
+                if (!p.type.isPointer()) {
+                    throw at.error("[ does not take \(e.type.shown())");
+                }
+                e = self.place(at: p, baseOf(p.type));
+            } else if (k == '(') {
+                e = try self.call(e, at);
+            } else if (k == '.' || k == 15917) {
+                try self.advance();
+                CToken x = now;
+                CName n = try self.takeName();
+                if (k == 15917) {
+                    e = self.decayed(e);
+                    if (!e.type.isPointer()) {
+                        throw at.error("-> does not take \(e.type.shown())");
+                    }
+                    e = self.place(at: e, baseOf(e.type));
+                }
+                e = try self.member(e, n, x);
+            } else if (k == 11051 || k == 11565) {
+                try self.checkPlace(e, at);
+                try self.advance();
+                e = try self.updated(e, k % 256, self.number(1, self.plainType(typeInt), at), true, at);
+            } else {
+                return e;
+            }
+        }
+        return e;
+    }
+
+    private func member(_ e: CNode, _ n: CName, _ at: CPlace) throws -> CNode {
+        if (e.type.kind != typeRecord) {
+            throw at.error("\(e.type.shown()) has no members");
+        }
+        if (e.type.members == nil) {
+            throw at.error("the members of \(e.type.shown()) are not known");
+        }
+        TOArray<CMember> all = membersOf(e.type);
+        for (int i = 0; i < all.count(); i++) {
+            if (all.at(i).name.isEqual(n.text)) {
+                return self.inside(e, all.at(i).offset, all.at(i).type);
+            }
+        }
+        throw at.error("\(e.type.shown()) has no member \(n.text)");
+    }
+
+    private func call(_ callee: CNode, _ at: CPlace) throws -> CNode {
+        CNode f = self.decayed(callee);
+        if (!f.type.isPointer() || baseOf(f.type).kind != typeFunction) {
+            throw at.error("this is no function");
+        }
+        CType t = baseOf(f.type);
+        CType back = baseOf(t);
+        if (back.kind == typeRecord || back.kind == typeReal) {
+            throw at.error("\(back.shown()) returned by value is not in this small C");
+        }
+        try self.advance();
+        TOArray<CNode> given = TOArray();
+        TOArray<CType> wanted = t.parameters ?? TOArray();
+        while (now.kind != ')') {
+            CNode e = try self.assignment();
+            int i = given.count();
+            if (i < wanted.count()) {
+                e = try self.converted(e, wanted.at(i));
+            } else {
+                if (t.parameters != nil && !t.takesMore) {
+                    throw at.error("the function takes \(wanted.count()) arguments");
+                }
+                e = self.promoted(self.decayed(e));
+            }
+            if (!e.type.isScalar()) {
+                throw e.at.error("\(e.type.shown()) as an argument is not in this small C");
+            }
+            given.add(e);
+            bool more = try self.accept(',');
+            if (!more) {
+                break;
+            }
+        }
+        try self.expect(')');
+        if (given.count() < wanted.count()) {
+            throw at.error("the function takes \(wanted.count()) arguments, and has \(given.count())");
+        }
+        CNode out = CNode(nodeCall, back, at);
+        out.a = f;
+        out.list = given;
+        return out;
+    }
+
+    private func primary() throws -> CNode {
+        CToken at = now;
+        if (now.kind == '(') {
+            try self.advance();
+            CNode e = try self.expression();
+            try self.expect(')');
+            return e;
+        }
+        if (now.kind == tokenNumber) {
+            try self.advance();
+            return try self.literal(at);
+        }
+        if (now.kind == tokenCharacter) {
+            try self.advance();
+            const char *p = at.text.cString();
+            p = p + (*p == 'L' ? 2 : 1);
+            int c = readCharacter(&p);
+            if (*p != '\'') {
+                throw at.error("\(at.text) is not one character");
+            }
+            return self.number(c, self.plainType(typeInt), at);
+        }
+        if (now.kind == tokenString) {
+            return try self.string(at);
+        }
+        int k = self.keyword();
+        if (k >= kwListStart && k <= kwThread) {
+            try self.advance();
+            return try self.builtin(k, at);
+        }
+        if (now.kind != tokenName || k != 0) {
+            throw at.error("expected a value, found \(at.shown())");
+        }
+        CName n = try self.takeName();
+        guard let s = meaningOf(n) else {
+            throw at.error("\(n.text) is not declared");
+        }
+        if (s.kind == symbolConstant) {
+            return self.number(s.value, s.type, at);
+        }
+        if (s.kind == symbolType) {
+            throw at.error("\(n.text) is a type");
+        }
+        return self.variable(s, at);
+    }
+
+    private func literal(_ at: CToken) throws -> CNode {
+        TOString s = at.text;
+        const char *p = s.cString();
+        if (p[0] == '0' && (p[1] == 't' || p[1] == 'h')) {
+            tword v = readNumber(p, s.length());
+            if (numberProblem.length() > 0 || strchr(p, '.')) {
+                throw at.error("\(s) is not a number of this small C");
+            }
+            return self.number((long)v, self.plainType(typeWord), at);
+        }
+        char *end = NULL;
+        unsigned long v = strtoul(p, &end, 0);
+        bool wide = false;
+        bool isUnsigned = false;
+        for (; *end; end++) {
+            if (*end == 'u' || *end == 'U') {
+                isUnsigned = true;
+            } else if (*end == 'l' || *end == 'L') {
+                wide = true;
+            } else {
+                throw at.error("\(s) is not a number of this small C");
+            }
+        }
+        bool tens = p[0] != '0';
+        int kind = typeWide;
+        if (!isUnsigned && !wide && v <= 2147483647ul) {
+            kind = typeInt;
+        } else if (!wide && (isUnsigned || !tens) && v <= 4294967295ul) {
+            kind = typeUnsigned;
+        } else if (!isUnsigned && v <= 9223372036854775807ul) {
+            kind = typeLong;
+        }
+        return self.number((long)v, self.plainType(kind), at);
+    }
+
+    // The octets of one string, or of several in a row.
+    private func octets() throws -> TOData {
+        TOData out = TOData();
+        while (now.kind == tokenString) {
+            const char *p = now.text.cString();
+            if (*p == 'L') {
+                throw now.error("strings of wchar_t are not in this small C");
+            }
+            p++;
+            while (*p != '"') {
+                char c = (char)readCharacter(&p);
+                out.append(octets: &c, count: 1);
+            }
+            try self.advance();
+        }
+        return out;
+    }
+
+    private func string(_ at: CToken) throws -> CNode {
+        TOData s = try self.octets();
+        CSymbol g = CSymbol(symbolGlobal, "", CType.array(of: self.plainType(typeChar), s.count() + 1));
+        strings++;
+        g.label = "__str\(strings)";
+        g.isStatic = true;
+        g.isDefined = true;
+        // A string goes with the constants.
+        g.value = 1;
+        CItem x = CItem(at: 0, self.number(0, self.plainType(typeChar), at));
+        x.octets = s;
+        try sink.object(g, [x]);
+        return self.variable(g, at);
+    }
+
+    private func builtin(_ k: int, _ at: CToken) throws -> CNode {
+        CType word = self.plainType(typeWord);
+        CType none = self.plainType(typeVoid);
+        try self.expect('(');
+        if (k == kwThread) {
+            try self.expect(')');
+            return CNode(nodeThread, none.pointed(), at);
+        }
+        CNode a = try self.assignment();
+        if (k >= kwMin && k <= kwCons) {
+            try self.expect(',');
+            CNode b = try self.assignment();
+            try self.expect(')');
+            if (!a.type.isTernary() || a.type != b.type) {
+                throw at.error("\(at.text) takes two values of one ternary type");
+            }
+            CNode out = CNode(nodeBinary, a.type, at);
+            out.a = a;
+            out.b = b;
+            // The marks of these are their keywords, which no character has.
+            out.mark = 1000 + k - kwMin;
+            return out;
+        }
+        try self.checkPlace(a, at);
+        if (!a.type.isSame(word.pointed())) {
+            throw at.error("\(at.text) needs a va_list");
+        }
+        if (k == kwListEnd) {
+            try self.expect(')');
+            return self.valueless(a, none, at);
+        }
+        try self.expect(',');
+        if (k == kwListArgument) {
+            CType t = try self.typeName();
+            try self.expect(')');
+            if (!t.isScalar()) {
+                throw at.error("va_arg does not read \(t.shown())");
+            }
+            CNode n = self.number(t.isLong() ? 2 : 1, self.plainType(typeInt), at);
+            CNode out = CNode(nodeArgument, t, at);
+            out.a = try self.updated(a, '+', n, true, at);
+            return out;
+        }
+        CNode b = try self.assignment();
+        try self.expect(')');
+        if (k == kwListStart) {
+            b = CNode(nodeArguments, word.pointed(), at);
+        }
+        b = try self.converted(b, word.pointed());
+        return self.valueless(self.assigned(a, b, at), none, at);
+    }
+
+    private func valueless(_ e: CNode, _ t: CType, _ at: CPlace) -> CNode {
+        CNode out = CNode(nodeCast, t, at);
+        out.a = e;
+        return out;
+    }
+}
+
+private func meaningOf(_ n: CName) -> CSymbol? {
+    return (CSymbol?)n.meaning;
+}
+
+private func baseOf(_ t: CType) -> CType {
+    return (CType)t.base;
+}
+
+private func membersOf(_ t: CType) -> TOArray<CMember> {
+    return t.members ?? TOArray();
+}
+
+private func rounded(_ n: int, _ to: int) -> int {
+    return (n + to - 1) / to * to;
+}
+
+// The least common multiple of two alignments.
+private func common(_ a: int, _ b: int) -> int {
+    int m = a;
+    while (m % b != 0) {
+        m = m + a;
+    }
+    return m;
+}
+
+// v as a value of an integer type.
+public func normal(_ v: long, _ t: CType) -> long {
+    switch (t.kind) {
+    case 1:
+        return v != 0 ? 1 : 0;
+    case 2:
+        return (long)(unsigned char)v;
+    case 3:
+        return (long)(signed char)v;
+    case 4:
+        return (long)(short)v;
+    case 5:
+        return (long)(unsigned short)v;
+    case 6:
+        return (long)(int)v;
+    case 7:
+        return (long)(unsigned int)v;
+    case 10:
+        return (long)(tword)(trit)(tword)v;
+    case 11:
+        return (long)(tword)(tryte)(tword)v;
+    case 12:
+        return (long)(tword)v;
+    }
+    return v;
+}
+
+// a op b on two constants of type t.
+private func folded(_ a: long, _ k: int, _ b: long, _ t: CType) -> long {
+    if (t.isTernary()) {
+        tword x = (tword)a;
+        tword y = (tword)b;
+        tword r = 0;
+        switch (k) {
+        case '&':
+            r = x & y;
+            break;
+        case '|':
+            r = x | y;
+            break;
+        case '^':
+            r = x ^ y;
+            break;
+        case 15420:
+            r = x << (int)b;
+            break;
+        case 15934:
+            r = x >> (int)b;
+            break;
+        default:
+            return normal(whole(a, k, b), t);
+        }
+        return normal((long)r, t);
+    }
+    if (t.kind == typeWide) {
+        unsigned long x = (unsigned long)a;
+        unsigned long y = (unsigned long)b;
+        switch (k) {
+        case '/':
+            return (long)(x / y);
+        case '%':
+            return (long)(x % y);
+        case 15934:
+            return (long)(x >> (int)b);
+        case '<':
+            return x < y ? 1 : 0;
+        case '>':
+            return x > y ? 1 : 0;
+        case 15676:
+            return x <= y ? 1 : 0;
+        case 15678:
+            return x >= y ? 1 : 0;
+        }
+    }
+    return normal(whole(a, k, b), t);
+}
+
+private func whole(_ a: long, _ k: int, _ b: long) -> long {
+    switch (k) {
+    case '*':
+        return a * b;
+    case '/':
+        return a / b;
+    case '%':
+        return a % b;
+    case '+':
+        return a + b;
+    case '-':
+        return a - b;
+    case 15420:
+        return a << (int)b;
+    case 15934:
+        return a >> (int)b;
+    case '<':
+        return a < b ? 1 : 0;
+    case '>':
+        return a > b ? 1 : 0;
+    case 15676:
+        return a <= b ? 1 : 0;
+    case 15678:
+        return a >= b ? 1 : 0;
+    case 15677:
+        return a == b ? 1 : 0;
+    case 15649:
+        return a != b ? 1 : 0;
+    case '&':
+        return a & b;
+    case '^':
+        return a ^ b;
+    }
+    return a | b;
+}

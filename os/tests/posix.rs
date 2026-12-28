@@ -116,7 +116,7 @@ fn run_program(
 
 /// A disk with the devices, and `program` as the shell.
 fn disk_of(program: &tisa::exec::Executable) -> Fs {
-    disk_with(program, 1500, 100)
+    disk_with(program, 2000, 100)
 }
 
 /// The same with this many blocks and inodes.
@@ -857,7 +857,7 @@ fn the_system_disk_has_room() {
         .chunks_exact(2 * BLOCK)
         .filter(|b| b.iter().all(|&o| o == 0))
         .count();
-    assert!(empty >= 3500, "{empty} free blocks");
+    assert!(empty >= 3200, "{empty} free blocks");
 }
 
 /// The programs and the shared libraries stay small (ADR-0083). When each program
@@ -869,7 +869,8 @@ fn the_system_disk_has_room() {
 /// and with the windows that are texts, which took it past 3 100 000 (ADR-0111).
 /// The programs of the network and the pages of HTML took it past 3 300 000
 /// (ADR-0118), and TISA Explorer, Logic Lab and the table of the instructions past
-/// 3 500 000 (ADR-0122). The assembler and the linker took it past 3 700 000 (ADR-0123).
+/// 3 500 000 (ADR-0122). The assembler and the linker took it past 3 700 000 (ADR-0123),
+/// and the C compiler past 4 200 000 (ADR-0124).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -881,7 +882,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 3_900_000, "{total} octets");
+    assert!(total < 4_400_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only

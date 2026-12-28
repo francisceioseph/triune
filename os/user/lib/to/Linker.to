@@ -381,8 +381,19 @@ public class TOLinker {
         return _errors.count() == 0;
     }
 
+    // Writes the program to a new file, for one that is there may run, or have a mode of
+    // its own.
+    public func write(path: TOString) throws {
+        TOFileStatus? there = try? TOFileStatus.of(path);
+        if (there != nil && !there?.isDevice) {
+            try TOFile.remove(path);
+        }
+        TOFile out = try TOFile.writing(path, mode: 511);
+        try self.write(to: out);
+    }
+
     // Writes the program: its header, and its trytes in two octets each (spec §12.6).
-    public func write(to out: TOFile) throws {
+    private func write(to out: TOFile) throws {
         TOTrytes head = TOTrytes();
         head.add((tryte)'T');
         head.add((tryte)'X');

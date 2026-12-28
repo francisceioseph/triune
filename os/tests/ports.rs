@@ -20,7 +20,7 @@ const RAM: usize = 4_782_969;
 
 /// A disk with `programs` in `/bin`, and `files`, `(path, text)`.
 fn disk(programs: &[&str], files: &[(&str, &str)]) -> Disk {
-    let mut fs = Fs::new(1500, 100);
+    let mut fs = Fs::new(2000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.mkdir("/tmp").unwrap();
     tos::add_libraries(&mut fs).unwrap();

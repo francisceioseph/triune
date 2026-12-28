@@ -1,0 +1,286 @@
+// CTree: the types of a C program and the tree that the parser makes of it for the code
+// generator (milestone M31, ADR-0124). Types follow spec §11.1.
+module CTree;
+
+import CSource;
+import System;
+
+// Kinds of types: void, the binary integers, the ternary ones, and what is made of others.
+public const int typeVoid = 0;
+public const int typeBool = 1;
+public const int typeChar = 2;
+public const int typeSigned = 3;
+public const int typeShort = 4;
+public const int typeHalf = 5;
+public const int typeInt = 6;
+public const int typeUnsigned = 7;
+public const int typeLong = 8;
+public const int typeWide = 9;
+public const int typeTrit = 10;
+public const int typeTryte = 11;
+public const int typeWord = 12;
+public const int typePointer = 13;
+public const int typeArray = 14;
+public const int typeRecord = 15;
+public const int typeFunction = 16;
+// A real number: it can be declared, and not used.
+public const int typeReal = 17;
+
+private const char *typeNames[14] = {
+    c"void", c"_Bool", c"char", c"signed char", c"short", c"unsigned short", c"int", c"unsigned int",
+    c"long", c"unsigned long", c"__trit", c"__tryte", c"__tword", c"pointer"
+};
+private const int sizes[14] = { 1, 1, 1, 1, 2, 2, 4, 4, 8, 8, 1, 1, 3, 8 };
+
+public class CMember {
+    public readonly TOString name;
+    public readonly CType type;
+    public readonly int offset;
+
+    public init(_ n: TOString, _ t: CType, at o: int) {
+        super.init();
+        _name = n;
+        _type = t;
+        _offset = o;
+    }
+}
+
+public class CType {
+    public readonly int kind;
+    public int size;
+    public int alignment;
+    // What a pointer points to, an array holds or a function returns.
+    public CType? base;
+    // The elements of an array, or -1 if they are not known.
+    public int count;
+    // Those of a structure or union, or nil if they are not known yet.
+    public TOArray<CMember>? members;
+    public TOString called;
+    // The types of the parameters of a function.
+    public TOArray<CType>? parameters;
+    public bool takesMore;
+    // Its pointer, once one was wanted.
+    private CType? pointer;
+
+    public init(_ k: int) {
+        super.init();
+        _kind = k;
+        _size = k < 14 ? sizes[k] : 1;
+        _alignment = k == typeWord ? 3 : _size;
+        _called = k < 14 ? TOString(cString: typeNames[k]) : "";
+    }
+
+    public class func array(of t: CType, _ n: int) -> CType {
+        CType a = CType(typeArray);
+        a.base = t;
+        a.count = n;
+        a.size = n < 0 ? 0 : n * t.size;
+        a.alignment = t.alignment;
+        return a;
+    }
+
+    // The type of a pointer to this one.
+    public func pointed() -> CType {
+        guard let p = pointer else {
+            CType made = CType(typePointer);
+            made.base = self;
+            pointer = made;
+            return made;
+        }
+        return p;
+    }
+
+    public func isInteger() -> bool {
+        return _kind >= typeBool && _kind <= typeWord;
+    }
+
+    public func isBinary() -> bool {
+        return _kind >= typeBool && _kind <= typeWide;
+    }
+
+    public func isTernary() -> bool {
+        return _kind >= typeTrit && _kind <= typeWord;
+    }
+
+    // Whether a value of it takes two registers.
+    public func isLong() -> bool {
+        return _kind == typeLong || _kind == typeWide;
+    }
+
+    public func isUnsigned() -> bool {
+        return _kind == typeBool || _kind == typeChar || _kind == typeHalf || _kind == typeUnsigned || _kind == typeWide;
+    }
+
+    public func isPointer() -> bool {
+        return _kind == typePointer;
+    }
+
+    public func isScalar() -> bool {
+        return _kind >= typeBool && _kind <= typePointer;
+    }
+
+    // Whether nothing is known of its size.
+    public func isOpen() -> bool {
+        return _kind == typeVoid || _kind == typeFunction || (_kind == typeArray && _count < 0)
+               || (_kind == typeRecord && _members == nil);
+    }
+
+    public func isSame(_ o: CType) -> bool {
+        if (self == o) {
+            return true;
+        }
+        if (_kind != o.kind || _kind == typeRecord || (_kind == typeArray && _count != o.count && _count >= 0 && o.count >= 0)) {
+            return false;
+        }
+        guard let b = _base else {
+            return true;
+        }
+        guard let c = o.base else {
+            return false;
+        }
+        if (!b.isSame(c)) {
+            return false;
+        }
+        guard let p = _parameters else {
+            return true;
+        }
+        guard let q = o.parameters else {
+            return true;
+        }
+        if (p.count() != q.count() || _takesMore != o.takesMore) {
+            return false;
+        }
+        for (int i = 0; i < p.count(); i++) {
+            if (!p.at(i).isSame(q.at(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // How C writes it, or nearly so.
+    public func shown() -> TOString {
+        guard let b = _base else {
+            return _kind == typeReal ? "a real number" : _called;
+        }
+        TOString s = b.shown();
+        return _kind == typePointer ? "\(s) *" : _kind == typeArray ? "\(s) []" : "\(s) ()";
+    }
+}
+
+// The kinds of what a name can mean.
+public const int symbolLocal = 1;
+public const int symbolGlobal = 2;
+public const int symbolType = 3;
+public const int symbolConstant = 4;
+
+public class CSymbol {
+    public readonly TOString name;
+    public readonly int kind;
+    public CType type;
+    // The value of a constant.
+    public long value;
+    // The scope it is of: 0 for the whole file.
+    public int depth;
+    // The name of a global in assembly, whether it is only of this file, and whether it
+    // was defined here.
+    public TOString label;
+    public bool isStatic;
+    public bool isDefined;
+    // A local whose address is taken stays in memory.
+    public bool isTaken;
+    // How often a local is used, more in loops.
+    public int uses;
+    // Where a local is: a saved register, 1 to 9, or below the frame pointer.
+    public int register;
+    public int offset;
+
+    public init(_ k: int, _ n: TOString, _ t: CType) {
+        super.init();
+        _kind = k;
+        _name = n;
+        _type = t;
+        _label = n;
+    }
+}
+
+// Expressions. A place is a variable, or what is value trytes past the address a.
+public const int nodeNumber = 1;
+public const int nodeVariable = 2;
+public const int nodePlace = 3;
+public const int nodeAddress = 4;
+public const int nodeAssign = 5;
+// a and b with the operator mark.
+public const int nodeBinary = 6;
+public const int nodeNot = 7;
+public const int nodeCast = 8;
+public const int nodeCall = 9;
+// a ? b : c.
+public const int nodeChoice = 10;
+public const int nodeAnd = 11;
+public const int nodeOr = 12;
+public const int nodeComma = 13;
+// Gives the place a the value b, in which nodeHeld is the one it had: x += 1. It has the
+// new value, or the old one if mark is 1.
+public const int nodeUpdate = 14;
+public const int nodeHeld = 15;
+// The argument at the address a of a variadic function, and the first of them.
+public const int nodeArgument = 16;
+public const int nodeArguments = 17;
+public const int nodeThread = 18;
+// What the code generator keeps in the frame, at the offset value.
+public const int nodeSlot = 19;
+// Statements.
+public const int nodeBlock = 30;
+public const int nodeIf = 31;
+// for (; a; b) c, or do c while (a) if mark is 1.
+public const int nodeLoop = 32;
+public const int nodeSwitch = 33;
+public const int nodeCase = 34;
+public const int nodeReturn = 35;
+public const int nodeBreak = 36;
+public const int nodeContinue = 37;
+public const int nodeGoto = 38;
+public const int nodeLabel = 39;
+public const int nodeEmpty = 40;
+// Fills the local symbol with zeros.
+public const int nodeZero = 41;
+
+public class CNode {
+    public readonly int kind;
+    public readonly CPlace at;
+    public CType type;
+    public CNode? a;
+    public CNode? b;
+    public CNode? c;
+    public int mark;
+    public long value;
+    public CSymbol? symbol;
+    // The arguments of a call, the statements of a block or the cases of a switch.
+    public TOArray<CNode>? list;
+    public TOString text;
+    // The number of the label of a case.
+    public int place;
+
+    public init(_ k: int, _ t: CType, _ x: CPlace) {
+        super.init();
+        _kind = k;
+        _type = t;
+        _at = x.origin();
+        _text = "";
+    }
+}
+
+// Something of an object with static storage: a value, or text, at an offset.
+public class CItem {
+    public readonly int offset;
+    public readonly CNode node;
+    // The octets of a string, or nil.
+    public TOData? octets;
+
+    public init(at o: int, _ n: CNode) {
+        super.init();
+        _offset = o;
+        _node = n;
+    }
+}

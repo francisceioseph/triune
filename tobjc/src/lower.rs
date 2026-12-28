@@ -3982,7 +3982,14 @@ impl Gen {
             va.ty
         } else if ["+", "-", "*", "/", "%"].contains(&op) {
             // A real number on either side makes the result one, as in C.
-            common_real(&[va.ty.c(), vb.ty.c()]).map_or(va.ty, |c| Type::C(c.into()))
+            // An integer literal says nothing: the other side has the type.
+            let literal = matches!(a.kind, ExprKind::Number(_));
+            let own = if literal {
+                vb.ty.clone()
+            } else {
+                va.ty.clone()
+            };
+            common_real(&[va.ty.c(), vb.ty.c()]).map_or(own, |c| Type::C(c.into()))
         } else {
             unknown()
         };

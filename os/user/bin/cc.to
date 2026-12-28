@@ -1,0 +1,175 @@
+// cc: makes a program of files of C, of assembly (.s) and of objects (.tob), with the C
+// library (ADR-0124). It is a small C, without real numbers and bit-fields. -c stops at the
+// objects and -S at the assembly; -E writes what the preprocessor makes. -o OUTPUT names
+// the result, a.out if not given. -D NAME[=TEXT] defines a macro, -I FOLDER is a place for
+// #include, before /usr/include. -g keeps the lines for a debugger. The status is 1 if
+// something is wrong.
+module Cc;
+
+import Assembler;
+import CCompiler;
+import Linker;
+import Objects;
+import System;
+
+private const char *how = c"cc [-cgES] [-D NAME[=TEXT]]... [-I FOLDER]... [-o OUTPUT] FILE...";
+
+private class Driver: CListener {
+    TOArray<TOString> folders;
+    TOArray<TOString> macros;
+    bool debugging;
+    // c, S or E, or 0 to link.
+    int stage;
+    TOString? output;
+    private TOLinker linker;
+    private TOFile err;
+    // Where -S and -E write, or the assembler of the file at hand.
+    private TOFile? out;
+    private TOAssembler assembler;
+
+    init() {
+        super.init();
+        _folders = TOArray();
+        _macros = TOArray();
+        linker = TOLinker();
+        assembler = TOAssembler();
+        err = TOFile.standardError();
+    }
+
+    // The path with another ending, in the working folder.
+    private func ending(_ path: TOString, _ e: TOString) -> TOString {
+        TOString name = TOPath.last(of: path);
+        return name.substring(from: 0, to: name.length() - (path.hasSuffix(".tob") ? 4 : 2)).appending(e);
+    }
+
+    func take(assembly text: TOString) throws {
+        guard let to = out else {
+            assembler.add(part: text);
+            return;
+        }
+        try to.write(text);
+    }
+
+    private func compile(_ path: TOString) throws {
+        TOCompiler c = TOCompiler(folders: _folders, debugging: _debugging, to: self);
+        for (int i = 0; i < _macros.count(); i++) {
+            try c.define(_macros.at(i));
+        }
+        if (_stage == 'E') {
+            out = TOFile.standardOutput();
+            try c.expand(path: path);
+        } else {
+            if (_stage == 'S') {
+                out = try TOFile.writing(_output ?? self.ending(path, ".s"));
+            }
+            try c.compile(path: path);
+        }
+    }
+
+    // Takes one file as far as the _stage goes. The result says whether all is well.
+    private func take(_ path: TOString) throws -> bool {
+        if (path.hasSuffix(".tob")) {
+            TOData all = try TOFile.contents(of: path);
+            TOObjectFile o = try TOObjectFile.read(all.string());
+            linker.add(object: o, name: path);
+            return true;
+        }
+        bool isC = path.hasSuffix(".c");
+        if (!isC && !path.hasSuffix(".s")) {
+            throw TOError(message: "\(path): not a file of C, of assembly or an object");
+        }
+        assembler = TOAssembler();
+        TOAssembler a = assembler;
+        if (isC) {
+            a.begin(path: path, debugging: false);
+            try self.compile(path);
+            if (_stage == 'S' || _stage == 'E') {
+                out = nil;
+                return true;
+            }
+            a.end();
+        } else {
+            try a.assemble(path: path, debugging: _debugging);
+        }
+        for (int i = 0; i < a.errors.count(); i++) {
+            TODiagnostic d = a.errors.at(i);
+            // The lines of the assembly of a file of C are not its own.
+            TOString place = isC ? path : "\(d.file ?? path):\(d.line)";
+            try err.write("\(place): error: \(d.message)\n");
+        }
+        if (a.errors.count() > 0) {
+            return false;
+        }
+        TOString name = self.ending(path, ".tob");
+        if (_stage == 'c') {
+            TOString text = a.object.text(comment: "Made by cc from \(TOPath.last(of: path)).");
+            TOFile out = try TOFile.writing(_output ?? name);
+            try out.write(text);
+            return true;
+        }
+        linker.add(object: a.object, name: name);
+        return true;
+    }
+
+    func run(_ files: TOArray<TOString>) throws -> int {
+        bool good = true;
+        for (int i = 0; i < files.count(); i++) {
+            bool one = try self.take(files.at(i));
+            good = good && one;
+        }
+        if (!good) {
+            return 1;
+        }
+        if (_stage != 0) {
+            return 0;
+        }
+        try self.take("/usr/lib/crt0.tob");
+        TOData names = try TOFile.contents(of: "/usr/lib/libc.sym");
+        try linker.add(library: names.string());
+        if (!linker.link(at: programStart)) {
+            for (int i = 0; i < linker.errors.count(); i++) {
+                try err.write("error: \(linker.errors.at(i))\n");
+            }
+            return 1;
+        }
+        try linker.write(path: _output ?? "a.out");
+        return 0;
+    }
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "cgESD:I:o:");
+    Driver d = Driver();
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c == 'g') {
+            d.debugging = true;
+        } else if (c == 'D') {
+            d.macros.add(options.value());
+        } else if (c == 'I') {
+            d.folders.add(options.value());
+        } else if (c == 'o') {
+            d.output = options.value();
+        } else if (c == 'c' || c == 'E' || c == 'S') {
+            d.stage = c;
+        } else {
+            return usage(TOString(cString: how));
+        }
+    }
+    d.folders.add("/usr/include");
+    TOArray<TOString> files = options.rest();
+    if (files.count() == 0 || (files.count() > 1 && d.stage != 0 && d.output != nil)) {
+        return usage(TOString(cString: how));
+    }
+    do {
+        return try d.run(files);
+    } catch let e {
+        TOString text = e.description();
+        // An error of the program says where it is already.
+        if (text.contains(": error: ")) {
+            try? TOFile.standardError().write("\(text)\n");
+        } else {
+            e.report(program: "cc");
+        }
+    }
+    return 1;
+}

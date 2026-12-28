@@ -67,7 +67,8 @@ private func isMnemonic(_ name: TOString) -> bool {
     return operationNamed(name) != nil || operationNamed(name.appending(".D")) != nil || pseudoNamed(name) != nil;
 }
 
-private func isLabel(_ name: TOString) -> bool {
+// Whether name can name a symbol: no register is called so.
+public func isLabel(_ name: TOString) -> bool {
     return isSpelledAsLabel(name) && registerNumber(name) == noRegister;
 }
 
@@ -89,7 +90,8 @@ public class TODiagnostic {
 
 // A line to assemble, and where it was written.
 private class SourceLine {
-    readonly TOString text;
+    // Empty once the line is assembled, for a program can have many.
+    TOString text;
     readonly TOString? file;
     readonly int line;
 
@@ -958,7 +960,7 @@ private class Fixup {
     readonly int offset;
     // Where its statement starts, and the line it is in.
     readonly int start;
-    readonly int line;
+    int line;
     readonly int letter;
     readonly Expression value;
 
@@ -986,7 +988,7 @@ private const int offsetLetter = 'o';
 // A section as it grows.
 private class Growing {
     readonly TOSection section;
-    readonly TOArray<Fixup> fixups;
+    TOArray<Fixup> fixups;
     // The line that a .loc or -g says for each instruction: file, line and offset.
     readonly TOArray<TOCodeLine> places;
     int counter;
@@ -1037,12 +1039,18 @@ public class TOAssembler {
     // What the target of the last expression is, or nil for a number.
     private TOString? target;
 
+    // The macros of the file, and its lines without them.
+    private Expander plain;
+    private TOString folder;
+
     // Nothing is assembled yet.
     public init() {
         super.init();
+        plain = Expander();
+        folder = "";
         _errors = TOArray();
         _object = TOObjectFile();
-        lines = TOArray();
+        lines = plain.lines;
         sections = TODictionary();
         order = TOArray();
         meanings = TODictionary();
@@ -1062,28 +1070,86 @@ public class TOAssembler {
     // only if the file cannot be read.
     public func assemble(path: TOString, debugging: bool) throws {
         TOData all = try TOFile.contents(of: path);
+        self.begin(path: path, debugging: debugging);
+        self.add(all.string());
+        self.end();
+    }
+
+    // Begins the file at path, whose text add gives and end ends.
+    public func begin(path: TOString, debugging: bool) {
         debug = debugging ? path : nil;
-        Expander plain = Expander();
-        plain.read(all.string(), nil, in: folderOf(path));
-        if (plain.errors.count() > 0) {
-            _errors = plain.errors;
-            return;
-        }
-        lines = plain.lines;
+        folder = folderOf(path);
         for (int k = 0; k < 4; k++) {
             self.go(to: sectionName(k));
         }
         self.go(to: ".text");
-        for (at = 0; at < lines.count(); at++) {
+    }
+
+    // More of the text.
+    public func add(_ text: TOString) {
+        plain.read(text, nil, in: folder);
+        if (plain.errors.count() == 0) {
+            for (; at < lines.count(); at++) {
+                self.assembleLine();
+            }
+        }
+    }
+
+    // More of the text, from a compiler: the whole of a function or an object, in a section
+    // of its own. Its labels that begin with __L are known only here, so that a large
+    // program does not have to hold them all.
+    public func add(part text: TOString) {
+        int firstName = names.count();
+        int firstGlobal = globals.count();
+        int first = lines.count();
+        self.add(text);
+        TOArray<Fixup> later = TOArray();
+        for (int i = 0; i < current.fixups.count(); i++) {
+            Fixup f = current.fixups.at(i);
+            if (!f.value.name.hasPrefix("__L")) {
+                f.line = first;
+                later.add(f);
+                continue;
+            }
+            at = f.line;
             do {
-                try statement.read(lines.at(at).text);
-                self.defineLabels();
-                if (statement.name.length() > 0) {
-                    try self.perform();
-                }
+                try self.fill(current, f);
             } catch let e {
                 self.error(e.description());
             }
+        }
+        current.fixups = later;
+        TOArray<TOString> known = TOArray();
+        while (names.count() > firstName) {
+            TOString s = names.at(names.count() - 1);
+            names.removeLast();
+            if (s.hasPrefix("__L")) {
+                meanings.remove(forKey: s);
+            } else {
+                known.add(s);
+            }
+        }
+        for (int i = 0; i < known.count(); i++) {
+            names.add(known.at(i));
+        }
+        // One line stands for all of them.
+        while (lines.count() > first + 1) {
+            lines.removeLast();
+        }
+        while (globalLines.count() > firstGlobal) {
+            globalLines.removeLast();
+        }
+        while (globalLines.count() < globals.count()) {
+            globalLines.add(#(first));
+        }
+        at = lines.count();
+    }
+
+    // Ends the file: the object is ready if there are no errors.
+    public func end() {
+        if (plain.errors.count() > 0) {
+            _errors = plain.errors;
+            return;
         }
         self.finish();
         _errors.sort(by: { (a: TODiagnostic, b: TODiagnostic) -> trit in
@@ -1093,6 +1159,20 @@ public class TOAssembler {
     }
 
     // Pass 1.
+
+    private func assembleLine() {
+        SourceLine line = lines.at(at);
+        do {
+            try statement.read(line.text);
+            line.text = "";
+            self.defineLabels();
+            if (statement.name.length() > 0) {
+                try self.perform();
+            }
+        } catch let e {
+            self.error(e.description());
+        }
+    }
 
     // Continues in a section, which starts empty the first time.
     private func go(to name: TOString) {

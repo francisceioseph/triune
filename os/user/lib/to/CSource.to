@@ -1,0 +1,1058 @@
+// CSource: the text of a C program as tokens, after the preprocessor (C11 §6.4 and §6.10;
+// milestone M31, ADR-0124). It reads files and #include, defines and expands macros, and
+// leaves out what #if says.
+module CSource;
+
+import System;
+
+cimport "ctype.h";
+cimport "stdlib.h";
+cimport "string.h";
+
+// Kinds of tokens. A mark such as += is its characters as a number: the first, plus 256
+// times the second, plus 65536 times the third.
+public const int tokenEnd = 0;
+public const int tokenName = 1;
+public const int tokenNumber = 2;
+public const int tokenString = 3;
+public const int tokenCharacter = 4;
+public const int tokenUnknown = 5;
+// The end of tokens that are expanded apart from the others.
+private const int tokenStop = 6;
+
+// A name of the program: a macro, a keyword, and what declarations make of it.
+public class CName {
+    public readonly TOString text;
+    // The code of a keyword, or 0.
+    public int keyword;
+    CMacro? macro;
+    // The object, function, type or constant that it means in the scope at hand.
+    public id? meaning;
+    // The structure, union or enumeration after struct, union or enum.
+    public id? tag;
+
+    init(_ t: TOString) {
+        super.init();
+        _text = t;
+    }
+}
+
+// The macros that a token comes from: it is not expanded by them again.
+private class Hidden {
+    readonly CName name;
+    readonly Hidden? next;
+
+    init(_ n: CName, _ x: Hidden?) {
+        super.init();
+        _name = n;
+        _next = x;
+    }
+}
+
+// Where something is in a file.
+public class CPlace {
+    public readonly TOString file;
+    public readonly int line;
+
+    init(_ f: TOString, _ l: int) {
+        super.init();
+        _file = f;
+        _line = l;
+    }
+
+    // The place without anything else, to be kept.
+    public func origin() -> CPlace {
+        return self;
+    }
+
+    // An error here.
+    public func error(_ message: TOString) -> TOError {
+        return TOError(message: "\(_file):\(_line): error: \(message)");
+    }
+}
+
+public class CToken: CPlace {
+    public readonly int kind;
+    // A name, or the text as it is written.
+    public readonly CName? name;
+    public readonly TOString text;
+    // Its place, which the tokens of a line share.
+    private CPlace? place;
+    // Whether blanks come before it, and whether it begins a line.
+    bool isApart;
+    bool isFirst;
+    Hidden? hidden;
+
+    init(_ k: int, _ n: CName?, _ t: TOString, _ f: TOString, _ l: int) {
+        super.init(f, l);
+        _kind = k;
+        _name = n;
+        _text = t;
+    }
+
+    init(_ k: int, _ n: CName?, _ t: TOString, _ p: CPlace) {
+        super.init(p.file, p.line);
+        _kind = k;
+        _name = n;
+        _text = t;
+        place = p.origin();
+    }
+
+    public func origin() -> CPlace {
+        return place ?? CPlace(self.file, self.line);
+    }
+
+    // A token of no file.
+    public class func none() -> CToken {
+        return CToken(tokenEnd, nil, "", "", 0);
+    }
+
+    // The same token at another place, which hides one more macro.
+    func copied(at t: CToken, hiding n: CName?) -> CToken {
+        CToken c = CToken(_kind, _name, _text, t);
+        c.isApart = _isApart;
+        c.hidden = _hidden;
+        guard let name = n else {
+            return c;
+        }
+        c.hidden = Hidden(name, _hidden);
+        return c;
+    }
+
+    func hides(_ n: CName) -> bool {
+        Hidden? h = _hidden;
+        while (h != nil) {
+            if (h?.name == n) {
+                return true;
+            }
+            h = h?.next;
+        }
+        return false;
+    }
+
+    // The token in a message.
+    public func shown() -> TOString {
+        return _kind == tokenEnd ? "the end of the file" : "\"\(_text)\"";
+    }
+}
+
+private class CMacro {
+    // nil for a macro without parentheses.
+    readonly TOArray<CName>? parameters;
+    readonly bool takesMore;
+    readonly TOArray<CToken> body;
+
+    init(_ p: TOArray<CName>?, more m: bool, _ b: TOArray<CToken>) {
+        super.init();
+        _parameters = p;
+        _takesMore = m;
+        _body = b;
+    }
+}
+
+// The marks of one character, for which each token would make a text of its own.
+private TOArray<TOString>? marks = nil;
+
+private func markOf(_ c: int) -> TOString {
+    guard let all = marks else {
+        TOArray<TOString> made = TOArray();
+        for (int i = 0; i < 128; i++) {
+            made.add(i >= 32 ? characterString(i) : "");
+        }
+        marks = made;
+        return made.at(c);
+    }
+    return all.at(c);
+}
+
+private func beginsName(_ c: int) -> bool {
+    return isalpha(c) || c == '_' || c >= 128;
+}
+
+private func isInName(_ c: int) -> bool {
+    return isalnum(c) || c == '_' || c >= 128;
+}
+
+// The marks of two characters; those of three are <<=, >>= and ....
+private const char *pairs = c"-> ++ -- << >> <= >= == != && || *= /= %= += -= &= ^= |= ##";
+
+// Reads the tokens of one file.
+private class Reader {
+    readonly TOString file;
+    readonly TOString folder;
+    private char *text;
+    private const char *p;
+    private int line;
+    private CToken? held;
+    // The place of the tokens of the last line.
+    private CPlace spot;
+    // How many #if were open when it began, and whether a bad token is no error.
+    int depth;
+    bool isSkipping;
+    private CSource source;
+
+    // Joins the lines that end in a backslash, and keeps the count of lines.
+    init(_ s: TOData, _ f: TOString, _ d: TOString, _ c: CSource) {
+        super.init();
+        _file = f;
+        _folder = d;
+        source = c;
+        spot = CPlace(f, 1);
+        text = (char *)malloc(s.count() + 1);
+        if (!text) {
+            abort();
+        }
+        const unsigned char *from = s.octets();
+        int joined = 0;
+        int n = 0;
+        for (int i = 0; i < s.count(); i++) {
+            if (from[i] == '\\' && i + 1 < s.count() && from[i + 1] == '\n') {
+                i++;
+                joined++;
+                continue;
+            }
+            text[n] = (char)from[i];
+            n++;
+            // A joined line leaves its new lines after it, where there is room for them.
+            for (; from[i] == '\n' && joined > 0; joined--) {
+                text[n] = '\n';
+                n++;
+            }
+        }
+        text[n] = 0;
+        p = text;
+        line = 1;
+    }
+
+    func dealloc() {
+        free(text);
+    }
+
+    private func error(_ message: TOString) -> TOError {
+        return TOError(message: "\(_file):\(line): error: \(message)");
+    }
+
+    // The next token, without taking it.
+    func peek() throws -> CToken {
+        guard let t = held else {
+            CToken made = try self.make();
+            held = made;
+            return made;
+        }
+        return t;
+    }
+
+    func next() throws -> CToken {
+        CToken t = try self.peek();
+        held = nil;
+        return t;
+    }
+
+    private func make() throws -> CToken {
+        bool first = p == text;
+        bool apart = false;
+        for (;;) {
+            if (*p == '\n') {
+                line++;
+                first = true;
+                p++;
+            } else if (isspace((unsigned char)*p)) {
+                apart = true;
+                p++;
+            } else if (p[0] == '/' && p[1] == '/') {
+                p = p + strcspn(p, c"\n");
+            } else if (p[0] == '/' && p[1] == '*') {
+                const char *end = strstr(p + 2, c"*/");
+                if (!end) {
+                    throw self.error("a comment without an end");
+                }
+                for (; p < end; p++) {
+                    if (*p == '\n') {
+                        line++;
+                    }
+                }
+                p = end + 2;
+                apart = true;
+            } else {
+                break;
+            }
+        }
+        int here = line;
+        const char *from = p;
+        int kind = try self.scan();
+        if (spot.line != here) {
+            spot = CPlace(_file, here);
+        }
+        CToken t = CToken(kind, nil, "", spot);
+        if (kind == tokenName) {
+            CName n = source.name(TOString(octets: from, count: (int)(p - from)));
+            t = CToken(kind, n, n.text, spot);
+        } else if (kind >= 32 && kind < 128) {
+            t = CToken(kind, nil, markOf(kind), spot);
+        } else if (kind != tokenEnd) {
+            t = CToken(kind, nil, TOString(octets: from, count: (int)(p - from)), spot);
+        }
+        t.isFirst = first;
+        t.isApart = apart;
+        return t;
+    }
+
+    // Moves past a token, and returns its kind.
+    private func scan() throws -> int {
+        int c = (unsigned char)*p;
+        if (c == 0) {
+            return tokenEnd;
+        }
+        if (c == '"' || c == '\'' || (c == 'L' && (p[1] == '"' || p[1] == '\''))) {
+            if (c == 'L') {
+                p++;
+                c = *p;
+            }
+            p++;
+            while (*p != c) {
+                if (*p == 0 || *p == '\n') {
+                    if (!_isSkipping) {
+                        throw self.error("a \(c == '"' ? "string" : "character") without an end");
+                    }
+                    return tokenUnknown;
+                }
+                p = p + (*p == '\\' && p[1] ? 2 : 1);
+            }
+            p++;
+            return c == '"' ? tokenString : tokenCharacter;
+        }
+        if (beginsName(c)) {
+            while (isInName((unsigned char)*p)) {
+                p++;
+            }
+            return tokenName;
+        }
+        if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
+            bool hexadecimal = c == '0' && (p[1] == 'x' || p[1] == 'X' || p[1] == 'h');
+            while (isalnum((unsigned char)*p) || *p == '.' || *p == '_') {
+                bool exponent = (*p == 'e' || *p == 'E') && !hexadecimal;
+                p++;
+                if (exponent && (*p == '+' || *p == '-')) {
+                    p++;
+                }
+            }
+            return tokenNumber;
+        }
+        int d = (unsigned char)p[1];
+        if (d && ((c == d && p[2] == '=' && (c == '<' || c == '>')) || (c == '.' && d == '.' && p[2] == '.'))) {
+            p = p + 3;
+            return c + 256 * d + 65536 * (unsigned char)p[-1];
+        }
+        for (const char *q = pairs; d && *q; q = q + (q[2] ? 3 : 2)) {
+            if (q[0] == c && q[1] == d) {
+                p = p + 2;
+                return c + 256 * d;
+            }
+        }
+        p++;
+        return strchr(c"+-*/%&|^~!<>=()[]{}.,;:?#", c) ? c : tokenUnknown;
+    }
+}
+
+public class CSource {
+    // Where #include looks after the folder of the file itself.
+    private TOArray<TOString> folders;
+    private TODictionary<TOString, CName> names;
+    private TOArray<Reader> readers;
+    // Tokens to read before those of the file, the last one first.
+    private TOArray<CToken> waiting;
+    // For each open #if, whether one of its groups was taken, and whether #else was seen.
+    private TOArray<TONumber> groups;
+    private CName defined;
+    private CName more;
+    private CName lineName;
+    private CName fileName;
+
+    public init(folders f: TOArray<TOString>) {
+        super.init();
+        folders = f;
+        names = TODictionary();
+        readers = TOArray();
+        waiting = TOArray();
+        groups = TOArray();
+        defined = self.name("defined");
+        more = self.name("__VA_ARGS__");
+        lineName = self.name("__LINE__");
+        fileName = self.name("__FILE__");
+    }
+
+    // The one name that is spelled so.
+    public func name(_ s: TOString) -> CName {
+        guard let n = names.object(forKey: s) else {
+            CName made = CName(s);
+            names.set(made, forKey: s);
+            return made;
+        }
+        return n;
+    }
+
+    // Begins a file, or a text that stands for one.
+    public func begin(_ text: TOData, file: TOString) {
+        int i = file.length();
+        while (i > 0 && file.octet(at: i - 1) != '/') {
+            i--;
+        }
+        Reader r = Reader(text, file, file.substring(from: 0, to: i), self);
+        r.depth = groups.count();
+        readers.add(r);
+    }
+
+    // Defines NAME or NAME=TEXT, as -D does.
+    public func define(_ s: TOString) throws {
+        const char *p = s.cString();
+        const char *equals = strchr(p, '=');
+        TOData text = TOData(string: "#define ");
+        text.append(octets: p, count: equals ? (int)(equals - p) : s.length());
+        text.append(string: " ");
+        text.append(string: equals ? TOString(cString: equals + 1) : "1");
+        text.append(string: "\n");
+        self.begin(text, file: "<command>");
+        try self.next();
+    }
+
+    private func reader() -> Reader {
+        return readers.at(readers.count() - 1);
+    }
+
+    // A token before macros and directives.
+    private func take() throws -> CToken {
+        int n = waiting.count();
+        if (n > 0) {
+            CToken t = waiting.at(n - 1);
+            waiting.removeLast();
+            return t;
+        }
+        return try self.reader().next();
+    }
+
+    private func push(_ all: TOArray<CToken>) {
+        for (int i = all.count() - 1; i >= 0; i--) {
+            waiting.add(all.at(i));
+        }
+    }
+
+    // The next token of the program.
+    public func next() throws -> CToken {
+        for (;;) {
+            bool own = waiting.count() == 0;
+            CToken t = try self.take();
+            if (t.kind == tokenEnd && own) {
+                Reader r = self.reader();
+                if (groups.count() > r.depth) {
+                    throw t.error("#if without #endif");
+                }
+                bool command = r.file.isEqual("<command>");
+                if (readers.count() == 1 && !command) {
+                    return t;
+                }
+                readers.removeLast();
+                if (command) {
+                    return t;
+                }
+                continue;
+            }
+            if (t.kind == '#' && own && t.isFirst) {
+                try self.directive(t);
+                continue;
+            }
+            if (t.kind != tokenName) {
+                return t;
+            }
+            guard let n = t.name else {
+                return t;
+            }
+            guard let m = n.macro else {
+                if (n == lineName) {
+                    return CToken(tokenNumber, nil, "\(t.line)", t);
+                }
+                if (n == fileName) {
+                    return CToken(tokenString, nil, "\"\(t.file)\"", t);
+                }
+                return t;
+            }
+            if (t.hides(n)) {
+                return t;
+            }
+            guard let parameters = m.parameters else {
+                try self.replace(t, m, TOArray(), TOArray());
+                continue;
+            }
+            CToken after = t;
+            if (waiting.count() > 0) {
+                after = waiting.at(waiting.count() - 1);
+            } else {
+                after = try self.reader().peek();
+            }
+            if (after.kind != '(') {
+                return t;
+            }
+            try self.call(t, m, parameters);
+        }
+        return try self.take();
+    }
+
+    // Reads the arguments of a macro, and puts its body in their place.
+    private func call(_ t: CToken, _ m: CMacro, _ parameters: TOArray<CName>) throws {
+        try self.take();
+        TOArray<TOArray<CToken>> given = TOArray();
+        TOArray<CToken> one = TOArray();
+        int depth = 0;
+        for (;;) {
+            CToken a = try self.take();
+            if (a.kind == tokenEnd || a.kind == tokenStop) {
+                throw t.error("the call of the macro \(t.text) has no end");
+            }
+            if (a.kind == ')' && depth == 0) {
+                break;
+            }
+            bool last = m.takesMore && given.count() == parameters.count() - 1;
+            if (a.kind == ',' && depth == 0 && !last) {
+                given.add(one);
+                one = TOArray();
+                continue;
+            }
+            depth = depth + (a.kind == '(' ? 1 : a.kind == ')' ? -1 : 0);
+            one.add(a);
+        }
+        if (parameters.count() > 0 || one.count() > 0 || given.count() > 0) {
+            given.add(one);
+        }
+        if (m.takesMore && given.count() == parameters.count() - 1) {
+            given.add(TOArray());
+        }
+        if (given.count() != parameters.count()) {
+            throw t.error("the macro \(t.text) takes \(parameters.count()) arguments, and has \(given.count())");
+        }
+        try self.replace(t, m, parameters, given);
+    }
+
+    private func replace(_ t: CToken, _ m: CMacro, _ parameters: TOArray<CName>,
+                         _ given: TOArray<TOArray<CToken>>) throws {
+        TOArray<CToken> out = TOArray();
+        TOArray<CToken> body = m.body;
+        // The arguments after their own macros, made when they are first wanted.
+        TODictionary<TONumber, TOArray<CToken>> expanded = TODictionary();
+        bool pastes = false;
+        for (int i = 0; i < body.count(); i++) {
+            CToken b = body.at(i);
+            bool joinsNext = i + 1 < body.count() && body.at(i + 1).kind == '#' + 256 * '#';
+            if (b.kind == '#' + 256 * '#' && i > 0) {
+                pastes = true;
+                continue;
+            }
+            TOArray<CToken> now = TOArray();
+            int which = self.index(of: b.name, parameters);
+            if (b.kind == '#' && m.parameters != nil && i + 1 < body.count()) {
+                which = self.index(of: body.at(i + 1).name, parameters);
+                if (which < 0) {
+                    throw t.error("# is not before a parameter in \(t.text)");
+                }
+                i++;
+                joinsNext = i + 1 < body.count() && body.at(i + 1).kind == '#' + 256 * '#';
+                now.add(CToken(tokenString, nil, quoted(given.at(which)), t));
+            } else if (which < 0) {
+                now.add(b);
+            } else if (pastes || joinsNext) {
+                now = given.at(which);
+            } else {
+                TONumber key = #(which);
+                now = expanded.object(forKey: key) ?? now;
+                if (now.count() == 0) {
+                    now = try self.expand(given.at(which));
+                    expanded.set(now, forKey: key);
+                }
+            }
+            for (int k = 0; k < now.count(); k++) {
+                CToken c = now.at(k).copied(at: t, hiding: t.name);
+                if (k == 0) {
+                    c.isApart = b.isApart;
+                }
+                if (k == 0 && pastes && out.count() > 0) {
+                    CToken left = out.at(out.count() - 1);
+                    out.removeLast();
+                    c = try self.joined(left, c, t);
+                }
+                out.add(c);
+            }
+            pastes = false;
+        }
+        if (out.count() > 0) {
+            out.at(0).isApart = t.isApart;
+        }
+        self.push(out);
+    }
+
+    private func index(of n: CName?, _ parameters: TOArray<CName>) -> int {
+        guard let name = n else {
+            return -1;
+        }
+        return parameters.index(of: name);
+    }
+
+    private func joined(_ a: CToken, _ b: CToken, _ t: CToken) throws -> CToken {
+        TOString s = a.text.appending(b.text);
+        Reader r = Reader(TOData(string: s), t.file, "", self);
+        CToken c = try r.next();
+        CToken after = try r.next();
+        if (after.kind != tokenEnd) {
+            throw t.error("\(a.text) ## \(b.text) is not one token");
+        }
+        CToken out = c.copied(at: t, hiding: t.name);
+        out.isApart = a.isApart;
+        return out;
+    }
+
+    // The tokens after their macros, apart from what follows them.
+    private func expand(_ all: TOArray<CToken>) throws -> TOArray<CToken> {
+        TOArray<CToken> out = TOArray();
+        waiting.add(CToken(tokenStop, nil, "", "", 0));
+        self.push(all);
+        for (;;) {
+            CToken t = try self.next();
+            if (t.kind == tokenStop) {
+                return out;
+            }
+            out.add(t);
+        }
+        return out;
+    }
+
+    // Directives.
+
+    // The rest of the line of a directive.
+    private func rest() throws -> TOArray<CToken> {
+        TOArray<CToken> out = TOArray();
+        Reader r = self.reader();
+        for (;;) {
+            CToken t = try r.peek();
+            if (t.isFirst || t.kind == tokenEnd) {
+                return out;
+            }
+            out.add(t);
+            try r.next();
+        }
+        return out;
+    }
+
+    private func directive(_ mark: CToken) throws {
+        TOArray<CToken> all = try self.rest();
+        if (all.count() == 0) {
+            return;
+        }
+        TOString what = all.at(0).text;
+        CToken at = all.at(0);
+        all.remove(at: 0);
+        if (what.isEqual("define")) {
+            try self.define(all, at);
+        } else if (what.isEqual("undef")) {
+            CName n = try self.only(all, at);
+            n.macro = nil;
+        } else if (what.isEqual("include")) {
+            try self.include(all, at);
+        } else if (what.isEqual("if")) {
+            bool yes = try self.isTrue(all, at);
+            try self.open(yes);
+        } else if (what.isEqual("ifdef") || what.isEqual("ifndef")) {
+            CName n = try self.only(all, at);
+            try self.open((n.macro != nil) == what.isEqual("ifdef"));
+        } else if (what.isEqual("elif") || what.isEqual("else")) {
+            if (groups.count() <= self.reader().depth) {
+                throw at.error("#\(what) without #if");
+            }
+            // The group before it was taken: this one is not, nor any other.
+            try self.skip(true);
+        } else if (what.isEqual("endif")) {
+            if (groups.count() <= self.reader().depth) {
+                throw at.error("#endif without #if");
+            }
+            groups.removeLast();
+        } else if (what.isEqual("error")) {
+            TOData text = TOData(string: "#error");
+            for (int i = 0; i < all.count(); i++) {
+                text.append(string: " \(all.at(i).text)");
+            }
+            throw at.error(text.string());
+        } else if (!what.isEqual("pragma") && !what.isEqual("line")) {
+            throw at.error("unknown directive #\(what)");
+        }
+    }
+
+    private func only(_ all: TOArray<CToken>, _ at: CToken) throws -> CName {
+        guard let n = all.count() == 1 ? all.at(0).name : nil else {
+            throw at.error("#\(at.text) needs one name");
+        }
+        return n;
+    }
+
+    private func define(_ all: TOArray<CToken>, _ at: CToken) throws {
+        guard let n = all.count() > 0 ? all.at(0).name : nil else {
+            throw at.error("#define needs a name");
+        }
+        TOArray<CName>? parameters = nil;
+        bool takesMore = false;
+        int i = 1;
+        if (all.count() > 1 && all.at(1).kind == '(' && !all.at(1).isApart) {
+            TOArray<CName> found = TOArray();
+            i = 2;
+            while (i < all.count() && all.at(i).kind != ')') {
+                CToken t = all.at(i);
+                CName? p = t.kind == '.' + 256 * '.' + 65536 * '.' ? more : t.name;
+                guard let one = p else {
+                    throw t.error("\(t.shown()) is not the name of a parameter");
+                }
+                found.add(one);
+                takesMore = one == more;
+                i++;
+                if (i < all.count() && all.at(i).kind == ',') {
+                    i++;
+                } else if (i >= all.count() || all.at(i).kind != ')') {
+                    throw at.error("the parameters of \(n.text) have no end");
+                }
+            }
+            i++;
+            parameters = found;
+        }
+        TOArray<CToken> body = TOArray();
+        for (; i < all.count(); i++) {
+            body.add(all.at(i));
+        }
+        n.macro = CMacro(parameters, more: takesMore, body);
+    }
+
+    private func include(_ all: TOArray<CToken>, _ at: CToken) throws {
+        TOArray<CToken> w = all;
+        if (w.count() > 0 && w.at(0).kind == tokenName) {
+            w = try self.expand(w);
+        }
+        TOString path = "";
+        bool own = w.count() == 1 && w.at(0).kind == tokenString;
+        if (own) {
+            path = w.at(0).text.substring(from: 1, to: w.at(0).text.length() - 1);
+        } else if (w.count() > 2 && w.at(0).kind == '<' && w.at(w.count() - 1).kind == '>') {
+            for (int i = 1; i + 1 < w.count(); i++) {
+                path = path.appending(w.at(i).text);
+            }
+        } else {
+            throw at.error("#include needs \"FILE\" or <FILE>");
+        }
+        if (readers.count() > 40) {
+            throw at.error("files that include each other without end");
+        }
+        for (int i = own || path.hasPrefix("/") ? -1 : 0; i < folders.count(); i++) {
+            TOString folder = i < 0 ? self.reader().folder : TOPath.joining(folders.at(i), "");
+            TOString full = path.hasPrefix("/") ? path : folder.appending(path);
+            if (TOFile.exists(full)) {
+                TOData text = TOData();
+                do {
+                    text = try TOFile.contents(of: full);
+                } catch let e {
+                    throw at.error(e.description());
+                }
+                self.begin(text, file: full);
+                return;
+            }
+        }
+        throw at.error("there is no \(path)");
+    }
+
+    private func open(_ taken: bool) throws {
+        groups.add(#(0));
+        if (!taken) {
+            try self.skip(false);
+        }
+    }
+
+    // Skips groups up to one that is to be taken, or to #endif. done says that one was
+    // taken before.
+    private func skip(_ done: bool) throws {
+        Reader r = self.reader();
+        int depth = 0;
+        r.isSkipping = true;
+        defer {
+            r.isSkipping = false;
+        }
+        for (;;) {
+            CToken t = try r.next();
+            if (t.kind == tokenEnd) {
+                throw t.error("#if without #endif");
+            }
+            if (t.kind != '#' || !t.isFirst) {
+                continue;
+            }
+            TOArray<CToken> all = try self.rest();
+            if (all.count() == 0) {
+                continue;
+            }
+            CToken at = all.at(0);
+            TOString what = at.text;
+            if (what.hasPrefix("if")) {
+                depth++;
+            } else if (what.isEqual("endif")) {
+                if (depth == 0) {
+                    groups.removeLast();
+                    return;
+                }
+                depth--;
+            } else if (depth == 0 && !done && what.isEqual("else")) {
+                return;
+            } else if (depth == 0 && !done && what.isEqual("elif")) {
+                all.remove(at: 0);
+                r.isSkipping = false;
+                bool yes = try self.isTrue(all, at);
+                if (yes) {
+                    return;
+                }
+                r.isSkipping = true;
+            }
+        }
+    }
+
+    // Expressions of #if.
+
+    private func isTrue(_ all: TOArray<CToken>, _ at: CToken) throws -> bool {
+        TOArray<CToken> w = TOArray();
+        for (int i = 0; i < all.count(); i++) {
+            CToken t = all.at(i);
+            if (t.name != defined) {
+                w.add(t);
+                continue;
+            }
+            bool closed = i + 3 < all.count() && all.at(i + 1).kind == '(' && all.at(i + 3).kind == ')';
+            int k = closed ? i + 2 : i + 1;
+            guard let n = k < all.count() ? all.at(k).name : nil else {
+                throw at.error("defined needs a name");
+            }
+            w.add(CToken(tokenNumber, nil, n.macro != nil ? "1" : "0", at));
+            i = closed ? i + 3 : k;
+        }
+        TOArray<CToken> full = try self.expand(w);
+        Condition c = Condition(full, at);
+        long v = try c.value(0);
+        try c.end();
+        return v != 0;
+    }
+}
+
+// A text as the string that # makes of it.
+private func quoted(_ all: TOArray<CToken>) -> TOString {
+    TOData out = TOData(string: "\"");
+    for (int i = 0; i < all.count(); i++) {
+        CToken t = all.at(i);
+        if (i > 0 && t.isApart) {
+            out.append(octets: c" ", count: 1);
+        }
+        const char *p = t.text.cString();
+        bool escapes = t.kind == tokenString || t.kind == tokenCharacter;
+        for (; *p; p++) {
+            if (escapes && (*p == '"' || *p == '\\')) {
+                out.append(octets: c"\\", count: 1);
+            }
+            out.append(octets: p, count: 1);
+        }
+    }
+    out.append(octets: c"\"", count: 1);
+    return out.string();
+}
+
+// How tightly an operator of two sides binds, or 0 for none.
+public func bindingOf(_ kind: int) -> int {
+    switch (kind) {
+    case '*':
+    case '/':
+    case '%':
+        return 10;
+    case '+':
+    case '-':
+        return 9;
+    case 15420:
+    case 15934:
+        return 8;
+    case '<':
+    case '>':
+    case 15676:
+    case 15678:
+        return 7;
+    case 15677:
+    case 15649:
+        return 6;
+    case '&':
+        return 5;
+    case '^':
+        return 4;
+    case '|':
+        return 3;
+    case 9766:
+        return 2;
+    case 31868:
+        return 1;
+    }
+    return 0;
+}
+
+private const char *escapeNames = c"nrtabfve";
+private const char *escapes = c"\n\r\t\a\b\f\v\033";
+
+// The value of a character between quotes, or of the next one of a string: p moves past
+// it. A long value is that of an escape such as \377.
+public func readCharacter(_ p: const char **) -> int {
+    const char *s = *p;
+    int c = (unsigned char)*s;
+    s++;
+    if (c == '\\') {
+        c = (unsigned char)*s;
+        s++;
+        const char *at = strchr(escapeNames, c);
+        if (c >= '0' && c <= '7') {
+            c = c - '0';
+            for (int i = 0; i < 2 && *s >= '0' && *s <= '7'; i++) {
+                c = c * 8 + *s - '0';
+                s++;
+            }
+        } else if (c == 'x') {
+            c = 0;
+            while (isxdigit((unsigned char)*s)) {
+                int d = tolower((unsigned char)*s);
+                c = c * 16 + (d <= '9' ? d - '0' : d - 'a' + 10);
+                s++;
+            }
+        } else if (at && c) {
+            c = escapes[at - escapeNames];
+        }
+    }
+    *p = s;
+    return c;
+}
+
+// The expression of an #if.
+private class Condition {
+    private TOArray<CToken> all;
+    private int i;
+    private CToken at;
+
+    init(_ a: TOArray<CToken>, _ t: CToken) {
+        super.init();
+        all = a;
+        at = t;
+    }
+
+    private func kind() -> int {
+        return i < all.count() ? all.at(i).kind : tokenEnd;
+    }
+
+    private func wrong() -> TOError {
+        return at.error("#\(at.text): \(i < all.count() ? all.at(i).shown() : "its end") is not expected");
+    }
+
+    func end() throws {
+        if (i < all.count()) {
+            throw self.wrong();
+        }
+    }
+
+    private func one() throws -> long {
+        int k = self.kind();
+        if (k == tokenEnd) {
+            throw self.wrong();
+        }
+        CToken t = all.at(i);
+        i++;
+        if (k == tokenNumber) {
+            return (long)strtoul(t.text.cString(), NULL, 0);
+        }
+        if (k == tokenCharacter) {
+            const char *p = t.text.cString() + 1;
+            return readCharacter(&p);
+        }
+        if (k == tokenName) {
+            return 0;
+        }
+        if (k == '(') {
+            long v = try self.value(0);
+            if (self.kind() != ')') {
+                throw self.wrong();
+            }
+            i++;
+            return v;
+        }
+        if (k == '!' || k == '-' || k == '~' || k == '+') {
+            long v = try self.one();
+            return k == '!' ? (v == 0 ? 1 : 0) : k == '-' ? -v : k == '~' ? ~v : v;
+        }
+        i--;
+        throw self.wrong();
+    }
+
+    // The value up to an operator that binds no tighter than least.
+    func value(_ least: int) throws -> long {
+        long a = try self.one();
+        for (;;) {
+            int k = self.kind();
+            int b = bindingOf(k);
+            if (k == '?' && least == 0) {
+                i++;
+                long yes = try self.value(0);
+                if (self.kind() != ':') {
+                    throw self.wrong();
+                }
+                i++;
+                long no = try self.value(0);
+                return a != 0 ? yes : no;
+            }
+            if (b == 0 || b <= least) {
+                return a;
+            }
+            i++;
+            long v = try self.value(b);
+            if ((k == '/' || k == '%') && v == 0) {
+                throw at.error("#\(at.text): division by zero");
+            }
+            a = combined(k, a, v);
+        }
+        return a;
+    }
+}
+
+private func combined(_ k: int, _ a: long, _ b: long) -> long {
+    switch (k) {
+    case '*':
+        return a * b;
+    case '/':
+        return a / b;
+    case '%':
+        return a % b;
+    case '+':
+        return a + b;
+    case '-':
+        return a - b;
+    case 15420:
+        return a << (int)b;
+    case 15934:
+        return a >> (int)b;
+    case '<':
+        return a < b ? 1 : 0;
+    case '>':
+        return a > b ? 1 : 0;
+    case 15676:
+        return a <= b ? 1 : 0;
+    case 15678:
+        return a >= b ? 1 : 0;
+    case 15677:
+        return a == b ? 1 : 0;
+    case 15649:
+        return a != b ? 1 : 0;
+    case '&':
+        return a & b;
+    case '^':
+        return a ^ b;
+    case '|':
+        return a | b;
+    case 9766:
+        return a != 0 && b != 0 ? 1 : 0;
+    }
+    return a != 0 || b != 0 ? 1 : 0;
+}

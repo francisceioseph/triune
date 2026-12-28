@@ -1,0 +1,1642 @@
+// CCompiler: makes TRIUNE assembly from the tree of a C program, by the calling convention
+// of spec chapter 11 (milestone M31, ADR-0124).
+//
+// It is made to be read. An expression leaves its value in a0, with the high half of a long
+// in a1. A side that needs no work of its own, such as a variable, is loaded straight into
+// t0; any other is kept in the frame while its neighbor is computed. The locals used most
+// live in s1 to s9.
+module CCompiler;
+
+import CParser;
+import CSource;
+import CTree;
+import System;
+
+private const char *savedNames[10] = {
+    c"s0", c"s1", c"s2", c"s3", c"s4", c"s5", c"s6", c"s7", c"s8", c"s9"
+};
+private const char *argumentNames[6] = { c"a0", c"a1", c"a2", c"a3", c"a4", c"a5" };
+// The least and the largest value of the kinds up to unsigned int that a register holds.
+private const long leasts[13] = { 0, 0, 0, -128, -32768, 0, -2147483648l, 0, 0, 0, -1, -9841, -3812798742493l };
+private const long largests[13] = { 0, 1, 255, 127, 32767, 65535, 2147483647, 4294967295l, 0, 0, 1, 9841, 3812798742493l };
+// How far an immediate operand reaches.
+private const int reach = 7174453;
+
+// Who takes the assembly: a text for each function and each object, as soon as it is
+// made, for a program can be large.
+public protocol CListener {
+    func take(assembly text: TOString) throws;
+}
+
+public class TOCompiler: CSink {
+    private CListener listener;
+    private CSource source;
+    private bool debugging;
+    // The code of the function at hand, which goes after its first lines.
+    private TOData code;
+    private int labels;
+    // The label of a jump that is still to be written, or 0.
+    private int waiting;
+    private int lastLine;
+    private TOString lastFile;
+    // The frame, from s0 down: saved registers, locals and values that wait.
+    private int frame;
+    private int deepest;
+    // The words of arguments below the frame.
+    private int outgoing;
+    // Where a function ends, and where break and continue go.
+    private int end;
+    private int breakTo;
+    private int continueTo;
+    // The words that the parameters with a name take.
+    private int named;
+    private TODictionary<TOString, TONumber> places;
+    private TODictionary<TOString, CPlace> wanted;
+
+    public init(folders: TOArray<TOString>, debugging d: bool, to l: CListener) {
+        super.init();
+        listener = l;
+        source = CSource(folders: folders);
+        debugging = d;
+        code = TOData();
+        lastFile = "";
+        places = TODictionary();
+        wanted = TODictionary();
+    }
+
+    // Defines NAME or NAME=TEXT before the program begins.
+    public func define(_ s: TOString) throws {
+        try source.define(s);
+    }
+
+    // Compiles the file at path.
+    public func compile(path: TOString) throws {
+        TOData all = try TOFile.contents(of: path);
+        source.begin(all, file: path);
+        try listener.take(assembly: "; Compiled by cc from \(TOPath.last(of: path)).\n");
+        CParser p = CParser(source, self);
+        try p.read();
+    }
+
+    // Writes the program as the preprocessor leaves it.
+    public func expand(path: TOString) throws {
+        TOData all = try TOFile.contents(of: path);
+        source.begin(all, file: path);
+        int line = 0;
+        TOData text = TOData();
+        for (;;) {
+            CToken t = try source.next();
+            if (t.kind == tokenEnd) {
+                text.append(string: "\n");
+                try listener.take(assembly: text.string());
+                return;
+            }
+            text.append(string: t.line != line && line != 0 ? "\n" : line != 0 ? " " : "");
+            line = t.line;
+            text.append(string: t.text);
+        }
+    }
+
+    // Lines of assembly.
+
+    private func line(_ s: TOString) {
+        if (waiting != 0) {
+            return;
+        }
+        code.append(octets: c"        ", count: 8);
+        code.append(string: s);
+        code.append(octets: c"\n", count: 1);
+    }
+
+    private func label() -> int {
+        labels++;
+        return labels;
+    }
+
+    private func put(_ l: int) {
+        self.settleJump(l);
+        code.append(string: "__L\(l):\n");
+    }
+
+    // Writes the jump that waits, but not one to l, which comes next.
+    private func settleJump(_ l: int) {
+        int to = waiting;
+        waiting = 0;
+        if (to != 0 && to != l) {
+            self.line("J __L\(to)");
+        }
+    }
+
+    // What follows a jump, up to a label, never runs.
+    private func jump(_ l: int) {
+        if (waiting == 0) {
+            waiting = l;
+        }
+    }
+
+    private func mark(_ t: CPlace) {
+        if (!debugging || waiting != 0 || t.line == 0 || (t.line == lastLine && t.file.isEqual(lastFile))) {
+            return;
+        }
+        lastLine = t.line;
+        lastFile = t.file;
+        self.line(".loc \(t.line), \"\(t.file)\"");
+    }
+
+    private func move(_ to: TOString, _ from: TOString) {
+        if (!to.isEqual(from)) {
+            self.line("MV \(to), \(from)");
+        }
+    }
+
+    // The frame.
+
+    // Room for a value of n words, as an offset from s0.
+    private func keep(_ n: int) -> int {
+        frame = frame + 3 * n;
+        if (frame > deepest) {
+            deepest = frame;
+        }
+        return -frame;
+    }
+
+    private func drop(_ n: int) {
+        frame = frame - 3 * n;
+    }
+
+    private func slot(_ t: CType, _ at: CPlace) -> CNode {
+        CNode n = CNode(nodeSlot, t, at);
+        n.value = self.keep(t.isLong() ? 2 : 1);
+        return n;
+    }
+
+    private func dropSlot(_ s: CNode) {
+        self.drop(s.type.isLong() ? 2 : 1);
+    }
+
+    // Keeps the value at hand, which is in a0 and a1.
+    private func save(_ s: CNode) {
+        self.line("SW a0, \(s.value)(s0)");
+        if (s.type.isLong()) {
+            self.line("SW a1, \(s.value + 3)(s0)");
+        }
+    }
+
+    // Values that need no work.
+
+    // Whether load can get the value: it calls nothing and changes only its registers.
+    private func isSimple(_ e: CNode) -> bool {
+        switch (e.kind) {
+        case 1:
+        case 17:
+        case 18:
+        case 19:
+            return true;
+        case 2:
+            return e.type.isScalar();
+        case 15:
+            return self.isSimple(sub(e.a));
+        case 3:
+            return e.type.isScalar() && self.isSimple(sub(e.a));
+        case 4:
+            return e.a?.kind == nodeVariable || (e.a?.kind == nodePlace && self.isSimple(sub(e.a?.a)));
+        case 6:
+            return e.mark == '+' && e.type.isPointer() && e.b?.kind == nodeNumber && fits(sub(e.b).value)
+                   && self.isSimple(sub(e.a));
+        case 8:
+            return e.type.isScalar() && self.isSimple(sub(e.a));
+        }
+        return false;
+    }
+
+    // Whether the value stays the same while other parts of an expression run.
+    private func isStable(_ e: CNode) -> bool {
+        CSymbol? s = e.symbol;
+        return e.kind == nodeNumber || e.kind == nodeSlot || (e.kind == nodeAddress && e.a?.kind == nodeVariable)
+               || (e.kind == nodeVariable && s?.kind == symbolLocal && !s?.isTaken);
+    }
+
+    // The register that holds the value already, or "".
+    private func home(_ e: CNode) -> TOString {
+        if (e.kind == nodeNumber && e.value == 0 && !e.type.isLong()) {
+            return "zero";
+        }
+        if (e.kind == nodeVariable && e.symbol?.register > 0) {
+            return registerOf(symbolOf(e.symbol));
+        }
+        if (e.kind == nodeHeld) {
+            return self.home(sub(e.a));
+        }
+        if (e.kind == nodeCast && e.type.isScalar() && !e.type.isLong() && isKept(sub(e.a).type, e.type)) {
+            return self.home(sub(e.a));
+        }
+        return "";
+    }
+
+    // A simple value of one word in some register: its own, or r. high may change too.
+    private func operand(_ e: CNode, _ r: TOString, _ high: TOString) -> TOString {
+        TOString h = self.home(e);
+        if (h.length() > 0) {
+            return h;
+        }
+        self.load(e, r, high);
+        return r;
+    }
+
+    // A simple value to r, with the high half of a long in high. Of the other registers
+    // only t5 changes, and high for a value of one word.
+    private func load(_ e: CNode, _ r: TOString, _ high: TOString) {
+        switch (e.kind) {
+        case 1:
+            if (e.type.isLong()) {
+                self.line("LI \(r), \((long)(unsigned int)e.value)");
+                long top = e.value >> 32;
+                self.line("LI \(high), \(e.type.kind == typeWide ? (long)(unsigned int)top : top)");
+            } else {
+                self.line("LI \(r), \(e.value)");
+            }
+            return;
+        case 17:
+            self.line("ADDI \(r), s0, \(named * 3 - 18)");
+            return;
+        case 18:
+            self.line("MV \(r), tp");
+            return;
+        case 19:
+            self.line("LW \(r), \(e.value)(s0)");
+            if (e.type.isLong()) {
+                self.line("LW \(high), \(e.value + 3)(s0)");
+            }
+            return;
+        case 15:
+            self.load(sub(e.a), r, high);
+            return;
+        case 2:
+            self.loadVariable(symbolOf(e.symbol), r, high);
+            return;
+        case 3: {
+            TOString base = self.operand(sub(e.a), r, high);
+            self.fetch(e.type, base, e.value, r, high);
+            return;
+        }
+        case 4:
+            self.loadAddress(sub(e.a), r, high);
+            return;
+        case 6: {
+            TOString from = self.operand(sub(e.a), r, high);
+            self.line("ADDI \(r), \(from), \(sub(e.b).value)");
+            return;
+        }
+        }
+        CNode a = sub(e.a);
+        self.load(a, r, high);
+        self.convert(a.type, e.type, r, high);
+    }
+
+    private func loadVariable(_ s: CSymbol, _ r: TOString, _ high: TOString) {
+        if (s.register > 0) {
+            self.line("MV \(r), \(registerOf(s))");
+        } else if (s.kind == symbolLocal && !s.isTaken) {
+            self.line("LW \(r), \(s.offset)(s0)");
+            if (s.type.isLong()) {
+                self.line("LW \(high), \(s.offset + 3)(s0)");
+            }
+        } else if (s.kind == symbolLocal) {
+            self.fetch(s.type, "s0", s.offset, r, high);
+        } else {
+            self.line("LA \(r), \(s.label)");
+            self.fetch(s.type, r, 0, r, high);
+        }
+    }
+
+    // The address of a variable, or of a place whose own address is simple.
+    private func loadAddress(_ p: CNode, _ r: TOString, _ high: TOString) {
+        if (p.kind == nodePlace) {
+            TOString from = self.operand(sub(p.a), r, high);
+            self.add(r, from, p.value);
+            return;
+        }
+        CSymbol s = symbolOf(p.symbol);
+        if (s.kind == symbolLocal) {
+            self.line("ADDI \(r), s0, \(s.offset)");
+        } else {
+            self.line("LA \(r), \(s.label)");
+        }
+    }
+
+    private func add(_ r: TOString, _ from: TOString, _ n: long) {
+        if (n == 0) {
+            self.move(r, from);
+        } else if (fits(n)) {
+            self.line("ADDI \(r), \(from), \(n)");
+        } else {
+            self.line("LI t5, \(n)");
+            self.line("ADD \(r), \(from), t5");
+        }
+    }
+
+    // Memory.
+
+    // Reads a value of type t at base + offset.
+    private func fetch(_ t: CType, _ base: TOString, _ offset: long, _ r: TOString, _ high: TOString) {
+        TOString b = base;
+        long o = offset;
+        if (!fits(o + 8)) {
+            self.add(r, base, o);
+            b = r;
+            o = 0;
+        }
+        TOString what = "LW";
+        switch (t.kind) {
+        case 1:
+        case 2:
+            what = "LO8U";
+            break;
+        case 3:
+            what = "LO8S";
+            break;
+        case 4:
+            what = "LO16S";
+            break;
+        case 5:
+            what = "LO16U";
+            break;
+        case 6:
+            what = "LO32S";
+            break;
+        case 7:
+            what = "LO32U";
+            break;
+        case 8:
+        case 9:
+            self.line("\(t.kind == typeLong ? "LO32S" : "LO32U") \(high), \(o + 4)(\(b))");
+            what = "LO32U";
+            break;
+        case 10:
+        case 11:
+            what = "LT";
+            break;
+        case 13:
+            // An address takes 64 bits in memory, and one register.
+            self.line("LO32S t5, \(o + 4)(\(b))");
+            self.line("LO32U \(r), \(o)(\(b))");
+            self.line("BSHI t5, t5, 32");
+            self.line("ADD \(r), t5, \(r)");
+            return;
+        }
+        self.line("\(what) \(r), \(o)(\(b))");
+    }
+
+    // Writes r, or r and high, at base + offset. Only t5 changes.
+    private func store(_ t: CType, _ r: TOString, _ high: TOString, _ base: TOString, _ offset: long) {
+        TOString b = base;
+        long o = offset;
+        if (!fits(o + 8)) {
+            self.line("LI t5, \(o)");
+            self.line("ADD t2, \(base), t5");
+            b = "t2";
+            o = 0;
+        }
+        TOString what = "SW";
+        switch (t.kind) {
+        case 1:
+        case 2:
+        case 3:
+            what = "SO8";
+            break;
+        case 4:
+        case 5:
+            what = "SO16";
+            break;
+        case 6:
+        case 7:
+            what = "SO32";
+            break;
+        case 8:
+        case 9:
+            self.line("SO32 \(high), \(o + 4)(\(b))");
+            what = "SO32";
+            break;
+        case 10:
+        case 11:
+            what = "ST";
+            break;
+        case 13:
+            self.line("BSHI t5, \(r), -32");
+            self.line("SO32 t5, \(o + 4)(\(b))");
+            what = "SO32";
+            break;
+        }
+        self.line("\(what) \(r), \(o)(\(b))");
+    }
+
+    // Writes a0 and a1 to a variable, or to a place whose address is simple.
+    private func assign(_ p: CNode, _ r: TOString) {
+        if (p.kind == nodePlace) {
+            TOString base = self.operand(sub(p.a), "t2", "t0");
+            self.store(p.type, r, "a1", base, p.value);
+            return;
+        }
+        CSymbol s = symbolOf(p.symbol);
+        if (s.register > 0) {
+            self.move(registerOf(s), r);
+        } else if (s.kind == symbolLocal && !s.isTaken) {
+            self.line("SW \(r), \(s.offset)(s0)");
+            if (s.type.isLong()) {
+                self.line("SW a1, \(s.offset + 3)(s0)");
+            }
+        } else if (s.kind == symbolLocal) {
+            self.store(p.type, r, "a1", "s0", s.offset);
+        } else {
+            self.line("LA t2, \(s.label)");
+            self.store(p.type, r, "a1", "t2", 0);
+        }
+    }
+
+    // Conversions.
+
+    // Cuts r to the values of an integer type.
+    private func cut(_ t: CType, _ r: TOString) {
+        if (t.kind == typeTrit || t.kind == typeTryte) {
+            int n = t.kind == typeTrit ? 26 : 18;
+            self.line("SHI \(r), \(r), \(n)");
+            self.line("SHI \(r), \(r), \(-n)");
+        } else if (t.isBinary() && !t.isLong()) {
+            self.line("\(t.isUnsigned() ? "WRAPU" : "WRAPS") \(r), \(r), \(8 * t.size)");
+        }
+    }
+
+    // A value of one word as a long.
+    private func widen(_ from: CType, _ to: CType, _ r: TOString, _ high: TOString) {
+        if (from.isBinary() && from.isUnsigned()) {
+            self.line("LI \(high), 0");
+            return;
+        }
+        self.line("BSHI \(high), \(r), -32");
+        self.line("WRAPU \(r), \(r), 32");
+        if (to.kind == typeWide) {
+            self.line("WRAPU \(high), \(high), 32");
+        }
+    }
+
+    private func convert(_ from: CType, _ to: CType, _ r: TOString, _ high: TOString) {
+        if (to.isLong()) {
+            if (!from.isLong()) {
+                self.widen(from, to, r, high);
+            } else if (from.kind != to.kind) {
+                self.line("\(to.kind == typeWide ? "WRAPU" : "WRAPS") \(high), \(high), 32");
+            }
+            return;
+        }
+        if (to.kind == typeBool) {
+            if (from.kind == typeBool) {
+                return;
+            }
+            if (from.isLong()) {
+                self.line("BOR \(r), \(r), \(high)");
+            }
+            self.line("CMPI \(r), \(r), 0");
+            self.line("TMUL \(r), \(r), \(r)");
+            return;
+        }
+        if (from.isLong()) {
+            if (to.isBinary()) {
+                if (to.kind != typeUnsigned) {
+                    self.cut(to, r);
+                }
+                return;
+            }
+            self.line("BSHI \(high), \(high), 32");
+            self.line("ADD \(r), \(high), \(r)");
+            self.cut(to, r);
+            return;
+        }
+        if (!isKept(from, to)) {
+            self.cut(to, r);
+        }
+    }
+
+    // Expressions.
+
+    // The value of e in d, or in a0 and a1 if it is a long. d changes last.
+    private func eval(_ e: CNode, _ d: TOString) throws {
+        if (self.isSimple(e)) {
+            if (e.type.isLong()) {
+                self.load(e, "a0", "a1");
+            } else if (d.isEqual("a0")) {
+                self.load(e, d, "a1");
+            } else {
+                TOString h = self.home(e);
+                if (h.length() == 0) {
+                    self.load(e, "a0", "a1");
+                    h = "a0";
+                }
+                self.move(d, h);
+            }
+            return;
+        }
+        switch (e.kind) {
+        case 3: {
+            TOString base = try self.address(e);
+            self.fetch(e.type, base, e.value, "a0", "a1");
+            break;
+        }
+        case 4:
+            try self.whereIs(sub(e.a));
+            break;
+        case 5:
+        case 14:
+            try self.change(e, true);
+            break;
+        case 6:
+            try self.binary(e, d);
+            return;
+        case 7:
+        case 11:
+        case 12:
+            try self.choose(e, d);
+            return;
+        case 8: {
+            CNode a = sub(e.a);
+            try self.eval(a, "a0");
+            if (e.type.kind != typeVoid) {
+                self.convert(a.type, e.type, "a0", "a1");
+            }
+            break;
+        }
+        case 9:
+            try self.call(e);
+            break;
+        case 10: {
+            int no = self.label();
+            int out = self.label();
+            try self.branch(sub(e.a), no, false);
+            try self.value(sub(e.b), d);
+            self.jump(out);
+            self.put(no);
+            try self.value(sub(e.c), d);
+            self.put(out);
+            return;
+        }
+        case 13:
+            try self.effect(sub(e.a));
+            try self.value(sub(e.b), d);
+            return;
+        case 15:
+            try self.eval(sub(e.a), d);
+            return;
+        case 16:
+            try self.eval(sub(e.a), "a0");
+            if (e.type.isLong()) {
+                self.line("LW a1, 3(a0)");
+            }
+            self.line("LW a0, 0(a0)");
+            break;
+        default:
+            throw e.at.error("this value cannot be computed");
+        }
+        if (e.type.isScalar() && !e.type.isLong()) {
+            self.move(d, "a0");
+        }
+    }
+
+    // The value of e, the address of a structure, or nothing for one of type void.
+    private func value(_ e: CNode, _ d: TOString) throws {
+        if (e.type.kind == typeRecord) {
+            try self.whereIs(e);
+        } else if (e.type.kind == typeVoid) {
+            try self.effect(e);
+        } else {
+            try self.eval(e, d);
+        }
+    }
+
+    // Runs e for what it does.
+    private func effect(_ e: CNode) throws {
+        switch (e.kind) {
+        case 1:
+        case 2:
+        case 17:
+        case 18:
+            return;
+        case 5:
+        case 14:
+            try self.change(e, false);
+            return;
+        case 8:
+            try self.effect(sub(e.a));
+            return;
+        case 13:
+            try self.effect(sub(e.a));
+            try self.effect(sub(e.b));
+            return;
+        }
+        if (e.type.kind == typeRecord) {
+            try self.whereIs(e);
+        } else {
+            try self.eval(e, "a0");
+        }
+    }
+
+    // The register with the address in a place that is not simple.
+    private func address(_ p: CNode) throws -> TOString {
+        CNode a = sub(p.a);
+        if (self.isSimple(a)) {
+            return self.operand(a, "a0", "a1");
+        }
+        try self.eval(a, "a0");
+        return "a0";
+    }
+
+    // The address of a place, or of a structure that an expression gives, in a0.
+    private func whereIs(_ p: CNode) throws {
+        switch (p.kind) {
+        case 2:
+            self.loadAddress(p, "a0", "a1");
+            return;
+        case 3: {
+            TOString base = try self.address(p);
+            self.add("a0", base, p.value);
+            return;
+        }
+        case 5:
+            try self.change(p, true);
+            return;
+        case 10:
+        case 13:
+            try self.eval(p, "a0");
+            return;
+        }
+        throw p.at.error("this value has no address");
+    }
+
+    // p = e or p op= e. The value stays in a0 and a1 if it is wanted.
+    private func change(_ e: CNode, _ isWanted: bool) throws {
+        CNode p = sub(e.a);
+        CNode b = sub(e.b);
+        if (p.type.kind == typeRecord) {
+            CNode from = self.slot(p.type.pointed(), e.at);
+            try self.whereIs(b);
+            self.save(from);
+            try self.whereIs(p);
+            self.load(from, "a1", "t4");
+            self.dropSlot(from);
+            self.line("LI a2, \(p.type.size)");
+            CNode to = self.slot(p.type.pointed(), e.at);
+            self.save(to);
+            self.line("CALL __tricc_copy");
+            self.load(to, "a0", "a1");
+            self.dropSlot(to);
+            return;
+        }
+        CNode? kept = nil;
+        CNode place = p;
+        bool simple = p.kind == nodeVariable || self.isStable(sub(p.a));
+        bool update = e.kind == nodeUpdate;
+        if (!simple && !(self.isSimple(sub(p.a)) && !update)) {
+            CNode at = self.slot(sub(p.a).type, e.at);
+            try self.eval(sub(p.a), "a0");
+            self.save(at);
+            kept = at;
+            place = CNode(nodePlace, p.type, p.at);
+            place.a = at;
+            place.value = p.value;
+        }
+        if (update) {
+            CNode held = sub(e.c);
+            held.a = place;
+        }
+        bool old = update && e.mark == 1 && isWanted;
+        TOString r = "a0";
+        TOString h = p.kind == nodeVariable && p.symbol?.register > 0 ? registerOf(symbolOf(p.symbol)) : "";
+        if (h.length() > 0 && !old) {
+            try self.eval(b, h);
+            r = h;
+        } else {
+            TOString there = p.type.isLong() ? "" : self.home(b);
+            if (there.length() > 0) {
+                r = there;
+            } else {
+                try self.eval(b, "a0");
+            }
+        }
+        if (old) {
+            self.load(place, "t3", "t4");
+        }
+        if (h.length() == 0 || old) {
+            self.assign(place, r);
+        }
+        if (old) {
+            self.line("MV a0, t3");
+            if (p.type.isLong()) {
+                self.line("MV a1, t4");
+            }
+        } else if (isWanted) {
+            self.move("a0", r);
+        }
+        guard let k = kept else {
+            return;
+        }
+        self.dropSlot(k);
+    }
+
+    // Two operands: the first in the register that it returns, or a0 and a1, the second
+    // in t0 and t1 or, if it is one word, in the register that second says.
+    private TOString second;
+
+    private func both(_ a: CNode, _ b: CNode) throws -> TOString {
+        bool wide = a.type.isLong();
+        if (self.isSimple(b)) {
+            TOString r = "a0";
+            if (!wide && self.home(a).length() > 0) {
+                r = self.home(a);
+            } else {
+                try self.eval(a, "a0");
+            }
+            if (b.type.isLong()) {
+                self.load(b, "t0", "t1");
+                second = "t0";
+            } else {
+                second = self.operand(b, "t0", "t1");
+            }
+            return r;
+        }
+        if (self.isSimple(a) && self.isStable(a)) {
+            try self.eval(b, "a0");
+            self.shift(b);
+            if (wide) {
+                self.load(a, "a0", "a1");
+                return "a0";
+            }
+            return self.operand(a, "a0", "a1");
+        }
+        CNode s = self.slot(a.type, a.at);
+        try self.eval(a, "a0");
+        self.save(s);
+        try self.eval(b, "a0");
+        self.shift(b);
+        self.load(s, "a0", "a1");
+        self.dropSlot(s);
+        return "a0";
+    }
+
+    private func shift(_ b: CNode) {
+        self.line("MV t0, a0");
+        second = "t0";
+        if (b.type.isLong()) {
+            self.line("MV t1, a1");
+        }
+    }
+
+    private func binary(_ e: CNode, _ d: TOString) throws {
+        CNode a = sub(e.a);
+        CNode b = sub(e.b);
+        int k = e.mark;
+        if (isComparison(k)) {
+            try self.choose(e, d);
+            return;
+        }
+        CType t = e.type;
+        if (t.isLong()) {
+            TOString first = try self.both(a, b);
+            self.wide(t, k, first);
+            return;
+        }
+        if (b.kind == nodeNumber && self.withNumber(a, k, b.value, t)) {
+            TOString r = "a0";
+            if (self.home(a).length() > 0) {
+                r = self.home(a);
+            } else {
+                try self.eval(a, "a0");
+            }
+            long n = b.value;
+            if (k == '+' || k == '-') {
+                self.line("ADDI \(d), \(r), \(k == '+' ? n : -n)");
+                self.settle(t, d);
+            } else if (k == 15934) {
+                self.line("\(t.isTernary() ? "SHI" : "BSHI") \(d), \(r), \(-n)");
+            } else {
+                // A multiplication by a power of 2 or 3.
+                bool two = powerOf(2, n) > 0;
+                self.line("\(two ? "BSHI" : "SHI") \(d), \(r), \(powerOf(two ? 2 : 3, n))");
+                self.settle(t, d);
+            }
+            return;
+        }
+        TOString x = try self.both(a, b);
+        TOString y = second;
+        TOString what = "";
+        switch (k) {
+        case '+':
+            what = "ADD";
+            break;
+        case '-':
+            what = "SUB";
+            break;
+        case '*':
+            if (t.isBinary()) {
+                self.line("\(t.isUnsigned() ? "BMULU" : "BMULS") \(d), \(x), \(y), 32");
+                return;
+            }
+            what = "MUL";
+            break;
+        case '/':
+            what = "DIV";
+            break;
+        case '%':
+            self.line("REM \(d), \(x), \(y)");
+            return;
+        case '&':
+            what = t.isTernary() ? "TMIN" : "BAND";
+            break;
+        case '|':
+            what = t.isTernary() ? "TMAX" : "BOR";
+            break;
+        case '^':
+            what = t.isTernary() ? "TSUM" : "BXOR";
+            break;
+        case 15420:
+            if (t.isTernary()) {
+                what = "SH";
+                break;
+            }
+            self.line("LI t4, 1");
+            self.line("BSH t4, t4, \(y)");
+            self.line("\(t.isUnsigned() ? "BMULU" : "BMULS") \(d), \(x), t4, 32");
+            return;
+        case 15934:
+            self.line("SUB t4, zero, \(y)");
+            self.line("\(t.isTernary() ? "SH" : "BSH") \(d), \(x), t4");
+            return;
+        default:
+            what = ternaryOperation(k);
+            break;
+        }
+        self.line("\(what) \(d), \(x), \(y)");
+        if (k == '+' || k == '-' || k == '/' || k == 15420) {
+            self.settle(t, d);
+        } else if (k == '*' && t.kind < typeWord) {
+            self.cut(t, d);
+        }
+    }
+
+    // Whether an operation with the number n has a short form.
+    private func withNumber(_ a: CNode, _ k: int, _ n: long, _ t: CType) -> bool {
+        if (k == '+' || k == '-') {
+            return fits(n);
+        }
+        if (k == 15934) {
+            return n >= 0 && n < 27;
+        }
+        return k == '*' && (powerOf(2, n) > 0 || powerOf(3, n) > 0) && !t.isBinary();
+    }
+
+    // The result of an operation as a value of its type.
+    private func settle(_ t: CType, _ d: TOString) {
+        if (t.kind != typeWord && !t.isPointer()) {
+            self.cut(t, d);
+        }
+    }
+
+    // An operation on longs, which are in a0 and a1, and t0 and t1.
+    private func wide(_ t: CType, _ k: int, _ x: TOString) {
+        TOString wrap = t.kind == typeWide ? "WRAPU" : "WRAPS";
+        TOString name = "";
+        switch (k) {
+        case '+':
+        case '-': {
+            TOString what = k == '+' ? "ADD" : "SUB";
+            self.line("\(what) a0, a0, t0");
+            self.line("\(what) a1, a1, t1");
+            self.line("BSHI t0, a0, -32");
+            self.line("WRAPU a0, a0, 32");
+            self.line("ADD a1, a1, t0");
+            break;
+        }
+        case '*':
+            self.line("BMULH t2, a0, t0, 32");
+            self.line("BMULU t1, a0, t1, 32");
+            self.line("BMULU a1, a1, t0, 32");
+            self.line("ADD a1, a1, t1");
+            self.line("ADD a1, a1, t2");
+            self.line("BMULU a0, a0, t0, 32");
+            break;
+        case '&':
+        case '|':
+        case '^': {
+            TOString logic = k == '&' ? "BAND" : k == '|' ? "BOR" : "BXOR";
+            self.line("\(logic) a0, a0, t0");
+            self.line("\(logic) a1, a1, t1");
+            return;
+        }
+        case '/':
+            name = t.kind == typeWide ? "__udivdi3" : "__divdi3";
+            break;
+        case '%':
+            name = t.kind == typeWide ? "__umoddi3" : "__moddi3";
+            break;
+        case 15420:
+            name = "__ashldi3";
+            break;
+        default:
+            name = t.kind == typeWide ? "__lshrdi3" : "__ashrdi3";
+            break;
+        }
+        if (name.length() > 0) {
+            // The count of a shift is one word, in the register that second says.
+            self.line("MV a2, \(k == 15420 || k == 15934 ? second : "t0")");
+            if (k == '/' || k == '%') {
+                self.line("MV a3, t1");
+            }
+            self.line("CALL \(name)");
+        }
+        self.line("\(wrap) a1, a1, 32");
+    }
+
+    // Conditions.
+
+    // A comparison or a logical operation as 1 or 0.
+    private func choose(_ e: CNode, _ d: TOString) throws {
+        if (e.kind == nodeBinary) {
+            TOString c = try self.compare(sub(e.a), sub(e.b));
+            int k = e.mark;
+            // Whether the comparison is made as the opposite one, and then turned around.
+            bool turned = k == 15676 || k == 15678 || k == 15677;
+            if (k == 15677 || k == 15649) {
+                self.line("TMUL t0, \(c), \(c)");
+            } else if (k == '<' || k == 15678) {
+                self.line("SUB t0, zero, \(c)");
+                self.line("TMAXI t0, t0, 0");
+            } else {
+                self.line("TMAXI t0, \(c), 0");
+            }
+            if (turned) {
+                self.line("SUB t0, zero, t0");
+                self.line("ADDI \(d), t0, 1");
+            } else {
+                self.move(d, "t0");
+            }
+            return;
+        }
+        int yes = self.label();
+        int out = self.label();
+        try self.branch(e, yes, true);
+        self.line("LI \(d), 0");
+        self.jump(out);
+        self.put(yes);
+        self.line("LI \(d), 1");
+        self.put(out);
+    }
+
+    // The sign of a - b, in the register that it returns.
+    private func compare(_ a: CNode, _ b: CNode) throws -> TOString {
+        TOString x = try self.both(a, b);
+        if (a.type.isLong()) {
+            self.line("CMP t2, a1, t1");
+            self.line("CMP t0, a0, t0");
+            self.line("SHI t2, t2, 1");
+            self.line("ADD t0, t2, t0");
+            self.line("CMPI t0, t0, 0");
+        } else {
+            self.line("CMP t0, \(x), \(second)");
+        }
+        return "t0";
+    }
+
+    // Goes to l if a - b is of a sign that is wanted: the three ways of B3.
+    private func ways(_ a: TOString, _ b: TOString, _ less: bool, _ equal: bool, _ greater: bool, _ l: int) {
+        self.line("B3 \(a), \(b), \(less ? "+1" : "+2"), \(equal ? "+1" : "+2"), \(greater ? "+1" : "+2")");
+        self.line("J __L\(l)");
+    }
+
+    // Goes to l if the condition e is as wanted.
+    private func branch(_ e: CNode, _ l: int, _ yes: bool) throws {
+        if (e.kind == nodeNumber) {
+            if ((e.value != 0) == yes) {
+                self.jump(l);
+            }
+            return;
+        }
+        if (e.kind == nodeNot) {
+            try self.branch(sub(e.a), l, !yes);
+            return;
+        }
+        if (e.kind == nodeAnd || e.kind == nodeOr) {
+            if ((e.kind == nodeOr) == yes) {
+                try self.branch(sub(e.a), l, yes);
+                try self.branch(sub(e.b), l, yes);
+                return;
+            }
+            int over = self.label();
+            try self.branch(sub(e.a), over, !yes);
+            try self.branch(sub(e.b), l, yes);
+            self.put(over);
+            return;
+        }
+        if (e.kind == nodeBinary && isComparison(e.mark)) {
+            int k = e.mark;
+            bool less = k == '<' || k == 15676 || k == 15649;
+            bool equal = k == 15676 || k == 15678 || k == 15677;
+            bool greater = k == '>' || k == 15678 || k == 15649;
+            CNode a = sub(e.a);
+            TOString x = "t0";
+            TOString y = "zero";
+            if (a.type.isLong()) {
+                x = try self.compare(a, sub(e.b));
+            } else {
+                x = try self.both(a, sub(e.b));
+                y = second;
+            }
+            self.ways(x, y, less == yes, equal == yes, greater == yes, l);
+            return;
+        }
+        TOString r = e.type.isLong() ? "" : self.home(e);
+        if (r.length() == 0) {
+            try self.eval(e, "a0");
+            r = "a0";
+        }
+        if (e.type.isLong()) {
+            self.line("BOR a0, a0, a1");
+        }
+        self.ways(r, "zero", yes, !yes, yes, l);
+    }
+
+    // Calls.
+
+    private func call(_ e: CNode) throws {
+        CNode f = sub(e.a);
+        bool direct = f.kind == nodeAddress && f.a?.kind == nodeVariable && f.a?.symbol?.kind == symbolGlobal;
+        TOArray<CNode> given = e.list ?? TOArray();
+        TOArray<CNode> ready = TOArray();
+        TOArray<CNode> slots = TOArray();
+        if (!direct && !self.isSimple(f)) {
+            CNode s = self.slot(f.type, f.at);
+            try self.eval(f, "a0");
+            self.save(s);
+            slots.add(s);
+            f = s;
+        }
+        // The last one that needs work can stay in its registers.
+        int last = given.count() - 1;
+        while (last >= 0 && self.isSimple(given.at(last))) {
+            last--;
+        }
+        int words = 0;
+        int lastAt = 0;
+        for (int i = 0; i < given.count(); i++) {
+            CNode a = given.at(i);
+            int n = a.type.isLong() ? 2 : 1;
+            if (i == last && words + n <= 6) {
+                try self.eval(a, "a0");
+                lastAt = words;
+                ready.add(a);
+            } else if (self.isSimple(a)) {
+                ready.add(a);
+            } else {
+                CNode s = self.slot(a.type, a.at);
+                try self.eval(a, "a0");
+                self.save(s);
+                slots.add(s);
+                ready.add(s);
+            }
+            words = words + n;
+        }
+        if (last >= 0 && ready.at(last) == given.at(last) && lastAt > 0) {
+            if (given.at(last).type.isLong()) {
+                self.line("MV \(argument(lastAt + 1)), a1");
+            }
+            self.line("MV \(argument(lastAt)), a0");
+        }
+        if (words - 6 > outgoing) {
+            outgoing = words - 6;
+        }
+        int at = 0;
+        for (int i = 0; i < ready.count(); i++) {
+            CNode a = ready.at(i);
+            bool isLong = a.type.isLong();
+            int n = isLong ? 2 : 1;
+            if (i == last && a == given.at(i)) {
+                at = at + n;
+                continue;
+            }
+            if (at + n <= 6) {
+                self.load(a, argument(at), isLong ? argument(at + 1) : "t4");
+            } else {
+                self.load(a, "t0", "t1");
+                if (at < 6) {
+                    self.line("MV a5, t0");
+                } else {
+                    self.line("SW t0, \(at * 3 - 18)(sp)");
+                }
+                if (isLong) {
+                    self.line("SW t1, \(at * 3 - 15)(sp)");
+                }
+            }
+            at = at + n;
+        }
+        if (direct) {
+            self.line("CALL \(symbolOf(f.a?.symbol).label)");
+        } else {
+            TOString r = self.operand(f, "t0", "t1");
+            self.line("JALR ra, \(r), 0");
+        }
+        for (int i = 0; i < slots.count(); i++) {
+            self.dropSlot(slots.at(i));
+        }
+    }
+
+    // Statements.
+
+    private func run(_ s: CNode) throws {
+        if (s.kind != nodeBlock && s.kind != nodeEmpty) {
+            self.mark(s.at);
+        }
+        switch (s.kind) {
+        case 30: {
+            TOArray<CNode> all = s.list ?? TOArray();
+            for (int i = 0; i < all.count(); i++) {
+                try self.run(all.at(i));
+            }
+            return;
+        }
+        case 31: {
+            int no = self.label();
+            try self.branch(sub(s.a), no, false);
+            try self.run(sub(s.b));
+            guard let other = s.c else {
+                self.put(no);
+                return;
+            }
+            int out = self.label();
+            self.jump(out);
+            self.put(no);
+            try self.run(other);
+            self.put(out);
+            return;
+        }
+        case 32:
+            try self.loop(s);
+            return;
+        case 33:
+            try self.choice(s);
+            return;
+        case 34:
+            self.put(s.place);
+            try self.run(sub(s.a));
+            return;
+        case 35: {
+            guard let v = s.a else {
+                self.jump(end);
+                return;
+            }
+            try self.eval(v, "a0");
+            self.jump(end);
+            return;
+        }
+        case 36:
+            self.jump(breakTo);
+            return;
+        case 37:
+            self.jump(continueTo);
+            return;
+        case 38:
+            wanted.set(s.at, forKey: s.text);
+            self.jump(self.place(s.text));
+            return;
+        case 39:
+            if (places.object(forKey: ".\(s.text)") != nil) {
+                throw s.at.error("a second label \(s.text)");
+            }
+            places.set(#(1), forKey: ".\(s.text)");
+            self.put(self.place(s.text));
+            try self.run(sub(s.a));
+            return;
+        case 40:
+            return;
+        case 41:
+            self.line("ADDI a0, s0, \(symbolOf(s.symbol).offset)");
+            self.line("LI a1, \(s.type.size)");
+            self.line("CALL __tricc_zero");
+            return;
+        }
+        try self.effect(s);
+    }
+
+    // The number of the label that a goto names.
+    private func place(_ name: TOString) -> int {
+        guard let n = places.object(forKey: name) else {
+            int l = self.label();
+            places.set(#(l), forKey: name);
+            return l;
+        }
+        return (int)n.longValue;
+    }
+
+    private func loop(_ s: CNode) throws {
+        int wasBreak = breakTo;
+        int wasContinue = continueTo;
+        int top = self.label();
+        int test = self.label();
+        int next = self.label();
+        breakTo = self.label();
+        continueTo = next;
+        // The condition goes after the body, so that a turn has one jump.
+        if (s.mark == 0 && s.a != nil) {
+            self.jump(test);
+        }
+        self.put(top);
+        try self.run(sub(s.c));
+        self.put(next);
+        self.mark(s.at);
+        if (s.b != nil) {
+            try self.effect(sub(s.b));
+        }
+        self.put(test);
+        if (s.a == nil) {
+            self.jump(top);
+        } else {
+            try self.branch(sub(s.a), top, true);
+        }
+        self.put(breakTo);
+        breakTo = wasBreak;
+        continueTo = wasContinue;
+    }
+
+    private func choice(_ s: CNode) throws {
+        TOArray<CNode> cases = TOArray();
+        TOArray<CNode> all = s.list ?? TOArray();
+        int wasBreak = breakTo;
+        breakTo = self.label();
+        int other = breakTo;
+        for (int i = 0; i < all.count(); i++) {
+            CNode c = all.at(i);
+            c.place = self.label();
+            if (c.mark == 1) {
+                other = c.place;
+            } else {
+                cases.add(c);
+            }
+        }
+        CNode e = sub(s.a);
+        bool wide = e.type.kind == typeWide;
+        cases.sort(by: { (a: CNode, b: CNode) -> trit in
+            return wide ? (unsigned long)a.value <=> (unsigned long)b.value : a.value <=> b.value;
+        });
+        try self.eval(e, "a0");
+        self.select(e.type, cases, 0, cases.count(), other);
+        try self.run(sub(s.b));
+        self.put(breakTo);
+        breakTo = wasBreak;
+    }
+
+    // Finds the value in a0 among some cases: B3 leaves half of them at each step, and
+    // finds the one in the middle as well.
+    private func select(_ t: CType, _ cases: TOArray<CNode>, _ from: int, _ to: int, _ other: int) {
+        if (from == to) {
+            self.jump(other);
+            return;
+        }
+        int middle = (from + to) / 2;
+        CNode c = cases.at(middle);
+        CNode n = CNode(nodeNumber, t, c.at);
+        n.value = c.value;
+        int less = from == middle ? other : self.label();
+        int greater = middle + 1 == to ? other : self.label();
+        if (t.isLong()) {
+            self.load(n, "t0", "t1");
+            self.line("CMP t2, a1, t1");
+            self.line("CMP t0, a0, t0");
+            self.line("SHI t2, t2, 1");
+            self.line("ADD t0, t2, t0");
+            self.line("B3 t0, zero, +1, +2, +3");
+        } else {
+            TOString r = self.operand(n, "t0", "t1");
+            self.line("B3 a0, \(r), +1, +2, +3");
+        }
+        self.line("J __L\(less)");
+        self.line("J __L\(c.place)");
+        self.line("J __L\(greater)");
+        if (less != other) {
+            self.put(less);
+            self.select(t, cases, from, middle, other);
+        }
+        if (greater != other) {
+            self.put(greater);
+            self.select(t, cases, middle + 1, to, other);
+        }
+    }
+
+    // Functions.
+
+    public func function(_ f: CFunction) throws {
+        code = TOData();
+        lastLine = 0;
+        places = TODictionary();
+        wanted = TODictionary();
+        outgoing = 0;
+        end = self.label();
+        TOArray<CSymbol> all = TOArray();
+        named = 0;
+        for (int i = 0; i < f.parameters.count(); i++) {
+            CSymbol p = f.parameters.at(i);
+            all.add(p);
+            named = named + (p.type.isLong() ? 2 : 1);
+        }
+        for (int i = 0; i < f.locals.count(); i++) {
+            all.add(f.locals.at(i));
+        }
+        bool variadic = f.symbol.type.takesMore;
+        frame = variadic ? 18 : 0;
+        int saved = self.settleLocals(all);
+        deepest = frame;
+        self.takeArguments(f, variadic);
+        CNode body = sub(f.body);
+        try self.run(body);
+        TOArray<TOString> names = wanted.keys();
+        for (int i = 0; i < names.count(); i++) {
+            if (places.object(forKey: ".\(names.at(i))") == nil) {
+                throw ((CPlace)wanted.object(forKey: names.at(i))).error("no label \(names.at(i))");
+            }
+        }
+        if (f.symbol.name.isEqual("main")) {
+            self.line("LI a0, 0");
+        }
+        self.put(end);
+        TOData body_ = code;
+        code = TOData();
+        TOString name = f.symbol.label;
+        code.append(string: "\n        .section .text.\(name)\n");
+        if (!f.symbol.isStatic) {
+            self.line(".global \(name)");
+        }
+        code.append(string: "\(name):\n");
+        lastLine = 0;
+        self.mark(body.at);
+        int size = (deepest + 3 * (saved + 2) + 3 * outgoing + 23) / 24 * 24;
+        // From the top: the frame that s0 sees, ra, s0 and the registers of locals.
+        int first = size - deepest - 3;
+        self.line("ADDI sp, sp, \(-size)");
+        self.line("SW ra, \(first)(sp)");
+        self.line("SW s0, \(first - 3)(sp)");
+        for (int i = 1; i <= saved; i++) {
+            self.line("SW s\(i), \(first - 3 - i * 3)(sp)");
+        }
+        self.line("ADDI s0, sp, \(size)");
+        code.append(body_);
+        self.line("LW ra, \(first)(sp)");
+        self.line("LW s0, \(first - 3)(sp)");
+        for (int i = 1; i <= saved; i++) {
+            self.line("LW s\(i), \(first - 3 - i * 3)(sp)");
+        }
+        self.line("ADDI sp, sp, \(size)");
+        self.line("RET");
+        try listener.take(assembly: code.string());
+    }
+
+    // Gives each local a register or a place in the frame, and returns how many registers.
+    private func settleLocals(_ all: TOArray<CSymbol>) -> int {
+        int used = 0;
+        while (used < 9) {
+            CSymbol? best = nil;
+            for (int i = 0; i < all.count(); i++) {
+                CSymbol s = all.at(i);
+                if (s.type.isScalar() && !s.type.isLong() && !s.isTaken && s.register == 0 && s.uses > 1
+                    && (best == nil || s.uses > symbolOf(best).uses)) {
+                    best = s;
+                }
+            }
+            if (best == nil) {
+                break;
+            }
+            used++;
+            symbolOf(best).register = used;
+        }
+        for (int i = 0; i < all.count(); i++) {
+            CSymbol s = all.at(i);
+            if (s.register > 0) {
+                continue;
+            }
+            if (!s.isTaken) {
+                frame = (frame + 2) / 3 * 3 + (s.type.isLong() ? 6 : 3);
+            } else {
+                int a = s.type.alignment;
+                frame = (frame + s.type.size + a - 1) / a * a;
+            }
+            s.offset = -frame;
+        }
+        // What waits in the frame is in words.
+        frame = (frame + 2) / 3 * 3;
+        return used;
+    }
+
+    private func takeArguments(_ f: CFunction, _ variadic: bool) {
+        if (variadic) {
+            for (int i = 0; i < 6; i++) {
+                self.line("SW \(argument(i)), \(i * 3 - 18)(s0)");
+            }
+        }
+        int at = 0;
+        for (int i = 0; i < f.parameters.count(); i++) {
+            CSymbol p = f.parameters.at(i);
+            bool isLong = p.type.isLong();
+            CNode v = CNode(nodeVariable, p.type, sub(f.body).at);
+            v.symbol = p;
+            TOString low = at < 6 ? argument(at) : "t0";
+            TOString high = at + 1 < 6 ? argument(at + 1) : "t1";
+            if (at >= 6) {
+                self.line("LW t0, \(at * 3 - 18)(s0)");
+            }
+            if (isLong && at + 1 >= 6) {
+                self.line("LW t1, \(at * 3 - 15)(s0)");
+            }
+            at = at + (isLong ? 2 : 1);
+            if (p.uses == 0) {
+                continue;
+            }
+            if (!isLong) {
+                self.assign(v, low);
+            } else if (p.isTaken) {
+                self.store(p.type, low, high, "s0", p.offset);
+            } else {
+                self.line("SW \(low), \(p.offset)(s0)");
+                self.line("SW \(high), \(p.offset + 3)(s0)");
+            }
+        }
+    }
+
+    // Objects.
+
+    public func object(_ s: CSymbol, _ given: TOArray<CItem>) throws {
+        code = TOData();
+        TOString name = s.label;
+        TOString section = given.count() == 0 ? ".bss" : s.value == 1 ? ".rodata" : ".data";
+        code.append(string: "\n        .section \(section).\(name)\n");
+        if (!s.isStatic) {
+            self.line(".global \(name)");
+        }
+        self.line(".align \(s.type.alignment)");
+        code.append(string: "\(name):\n");
+        TOArray<CItem> items = lastOfEach(given);
+        int at = 0;
+        for (int i = 0; i < items.count(); i++) {
+            CItem x = items.at(i);
+            if (x.offset > at) {
+                self.line(".space \(x.offset - at)");
+            } else if (x.offset < at) {
+                throw x.node.at.error("two values for one part of an object");
+            }
+            at = x.offset;
+            guard let octets = x.octets else {
+                try self.item(x.node);
+                at = at + x.node.type.size;
+                continue;
+            }
+            int n = octets.count();
+            if (at + n < s.type.size && (i + 1 == items.count() || items.at(i + 1).offset > at + n)) {
+                n++;
+            }
+            self.octets(octets, n);
+            at = at + n;
+        }
+        if (s.type.size > at) {
+            self.line(".space \(s.type.size - at)");
+        }
+        try listener.take(assembly: code.string());
+    }
+
+    // The first n octets of a string and the zero after it, as .octet lines.
+    private func octets(_ d: TOData, _ n: int) {
+        for (int i = 0; i < n; i = i + 16) {
+            TOData row = TOData(string: ".octet ");
+            for (int k = i; k < n && k < i + 16; k++) {
+                int c = k < d.count() ? d.octet(at: k) : 0;
+                row.append(string: k > i ? ", \(c)" : "\(c)");
+            }
+            self.line(row.string());
+        }
+    }
+
+    private func item(_ e: CNode) throws {
+        CType t = e.type;
+        TOString v = try self.constant(e);
+        TOString what = ".word";
+        if (t.kind == typeTrit || t.kind == typeTryte) {
+            what = ".tryte";
+        } else if (t.kind != typeWord) {
+            what = t.size == 1 ? ".octet" : ".o\(t.size * 8)";
+        }
+        if (!t.isScalar()) {
+            throw e.at.error("the value must be a constant");
+        }
+        self.line("\(what) \(v)");
+    }
+
+    // A number, or an address and a number, as assembly has it.
+    private func constant(_ e: CNode) throws -> TOString {
+        if (e.kind == nodeNumber) {
+            return e.type.kind == typeWide ? "\((unsigned long)e.value)" : "\(e.value)";
+        }
+        if (e.kind == nodeAddress && e.a?.kind == nodeVariable && e.a?.symbol?.kind == symbolGlobal) {
+            return symbolOf(e.a?.symbol).label;
+        }
+        if (e.kind == nodeAddress && e.a?.kind == nodePlace) {
+            TOString base = try self.constant(sub(e.a?.a));
+            return "\(base) + \(sub(e.a).value)";
+        }
+        if (e.kind == nodeBinary && e.mark == '+' && e.type.isPointer() && e.b?.kind == nodeNumber) {
+            TOString base = try self.constant(sub(e.a));
+            return "\(base) + \(sub(e.b).value)";
+        }
+        if (e.kind == nodeCast && e.type.size == 8 && sub(e.a).type.size == 8) {
+            return try self.constant(sub(e.a));
+        }
+        throw e.at.error("the value must be a constant");
+    }
+}
+
+// The items in the order of their offsets, the last one of each.
+private func lastOfEach(_ given: TOArray<CItem>) -> TOArray<CItem> {
+    bool ordered = true;
+    for (int i = 1; i < given.count(); i++) {
+        ordered = ordered && given.at(i).offset > given.at(i - 1).offset;
+    }
+    if (ordered) {
+        return given;
+    }
+    TODictionary<TONumber, CItem> found = TODictionary();
+    for (int i = 0; i < given.count(); i++) {
+        found.set(given.at(i), forKey: #(given.at(i).offset));
+    }
+    TOArray<CItem> out = TOArray();
+    TOArray<TONumber> keys = found.keys();
+    for (int i = 0; i < keys.count(); i++) {
+        out.add((CItem)found.object(forKey: keys.at(i)));
+    }
+    out.sort(by: { (a: CItem, b: CItem) -> trit in
+        return a.offset <=> b.offset;
+    });
+    return out;
+}
+
+private func sub(_ e: CNode?) -> CNode {
+    return (CNode)e;
+}
+
+private func symbolOf(_ s: CSymbol?) -> CSymbol {
+    return (CSymbol)s;
+}
+
+private func fits(_ n: long) -> bool {
+    return n >= -reach && n <= reach;
+}
+
+private func registerOf(_ s: CSymbol) -> TOString {
+    return TOString(cString: savedNames[s.register]);
+}
+
+private func argument(_ i: int) -> TOString {
+    return TOString(cString: argumentNames[i]);
+}
+
+// Whether each value of a type of one word is the same as one of another.
+private func isKept(_ from: CType, _ to: CType) -> bool {
+    if (from.isLong() || to.isLong()) {
+        return false;
+    }
+    if (to.kind >= typeWord) {
+        return true;
+    }
+    if (from.kind > typeWord) {
+        return false;
+    }
+    return leasts[from.kind] >= leasts[to.kind] && largests[from.kind] <= largests[to.kind];
+}
+
+private func isComparison(_ k: int) -> bool {
+    return k == '<' || k == '>' || k == 15676 || k == 15678 || k == 15677 || k == 15649;
+}
+
+// The k of n = base to the k, or 0 if there is none.
+private func powerOf(_ base: int, _ n: long) -> int {
+    int k = 0;
+    long m = 1;
+    while (m < n) {
+        m = m * base;
+        k++;
+    }
+    return m == n ? k : 0;
+}
+
+private func ternaryOperation(_ mark: int) -> TOString {
+    switch (mark) {
+    case 1000:
+        return "TMIN";
+    case 1001:
+        return "TMAX";
+    case 1002:
+        return "TMUL";
+    case 1003:
+        return "TSUM";
+    }
+    return "TCONS";
+}

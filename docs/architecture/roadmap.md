@@ -441,9 +441,9 @@ These steps need little from the others, and each can come earlier.
 - [x] A trace of system calls, and counters and samples for each process: `trace`, `profile` and `ps` ([ADR-0121](../adr/0121-traces-counters-and-samples.md))
 - [x] TISA Explorer and Logic Lab, over one module that knows the instructions ([ADR-0122](../adr/0122-tisa-explorer-and-logic-lab.md))
 - [x] `tas` and `tld` on Triune OS, which write what those in Rust write ([ADR-0123](../adr/0123-assembler-and-linker-on-triune-os.md))
-- [ ] A compiler of a small C: the first C program built there
+- [x] `cc`, a compiler of a small C in TObjC: C programs are written, compiled and run there ([ADR-0124](../adr/0124-a-small-c-on-triune-os.md))
 
-**Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it. [Tutorial 4](../tutorial/04-find-a-bug-backwards.md) does it step by step.
+**Demo:** a wrong value in a kernel structure is followed back to the instruction that wrote it. [Tutorial 4](../tutorial/04-find-a-bug-backwards.md) does it step by step. [Tutorial 5](../tutorial/05-a-program-made-on-the-machine.md) makes a C program on the machine.
 
 ### M33: Users
 

@@ -55,7 +55,7 @@ fn disk(programs: &[(&str, &str)]) -> SharedDisk {
 
 /// A disk as `disk` makes it, with the given files too, `(path, text)`.
 fn disk_with(programs: &[(&str, &str)], files: &[(&str, &str)]) -> SharedDisk {
-    let mut fs = Fs::new(1800, 100);
+    let mut fs = Fs::new(2200, 100);
     fs.add_device("/dev/console", 1).unwrap();
     tos::add_terminals(&mut fs).unwrap();
     fs.mkdir("/tmp").unwrap();
@@ -146,7 +146,7 @@ fn the_m4_demo_boots_to_a_shell() {
          /home/me $ uname -a\n\
          Triune triune 0.4 M4 triune\n\
          /home/me $ ls /bin\n\
-         [\nawk\nbasename\ncalc\ncat\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndescribe\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfetch\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nhttpd\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\nnamed\nnc\nnet\nnice\npaint\npasswd\nping\nprintf\nprofile\nps\npwd\nreadlink\nrenice\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsums\nsync\ntail\ntar\ntas\ntee\ntest\ntld\ntouch\ntr\ntrace\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindow\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
+         [\nawk\nbasename\ncalc\ncat\ncc\nchmod\nchown\nclear\ncmp\ncp\ncut\ndate\ndescribe\ndiff\ndirname\necho\nedit\nenv\nfalse\nfault\nfetch\nfiles\nfind\ngallery\ngrep\nhalt\nhead\nhello\nhttpd\nid\ninit\nkill\nkilo\nln\nlogin\nls\nmake\nman\nmkdir\nmore\nmv\nnamed\nnc\nnet\nnice\npaint\npasswd\nping\nprintf\nprofile\nps\npwd\nreadlink\nrenice\nrm\nsed\nsh\nshapes\nsleep\nsnake\nsort\nspin\nstty\nsu\nsums\nsync\ntail\ntar\ntas\ntee\ntest\ntld\ntouch\ntr\ntrace\ntrits\ntrue\ntty\nuname\nuniq\nwc\nwindow\nwindows\nworkspace\nxargs\nyes\nzforth\nzoo\n\
          /home/me $ mkdir w\n\
          /home/me $ cd w\n\
          /home/me/w $ echo 'ternary is balanced' > notes.txt\n\

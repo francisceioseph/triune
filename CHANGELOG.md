@@ -204,8 +204,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - **`tdb`, a debugger that goes back in time** (ADR-0120, proposed): it has the machine inside it, steps through the kernel and programs forwards and backwards, and `who E` goes to the instruction that gave a value its present state. TVM can run a counted number of events and copy itself. Tutorial 4, *Find a bug backwards*.
 - Triune OS: `/dev/trace`, a file that says what other processes do; `trace`, which shows the system calls of a program; `profile`, which says in which functions it spends its time, with names in `/usr/lib/names`; and counters of calls, faults, blocks, waits and lost turns for each process, in `/dev/processes`, `getrusage` and `ps -o`. ADR-0121.
 - **`tas` and `tld` on Triune OS** (ADR-0123, proposed): an assembler and a linker in TObjC, whose files are those of the Rust ones octet by octet. `/usr/lib/crt0.tob` and `/usr/lib/libc.sym` are what a C program is linked with. The Rust linker now takes `%lo` in `FLW`, `FLD`, `FSW` and `FSD`, as spec §13.6 says.
+- **`cc` on Triune OS** (ADR-0124, proposed): a compiler of a small C in TObjC, which assembles and links as well, and the headers in `/usr/include`. Tests hold it against `tricc`, with programs made at random too. [Tutorial 5](docs/tutorial/05-a-program-made-on-the-machine.md) writes a program on the machine.
 - **TISA Explorer** and **Logic Lab** (ADR-0122, proposed): the first shows an instruction as text and as trits, lets both be changed, and runs a small program step by step; the second joins gates of three values and shows their tables, and starts with a full adder. The module `TISA` knows the instructions in TObjC, and is checked against the Rust crates. The kit has `TOTextDocument`, `TOString.trimmed()` and `uppercased()`.
 - `tas` assembles long files in time that grows with their length, not with its square, and `tos` compiles programs on several threads: the system disk is built in 4 seconds instead of 40.
+- TObjC: in a string, `\(8 * n)` has the type of `n`; the literal on the left hid it.
 
 ### Changed
 

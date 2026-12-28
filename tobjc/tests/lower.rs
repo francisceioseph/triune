@@ -1190,6 +1190,9 @@ fn strings_interpolate_values() {
     ] {
         assert!(c.contains(part), "missing:\n{part}\nin:\n{c}");
     }
+    // A literal takes the type of the other side.
+    let c = c_of("module M; func f(n: long) { \"\\(8 * n)\".print(); }").c;
+    assert!(c.contains("to_string_of_long((long)((8 * n)))"), "{c}");
     for (text, want) in [
         (
             "module M; func f(p: void *) { \"\\(p)\".print(); }",

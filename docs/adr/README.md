@@ -133,3 +133,4 @@ Rules:
 | [0121](0121-traces-counters-and-samples.md) | Traces, counters and samples of processes | Proposed |
 | [0122](0122-tisa-explorer-and-logic-lab.md) | TISA Explorer and Logic Lab | Proposed |
 | [0123](0123-assembler-and-linker-on-triune-os.md) | An assembler and a linker on Triune OS | Proposed |
+| [0124](0124-a-small-c-on-triune-os.md) | A compiler of a small C on Triune OS | Proposed |

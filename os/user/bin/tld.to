@@ -60,13 +60,7 @@ func main(argc: int, argv: char **) -> int {
             }
             return 1;
         }
-        // A new file, for one that is there may run, or have a mode of its own.
-        TOFileStatus? there = try? TOFileStatus.of(output);
-        if (there != nil && !there?.isDevice) {
-            try TOFile.remove(output);
-        }
-        TOFile out = try TOFile.writing(output, mode: 511);
-        try linker.write(to: out);
+        try linker.write(path: output);
     } catch let e {
         e.report(program: "tld");
         return 1;

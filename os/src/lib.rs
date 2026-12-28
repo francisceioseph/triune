@@ -50,13 +50,17 @@ const STATIC: [&str; 3] = ["init", "true", "false"];
 const SYSTEM: &str = "System";
 /// The modules in `libtisa`, about the machine itself: few programs use them, and each
 /// that uses a library promises memory for all of it. The others make `libkit`.
-const ABOUT_TISA: [&str; 6] = [
+const ABOUT_TISA: [&str; 10] = [
     "TISA",
     "Explorer",
     "Circuit",
     "Objects",
     "Assembler",
     "Linker",
+    "CSource",
+    "CTree",
+    "CParser",
+    "CCompiler",
 ];
 /// The most threads that compile programs: more would help little, and take memory.
 const BUILDERS: usize = 6;
@@ -657,24 +661,40 @@ fn ports() -> PathBuf {
 /// The parts of the C program `name`: the one file of `os/user/bin/`, or
 /// every file of `os/ports/NAME/`.
 fn c_program_parts(name: &str) -> Result<Parts, Vec<String>> {
-    let include = vec![os_dir().join("user/include")];
     let port = ports().join(name);
     let sources = if port.is_dir() {
         files(&port, "c")?
     } else {
         vec![os_dir().join(format!("user/bin/{name}.c"))]
     };
+    c_parts(&sources, STATIC.contains(&name))
+}
+
+/// The parts of the C program of `sources`, with its own copy of the C library if it is
+/// `alone`.
+fn c_parts(sources: &[PathBuf], alone: bool) -> Result<Parts, Vec<String>> {
+    let include = vec![os_dir().join("user/include")];
     let mut inputs = vec![c_start()?];
-    for path in &sources {
+    for path in sources {
         inputs.push(object(path, &include)?);
     }
     let mut uses = Vec::new();
-    if STATIC.contains(&name) {
+    if alone {
         inputs.extend(c_library()?);
     } else {
         uses.push(libraries()?.swap_remove(0));
     }
     Ok(Parts::new(&inputs, uses))
+}
+
+/// The C program of the files `sources`, compiled by `tricc` and linked with the shared C
+/// library: what `cc` makes of them on Triune OS (ADR-0124).
+///
+/// # Errors
+///
+/// As [`program`].
+pub fn c_program(sources: &[PathBuf]) -> Result<Executable, Vec<String>> {
+    c_parts(sources, false)?.link()
 }
 
 /// The parts of program `name`.
@@ -920,6 +940,7 @@ fn make_disk(seconds: i64, maps: &mut Maps) -> Result<Vec<u8>, Vec<String>> {
     }
     add_names(&mut fs, maps).map_err(err)?;
     add_link_files(&mut fs)?;
+    add_headers(&mut fs)?;
     fs.image().map_err(err)
 }
 
@@ -938,6 +959,26 @@ pub fn add_link_files(fs: &mut mkfs::Fs) -> Result<(), Vec<String>> {
     let path = format!("/usr/lib/{}.sym", library.name);
     fs.add_file(&path, library.to_string().as_bytes())
         .map_err(err)?;
+    Ok(())
+}
+
+/// Adds the headers of the C library and of the compiler in `/usr/include`, for `cc`
+/// (ADR-0124).
+///
+/// # Errors
+///
+/// Returns the file system's message.
+pub fn add_headers(fs: &mut mkfs::Fs) -> Result<(), Vec<String>> {
+    let own = os_dir().join("user/include");
+    add_tree(fs, &own, "/usr/include")?;
+    // Those of the compiler that the library does not have.
+    for path in files(&os_dir().join("../tricc/include"), "h")? {
+        let name = path.file_name().expect("a name").to_string_lossy();
+        if !own.join(&*name).exists() {
+            fs.add_file(&format!("/usr/include/{name}"), read(&path)?.as_bytes())
+                .map_err(|e| vec![e.to_string()])?;
+        }
+    }
     Ok(())
 }
 

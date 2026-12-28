@@ -103,7 +103,7 @@ fn run(machines: &mut [Machine], more: u64) {
 fn disk() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/network/ends.c");
     let program = tos::objc_c_program(&path).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let mut fs = Fs::new(1500, 100);
+    let mut fs = Fs::new(2000, 100);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/network", 9).unwrap();
     let init = tos::program("init").unwrap();
