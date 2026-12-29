@@ -126,13 +126,13 @@ func main() -> int {
         // Drafts of a file, of none, and of none but the one that is open.
         t.insert("mine\nand yours", 0, 0);
         TODrafts drafts = TODrafts(".edit");
-        int a = try drafts.keep(t, -1, of: "/f", stamp: "1 2");
-        int b = try drafts.keep(t, -1, of: "", stamp: "none");
+        int a = try drafts.keep(t, -1, of: "/f", stamp: "1 2", open: false);
+        int b = try drafts.keep(t, -1, of: "", stamp: "none", open: false);
         TOLines back = TOLines();
         try back.read(from: drafts.file(a));
         expect("a draft", all(back), "mine\nand yours");
         back.insert("again ", 0, 0);
-        try drafts.keep(back, a, of: "/f", stamp: "3 4");
+        try drafts.keep(back, a, of: "/f", stamp: "3 4", open: true);
         try t.read(from: drafts.file(a));
         expect("kept again", all(t), "again mine\nand yours");
         expect("its stamp", drafts.stamp(a), "3 4");

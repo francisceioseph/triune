@@ -44,6 +44,7 @@ Time is counted in events, which are nearly always instructions. The numbers her
 | memory: 5886 free pages of 2187 trytes; disk: 6561 blocks
 | Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.
 | Type ls /bin to see the commands.
+| root has no password yet. Run su to choose one, before another program does.
 | /home/me $ 
 event 20000000, hart 0, kernel, for sh (process 2)
 signal_waits+60 at signal.c:414

@@ -1,6 +1,6 @@
 # ADR-0110: Refuse a variable that hides one still to be released
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** Triune Objective-C ([tobjc/language.md](../../tobjc/language.md) §7 and §6)
 

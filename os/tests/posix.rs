@@ -2347,6 +2347,10 @@ fn paint_draws_in_a_window() {
             let name = format!("paint-{:02}", i + 1);
             let most = paint_step(system, input, &name, events, keys, what == "fill")?;
             eprintln!("{what}: at most {most} instructions an event");
+            if what == "pencil" {
+                // Its draft, five seconds later, and the next in some minutes.
+                system.run(Some(system.steps() + 35_000_000))?;
+            }
             match what {
                 "pencil" => assert_eq!([at(system, 10, 10), at(system, 100, 20)], [black, black]),
                 "line" => assert_eq!(at(system, 300, 100), black),
@@ -3112,6 +3116,7 @@ fn services_take_what_is_selected() {
 #[test]
 fn the_desktop_by_keys() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let (stop, output) = run_on(disk, 0, b"workspace\n", |system, input| {
         let at = |s: &System<Typed, Vec<u8>>, x: i64, y: i64| {
             i64::from(s.picture().pixels[(y * WIDTH_PIXELS + x) as usize].value())
@@ -3168,11 +3173,76 @@ fn the_desktop_by_keys() {
     }
 }
 
+/// A program reads what the windows show only if the user lets it (ADR-0109), and the
+/// question goes with the program that waits for it.
+#[test]
+fn a_reader_of_the_screen_asks_first() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let session = b"mkdir .preferences; echo 'readers any' >.preferences/Desktop\n\
+        cat >all <<'END'\n\
+        /apps/Edit.app/Edit & e=$!; sleep 15\n\
+        describe Edit; echo no $?\n\
+        describe Edit | grep window; echo yes\n\
+        describe Edit & d=$!; sleep 8; ps -e | grep -c windows; kill $d; sleep 3; ps -e | grep -c windows\n\
+        kill $e; wait\nEND\n\
+        windows sh all >said 2>&1; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(48_000_000))?;
+        // Enter alone is no, as it may have been meant for a program.
+        for (n, typed) in [&b"\r"[..], b"\t\r"].iter().enumerate() {
+            keep(&format!("reader-{n}"), &system.picture());
+            input.type_in(typed);
+            system.run(Some(system.steps() + 9_000_000))?;
+        }
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    // What Edit writes to the terminal when it ends is no text.
+    let output = output
+        .replace('\r', "")
+        .replace("\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l", "");
+    let said = "describe: not allowed to read the windows\nno 1\nwindow \"Untitled\"\nyes\n2\n1\n";
+    assert!(output.contains(said), "{output}");
+}
+
+/// What was typed is in a draft while the window is open (ADR-0107): a program that is
+/// ended by force loses seconds, and a second one leaves the draft of the first alone.
+#[test]
+fn a_draft_is_there_before_the_end() {
+    let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
+    let session = b"echo file >note\n\
+        cat >all <<'END'\n\
+        E=/apps/Edit.app/Edit\n\
+        show() { describe Edit | grep file; }\n\
+        $E note & a=$!; sleep 40; cat $HOME/.edit/1.text\n\
+        $E note & b=$!; sleep 12; kill -9 $a; sleep 2; echo second; show; kill -9 $b\n\
+        $E note & c=$!; sleep 15; echo third; show; kill -9 $c; wait; ls $HOME/.edit; cat note\nEND\n\
+        windows sh all >said 2>&1; cat said; exit\n";
+    let (stop, output) = run_on(disk, 0, session, |system, input| {
+        system.run(Some(25_000_000))?;
+        input.type_in(b"New ");
+        system.run(Some(system.steps() + LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let output = output.replace('\r', "");
+    let from = output.find("New file\n").unwrap_or(0);
+    assert!(
+        output[from..].starts_with(
+            "New file\nsecond\n  text area: file, has the keys\n\
+             third\n  text area: New file, has the keys\n"
+        ),
+        "{output}"
+    );
+    assert!(output.contains("\n1.from\n1.text\nfile\n"), "{output}");
+}
+
 /// Monitor lists the processes, those that use the processor most first, draws how
 /// much is used, and ends one (milestone M28).
 #[test]
 fn monitor_ends_a_process() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
         spin & s=$!\n/apps/Monitor.app/Monitor & m=$!\nwait $s; echo spin $?\n\
         sleep 9; describe Monitor; kill $m; wait\nEND\n\
@@ -3242,8 +3312,9 @@ fn a_picture_a_copy_and_a_desktop_on_three_harts() {
 #[test]
 fn interface_builder_makes_a_program() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
-\"/apps/Interface Builder.app/Interface Builder\" & sleep 140; describe 'Interface Builder' >made; kill $!; wait\n\
+\"/apps/Interface Builder.app/Interface Builder\" & sleep 170; describe 'Interface Builder' >made; kill $!; wait\n\
 workspace & sleep 88; describe Fahrenheit; kill $!\nEND\n\
 windows sh all >said 2>&1; cat said made Apps/Fahrenheit.app/Fahrenheit; exit\n";
     let (stop, output) = run_on(disk, 0, session, |system, input| {
@@ -3271,7 +3342,7 @@ windows sh all >said 2>&1; cat said made Apps/Fahrenheit.app/Fahrenheit; exit\n"
         ];
         for (n, typed) in keys.iter().enumerate() {
             input.type_in(typed);
-            let steps = if n == 8 { 60_000_000 } else { 13_000_000 };
+            let steps = if n == 8 { 90_000_000 } else { 13_000_000 };
             system.run(Some(system.steps() + steps))?;
             keep(&format!("interface-{}", n + 1), &system.picture());
         }
@@ -3297,6 +3368,7 @@ windows sh all >said 2>&1; cat said made Apps/Fahrenheit.app/Fahrenheit; exit\n"
 fn interface_builder_by_mouse() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
 \"/apps/Interface Builder.app/Interface Builder\" & sleep 130; describe 'Interface Builder'\nEND\n\
 windows sh all >said 2>&1; cat said; exit\n";
@@ -3351,6 +3423,7 @@ windows sh all >said 2>&1; cat said; exit\n";
 #[test]
 fn a_file_is_a_window() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"mkdir -p Apps/Sign.app; cat >Apps/Sign.app/Sign <<'END'\n\
 exec window \"$0\" \"$@\"\n\nwindow \"Sign\"\n  : lines_items=$(ls /apps | head -n 2); pwd >place\n  \
 trits \"Number\" name=n value=6 count=5\n    : other=$((-n))\n  \
@@ -3406,6 +3479,7 @@ fn every_document_can_be_read() {
 #[test]
 fn librarian_finds_what_is_written() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
         /apps/Librarian.app/Librarian & sleep 250; describe Librarian; kill $!; wait\nEND\n\
         windows sh all >said 2>&1; cat said; exit\n";
@@ -3455,6 +3529,7 @@ fn librarian_finds_what_is_written() {
 #[test]
 fn librarian_reads_pages_of_other_machines() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let html = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/page.html"))
         .expect("the page");
     let mut session = b"mkdir w w/d; cat >w/index.html <<'END'\n".to_vec();
@@ -3501,6 +3576,7 @@ fn librarian_reads_pages_of_other_machines() {
 #[test]
 fn every_control_has_a_name() {
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     // The server has the keyboard, so the programs come from a script.
     let session = b"cat >all <<'END'\n\
         for a in Calculator Gallery Librarian 'Logic Lab' Monitor Paint Preferences 'TISA Explorer' 'Trit Inspector' Users; do\n\
@@ -3535,6 +3611,7 @@ fn every_control_has_a_name() {
 fn the_labs_show_what_they_do() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
         show() { describe \"$1\" | grep -v '^  text: [a-z0-9]* = 0$'; }\n\
         for a in 'TISA Explorer' 'Logic Lab'; do\n\
@@ -3585,6 +3662,7 @@ fn the_labs_show_what_they_do() {
 fn users_come_and_go() {
     use tvm::screen::PointerEvent;
     let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let disk = tos::trusting_readers(disk);
     let session = b"cat >all <<'END'\n\
         /apps/Users.app/Users & sleep 900; describe Users; kill $!\nEND\n\
         windows sh all >said; cat said; id ana; ls -l /home; exit\n";
@@ -4324,7 +4402,8 @@ fn nothing_is_lost_in_a_session() {
     let rest = &told[from.expect("the file is back")..];
     assert!(rest[0].ends_with("first"), "{rest:?}");
     assert_eq!(rest[1..3], ["and thiskept second", "/t/b"], "{rest:?}");
-    assert_eq!(rest[4], "and this!kept second", "{rest:?}");
+    // The draft has no process any more.
+    assert_eq!(rest[4..6], ["", "and this!kept second"], "{rest:?}");
 }
 
 /// Files opens a picture in Paint (ADR-0076): one made by `printf` in `P3`,

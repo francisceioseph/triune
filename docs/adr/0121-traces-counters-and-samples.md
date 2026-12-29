@@ -1,6 +1,6 @@
 # ADR-0121: Traces, counters and samples of processes
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [os/interface.md §3](../../os/interface.md#traces) (`/dev/trace`, `/dev/processes`, `getrusage`); `/bin/trace`, `/bin/profile`, `/bin/ps`; `/usr/lib/names`
 
@@ -8,7 +8,7 @@
 
 `tdb` ([ADR-0120](0120-a-debugger-that-goes-back.md)) sees the whole machine from outside. On Triune OS itself nothing says what a program asks of the kernel, what it costs, or where it spends its time. Unix has three tools for that: `strace`, the counters of `getrusage`, and a profiler.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

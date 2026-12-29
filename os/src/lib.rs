@@ -843,6 +843,18 @@ pub fn without_password(mut disk: Vec<u8>) -> Vec<u8> {
     disk
 }
 
+/// `disk`, a system disk, on which `describe` reads the windows without a question: for
+/// tests that look at what programs show.
+///
+/// # Panics
+///
+/// If the disk has no such line.
+#[must_use]
+pub fn trusting_readers(mut disk: Vec<u8>) -> Vec<u8> {
+    replace_text(&mut disk, "readers ask\n", "readers any\n");
+    disk
+}
+
 /// Puts `new` in place of the first `old` on a disk, in whatever file it is.
 ///
 /// # Panics

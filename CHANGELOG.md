@@ -213,9 +213,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - **TISA Explorer** and **Logic Lab** (ADR-0122, proposed): the first shows an instruction as text and as trits, lets both be changed, and runs a small program step by step; the second joins gates of three values and shows their tables, and starts with a full adder. The module `TISA` knows the instructions in TObjC, and is checked against the Rust crates. The kit has `TOTextDocument`, `TOString.trimmed()` and `uppercased()`.
 - `tas` assembles long files in time that grows with their length, not with its square, and `tos` compiles programs on several threads: the system disk is built in 4 seconds instead of 40.
 - TObjC: in a string, `\(8 * n)` has the type of `n`; the literal on the left hid it.
+- `login` says in the terminal, at the start of a session, that `root` has no password yet (ADR-0125).
 
 ### Changed
 
+- ADR-0105 to ADR-0125 reviewed and accepted, with three changes: documents write their drafts while the window is open, so that *Force Quit* loses seconds (ADR-0107); a program reads what the windows show only after the user allowed it, or with `readers any` in `/etc/preferences/Desktop` (ADR-0109); and the notice of `login`.
+- Paint writes a picture in two thirds of the time.
 - TObjC: literal strings are constants, and so are the letters and signs of the kit, so that all processes share them. Each process of the desktop needs about 108 000 trytes less.
 - `describe` prints only what the program that it asked shows, also when two of them ask at once.
 - Triune OS C library: large blocks of memory that are freed join those beside them and go back to the top of the heap, so that a program that reads one file after another no longer grows with each.

@@ -1,9 +1,12 @@
 // windows: the window server (milestone M27, ADR-0099).
 //   windows program [argument ...]
+//   windows -q question
 // It has the screen, the keys and the mouse, and gives them to the programs that
 // connect to the socket that TRIUNE_SCREEN names. It starts one program, and ends
 // when that one does, with its status. Each window is a list of records of its
 // program, and the picture is all of them, from the back to the front.
+// With -q it is not the server but a program of it, which asks the user a question for
+// it, and ends with 0 for yes (ADR-0109).
 module Main;
 
 cimport "errno.h";
@@ -20,6 +23,7 @@ cimport "unistd.h";
 import Canvas;
 import Image;
 import Link;
+import Preferences;
 import Programs;
 import System;
 import TUI;
@@ -111,6 +115,9 @@ class Program {
     bool listens;
     // The program that it wants to be described, until that is.
     weak Program? describes;
+    // Whether it waits for the user to let it be one, and the program that it is for.
+    bool waits;
+    weak Program? wanted;
 
     init(link l: TOLink, process p: int) {
         super.init();
@@ -124,6 +131,7 @@ class Program {
         _asked = -1;
         _active = false;
         _listens = false;
+        _waits = false;
     }
 
     func hangs() -> bool {
@@ -213,6 +221,9 @@ class Server {
     private int status;
     // How many windows were opened, but for the menus.
     private int opened;
+    // The process that asks the user, or −1, and the program that it asks about.
+    private int asking;
+    private weak Program? asker;
 
     init(canvas c: TOCanvas, listener fd: int, child pid: int) {
         super.init();
@@ -226,6 +237,7 @@ class Server {
         began = false;
         status = -1;
         opened = 0;
+        asking = -1;
         keyboard.sources.add(TOSource(descriptor: fd, action: { [weak self] () in
             self?.accept();
         }));
@@ -289,6 +301,9 @@ class Server {
         self.tellPrograms();
         if (p.listens) {
             self.tellListening();
+        }
+        if (asker == p && asking > 0) {
+            kill(asking, SIGTERM);
         }
         // Who waits to hear of it hears of nothing.
         for (int i = 0; i < programs.count(); i++) {
@@ -380,6 +395,74 @@ class Server {
             kill(p.process, SIGKILL);
         }
         self.leave(p);
+    }
+
+    // Readers of the screen.
+
+    // Whether any program may be one without a question. Only the file of the system
+    // counts: that of the user could be written by the program that asks.
+    private func trustsReaders() -> bool {
+        TOArray<TOString> all = valuesNamed("readers", namedLines("/etc/preferences/Desktop"));
+        return all.count() > 0 && all.at(0).isEqual("any");
+    }
+
+    private func startReading(_ p: Program) {
+        p.waits = false;
+        p.listens = true;
+        self.tellListening();
+        p.describes = p.wanted;
+        if (p.wanted == nil) {
+            self.pass("", 1, to: p);
+        }
+        p.wanted?.say(linkDescribe);
+    }
+
+    // Asks about the first program that waits, if no other question is there. The name
+    // is the one that the kernel knows.
+    private func askNext() {
+        for (int i = 0; i < programs.count() && asking < 0; i++) {
+            Program p = programs.at(i);
+            if (!p.waits) {
+                continue;
+            }
+            TOString name = "A program";
+            TOArray<TOProcessInfo>? list = try? TOProcessInfo.all();
+            TOArray<TOProcessInfo> all = list ?? TOArray();
+            for (int j = 0; j < all.count(); j++) {
+                if (all.at(j).identifier == p.process) {
+                    name = all.at(j).name;
+                }
+            }
+            do {
+                asking = try TOProcess.spawn(["/bin/windows", "-q",
+                    "\(name), process \(p.process), wants to read what the windows show,\nand what you do in them, until it ends."],
+                    inGroup: -1);
+                asker = p;
+            } catch {
+                self.leave(p);
+                i = -1;
+            }
+        }
+    }
+
+    // Takes the answer of the user, when it is there.
+    private func takeAnswer() {
+        int s = 0;
+        if (asking < 0 || waitpid(asking, &s, WNOHANG) != asking) {
+            return;
+        }
+        asking = -1;
+        Program? about = asker;
+        asker = nil;
+        if (about != nil) {
+            Program p = (Program)about;
+            if (WIFEXITED(s) && WEXITSTATUS(s) == 0) {
+                self.startReading(p);
+            } else {
+                self.leave(p);
+            }
+        }
+        self.askNext();
     }
 
     private func isHeard() -> bool {
@@ -553,14 +636,17 @@ class Server {
             guard let name = link.text(at: 1) else {
                 return false;
             }
-            p.listens = true;
-            self.tellListening();
-            Program? there = name.length() > 0 ? self.find(name) : active;
-            p.describes = there;
-            if (there == nil) {
-                self.pass("", 1, to: p);
+            if (p.waits) {
+                return false;
             }
-            there?.say(linkDescribe);
+            // The one in front now, and not the question.
+            p.wanted = name.length() > 0 ? self.find(name) : active;
+            if (p.listens || self.trustsReaders()) {
+                self.startReading(p);
+            } else {
+                p.waits = true;
+                self.askNext();
+            }
             return true;
         }
         if (kind == linkSay) {
@@ -997,6 +1083,7 @@ class Server {
                 self.draw();
                 stale = false;
             }
+            self.takeAnswer();
             self.flush();
             // A child that ended is seen in half a second, if no connection says it.
             int k = keyboard.next(timeout: 5);
@@ -1023,6 +1110,17 @@ class Server {
     }
 }
 
+// Asks the user, as a program of the server that started it. Returns 0 for yes. No is
+// the first button, which has the keys: whoever is typing says no.
+private func question(_ text: TOString) -> int {
+    guard let link = connectProgram("Question", ["windows"]) else {
+        return 1;
+    }
+    TOProgram program = TOProgram(name: "Question", link: link);
+    TOAlert alert = TOAlert(title: "Reading the Screen", message: text, buttons: ["Don't Allow", "Allow"]);
+    return program.runModal(alert) == 1 ? 0 : 1;
+}
+
 // A socket that listens at path, for this user only.
 private func listening(_ folder: TOString) throws -> int {
     TOString path = "\(folder)/socket";
@@ -1047,6 +1145,13 @@ func main(argc: int, argv: char **) -> int {
     arguments.remove(at: 0);
     if (arguments.count() == 0) {
         return usage("windows program [argument ...]");
+    }
+    if (arguments.at(0).isEqual("-q")) {
+        // Without a server it would become one.
+        if (arguments.count() != 2 || TOProcess.variable(named: linkVariable) == nil) {
+            return usage("windows program [argument ...]");
+        }
+        return question(arguments.at(1));
     }
     if (!TOTerminal.standardInput().isTerminal()) {
         try? TOFile.standardError().write("windows: standard input is not a terminal\n");

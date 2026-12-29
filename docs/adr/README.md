@@ -114,24 +114,24 @@ Rules:
 | [0102](0102-ternary-real-numbers.md) | Write a real number as one balanced integer, with the exponent on top | Accepted |
 | [0103](0103-registers-and-instructions-for-real-numbers.md) | Give real numbers 27 registers of a doubleword, and thirteen instructions | Accepted |
 | [0104](0104-ternary-real-types.md) | Add `__tfloat` and `__tdouble` to Tri-C and TObjC | Accepted |
-| [0105](0105-windows-put-away-and-programs-that-hang.md) | Let the Dock keep windows and end programs, through the window server | Proposed |
-| [0106](0106-programs-as-bundles-and-preferences.md) | Keep a program with its icon and its file types in a folder, and choices in files by subject | Proposed |
-| [0107](0107-documents.md) | Give the kit documents, which lose nothing | Proposed |
-| [0108](0108-services.md) | Let commands and programs serve the text that is selected in any other | Proposed |
-| [0109](0109-keys-and-names.md) | Reach every control by keyboard, and say in text what the screen shows | Proposed |
-| [0110](0110-names-that-hide-what-is-released.md) | Refuse a variable that hides one still to be released | Proposed |
-| [0111](0111-windows-as-texts.md) | Keep a window of Interface Builder as a text that is a program, with actions for the shell | Proposed |
-| [0112](0112-harts-that-take-turns.md) | Give the platform up to nine harts, which TVM runs in turns | Proposed |
-| [0113](0113-one-lock-and-a-fair-scheduler.md) | One lock for the kernel, and a scheduler that is fair | Proposed |
-| [0114](0114-threads.md) | Threads share a process, and wait on words | Proposed |
-| [0115](0115-tasks-and-actors.md) | Tasks end with their scope, and actors run one method at a time | Proposed |
-| [0116](0116-network-card-and-cable.md) | A network card, and machines joined by a folder | Proposed |
-| [0117](0117-the-network-in-the-kernel.md) | IP, UDP and TCP in the kernel, behind the sockets of POSIX | Proposed |
-| [0118](0118-names-and-pages.md) | Ask for names with DNS, and for pages with HTTP/1.1 | Proposed |
-| [0119](0119-names-and-lines-for-a-debugger.md) | Names and lines for a debugger, in a map beside the program | Proposed |
-| [0120](0120-a-debugger-that-goes-back.md) | A debugger outside the machine that goes back in time | Proposed |
-| [0121](0121-traces-counters-and-samples.md) | Traces, counters and samples of processes | Proposed |
-| [0122](0122-tisa-explorer-and-logic-lab.md) | TISA Explorer and Logic Lab | Proposed |
-| [0123](0123-assembler-and-linker-on-triune-os.md) | An assembler and a linker on Triune OS | Proposed |
-| [0124](0124-a-small-c-on-triune-os.md) | A compiler of a small C on Triune OS | Proposed |
-| [0125](0125-users-who-share-a-machine.md) | Users who share a machine | Proposed |
+| [0105](0105-windows-put-away-and-programs-that-hang.md) | Let the Dock keep windows and end programs, through the window server | Accepted |
+| [0106](0106-programs-as-bundles-and-preferences.md) | Keep a program with its icon and its file types in a folder, and choices in files by subject | Accepted |
+| [0107](0107-documents.md) | Give the kit documents, which lose nothing | Accepted |
+| [0108](0108-services.md) | Let commands and programs serve the text that is selected in any other | Accepted |
+| [0109](0109-keys-and-names.md) | Reach every control by keyboard, and say in text what the screen shows | Accepted |
+| [0110](0110-names-that-hide-what-is-released.md) | Refuse a variable that hides one still to be released | Accepted |
+| [0111](0111-windows-as-texts.md) | Keep a window of Interface Builder as a text that is a program, with actions for the shell | Accepted |
+| [0112](0112-harts-that-take-turns.md) | Give the platform up to nine harts, which TVM runs in turns | Accepted |
+| [0113](0113-one-lock-and-a-fair-scheduler.md) | One lock for the kernel, and a scheduler that is fair | Accepted |
+| [0114](0114-threads.md) | Threads share a process, and wait on words | Accepted |
+| [0115](0115-tasks-and-actors.md) | Tasks end with their scope, and actors run one method at a time | Accepted |
+| [0116](0116-network-card-and-cable.md) | A network card, and machines joined by a folder | Accepted |
+| [0117](0117-the-network-in-the-kernel.md) | IP, UDP and TCP in the kernel, behind the sockets of POSIX | Accepted |
+| [0118](0118-names-and-pages.md) | Ask for names with DNS, and for pages with HTTP/1.1 | Accepted |
+| [0119](0119-names-and-lines-for-a-debugger.md) | Names and lines for a debugger, in a map beside the program | Accepted |
+| [0120](0120-a-debugger-that-goes-back.md) | A debugger outside the machine that goes back in time | Accepted |
+| [0121](0121-traces-counters-and-samples.md) | Traces, counters and samples of processes | Accepted |
+| [0122](0122-tisa-explorer-and-logic-lab.md) | TISA Explorer and Logic Lab | Accepted |
+| [0123](0123-assembler-and-linker-on-triune-os.md) | An assembler and a linker on Triune OS | Accepted |
+| [0124](0124-a-small-c-on-triune-os.md) | A compiler of a small C on Triune OS | Accepted |
+| [0125](0125-users-who-share-a-machine.md) | Users who share a machine | Accepted |

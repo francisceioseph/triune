@@ -1,6 +1,6 @@
 # ADR-0114: Threads share a process, and wait on words
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [spec §11.4](../../spec/11-c-abi.md#114-registers) and §11.8, the kernel of Triune OS, [os/interface.md](../../os/interface.md), `<pthread.h>`, `<semaphore.h>`
 
@@ -10,7 +10,7 @@ Programs run on several harts at once ([ADR-0113](0113-one-lock-and-a-fair-sched
 
 [Spec §11.8](../../spec/11-c-abi.md#118-open-questions) left open what `tp` is for.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

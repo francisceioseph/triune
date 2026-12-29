@@ -1,6 +1,6 @@
 # ADR-0115: Tasks end with their scope, and actors run one method at a time
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [tobjc/language.md](../../tobjc/language.md), the runtime `libtobjc`, the kit
 
@@ -14,7 +14,7 @@ Programs have threads ([ADR-0114](0114-threads.md)), and `<pthread.h>` to use th
 
 [ADR-0030](0030-triune-objective-c.md) left `async`, `await` and actors for later. The runtime also was written for one thread: counts of references, the cache of methods, weak references and the error being thrown.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
@@ -56,7 +56,7 @@ Objective-C has it. It guards what the programmer remembers to guard, and two ob
 
 ### Locks that an actor keeps while it awaits
 
-Then what a method knows stays true, and two actors that send to each other stop for ever. That error shows only when both do it at once, so the other choice is the kinder one.
+Then what a method knows stays true, and two actors that send to each other stop for ever. That error shows only when both do it at once, so the other choice is the kinder one. The project owner confirmed it in the review.
 
 ## Consequences
 

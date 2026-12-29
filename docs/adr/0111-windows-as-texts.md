@@ -1,6 +1,6 @@
 # ADR-0111: Keep a window of Interface Builder as a text that is a program, with actions for the shell
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** the kit ([os/tui.md](../../os/tui.md)), `/bin/window`, `/apps/Interface Builder.app`, `workspace`
 
@@ -10,7 +10,7 @@ Milestone [M28](../architecture/roadmap.md#m28-the-kit-grows-up) ends with a stu
 
 Triune OS has no compiler of its own yet: `tobjc`, `tricc`, `tas` and `tld` run on the host, and [M31](../architecture/roadmap.md#m31-seeing-inside) brings only some of them. So what a student writes on the machine must run without one. What the machine does have is a shell, `sh`, and scripts that any program can start ([ADR-0071](0071-shell-scripts.md)).
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
@@ -39,6 +39,8 @@ window "Fahrenheit"
 **`Apps` in the folder of the user is for the programs of that user.** `workspace` and the services look there after `/apps`, and Interface Builder saves there.
 
 **Interface Builder draws with the parts themselves.** The window in its middle is made by the code that runs it. The mouse drags parts, and all of it has keys. *Try It* runs the window at once. *Write TObjC* writes the scene of ADR-0066 for the same window, as a module that `tobjc` compiles on the host, with the commands as comments: this is the way from a script to a program.
+
+**This does not change the rule for programs.** [ADR-0101](0101-tobjc-unless-critical.md) is about the programs of the system, which are in TObjC. A window with actions for the shell is a script of its user, as those of [ADR-0071](0071-shell-scripts.md) are. The project owner confirmed this in the review.
 
 ## Alternatives considered
 

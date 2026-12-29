@@ -1,6 +1,6 @@
 # ADR-0120: A debugger outside the machine that goes back in time
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** new crate `tdb`; `tvm` (`System::advance`, `System::copy`), `tisa` (maps), `tos` (`kernel_of`); [spec §12.8](../../spec/12-objects-and-linking.md#128-maps)
 
@@ -10,7 +10,7 @@ A wrong value is found long after it was written. A debugger that only goes forw
 
 [ADR-0119](0119-names-and-lines-for-a-debugger.md) gave names and lines to the addresses.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

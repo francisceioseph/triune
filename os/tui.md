@@ -137,7 +137,7 @@ The list of a `TOSelect` is in a `TOPopup`, a window whose `popup` is true: the 
 `run()` loops until `stop()`:
 1. If the window changed size (`SIGWINCH`), the screen resizes, each window follows by its mask, and `layout()` places the views again.
 2. `draw()` clears the screen, draws each window from the bottom, and refreshes.
-3. It waits for a key, or for `interval` tenths of a second when that is not 0. Without a key, it calls `tick()`.
+3. It waits for a key, or for `interval` tenths of a second when that is not 0. Without a key, it calls `tick()`. What was given to `later(_:_:)`, with a number of milliseconds, is done once when that time has passed and no button of the mouse is down.
 4. The key goes to `send(key:)`.
 
 The screen is drawn again only after a key, a click, a tick, a resize, or a window shown or closed; not after the release of a mouse button. Each drawing hides the cursor first, so it shows only where the first responder puts it, as a field or the text of `edit` does.
@@ -396,7 +396,7 @@ func main(argc: int, argv: char **) -> int {
 
 - **`TODocument`**, of [Document](user/lib/to/Document.to), is a window on a file ([ADR-0107](../docs/adr/0107-documents.md)). A subclass has `read(from:)`, `write(to:)` and `takeAgain(from:)`, puts its changes into `undo`, and calls `follow()` after each. Its `init` ends with `begin(path:)`.
 - **`TOTextDocument`** is a document whose file is a text. A subclass has only `text()` and `take(text:)`, and after each change of its own calls `changed(_:key:from:)` with the text of before. Changes with the same key are undone together.
-- It has the menu File and the first items of Edit, as `fileMenu()` and `undoItems()`. What is not saved is kept as a draft when the window closes. `choice()` is a strip to show over the contents, if there is one.
+- It has the menu File and the first items of Edit, as `fileMenu()` and `undoItems()`. What is not saved is kept as a draft, a few seconds after a change and when the window closes. `choice()` is a strip to show over the contents, if there is one.
 - **`TODocumentProgram`** makes such windows with `document(path:)`.
 
 ### Services
@@ -408,7 +408,7 @@ func main(argc: int, argv: char **) -> int {
 
 - What the mouse can do, the keys can ([ADR-0109](../docs/adr/0109-keys-and-names.md)). A view that uses the mouse returns true from `acceptsFirstResponder()`, does the same from `handle(key:)`, and draws where the keys are.
 - A view says what it is to a reader of the screen with `part()`, `spokenName()`, `spokenValue()` and, if it shows lines, `spokenLines()`. The name of a control is its title or the text beside it. If it has neither, set `label`, or in a description `.called("Size")`.
-- `describe NAME` prints what the program shows in this way.
+- `describe NAME` prints what the program shows in this way, after the user allowed it. `readers any` in `/etc/preferences/Desktop` allows it always.
 
 ### Bundles and choices
 

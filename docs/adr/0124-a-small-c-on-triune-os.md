@@ -1,6 +1,6 @@
 # ADR-0124: A compiler of a small C on Triune OS
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 - **Affects:** `/bin/cc`, `/usr/include`; the modules `CSource`, `CTree`, `CParser` and `CCompiler`; [os/README.md](../../os/README.md)
 
@@ -10,7 +10,7 @@
 
 `tricc` is 13 000 lines of Rust, with a form between the tree and the code, and a register allocator. A second compiler is worth having if it is much smaller, so that one can read it.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

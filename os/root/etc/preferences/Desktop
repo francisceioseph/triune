@@ -2,3 +2,6 @@
 look day
 background plain
 clock none
+# Who may read what the windows show, as describe does: ask the user each time, or
+# any program of the user. Only this file counts for it.
+readers ask

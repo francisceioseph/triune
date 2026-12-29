@@ -25,10 +25,11 @@ fn tos_run(args: &[&str], input: &str) -> Output {
     child.wait_with_output().expect("tos ends")
 }
 
-/// What the session wrote after the kernel's two lines and the motd.
+/// What the session wrote after the kernel's two lines, the motd and that root has no
+/// password.
 fn session(output: &Output) -> String {
     let text = String::from_utf8_lossy(&output.stdout);
-    text.splitn(5, '\n').nth(4).unwrap_or("").to_owned()
+    text.splitn(6, '\n').nth(5).unwrap_or("").to_owned()
 }
 
 #[test]

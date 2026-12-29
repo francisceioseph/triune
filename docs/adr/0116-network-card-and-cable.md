@@ -1,6 +1,6 @@
 # ADR-0116: Give the platform a network card, and join machines by a folder
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [spec §9.6 to §9.8](../../spec/09-platform.md#network-card), TVM, `tos run`
 
@@ -11,7 +11,7 @@ Milestone [M30](../architecture/roadmap.md#m30-a-network) joins machines. The pl
 - a run without real time repeats exactly, also with a network, or nothing about it can be tested;
 - `tos run` works for a user without special rights, and does not open a port to the network of the host unasked.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
@@ -43,7 +43,7 @@ A kernel driver for it would be useful elsewhere. Its rings and features take mo
 
 ### The network of the host
 
-A `tap` device needs rights. The way without them is to end each connection in the emulator and open another from there, which needs a second TCP in Rust. It is open. The machines reach each other and nothing else, so nothing on them can harm or be harmed.
+A `tap` device needs rights. The way without them is to end each connection in the emulator and open another from there, which needs a second TCP in Rust. The project owner decided in the review that the machines stay apart from it. They reach each other and nothing else, so nothing on them can harm or be harmed.
 
 ## Consequences
 

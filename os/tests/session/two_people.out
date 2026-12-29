@@ -1,4 +1,5 @@
 login: me
+root has no password yet. Run su to choose one, before another program does.
 /home $ id; id -Gn; id new; su
 uid=1000(me) gid=1000(me) groups=1000(me),50(both)
 me both

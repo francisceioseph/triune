@@ -51,6 +51,13 @@ static void show_motd(void) {
     close(fd);
 }
 
+/* Whether nobody has chosen the password of root yet, which the first su does. The
+   entry of a user that was looked up before is not there any more after this. */
+static int is_root_open(void) {
+    struct passwd *p = getpwnam_shadow("root");
+    return p != NULL && strcmp(p->pw_passwd, "!") == 0;
+}
+
 /* The session before may have left the terminal without lines or echo. */
 static void make_sane(void) {
     struct termios t;
@@ -219,6 +226,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, SIG_IGN);
     signal(SIGQUIT, SIG_IGN);
     signal(SIGTSTP, SIG_IGN);
+    /* Before the user of the session is looked up: both are in the same place. */
+    int root_open = is_root_open();
     struct passwd *p = NULL;
     if (automatic) {
         int fd = open("/etc/autologin", O_RDONLY);
@@ -245,8 +254,12 @@ int main(int argc, char **argv) {
         if (p == NULL)
             return 1;
     }
-    if (!window)
+    if (!window) {
         show_motd();
+        if (root_open)
+            printf("root has no password yet. Run su to choose one, before another program does.\n");
+        fflush(stdout);
+    }
     if (console)
         give(p->pw_uid);
     snprintf(home, sizeof home, "HOME=%s", p->pw_dir);

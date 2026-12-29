@@ -44,7 +44,7 @@ func main(argc: int, argv: char **) -> int {
         while (!link.next(waiting: true) && !link.ended) {
         }
         if (link.ended) {
-            return described ? 0 : fail("describe: the window server refused\n");
+            return described ? 0 : fail("describe: not allowed to read the windows\n");
         }
         if (link.words[0] == linkQuit) {
             return 0;

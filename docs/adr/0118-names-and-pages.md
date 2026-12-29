@@ -1,6 +1,6 @@
 # ADR-0118: Ask for names with DNS, and for pages with HTTP/1.1
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** `<netdb.h>`, the module `HTTP`, `System`, the utilities `fetch`, `httpd` and `named`, the module `HTML`, Librarian, the user `nobody`
 
@@ -8,7 +8,7 @@
 
 Programs of two machines can talk ([ADR-0117](0117-the-network-in-the-kernel.md)). A person wants to say "the documents on that machine", not a number and a port. Two protocols of the 1980s and 1990s did that, and every other machine still speaks them.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

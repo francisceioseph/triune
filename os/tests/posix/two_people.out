@@ -1,5 +1,6 @@
 Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.
 Type ls /bin to see the commands.
+root has no password yet. Run su to choose one, before another program does.
 /home/me $ su
 root has no password yet. Who chooses it now owns this machine.
 New password: 

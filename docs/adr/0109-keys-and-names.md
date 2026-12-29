@@ -1,6 +1,6 @@
 # ADR-0109: Reach every control by keyboard, and say in text what the screen shows
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** the kit and the window server ([os/tui.md](../../os/tui.md)), the programs of the desktop, `/bin/describe`
 
@@ -8,7 +8,7 @@
 
 Much of the desktop needed the mouse: the menu, the Dock, bringing another window to the front, moving one, the shelf of Files, and drawing in Paint. And what the screen shows was only pixels, so that nothing could read it to a person who does not see it, or tell a script about it.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
@@ -29,6 +29,8 @@ In a menu, Right opens the menu of an item, and Left goes back. An item may have
 
 **`describe` prints that.** It gives the windows of the program in front, or of one that it names, as lines. With `-f` it goes on, and prints what gets the keys, or changes in it, as that happens. It is a program like any other: it connects to the window server and asks to listen, and the server passes on what the program in front says. Programs say nothing while nobody listens.
 
+**The user decides who reads.** The window server shows a question before a program may listen: its name and number, as the kernel knows them, and *Don't Allow* and *Allow*. The first is what Enter gives, as whoever is typing did not expect a question. The answer holds until the program ends. The project owner chose this in the review. A person who cannot see the question, or a machine for tests, needs none: `readers any` in `/etc/preferences/Desktop` lets every program of the user listen. That file belongs to `root`, and a line in the preferences of the user does not count, since the program that asks could write it.
+
 ## Alternatives considered
 
 ### Moving the pointer with the keys
@@ -44,6 +46,7 @@ The machine has no sound. A program that turns text into speech, or into Braille
 - Positive: a test can check a window by its text instead of by its pixels.
 - Positive: a script can read what a program shows.
 - Negative: Alt U, Alt L and Alt J do not reach the program in a Terminal.
-- Negative: any program of the user can listen to what the others show. It could already send them messages: the folder of the socket is only the user's. A field for a password, when there is one, must not say its value.
+- Negative: the question is a courtesy among programs and no wall. All programs of a user have the same rights, so one that means harm can still read the files of the others, or open `/dev/screen`. A field for a password never says its value.
+- Negative: a script that runs `describe` several times asks each time.
 - Neutral: the version of the messages of [ADR-0099](0099-window-server.md) goes to 3.
 - Neutral: files are moved by keys with Cut and Paste, and not by a drag.

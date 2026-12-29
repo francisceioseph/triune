@@ -1,6 +1,6 @@
 # ADR-0125: Users who share a machine
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 - **Affects:** `os/kernel/`, the C library, `login`, `su`, `passwd`, `id`, `useradd` and its kind, `welcome`, `Users.app`, `/etc/shadow`, [os/interface.md](../../os/interface.md)
 
@@ -10,13 +10,15 @@ The system disk has the users `root` and `me`, and neither has a password ([ADR-
 
 [Milestone M33](../architecture/roadmap.md#m33-users) wants two users who share a machine, neither of whom reads the files of the other or becomes `root` without its password. The project owner decided before that the session still begins without a question. What was open is how `root` gets its password.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
 ### The first password of root
 
 **Whoever asks first chooses it.** On the system disk `/etc/shadow` has `!` as the password of `root`: none was chosen yet. The first `su` says so and has `passwd` ask for a new one, twice. From then on `su` asks for it. `login` never lets anybody in with `!`.
+
+Until then `login` says so in the terminal at the start of each session. A session that begins in a window does not. The project owner chose this in the review, and not a question at the first start.
 
 `!` means this for user 0 only. For others it is as `*`: no password fits. A password that is empty still means that nobody asks, and `passwd -d root` gives that back to who wants it.
 

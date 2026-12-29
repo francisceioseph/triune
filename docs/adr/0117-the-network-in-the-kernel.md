@@ -1,6 +1,6 @@
 # ADR-0117: Put IP, UDP and TCP in the kernel, behind the sockets of POSIX
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** the kernel of Triune OS, [os/interface.md](../../os/interface.md), `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<netdb.h>`, `System`, the utilities `net`, `ping` and `nc`
 
@@ -8,7 +8,7 @@
 
 Machines have a network card and a cable ([ADR-0116](0116-network-card-and-cable.md)). What goes over it, and how a program uses it, is open. Local sockets are there already ([ADR-0098](0098-local-sockets.md)): a server and its clients can be written, but only on one machine.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

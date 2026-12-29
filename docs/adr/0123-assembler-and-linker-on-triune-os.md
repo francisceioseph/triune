@@ -1,6 +1,6 @@
 # ADR-0123: An assembler and a linker on Triune OS
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 - **Affects:** `/bin/tas`, `/bin/tld`, `/usr/lib/crt0.tob`, `/usr/lib/libc.sym`; the modules `Objects`, `Assembler` and `Linker`; [os/README.md](../../os/README.md)
 
@@ -8,7 +8,7 @@
 
 Every program of Triune OS is built outside of it, by Rust tools. The machine cannot make a program for itself. The first step to that is an assembler and a linker; a compiler of a small C comes after them.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

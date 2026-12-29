@@ -105,7 +105,8 @@ fn boot_at(disk: &SharedDisk, input: &[u8], epoch: i64) -> (Stop, String) {
 }
 
 const MOTD: &str = "Welcome to Triune OS, a Unix-like system on a balanced-ternary machine.\n\
-                    Type ls /bin to see the commands.\n";
+                    Type ls /bin to see the commands.\n\
+                    root has no password yet. Run su to choose one, before another program does.\n";
 
 #[test]
 fn init_runs_the_shell_with_its_arguments() {

@@ -87,7 +87,7 @@ cargo run --release -p tos
 cargo run --release -p tvm -- --firmware os/build/firmware.tim --disk os/build/disk.img os/build/kernel.tim
 ```
 
-The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. The rest of the disk belongs to `root`: `su` starts a shell of `root`, and `su -c 'COMMAND'` runs one command. The first `su` asks for a new password of `root`, and all others ask for that one; `me` has none until `passwd` gives one. A session has the console, the screen and the pointer to itself ([ADR-0125](../docs/adr/0125-users-who-share-a-machine.md)). `/etc/inittab` says what the first process runs: with `respawn` in place of `last` there, `login` asks who comes next when a session ends, and `su -c halt` stops the machine; `console::respawn:/bin/login -w` asks in a window, and its session is the workspace ([ADR-0093](../docs/adr/0093-init-sessions-and-passwords.md)).
+The session is that of the user `me`, in `/home/me`, as `/etc/autologin` says. The rest of the disk belongs to `root`: `su` starts a shell of `root`, and `su -c 'COMMAND'` runs one command. The first `su` asks for a new password of `root`, and all others ask for that one; until then `login` says that there is none; `me` has none until `passwd` gives one. A session has the console, the screen and the pointer to itself ([ADR-0125](../docs/adr/0125-users-who-share-a-machine.md)). `/etc/inittab` says what the first process runs: with `respawn` in place of `last` there, `login` asks who comes next when a session ends, and `su -c halt` stops the machine; `console::respawn:/bin/login -w` asks in a window, and its session is the workspace ([ADR-0093](../docs/adr/0093-init-sessions-and-passwords.md)).
 
 ## The kernel
 

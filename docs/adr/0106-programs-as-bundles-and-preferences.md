@@ -1,6 +1,6 @@
 # ADR-0106: Keep a program with its icon and its file types in a folder, and choices in files by subject
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** `/apps`, `/etc`, `workspace`, the kit ([os/tui.md](../../os/tui.md)), `tos`, `scripts/icons.py`
 
@@ -10,7 +10,7 @@
 
 With the programs that milestone [M28](../architecture/roadmap.md#m28-the-kit-grows-up) adds, a Dock that shows all of `/apps` would not fit on the screen.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

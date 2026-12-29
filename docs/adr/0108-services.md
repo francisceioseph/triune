@@ -1,6 +1,6 @@
 # ADR-0108: Let commands and programs serve the text that is selected in any other
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** the kit ([os/tui.md](../../os/tui.md)), Edit, Terminal, Trit Inspector, `/etc/preferences`
 
@@ -8,7 +8,7 @@
 
 In NeXTSTEP, a program could offer what it does as a *service*, and the menu of every other program had it: select a word, and look it up. In Unix, a program that reads its input and writes its output works with every other. The two are the same idea, and milestone [M28](../architecture/roadmap.md#m28-the-kit-grows-up) asks for the first.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

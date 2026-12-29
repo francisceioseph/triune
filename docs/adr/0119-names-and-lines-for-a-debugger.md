@@ -1,6 +1,6 @@
 # ADR-0119: Names and lines for a debugger, in a map beside the program
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** spec §10.7, §12.1, §12.2, new §12.8; `tas`, `tld`, `tricc`, `tos`
 
@@ -8,7 +8,7 @@
 
 A sample of `pc` or a trace gives an address. Until now only the names of functions could be found for it, by code inside `tos`. A debugger must say the source line, and [spec §10.11](../../spec/10-assembly-language.md#1011-open-questions) listed that as an open question.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

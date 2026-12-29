@@ -1,6 +1,6 @@
 # ADR-0112: Give the platform up to nine harts, which TVM runs in turns
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [spec §7.6](../../spec/07-privileged.md#76-interrupts), [§8.11](../../spec/08-virtual-memory.md#811-atomic-access), [§9.6 to §9.10](../../spec/09-platform.md#96-the-full-platform), TVM, the firmware
 
@@ -10,7 +10,7 @@ Milestone [M29](../architecture/roadmap.md#m29-more-than-one-hart) gives Triune 
 
 Two properties of TVM must stay. A run without real time repeats exactly, which every test and the debugger of [M31](../architecture/roadmap.md#m31-seeing-inside) need. And a machine with one hart runs exactly as before.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

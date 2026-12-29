@@ -1,6 +1,6 @@
 // Document: a window on a file that can be changed and saved, and the programs that
 // have such windows (milestone M28, ADR-0107). It loses nothing: a file is replaced
-// only by one that is complete, closing keeps what was not saved as a draft, which is
+// only by one that is complete, what was not saved is kept as a draft, which is
 // there when the file opens again, and what another program wrote is not replaced
 // without a question.
 module Document;
@@ -15,6 +15,10 @@ import TUI;
 import Transfer;
 import Undo;
 import Views;
+
+// How long after a change a draft is written, in milliseconds. One that takes long to
+// write waits longer, so that writing takes at most a twentieth of the time.
+private long draftDelay = 5000;
 
 // The files of the drafts that are open in this program.
 private TOArray<TOString>? drafted = nil;
@@ -73,6 +77,12 @@ public class TODocument : TOScene, TOWritten {
     private int draft;
     // Whether the file changed since then.
     private bool differs;
+    // Whether a draft will be written, how long the last one took, and whether the user
+    // knows that none can be.
+    private bool willKeep;
+    private long cost;
+    private bool toldNot;
+    private bool closed;
 
     // In a frame.
     public init(title t: TOString, drafts folder: TOString) {
@@ -188,6 +198,7 @@ public class TODocument : TOScene, TOWritten {
         do {
             try self.read(from: drafts.file(draft));
             openDrafts().add(drafts.file(draft));
+            try? drafts.mark(draft, of: _path ?? "", stamp: drafts.stamp(draft), open: true);
             wasSaved = false;
             differs = !drafts.stamp(draft).isEqual(stamp);
             self.say(differs ? "The file changed since you changed it"
@@ -214,6 +225,9 @@ public class TODocument : TOScene, TOWritten {
     // Returns whether that is new.
     public func follow() -> bool {
         bool now = self.isModified();
+        if (now || draft >= 0) {
+            self.keepLater();
+        }
         TOString name = TOTransfer.name(of: _shownAs);
         if (now == self.edited && name.isEqual(self.title)) {
             return false;
@@ -287,7 +301,7 @@ public class TODocument : TOScene, TOWritten {
         }
         bool mine = geteuid() == 0 || st.owner == (int)geteuid() && st.group == (int)getegid();
         if (st.links > 1 || !mine || access(folder.cString(), W_OK) != 0) {
-            try self.keepDraft();
+            try self.keepDraft(open: true);
             try self.write(to: file);
             return;
         }
@@ -398,13 +412,48 @@ public class TODocument : TOScene, TOWritten {
     // Drafts.
 
     // Keeps the contents with the file as it was when the changes began.
-    private func keepDraft() throws {
+    private func keepDraft(open: bool) throws {
         TOString from = differs && draft >= 0 ? drafts.stamp(draft) : stamp;
         bool fresh = draft < 0;
-        draft = try drafts.keep(self, draft, of: _path ?? "", stamp: from);
+        draft = try drafts.keep(self, draft, of: _path ?? "", stamp: from, open: open);
         if (fresh) {
             openDrafts().add(drafts.file(draft));
         }
+    }
+
+    // Keeps the changes a little later, while the window is open: a program that is
+    // ended by force has no time to.
+    private func keepLater() {
+        TOApplication? app = (TOApplication?)self.application;
+        if (willKeep || _readOnly || app == nil) {
+            return;
+        }
+        willKeep = true;
+        app?.later(20 * cost > draftDelay ? 20 * cost : draftDelay, { [weak self] () in
+            self?.keepNow();
+        });
+    }
+
+    private func keepNow() {
+        willKeep = false;
+        if (closed) {
+            return;
+        }
+        if (!self.isModified() || _path == nil && self.isEmpty()) {
+            self.dropDraft();
+            return;
+        }
+        long began = TOProcessInfo.now();
+        do {
+            try self.keepDraft(open: true);
+            toldNot = false;
+        } catch let e {
+            if (!toldNot) {
+                toldNot = true;
+                self.say("No draft of your changes: \(e.description())");
+            }
+        }
+        cost = TOProcessInfo.now() - began;
     }
 
     private func dropDraft() {
@@ -424,7 +473,7 @@ public class TODocument : TOScene, TOWritten {
             return true;
         }
         do {
-            try self.keepDraft();
+            try self.keepDraft(open: false);
             return true;
         } catch let e {
             return self.agrees("Close", "Your changes could not be kept:\n\(e.description())\nLose them?",
@@ -436,6 +485,7 @@ public class TODocument : TOScene, TOWritten {
         if (!self.mayEnd()) {
             return;
         }
+        closed = true;
         // It is not open any more, so that opening the file finds its draft.
         if (draft >= 0) {
             forgetOpen(drafts.file(draft));

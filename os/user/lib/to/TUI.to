@@ -3437,11 +3437,25 @@ class TOErrand {
     }
 }
 
+// What an application does at a time.
+class TOAlarm {
+    readonly long time;
+    readonly () -> void action;
+
+    init(at t: long, action a: () -> void) {
+        super.init();
+        _time = t;
+        _action = a;
+    }
+}
+
 // A full-screen program: a screen, a keyboard, windows, and the loop that
 // draws them and gives them keys. The last window shown is the key
 // window, whose first responder gets each key first. A subclass overrides
 // layout(), handle(key:) and tick() as it needs.
 public class TOApplication : TOResponder {
+    // What it does later.
+    private TOArray<TOAlarm> alarms;
     public readonly TOContext screen;
     public readonly TOKeyboard keyboard;
     // A window without a frame that covers the screen, shown first.
@@ -3496,6 +3510,7 @@ public class TOApplication : TOResponder {
         _mainWindow = TOWindow(row: 0, column: 0, height: _screen.rows, width: _screen.columns);
         _mainWindow.autoresizingMask = resizeWidth + resizeHeight;
         self.show(_mainWindow);
+        alarms = TOArray();
         _interval = 0;
         _inFront = true;
         running = false;
@@ -3658,6 +3673,22 @@ public class TOApplication : TOResponder {
 
     // Called every interval tenths of a second while no key comes.
     public func tick() {
+    }
+
+    // Does something once, in so many milliseconds or a little later.
+    public func later(_ milliseconds: long, _ action: () -> void) {
+        alarms.add(TOAlarm(at: TOProcessInfo.now() + milliseconds, action: action));
+    }
+
+    // The alarm that comes first, if there is one.
+    private func nextAlarm() -> TOAlarm? {
+        TOAlarm? first = nil;
+        for (int i = 0; i < alarms.count(); i++) {
+            if (first == nil || alarms.at(i).time < first?.time) {
+                first = alarms.at(i);
+            }
+        }
+        return first;
     }
 
     // The window server said something, which the keyboard has.
@@ -4027,9 +4058,25 @@ public class TOApplication : TOResponder {
                 return;
             }
         }
-        int k = _keyboard.next(timeout: _interval);
+        int wait = _interval;
+        // Not while a button is down: what the mouse does meanwhile would be lost to a
+        // stroke. The loop comes here again when it goes up.
+        TOAlarm? alarm = grabbed == nil ? self.nextAlarm() : nil;
+        if (alarm != nil) {
+            long left = alarm?.time - TOProcessInfo.now();
+            if (left <= 0) {
+                TOAlarm now = (TOAlarm)alarm;
+                alarms.remove(at: alarms.index(of: now));
+                (now.action)();
+                stale = true;
+                return;
+            }
+            int tenths = (int)((left + 99) / 100);
+            wait = _interval > 0 && _interval < tenths ? _interval : tenths;
+        }
+        int k = _keyboard.next(timeout: wait);
         if (k == keyNone) {
-            if (_interval > 0) {
+            if (_interval > 0 && wait == _interval) {
                 self.tick();
                 stale = true;
             }

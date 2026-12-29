@@ -1,6 +1,6 @@
 # ADR-0105: Let the Dock keep windows and end programs, through the window server
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** `windows`, `workspace`, the kit ([os/tui.md](../../os/tui.md)), the programs of `/apps`
 
@@ -8,7 +8,7 @@
 
 A window has had one size since it opened, and leaves the screen only by closing. [ADR-0099](0099-window-server.md) left one fault open: what a program that hangs has on the screen stays there, and a menu that it had open gets every press of the mouse, so nothing else can be used. The project owner chose that the Dock ends such a program. Milestone [M28](../architecture/roadmap.md#m28-the-kit-grows-up) asks for all three.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 
@@ -40,7 +40,7 @@ Windows cover the desk. The Dock is always seen.
 
 ## Consequences
 
-- *Force Quit* loses what the program has not kept. Edit keeps drafts ([ADR-0070](0070-one-editor-that-keeps-changes.md)), and Paint does not.
+- *Force Quit* loses what the program has not kept. A document loses at most its last seconds, as its draft is written while the window is open ([ADR-0107](0107-documents.md)).
 - The Dock has room for three tiles of windows beside the seven programs of today.
 - A program of another user, started with `su`, loses its windows but may go on running, as the server may not end it.
 - Any program of the desktop can end another, as it can already with `kill`.

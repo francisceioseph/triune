@@ -1,6 +1,6 @@
 # ADR-0113: One lock for the kernel, and a scheduler that is fair
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** the kernel of Triune OS, [os/interface.md](../../os/interface.md), the utilities `nice`, `renice` and `ps`, `tos run`
 
@@ -10,7 +10,7 @@ The platform has up to nine harts ([ADR-0112](0112-harts-that-take-turns.md)). T
 
 The scheduler gave each process a turn after the other. One that waits for a key had to wait for the turns of all that compute, and nobody could say that a long job matters less.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

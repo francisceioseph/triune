@@ -1,6 +1,6 @@
 # ADR-0122: TISA Explorer and Logic Lab
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 - **Affects:** [os/README.md](../../os/README.md) (`/apps`), [os/tui.md](../../os/tui.md) (`TOTextDocument`, wires); the modules `TISA`, `Explorer` and `Circuit`; adds a library to those of [ADR-0083](0083-shared-libraries.md)
 
@@ -8,7 +8,7 @@
 
 The roadmap has two programs that show the machine from inside: one for the instructions, and one for the gates below them. The first needs to know the instruction set, which until now only the Rust tools do. An assembler on Triune OS will need the same knowledge.
 
-The project owner delegated this phase, and has not reviewed it yet.
+The project owner delegated this phase, and reviewed the decision on 2026-12-28.
 
 ## Decision
 

@@ -1,11 +1,12 @@
 // Drafts: what was changed and not saved, kept until it is (milestone M19,
 // ADR-0070, ADR-0107). A folder of the user's, such as .edit, has two files for
 // each: N.text, as it would be saved, and N.from, a line with the path of the file
-// it is of, empty if it has none yet, and one that says how the file was when the
-// changes began.
+// it is of, empty if it has none yet, one that says how the file was when the
+// changes began, and one that names the process that has it open, or is empty.
 module Drafts;
 
 cimport "stdlib.h";
+cimport "unistd.h";
 import Bin;
 import System;
 import Undo;
@@ -32,6 +33,31 @@ private func line(_ i: int, _ path: TOString) -> TOString? {
     }
     int n = s.length();
     return n > 0 && s.octet(at: n - 1) == '\n' ? s.substring(from: 0, to: n - 1) : s;
+}
+
+// This process, or "" if the system does not say. Its number alone comes again.
+private func ownerNow() -> TOString {
+    TOArray<TOProcessInfo>? list = try? TOProcessInfo.all();
+    guard let all = list else {
+        return "";
+    }
+    for (int i = 0; i < all.count(); i++) {
+        if (all.at(i).identifier == (int)getpid()) {
+            return "\(all.at(i).identifier) \(all.at(i).born)";
+        }
+    }
+    return "";
+}
+
+// Whether a process that a draft names still runs.
+private func runs(_ owner: TOString, _ all: TOArray<TOProcessInfo>) -> bool {
+    for (int i = 0; i < all.count(); i++) {
+        TOProcessInfo p = all.at(i);
+        if (!p.state.isEqual("Z") && owner.isEqual("\(p.identifier) \(p.born)")) {
+            return true;
+        }
+    }
+    return false;
 }
 
 public class TODrafts {
@@ -78,9 +104,11 @@ public class TODrafts {
     }
 
     // The draft of the file at path, or, for "", the first that has no file and is
-    // not among open, the files of drafts; or −1.
+    // not among open, the files of drafts of this process; or −1. One that another
+    // process has open is not found.
     public func find(_ file: TOString, except open: TOArray<TOString>) -> int {
         TOArray<TOString> all = self.numbers();
+        TOArray<TOProcessInfo>? list = nil;
         for (int i = 0; i < all.count(); i++) {
             bool used = false;
             for (int j = 0; j < open.count(); j++) {
@@ -88,7 +116,14 @@ public class TODrafts {
             }
             int n = atoi(all.at(i).cString());
             TOString? from = line(0, self.path(n, ".from"));
-            if (!used && from != nil && from?.isEqual(file)) {
+            if (used || from == nil || !from?.isEqual(file)) {
+                continue;
+            }
+            TOString owner = line(2, self.path(n, ".from")) ?? "";
+            if (owner.length() > 0 && list == nil) {
+                list = try? TOProcessInfo.all();
+            }
+            if (owner.length() == 0 || owner.isEqual(ownerNow()) || !runs(owner, list ?? TOArray())) {
                 return n;
             }
         }
@@ -101,8 +136,9 @@ public class TODrafts {
     }
 
     // Keeps what as draft n, or as a new one for −1, and returns its number. What
-    // was kept before stays until the new one is complete.
-    public func keep(_ what: TOWritten, _ n: int, of file: TOString, stamp s: TOString) throws -> int {
+    // was kept before stays until the new one is complete. While open, no other process
+    // finds it.
+    public func keep(_ what: TOWritten, _ n: int, of file: TOString, stamp s: TOString, open: bool) throws -> int {
         if (!TOFile.exists(homeFolder())) {
             try TODirectory.make(homeFolder());
         }
@@ -115,19 +151,26 @@ public class TODrafts {
                 number = i;
             }
         }
-        TOString part = self.path(number, ".part");
-        try writeAll(what, part, self.path(number, ".text"));
-        TOString from = self.path(number, ".from");
+        try writeAll(what, self.path(number, ".part"), self.path(number, ".text"));
+        try self.mark(number, of: file, stamp: s, open: open);
+        return number;
+    }
+
+    // Says of draft n what file it is of, how that was, and whether this process has
+    // it open.
+    public func mark(_ n: int, of file: TOString, stamp s: TOString, open: bool) throws {
+        TOString part = self.path(n, ".part");
+        TOString from = self.path(n, ".from");
+        TOString owner = open ? ownerNow() : "";
         do {
             TOFile f = try TOFile.writing(part);
             defer { f.close(); }
-            try f.write("\(file)\n\(s)\n");
+            try f.write("\(file)\n\(s)\n\(owner)\n");
         } catch let e {
             try? TOFile.remove(part);
             throw e;
         }
         try TOFile.rename(part, to: from);
-        return number;
     }
 
     // Forgets draft n.

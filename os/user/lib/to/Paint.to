@@ -271,6 +271,14 @@ public func writePicture(_ image: TOImage, _ path: TOString) throws {
         int n = image.width * (image.height - y < rows ? image.height - y : rows);
         const tryte *from = image.pixels + y * image.width;
         for (int i = 0; i < n; i++) {
+            // Most pixels have the color of the one before.
+            if (i > 0 && from[i] == from[i - 1]) {
+                char *o = out + 3 * i;
+                o[0] = o[-3];
+                o[1] = o[-2];
+                o[2] = o[-1];
+                continue;
+            }
             tword v = (tword)from[i];
             for (int k = 2; k >= 0; k--) {
                 tword low = v % 27;
