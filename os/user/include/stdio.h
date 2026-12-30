@@ -6,13 +6,40 @@
 #include <sys/types.h>
 #define EOF (-1)
 #define BUFSIZ 512
+#define FOPEN_MAX 16
+#define FILENAME_MAX 1024
+#define L_tmpnam 20
+#define TMP_MAX 10000
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+#define P_tmpdir "/tmp"
 typedef struct FILE FILE;
+typedef struct { off_t __offset; } fpos_t;
 extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int fd, const char *mode);
+FILE *freopen(const char *path, const char *mode, FILE *f);
 int fclose(FILE *f);
+/* A stream uses its own buffer, whatever buffer it is given. */
+int setvbuf(FILE *f, char *buffer, int mode, size_t size);
+void setbuf(FILE *f, char *buffer);
+FILE *tmpfile(void);
+char *tmpnam(char *name);
+int fseek(FILE *f, long offset, int whence);
+int fseeko(FILE *f, off_t offset, int whence);
+long ftell(FILE *f);
+off_t ftello(FILE *f);
+void rewind(FILE *f);
+int fgetpos(FILE *f, fpos_t *at);
+int fsetpos(FILE *f, const fpos_t *at);
 FILE *popen(const char *command, const char *mode);
 int pclose(FILE *f);
 int rename(const char *old, const char *new);

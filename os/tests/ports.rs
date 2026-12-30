@@ -83,6 +83,30 @@ fn zforth_runs_as_on_linux() {
     assert_eq!(text, include_str!("ports/zforth.out"));
 }
 
+/// Lua runs the programs of `ports/language.lua` and `ports/system.lua` as the same
+/// sources do on Linux.
+#[test]
+fn lua_runs_as_on_linux() {
+    let files = [
+        ("/language.lua", include_str!("ports/language.lua")),
+        ("/system.lua", include_str!("ports/system.lua")),
+    ];
+    let typed = "lua language.lua\nlua system.lua 2>&1\nlua\n0.1 + 0.2\n2^0.5\n\x04exit\n";
+    let (stop, output) = boot(&["lua", "true", "cat", "echo"], &files, typed);
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    let want = format!(
+        "/ $ lua language.lua\n{}/ $ lua system.lua 2>&1\n{}/ $ lua\n\
+         Lua 5.4.9  Copyright (C) 1994-2026 Lua.org, PUC-Rio\n> 0.1 + 0.2\n0.3\n\
+         > 2^0.5\n1.4142135623731\n> \n/ $ exit\n",
+        include_str!("ports/language.out"),
+        include_str!("ports/system.out"),
+    );
+    for (n, (found, want)) in output.lines().zip(want.lines()).enumerate() {
+        assert_eq!(found, want, "line {n} of\n{output}");
+    }
+    assert_eq!(output.len(), want.len(), "{output}");
+}
+
 /// The C file that kilo edits, and what is typed at it.
 const EDITED: &str = include_str!("ports/kilo.c");
 const KEYS: &str = include_str!("ports/kilo.keys");

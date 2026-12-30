@@ -187,7 +187,7 @@ triune/
 
 ## Roadmap
 
-The milestones are done, but for a run of a public POSIX test suite and a port of Lua. The [roadmap](docs/architecture/roadmap.md) has the details.
+The milestones are done, but for a run of a public POSIX test suite. The [roadmap](docs/architecture/roadmap.md) has the details.
 
 <details>
 <summary><b>The milestones, one by one</b></summary>

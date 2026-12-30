@@ -27,6 +27,14 @@ time_t time(time_t *t);
 clock_t clock(void);
 struct tm *gmtime(const time_t *t);
 struct tm *gmtime_r(const time_t *t, struct tm *out);
+/* The local time is UTC. */
+struct tm *localtime(const time_t *t);
+struct tm *localtime_r(const time_t *t, struct tm *out);
+char *asctime(const struct tm *tm);
+char *asctime_r(const struct tm *tm, char *out);
+char *ctime(const time_t *t);
+char *ctime_r(const time_t *t, char *out);
+double difftime(time_t end, time_t start);
 time_t timegm(struct tm *tm);
 time_t mktime(struct tm *tm);
 size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);

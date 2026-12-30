@@ -44,7 +44,7 @@ fn built() -> &'static [Vec<u8>] {
 /// Runs `script` in a directory with `files`; returns what it writes and its
 /// status.
 fn run(script: &str, files: &[(&str, &[u8])]) -> String {
-    let mut fs = Fs::new(2000, 200);
+    let mut fs = Fs::new(2187, 200);
     fs.add_device("/dev/console", 1).unwrap();
     fs.add_device("/dev/null", 4).unwrap();
     fs.add_device("/dev/processes", 8).unwrap();

@@ -204,8 +204,7 @@ _Noreturn void exit(int status) {
         at_exit_count--;
         at_exit[at_exit_count]();
     }
-    fflush(stdout);
-    fflush(stderr);
+    fflush(NULL);
     _exit(status);
 }
 
@@ -220,6 +219,12 @@ _Noreturn void abort(void) {
     signal(SIGABRT, SIG_DFL);
     raise(SIGABRT);
     _exit(134);
+}
+
+/* What assert calls (C11 §7.2.1.1). */
+_Noreturn void __assert_failed(const char *what, const char *file, int line, const char *function) {
+    fprintf(stderr, "%s:%d: %s: Assertion `%s' failed.\n", file, line, function, what);
+    abort();
 }
 
 long atol(const char *s) {

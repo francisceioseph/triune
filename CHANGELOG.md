@@ -214,6 +214,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `tas` assembles long files in time that grows with their length, not with its square, and `tos` compiles programs on several threads: the system disk is built in 4 seconds instead of 40.
 - TObjC: in a string, `\(8 * n)` has the type of `n`; the literal on the left hid it.
 - `login` says in the terminal, at the start of a session, that `root` has no password yet (ADR-0125).
+- Lua 5.4.9, from its own source, is `/bin/lua` ([os/ports/lua](os/ports/lua/PORT.md)). One file has a change, which turns its POSIX part on. For it the C library has places in a stream (`fseek`, `ftell` and their kin), `setvbuf`, `freopen`, `tmpfile`, `tmpnam`, `<assert.h>`, `localtime`, `asctime`, `ctime`, `difftime` and every conversion of `strftime`. A stream may be read after it was written, `fflush(NULL)` and `exit` take care of every open one, and `fread` and `fwrite` copy pieces and not octets. `mktime` takes a month out of its range.
 
 ### Changed
 

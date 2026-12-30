@@ -1,0 +1,8 @@
+lua: runs programs in the language Lua, version 5.4. It is a port of the
+interpreter of Lua.org, PUC-Rio.
+
+    lua [-e STATEMENT] [-l MODULE] [-i] [-v] [-W] [SCRIPT [ARGUMENTS]]
+
+Without a script it reads lines from the terminal and says what each gives:
+Ctrl-D ends it. Modules in Lua come from the folder where it starts and from
+/usr/local/share/lua/5.4. There are none in C.

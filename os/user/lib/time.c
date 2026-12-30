@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -148,8 +149,27 @@ struct tm *gmtime(const time_t *t) {
     return gmtime_r(t, &tm);
 }
 
+struct tm *localtime_r(const time_t *t, struct tm *out) {
+    return gmtime_r(t, out);
+}
+
+struct tm *localtime(const time_t *t) {
+    return gmtime(t);
+}
+
+double difftime(time_t end, time_t start) {
+    return (double)(end - start);
+}
+
+/* The month may be out of its range: a year has twelve. */
 time_t timegm(struct tm *tm) {
-    word days = days_from_civil((word)tm->tm_year + 1900, (word)tm->tm_mon + 1, (word)tm->tm_mday);
+    word year = (word)tm->tm_year + 1900 + (word)tm->tm_mon / 12;
+    word month = (word)tm->tm_mon % 12;
+    if (month < 0) {
+        month = month + 12;
+        year = year - 1;
+    }
+    word days = days_from_civil(year, month + 1, 1) + (word)tm->tm_mday - 1;
     return (time_t)(days * 86400 + (word)tm->tm_hour * 3600 + (word)tm->tm_min * 60 + (word)tm->tm_sec);
 }
 
@@ -160,9 +180,31 @@ time_t mktime(struct tm *tm) {
     return t;
 }
 
-static const char *const days[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-static const char *const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                       "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+static const char *const days[7] = {"Sunday", "Monday", "Tuesday", "Wednesday",
+                                    "Thursday", "Friday", "Saturday"};
+static const char *const months[12] = {"January", "February", "March", "April", "May", "June",
+                                       "July", "August", "September", "October", "November",
+                                       "December"};
+
+char *asctime_r(const struct tm *tm, char *out) {
+    sprintf(out, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", days[tm->tm_wday % 7], months[tm->tm_mon % 12],
+            tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
+    return out;
+}
+
+char *asctime(const struct tm *tm) {
+    static char out[40];
+    return asctime_r(tm, out);
+}
+
+char *ctime_r(const time_t *t, char *out) {
+    struct tm tm;
+    return asctime_r(gmtime_r(t, &tm), out);
+}
+
+char *ctime(const time_t *t) {
+    return asctime(gmtime(t));
+}
 
 /* Appends s to out, of size max, at *n; returns 0 if it does not fit. */
 static int put(char *out, size_t max, size_t *n, const char *s) {
@@ -195,6 +237,32 @@ static int number(char *out, size_t max, size_t *n, long value, int width, char 
     return put(out, max, n, buf + i);
 }
 
+/* Appends the first three letters of a name. */
+static int three(char *out, size_t max, size_t *n, const char *name) {
+    char s[4] = {name[0], name[1], name[2], 0};
+    return put(out, max, n, s);
+}
+
+/* The week of ISO 8601 that a day is in, and in *year the year of that week: the one
+   that has its Thursday. */
+static int iso_week(const struct tm *tm, int *year) {
+    int since_monday = (tm->tm_wday + 6) % 7;
+    int thursday = tm->tm_yday - since_monday + 3;
+    word y = (word)tm->tm_year + 1900;
+    if (thursday < 0) {
+        y = y - 1;
+        thursday += (int)(days_from_civil(y + 1, 1, 1) - days_from_civil(y, 1, 1));
+    } else {
+        int length = (int)(days_from_civil(y + 1, 1, 1) - days_from_civil(y, 1, 1));
+        if (thursday >= length) {
+            y = y + 1;
+            thursday -= length;
+        }
+    }
+    *year = (int)y;
+    return thursday / 7 + 1;
+}
+
 /* Appends tm in format, for %F, %T and %D. */
 static int nested(char *out, size_t max, size_t *n, const char *format, const struct tm *tm) {
     size_t k = strftime(out + *n, max - *n, format, tm);
@@ -202,7 +270,7 @@ static int nested(char *out, size_t max, size_t *n, const char *format, const st
     return k > 0;
 }
 
-/* Knows %a %b %d %e %H %M %S %Y %m %j %y %s %F %T %D %Z %n %t and %%. */
+/* Knows every conversion of C11, and %s. E and O change nothing in the locale C. */
 size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
     size_t n = 0;
     int ok = 1;
@@ -213,9 +281,39 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
             continue;
         }
         f++;
+        if ((*f == 'E' || *f == 'O') && f[1] != 0)
+            f++;
+        int year;
         switch (*f) {
-        case 'a': ok = put(s, max, &n, days[tm->tm_wday % 7]); break;
-        case 'b': ok = put(s, max, &n, months[tm->tm_mon % 12]); break;
+        case 'a': ok = three(s, max, &n, days[tm->tm_wday % 7]); break;
+        case 'A': ok = put(s, max, &n, days[tm->tm_wday % 7]); break;
+        case 'b':
+        case 'h': ok = three(s, max, &n, months[tm->tm_mon % 12]); break;
+        case 'B': ok = put(s, max, &n, months[tm->tm_mon % 12]); break;
+        case 'c': ok = nested(s, max, &n, "%a %b %e %H:%M:%S %Y", tm); break;
+        case 'C': ok = number(s, max, &n, (tm->tm_year + 1900) / 100, 2, '0'); break;
+        case 'g':
+            iso_week(tm, &year);
+            ok = number(s, max, &n, year % 100, 2, '0');
+            break;
+        case 'G':
+            iso_week(tm, &year);
+            ok = number(s, max, &n, year, 1, '0');
+            break;
+        case 'V': ok = number(s, max, &n, iso_week(tm, &year), 2, '0'); break;
+        case 'U': ok = number(s, max, &n, (tm->tm_yday + 7 - tm->tm_wday) / 7, 2, '0'); break;
+        case 'W':
+            ok = number(s, max, &n, (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7, 2, '0');
+            break;
+        case 'u': ok = number(s, max, &n, (tm->tm_wday + 6) % 7 + 1, 1, '0'); break;
+        case 'w': ok = number(s, max, &n, tm->tm_wday, 1, '0'); break;
+        case 'I': ok = number(s, max, &n, (tm->tm_hour + 11) % 12 + 1, 2, '0'); break;
+        case 'p': ok = put(s, max, &n, tm->tm_hour < 12 ? "AM" : "PM"); break;
+        case 'r': ok = nested(s, max, &n, "%I:%M:%S %p", tm); break;
+        case 'R': ok = nested(s, max, &n, "%H:%M", tm); break;
+        case 'X': ok = nested(s, max, &n, "%H:%M:%S", tm); break;
+        case 'x': ok = nested(s, max, &n, "%m/%d/%y", tm); break;
+        case 'z': ok = put(s, max, &n, "+0000"); break;
         case 'd': ok = number(s, max, &n, tm->tm_mday, 2, '0'); break;
         case 'e': ok = number(s, max, &n, tm->tm_mday, 2, ' '); break;
         case 'H': ok = number(s, max, &n, tm->tm_hour, 2, '0'); break;

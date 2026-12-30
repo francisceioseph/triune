@@ -888,9 +888,10 @@ fn programs_carry_only_what_they_reach() {
     let _ = std::fs::remove_file(&empty);
     let c = size(tos::program("true").unwrap());
     // Before collection, `true` was 25 752 octets and the empty TObjC
-    // program 70 366. Some 600 of these are the lock that `exit` takes (ADR-0114).
-    assert!(c < 3_500, "true is {c} octets");
-    assert!(to < 3_500, "an empty TObjC program is {to} octets");
+    // program 70 366. Some 600 of these are the lock that `exit` takes (ADR-0114), and 400 the walk
+    // through the open streams, which `exit` flushes as C11 §7.22.4.4 asks.
+    assert!(c < 4_000, "true is {c} octets");
+    assert!(to < 4_000, "an empty TObjC program is {to} octets");
 }
 
 /// Methods that the program never names are left out (ADR-0040): the rest

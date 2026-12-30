@@ -31,11 +31,14 @@ struct FILE {
     word lock;                    /* of the thread that uses it, as often as depth */
     struct __thread *owner;
     int depth;
+    struct FILE *next;            /* of the open ones, but for the standard three */
     char rbuf[BACK + BUFSIZ];     /* what is read comes after the first BACK */
     char wbuf[BUFSIZ];
 };
 
 static FILE std_files[3];
+static FILE *files;
+static word files_lock;
 static int std_ready;
 FILE *stdin = &std_files[0];
 FILE *stdout = &std_files[1];
@@ -174,6 +177,10 @@ FILE *fdopen(int fd, const char *mode) {
     f->lock = 0;
     f->owner = NULL;
     f->depth = 0;
+    HOLD(files_lock);
+    f->next = files;
+    files = f;
+    RELEASE(files_lock);
     return f;
 }
 
@@ -192,33 +199,180 @@ static int write_out(FILE *f) {
     return 0;
 }
 
+/* Forgets what was read ahead, and puts the place in the file back to where the
+   stream is; what cannot do that, as a terminal, keeps it. */
+static void give_back(FILE *f) {
+    if (f->rpos != f->rlen && lseek(f->fd, (off_t)(f->rpos - f->rlen), SEEK_CUR) >= 0)
+        f->rpos = f->rlen = 0;
+}
+
+static int flush_held(FILE *f) {
+    int e = errno;
+    give_back(f);
+    errno = e;
+    return write_out(f);
+}
+
 int fflush(FILE *f) {
     setup();
-    if (f == NULL) {
-        fflush(stdout);
-        return fflush(stderr);
+    if (f != NULL) {
+        __hold_file(f);
+        int r = flush_held(f);
+        __release_file(f);
+        return r;
     }
-    __hold_file(f);
-    int r = write_out(f);
-    __release_file(f);
-    return r;
+    int all = 0;
+    for (int i = 0; i < 3; i++) {
+        if (fflush(&std_files[i]) == EOF)
+            all = EOF;
+    }
+    HOLD(files_lock);
+    for (f = files; f != NULL; f = f->next) {
+        if (fflush(f) == EOF)
+            all = EOF;
+    }
+    RELEASE(files_lock);
+    return all;
+}
+
+/* The three standard streams last as long as the program. */
+static int is_standard(FILE *f) {
+    return f >= std_files && f < std_files + 3;
+}
+
+static void forget(FILE *f) {
+    HOLD(files_lock);
+    FILE **at = &files;
+    while (*at != NULL && *at != f)
+        at = &(*at)->next;
+    if (*at != NULL)
+        *at = f->next;
+    RELEASE(files_lock);
 }
 
 int fclose(FILE *f) {
+    if (!is_standard(f))
+        forget(f);
     int r = fflush(f);
     if (close(f->fd) < 0)
         r = EOF;
-    if (f != stdin && f != stdout && f != stderr)
+    if (!is_standard(f))
         free(f);
     return r;
 }
 
+/* The stream f with another file, or with another mode if path is NULL. The
+   standard three keep their descriptors. */
+FILE *freopen(const char *path, const char *mode, FILE *f) {
+    fflush(f);
+    int flags = mode_flags(mode);
+    int old = f->fd;
+    int fd = -1;
+    if (flags >= 0 && path != NULL) {
+        fd = open(path, flags, 0666);
+        if (fd >= 0 && fd != old && dup2(fd, old) >= 0) {
+            fcntl(old, F_SETFD, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
+            close(fd);
+            fd = old;
+        }
+    } else if (flags >= 0) {
+        int now = fcntl(old, F_GETFL);
+        if (now >= 0 && (now & O_ACCMODE) != O_RDWR && (now & O_ACCMODE) != (flags & O_ACCMODE))
+            errno = EBADF;
+        else if (now >= 0 && fcntl(old, F_SETFL, (now & ~O_APPEND) | (flags & O_APPEND)) >= 0)
+            fd = old;
+    }
+    if (fd < 0) {
+        int e = errno;
+        fclose(f);
+        errno = e;
+        return NULL;
+    }
+    f->fd = fd;
+    f->rpos = f->rlen = f->wlen = 0;
+    f->eof = f->err = 0;
+    return f;
+}
+
+/* The buffers are the stream's own, whatever is given: only the mode counts. */
+int setvbuf(FILE *f, char *buffer, int mode, size_t size) {
+    (void)buffer;
+    (void)size;
+    if (mode != _IOFBF && mode != _IOLBF && mode != _IONBF) {
+        errno = EINVAL;
+        return -1;
+    }
+    setup();
+    f->unbuffered = mode == _IONBF;
+    f->line = mode == _IOLBF;
+    return 0;
+}
+
+void setbuf(FILE *f, char *buffer) {
+    setvbuf(f, buffer, buffer == NULL ? _IONBF : _IOFBF, BUFSIZ);
+}
+
+int fseeko(FILE *f, off_t offset, int whence) {
+    setup();
+    __hold_file(f);
+    int r = write_out(f);
+    if (r == 0) {
+        if (whence == SEEK_CUR)
+            offset -= f->rlen - f->rpos;
+        if (lseek(f->fd, offset, whence) < 0) {
+            r = -1;
+        } else {
+            f->rpos = f->rlen = 0;
+            f->eof = 0;
+        }
+    }
+    __release_file(f);
+    return r == 0 ? 0 : -1;
+}
+
+int fseek(FILE *f, long offset, int whence) {
+    return fseeko(f, offset, whence);
+}
+
+off_t ftello(FILE *f) {
+    setup();
+    __hold_file(f);
+    off_t at = write_out(f) == 0 ? lseek(f->fd, 0, SEEK_CUR) : -1;
+    if (at >= 0)
+        at -= f->rlen - f->rpos;
+    __release_file(f);
+    return at;
+}
+
+long ftell(FILE *f) {
+    return ftello(f);
+}
+
+void rewind(FILE *f) {
+    fseeko(f, 0, SEEK_SET);
+    f->err = 0;
+}
+
+int fgetpos(FILE *f, fpos_t *at) {
+    off_t now = ftello(f);
+    if (now < 0)
+        return -1;
+    at->__offset = now;
+    return 0;
+}
+
+int fsetpos(FILE *f, const fpos_t *at) {
+    return fseeko(f, at->__offset, SEEK_SET);
+}
+
 int getc_unlocked(FILE *f) {
     setup();
-    if (f == stdin)
+    if (f == stdin && stdout->wlen > 0)
         fflush(stdout);
     if (f->rpos == f->rlen) {
         if (f->eof)
+            return EOF;
+        if (f->wlen > 0 && write_out(f) == EOF)
             return EOF;
         ssize_t n = read(f->fd, f->rbuf + BACK, BUFSIZ);
         if (n <= 0) {
@@ -340,6 +494,8 @@ ssize_t getline(char **line, size_t *cap, FILE *f) {
 
 int putc_unlocked(int c, FILE *f) {
     setup();
+    if (f->wlen == 0)
+        give_back(f);
     f->wbuf[f->wlen] = (char)c;
     f->wlen++;
     if (f->unbuffered || f->wlen == BUFSIZ || (f->line && c == '\n'))
@@ -398,11 +554,19 @@ static size_t fread_held(void *p, size_t size, size_t n, FILE *f) {
     char *d = p;
     size_t total = size * n;
     size_t i = 0;
-    for (; i < total; i++) {
+    while (i < total) {
         int c = getc_unlocked(f);
         if (c == EOF)
             break;
         d[i] = (char)c;
+        i++;
+        /* What came with it is there. */
+        size_t more = (size_t)(f->rlen - f->rpos);
+        if (more > total - i)
+            more = total - i;
+        memcpy(d + i, f->rbuf + f->rpos, more);
+        f->rpos += (int)more;
+        i += more;
     }
     return size == 0 ? 0 : i / size;
 }
@@ -417,9 +581,25 @@ size_t fread(void *p, size_t size, size_t n, FILE *f) {
 static size_t fwrite_held(const void *p, size_t size, size_t n, FILE *f) {
     const char *s = p;
     size_t total = size * n;
-    for (size_t i = 0; i < total; i++) {
+    if (total == 0)
+        return 0;
+    size_t i = 0;
+    while (i < total) {
+        /* The last of a piece goes as fputc has it. */
+        size_t more = (size_t)(BUFSIZ - 1 - f->wlen);
+        if (more > total - i - 1)
+            more = total - i - 1;
+        setup();
+        if (f->wlen == 0)
+            give_back(f);
+        if (f->line && memchr(s + i, '\n', more) != NULL)
+            more = (size_t)((char *)memchr(s + i, '\n', more) - (s + i));
+        memcpy(f->wbuf + f->wlen, s + i, more);
+        f->wlen += (int)more;
+        i += more;
         if (putc_unlocked((unsigned char)s[i], f) == EOF)
-            return size == 0 ? 0 : i / size;
+            return i / size;
+        i++;
     }
     return n;
 }

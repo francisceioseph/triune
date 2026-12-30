@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -35,6 +36,35 @@ int mkstemp(char *template) {
         memset(end - 6, 'X', 6);
     }
     return -1;
+}
+
+/* A file without a name, which goes when it is closed. */
+FILE *tmpfile(void) {
+    char name[] = "/tmp/fileXXXXXX";
+    int fd = mkstemp(name);
+    if (fd < 0)
+        return NULL;
+    unlink(name);
+    FILE *f = fdopen(fd, "w+");
+    if (f == NULL)
+        close(fd);
+    return f;
+}
+
+/* A name that no file has now. Another program may take it first, so mkstemp is
+   better. */
+char *tmpnam(char *name) {
+    static char ours[L_tmpnam];
+    struct stat st;
+    int e = errno;
+    if (name == NULL)
+        name = ours;
+    do {
+        strcpy(name, "/tmp/nameXXXXXX");
+        fill(name);
+    } while (lstat(name, &st) == 0);
+    errno = e;
+    return name;
 }
 
 char *mkdtemp(char *template) {
