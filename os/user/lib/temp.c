@@ -27,15 +27,19 @@ static int fill(char *template) {
     return 1;
 }
 
-int mkstemp(char *template) {
+int mkostemp(char *template, int flags) {
     char *end = template + strlen(template);
     while (fill(template)) {
-        int fd = open(template, O_RDWR | O_CREAT | O_EXCL, 0600);
+        int fd = open(template, O_RDWR | O_CREAT | O_EXCL | (flags & ~O_ACCMODE), 0600);
         if (fd >= 0 || errno != EEXIST)
             return fd;
         memset(end - 6, 'X', 6);
     }
     return -1;
+}
+
+int mkstemp(char *template) {
+    return mkostemp(template, 0);
 }
 
 /* A file without a name, which goes when it is closed. */

@@ -331,3 +331,21 @@ int initgroups(const char *name, gid_t gid) {
     getgrouplist(name, gid, list, &n);
     return setgroups((size_t)(n < NGROUPS_MAX ? n : NGROUPS_MAX), list);
 }
+
+/* Who the session is of: there is no list of sessions, so the real user. */
+int getlogin_r(char *name, size_t n) {
+    struct passwd u, *found;
+    char buf[1024];
+    int e = getpwuid_r(getuid(), &u, buf, sizeof buf, &found);
+    if (e == 0 && found == NULL)
+        e = ENXIO;
+    return e != 0 ? e : strlcpy(name, u.pw_name, n) >= n ? ERANGE : 0;
+}
+
+char *getlogin(void) {
+    static char name[LOGIN_NAME_MAX];
+    int e = getlogin_r(name, sizeof name);
+    if (e != 0)
+        errno = e;
+    return e != 0 ? NULL : name;
+}

@@ -1,11 +1,11 @@
 /* <wchar.h>: wide characters, one int for each character of Unicode, and
-   UTF-8, which is how files and terminals have them (ADR-0096). There is no
-   wscanf and no wcsftime. */
+   UTF-8, which is how files and terminals have them (ADR-0096). */
 #ifndef _WCHAR_H
 #define _WCHAR_H
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/locale_t.h>
 typedef int wint_t;
 #ifndef WEOF
 #define WEOF (-1)
@@ -77,7 +77,8 @@ wint_t fputwc(wchar_t c, FILE *f);
 wint_t putwc(wchar_t c, FILE *f);
 wint_t putwchar(wchar_t c);
 int fputws(const wchar_t *s, FILE *f);
-/* Streams are of octets and of characters at once: this answers mode. */
+/* What a stream is used for: characters if the answer is positive, octets if it is
+   negative. It is only remembered: a stream does both here. */
 int fwide(FILE *f, int mode);
 int wprintf(const wchar_t *fmt, ...);
 int fwprintf(FILE *f, const wchar_t *fmt, ...);
@@ -85,4 +86,19 @@ int swprintf(wchar_t *s, size_t n, const wchar_t *fmt, ...);
 int vwprintf(const wchar_t *fmt, va_list ap);
 int vfwprintf(FILE *f, const wchar_t *fmt, va_list ap);
 int vswprintf(wchar_t *s, size_t n, const wchar_t *fmt, va_list ap);
+size_t wcslcpy(wchar_t *to, const wchar_t *from, size_t size);
+size_t wcslcat(wchar_t *to, const wchar_t *from, size_t size);
+int wcscasecmp_l(const wchar_t *a, const wchar_t *b, locale_t l);
+int wcsncasecmp_l(const wchar_t *a, const wchar_t *b, size_t n, locale_t l);
+int wcscoll_l(const wchar_t *a, const wchar_t *b, locale_t l);
+size_t wcsxfrm_l(wchar_t *to, const wchar_t *from, size_t n, locale_t l);
+struct tm;
+size_t wcsftime(wchar_t *s, size_t max, const wchar_t *format, const struct tm *tm);
+FILE *open_wmemstream(wchar_t **text, size_t *n);
+int wscanf(const wchar_t *fmt, ...);
+int fwscanf(FILE *f, const wchar_t *fmt, ...);
+int swscanf(const wchar_t *s, const wchar_t *fmt, ...);
+int vwscanf(const wchar_t *fmt, va_list ap);
+int vfwscanf(FILE *f, const wchar_t *fmt, va_list ap);
+int vswscanf(const wchar_t *s, const wchar_t *fmt, va_list ap);
 #endif

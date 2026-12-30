@@ -63,8 +63,25 @@ int *__errno(void);              /* each thread has its own (ADR-0114) */
 #define EALREADY 114
 #define EINPROGRESS 115
 #define EWOULDBLOCK EAGAIN
+/* No call here gives these; programs written for others name them. */
+#define EXDEV 18
+#define EROFS 30
+#define EMLINK 31
+#define ENOLCK 37
+#define ENOMSG 42
+#define EIDRM 43
+#define ENOLINK 67
+#define EPROTO 71
+#define EMULTIHOP 72
+#define EBADMSG 74
+#define EPFNOSUPPORT 96
+#define ENETRESET 102
+#define ESTALE 116
+#define EDQUOT 122
+#define ECANCELED 125
+#define EOWNERDEAD 130
+#define ENOTRECOVERABLE 131
 #define EDOM 33 /* of <math.h>: no system call gives it */
 #define EILSEQ 84 /* of <wchar.h>: an octet that is of no character */
 #define EOPNOTSUPP ENOTSUP
-/* Of sockets (ADR-0098); some are only for programs written for others. */
 #endif

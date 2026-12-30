@@ -2,6 +2,7 @@
    (ADR-0082). */
 #ifndef _SPAWN_H
 #define _SPAWN_H
+#include <sched.h>
 #include <signal.h>
 #include <sys/types.h>
 #define POSIX_SPAWN_SETPGROUP 2
@@ -42,4 +43,13 @@ int posix_spawnattr_setsigdefault(posix_spawnattr_t *a, const sigset_t *set);
 int posix_spawnattr_getsigdefault(const posix_spawnattr_t *a, sigset_t *set);
 int posix_spawnattr_setsigmask(posix_spawnattr_t *a, const sigset_t *set);
 int posix_spawnattr_getsigmask(const posix_spawnattr_t *a, sigset_t *set);
+/* There is one policy (<sched.h>), so that the flags change nothing. */
+#define POSIX_SPAWN_RESETIDS 1
+#define POSIX_SPAWN_SETSCHEDPARAM 0x10
+#define POSIX_SPAWN_SETSCHEDULER 0x20
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t *a, int *policy);
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t *a, int policy);
+int posix_spawnattr_getschedparam(const posix_spawnattr_t *a, struct sched_param *param);
+int posix_spawnattr_setschedparam(posix_spawnattr_t *a, const struct sched_param *param);
+int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *fa, int fd);
 #endif

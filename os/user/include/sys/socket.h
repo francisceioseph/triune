@@ -95,4 +95,30 @@ ssize_t recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *addres
                  socklen_t *length);
 ssize_t sendmsg(int fd, const struct msghdr *m, int flags);
 ssize_t recvmsg(int fd, struct msghdr *m, int flags);
+#define SOCK_CLOFORK 0100000000
+#define MSG_CMSG_CLOFORK 0x20000000
+/* Options of sockets. SO_REUSEADDR to SO_OOBINLINE are kept, and change nothing. The buffers
+   have one size, whatever is asked, and the rest cannot be set; there is no urgent data. */
+#define SO_DEBUG 1
+#define SO_DONTROUTE 5
+#define SO_BROADCAST 6
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_OOBINLINE 10
+#define SO_LINGER 13
+#define SO_RCVLOWAT 18
+#define SO_SNDLOWAT 19
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
+#define SO_PROTOCOL 38
+#define SO_DOMAIN 39
+struct linger {
+    int l_onoff;
+    int l_linger;
+};
+#define AF_INET6 10               /* socket has none of it */
+#define PF_INET6 AF_INET6
+#define MSG_OOB 1
+#define MSG_EOR 128
+int sockatmark(int fd);
 #endif

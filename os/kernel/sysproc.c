@@ -146,6 +146,10 @@ word sys_wait4(void) {
     return kwait(arg(0), arg(1), arg(2));
 }
 
+word sys_waitid(void) {
+    return kwaitid(arg(0), arg(1), arg(2), arg(3));
+}
+
 word sys_kill(void) {
     return kkill(arg(0), arg(1));
 }

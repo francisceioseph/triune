@@ -3,6 +3,7 @@
    __syscall, and turns a result of −errno into −1 with errno set. */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -10,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <time.h>
 #include <sys/utsname.h>
@@ -62,11 +64,13 @@ int openat(int dirfd, const char *path, int flags, ...) {
 }
 
 int fcntl(int fd, int command, ...) {
-    int value = 0;
+    word value = 0;
+    int of_locks = (command >= F_GETLK && command <= F_SETLKW)
+        || (command >= F_OFD_GETLK && command <= F_OFD_SETLKW);
     if (command != F_GETFD && command != F_GETFL) {
         va_list ap;
         va_start(ap, command);
-        value = va_arg(ap, int);
+        value = of_locks ? (word)va_arg(ap, struct flock *) : va_arg(ap, int);
         va_end(ap);
     }
     return (int)ret(__syscall(25, fd, command, value, 0, 0));
@@ -318,12 +322,42 @@ int truncate(const char *path, off_t length) {
     return r;
 }
 
+/* struct stat of os/interface.md §5. */
+struct kernel_stat {
+    unsigned long dev, ino;
+    unsigned int mode, nlink;
+    long size, mtime;
+    unsigned int uid, gid;
+    long atime, ctime;
+};
+
+static int stat_of(word r, const struct kernel_stat *k, struct stat *st) {
+    if (r < 0)
+        return (int)ret(r);
+    memset(st, 0, sizeof *st);
+    st->st_dev = k->dev;
+    st->st_ino = k->ino;
+    st->st_mode = k->mode;
+    st->st_nlink = k->nlink;
+    st->st_size = k->size;
+    st->st_uid = k->uid;
+    st->st_gid = k->gid;
+    st->st_blksize = 2187;
+    st->st_blocks = (k->size + 511) / 512;
+    st->st_mtime = k->mtime;
+    st->st_atime = k->atime;
+    st->st_ctime = k->ctime;
+    return 0;
+}
+
 int fstat(int fd, struct stat *st) {
-    return (int)ret(__syscall(80, fd, (word)st, 0, 0, 0));
+    struct kernel_stat k;
+    return stat_of(__syscall(80, fd, (word)&k, 0, 0, 0), &k, st);
 }
 
 int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
-    return (int)ret(__syscall(79, dirfd, (word)path, (word)st, flags, 0));
+    struct kernel_stat k;
+    return stat_of(__syscall(79, dirfd, (word)path, (word)&k, flags, 0), &k, st);
 }
 
 int stat(const char *path, struct stat *st) {
@@ -352,8 +386,16 @@ ssize_t readlink(const char *path, char *buf, size_t n) {
 
 /* A symbolic link has no mode of its own to change. */
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
-    if (flags != 0) {
-        errno = flags == AT_SYMLINK_NOFOLLOW ? ENOTSUP : EINVAL;
+    struct stat st;
+    if (flags == AT_SYMLINK_NOFOLLOW) {
+        if (fstatat(dirfd, path, &st, flags) < 0)
+            return -1;
+        if (S_ISLNK(st.st_mode)) {
+            errno = ENOTSUP;
+            return -1;
+        }
+    } else if (flags != 0) {
+        errno = EINVAL;
         return -1;
     }
     return (int)ret(__syscall(53, dirfd, (word)path, mode, 0, 0));
@@ -522,4 +564,154 @@ int utimensat(int dirfd, const char *path, const struct timespec *times, int fla
         return -1;
     }
     return (int)ret(__syscall(88, dirfd, (word)path, (word)times, flags, 0));
+}
+
+/* Reading and writing at a place that is given: that of the descriptor stays. */
+ssize_t pread(int fd, void *buf, size_t n, off_t at) {
+    return ret(__syscall(67, fd, (word)buf, (word)n, (word)at, 0));
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t n, off_t at) {
+    return ret(__syscall(68, fd, (word)buf, (word)n, (word)at, 0));
+}
+
+/* close never stops half way here, so that flags has nothing to say. */
+int posix_close(int fd, int flags) {
+    if ((flags & ~POSIX_CLOSE_RESTART) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return close(fd);
+}
+
+int getresuid(uid_t *real, uid_t *effective, uid_t *saved) {
+    return (int)ret(__syscall(148, (word)real, (word)effective, (word)saved, 0, 0));
+}
+
+int getresgid(gid_t *real, gid_t *effective, gid_t *saved) {
+    return (int)ret(__syscall(150, (word)real, (word)effective, (word)saved, 0, 0));
+}
+
+int gethostname(char *name, size_t n) {
+    struct utsname u;
+    if (uname(&u) < 0)
+        return -1;
+    if (strlcpy(name, u.nodename, n) >= n) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+
+int mknodat(int dirfd, const char *path, mode_t mode, dev_t device) {
+    return (int)ret(__syscall(33, dirfd, (word)path, mode, (word)device, 0));
+}
+
+int mknod(const char *path, mode_t mode, dev_t device) {
+    return mknodat(AT_FDCWD, path, mode, device);
+}
+
+int mkfifoat(int dirfd, const char *path, mode_t mode) {
+    return mknodat(dirfd, path, (mode & 07777) | S_IFIFO, 0);
+}
+
+int mkfifo(const char *path, mode_t mode) {
+    return mkfifoat(AT_FDCWD, path, mode);
+}
+
+/* fcntl with a lock, on the part of the file that starts at the descriptor's place. */
+int lockf(int fd, int what, off_t n) {
+    struct flock l;
+    memset(&l, 0, sizeof l);
+    l.l_type = what == F_ULOCK ? F_UNLCK : F_WRLCK;
+    l.l_whence = SEEK_CUR;
+    l.l_len = n;
+    if (what == F_TEST) {
+        if (fcntl(fd, F_GETLK, &l) < 0)
+            return -1;
+        if (l.l_type == F_UNLCK || l.l_pid == getpid())
+            return 0;
+        errno = EACCES;
+        return -1;
+    }
+    if (what != F_ULOCK && what != F_LOCK && what != F_TLOCK) {
+        errno = EINVAL;
+        return -1;
+    }
+    return fcntl(fd, what == F_LOCK ? F_SETLKW : F_SETLK, &l);
+}
+
+int waitid(idtype_t type, id_t id, siginfo_t *info, int options) {
+    return (int)ret(__syscall(95, type, (word)id, (word)info, options, 0));
+}
+
+/* The files need no advice: every read brings what comes after it too. */
+int posix_fadvise(int fd, off_t at, off_t n, int advice) {
+    (void)at;
+    int before = errno;
+    int flags = fcntl(fd, F_GETFL);
+    struct stat st;
+    int e = flags < 0 || fstat(fd, &st) < 0 ? errno : 0;
+    errno = before;
+    if (e == 0 && S_ISFIFO(st.st_mode))
+        e = ESPIPE;
+    return e != 0 ? e : n < 0 || advice < POSIX_FADV_NORMAL || advice > POSIX_FADV_NOREUSE ? EINVAL : 0;
+}
+
+/* Gives the file its blocks now, so that a later write finds room: it writes a 0 in
+   each block where there is only a hole. */
+int posix_fallocate(int fd, off_t at, off_t n) {
+    struct stat st;
+    int before = errno, e = 0;
+    if (at < 0 || n <= 0)
+        return EINVAL;
+    if (fstat(fd, &st) < 0)
+        e = errno;
+    else if (!S_ISREG(st.st_mode))
+        e = S_ISFIFO(st.st_mode) ? ESPIPE : ENODEV;
+    for (off_t i = at; e == 0 && i < at + n; i = i - i % 2187 + 2187) {
+        char c = 0;
+        if ((i < st.st_size && pread(fd, &c, 1, i) < 0) || pwrite(fd, &c, 1, i) != 1)
+            e = errno;
+    }
+    if (e == 0 && at + n > st.st_size) {
+        char c = 0;
+        if (pwrite(fd, &c, 1, at + n - 1) != 1)
+            e = errno;
+    }
+    errno = before;
+    return e;
+}
+
+int setresuid(uid_t real, uid_t effective, uid_t saved) {
+    return (int)ret(__syscall(147, (int)real, (int)effective, (int)saved, 0, 0));
+}
+
+int setresgid(gid_t real, gid_t effective, gid_t saved) {
+    return (int)ret(__syscall(149, (int)real, (int)effective, (int)saved, 0, 0));
+}
+
+/* struct statvfs from the kernel's record: 4 numbers of 8 octets. */
+static int space_of(word r, const unsigned long *k, struct statvfs *s) {
+    if (r < 0)
+        return (int)ret(r);
+    memset(s, 0, sizeof *s);
+    s->f_bsize = s->f_frsize = 2187;
+    s->f_blocks = k[0];
+    s->f_bfree = s->f_bavail = k[1];
+    s->f_files = k[2];
+    s->f_ffree = s->f_favail = k[3];
+    s->f_fsid = 1;
+    s->f_namemax = NAME_MAX;
+    return 0;
+}
+
+int statvfs(const char *path, struct statvfs *s) {
+    unsigned long k[4];
+    return space_of(__syscall(43, (word)path, (word)k, 0, 0, 0), k, s);
+}
+
+int fstatvfs(int fd, struct statvfs *s) {
+    unsigned long k[4];
+    return space_of(__syscall(44, fd, (word)k, 0, 0, 0), k, s);
 }

@@ -23,6 +23,7 @@ extern unsigned int __handled;
 #define DUP2 2
 #define TCSETPGRP 3
 #define CHDIR 4
+#define FCHDIR 5
 
 struct __spawn_action {
     int kind, fd, to, flags;
@@ -58,8 +59,11 @@ static int act(const struct __spawn_action *a) {
         return tcsetpgrp(a->fd, getpgrp());
     if (a->kind == CHDIR)
         return chdir(a->path);
+    if (a->kind == FCHDIR)
+        return fchdir(a->fd);
+    /* One that stays where it is stays open in the program too. */
     if (a->kind == DUP2)
-        return a->fd == a->to ? 0 : dup2(a->fd, a->to);
+        return a->fd == a->to ? fcntl(a->fd, F_SETFD, 0) : dup2(a->fd, a->to);
     int fd = open(a->path, a->flags, 0666);
     return fd < 0 ? -1 : move(fd, a->fd);
 }
@@ -84,6 +88,8 @@ static void child(void *x) {
     }
     if (flags & POSIX_SPAWN_SETSID)
         bad = setsid() < 0;
+    if (!bad && (flags & POSIX_SPAWN_RESETIDS))
+        bad = setegid(getgid()) < 0 || seteuid(getuid()) < 0;
     if (!bad && (flags & POSIX_SPAWN_SETPGROUP))
         bad = setpgid(0, a->pgroup) < 0;
     for (int i = 0; !bad && j->fa != NULL && i < j->fa->count; i++)
@@ -207,6 +213,10 @@ int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fa, const char
     return add(fa, CHDIR, 0, 0, path, 0);
 }
 
+int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *fa, int fd) {
+    return add(fa, FCHDIR, fd, 0, NULL, 0);
+}
+
 int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *fa, int fd) {
     return add(fa, TCSETPGRP, fd, 0, NULL, 0);
 }
@@ -225,7 +235,8 @@ int posix_spawnattr_destroy(posix_spawnattr_t *a) {
 }
 
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short flags) {
-    int known = POSIX_SPAWN_SETSID | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    int known = POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER
+        | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
     if (flags & ~known)
         return EINVAL;
     a->flags = flags;

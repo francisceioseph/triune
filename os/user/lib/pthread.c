@@ -61,7 +61,8 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
     int before = errno;
     word stack = attr == NULL || attr->stack == 0 ? STACK : (word)attr->stack;
     /* A page below the stack that nobody may use: one that grows too far faults. */
-    word size = PAGE + (stack + (word)sizeof(struct __thread) + 24 + PAGE - 1) / PAGE * PAGE;
+    word guard = attr == NULL ? PAGE : ((word)attr->guard + PAGE - 1) / PAGE * PAGE;
+    word size = guard + (stack + (word)sizeof(struct __thread) + 24 + PAGE - 1) / PAGE * PAGE;
     if (!__threaded) {
         /* The first one can be waited for from now on, as the others. */
         struct __thread *me = __self();
@@ -73,12 +74,16 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
     __lock(&threads);
     clear_away();
     __unlock(&threads);
-    char *map = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    /* On the stack of the program nothing is mapped, and later nothing given back. */
+    char *given = attr == NULL ? NULL : attr->place;
+    if (given != NULL)
+        size = stack;
+    char *map = given != NULL ? given : mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (map == MAP_FAILED) {
         errno = before;
         return EAGAIN;
     }
-    word e = mprotect(map, PAGE, PROT_NONE) < 0 ? -EAGAIN : 0;
+    word e = given == NULL && guard > 0 && mprotect(map, (size_t)guard, PROT_NONE) < 0 ? -EAGAIN : 0;
     word at = ((word)map + size - (word)sizeof(struct __thread)) / 24 * 24;
     struct __thread *t = (struct __thread *)at;
     if (e == 0) {
@@ -88,7 +93,7 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
         t->start = start;
         t->arg = arg;
         t->map = map;
-        t->size = size;
+        t->size = given != NULL ? 0 : size;
         __add(&living, 1);
         /* It may run, and end, before the next line. */
         *out = t;
@@ -96,7 +101,7 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*start)(vo
         if (e < 0)
             __add(&living, -1);
     }
-    if (e < 0)
+    if (e < 0 && given == NULL)
         munmap(map, (size_t)size);
     errno = before;
     return e < 0 ? (int)-e : 0;
@@ -237,6 +242,26 @@ int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(vo
     return i < FORKS ? 0 : ENOMEM;
 }
 
+/* The new process, with nothing of pthread_atfork. */
+pid_t _Fork(void) {
+    word r = __syscall(220, SIGCHLD, 0, 0, 0, 0);
+    if (r < 0) {
+        errno = (int)-r;
+        return -1;
+    }
+    if (r == 0) {
+        __self()->tid = 0;
+        if (__threaded)
+            __stdio_child();
+        living = 1;
+        gone = NULL;
+        key_lock = 0;
+        __threaded = 0;
+        __self()->many = 0;
+    }
+    return (pid_t)r;
+}
+
 pid_t fork(void) {
     for (int i = at_forks - 1; i >= 0; i--) {
         if (at_fork[i].prepare != NULL)
@@ -273,7 +298,10 @@ pid_t fork(void) {
 
 int pthread_attr_init(pthread_attr_t *a) {
     a->detached = PTHREAD_CREATE_JOINABLE;
+    a->explicit = PTHREAD_INHERIT_SCHED;
     a->stack = STACK;
+    a->guard = PAGE;
+    a->place = NULL;
     return 0;
 }
 
@@ -303,6 +331,30 @@ int pthread_attr_setstacksize(pthread_attr_t *a, size_t size) {
 
 int pthread_attr_getstacksize(const pthread_attr_t *a, size_t *size) {
     *size = a->stack;
+    return 0;
+}
+
+int pthread_attr_setstack(pthread_attr_t *a, void *stack, size_t size) {
+    if (size < PTHREAD_STACK_MIN || (word)stack % 3 != 0)
+        return EINVAL;
+    a->place = stack;
+    a->stack = size;
+    return 0;
+}
+
+int pthread_attr_getstack(const pthread_attr_t *a, void **stack, size_t *size) {
+    *stack = a->place;
+    *size = a->stack;
+    return 0;
+}
+
+int pthread_attr_setguardsize(pthread_attr_t *a, size_t size) {
+    a->guard = size;
+    return 0;
+}
+
+int pthread_attr_getguardsize(const pthread_attr_t *a, size_t *size) {
+    *size = a->guard;
     return 0;
 }
 

@@ -2,7 +2,7 @@
 #ifndef _SYS_UIO_H
 #define _SYS_UIO_H
 #include <sys/types.h>
-#define IOV_MAX 1024
+#include <limits.h>
 struct iovec {
     void *iov_base;
     size_t iov_len;

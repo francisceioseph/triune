@@ -2,6 +2,8 @@
    that ask when they run (ADR-0090). */
 #include <errno.h>
 #include <limits.h>
+#include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <unistd.h>
@@ -26,7 +28,7 @@ long sysconf(int name) {
     case _SC_CHILD_MAX: return 31;
     case _SC_CLK_TCK: return 100;
     case _SC_NGROUPS_MAX: return NGROUPS_MAX;
-    case _SC_OPEN_MAX: return 32;
+    case _SC_OPEN_MAX: return OPEN_MAX;
     case _SC_STREAM_MAX: return 32;
     case _SC_TZNAME_MAX: return 6;
     case _SC_JOB_CONTROL:
@@ -93,4 +95,47 @@ long pathconf(const char *path, int name) {
 long fpathconf(int fd, int name) {
     struct stat st;
     return fstat(fd, &st) < 0 ? -1 : limit(name);
+}
+
+/* Where the utilities are. */
+size_t confstr(int name, char *buf, size_t n) {
+    if (name != _CS_PATH) {
+        errno = EINVAL;
+        return 0;
+    }
+    return strlcpy(buf, "/bin", n) + 1;
+}
+
+/* The one machine that all of them are. */
+long gethostid(void) {
+    return 0x3b9aca;
+}
+
+int getrlimit(int what, struct rlimit *r) {
+    rlim_t n = RLIM_INFINITY;
+    switch (what) {
+    case RLIMIT_CPU:
+    case RLIMIT_DATA:
+    case RLIMIT_STACK:
+    case RLIMIT_AS: break;
+    case RLIMIT_FSIZE: n = 1163882034; break;
+    case RLIMIT_CORE: n = 0; break;
+    case RLIMIT_NPROC: n = 32; break;
+    case RLIMIT_NOFILE: n = OPEN_MAX; break;
+    default: errno = EINVAL; return -1;
+    }
+    r->rlim_cur = n;
+    r->rlim_max = n;
+    return 0;
+}
+
+int setrlimit(int what, const struct rlimit *r) {
+    struct rlimit now;
+    if (getrlimit(what, &now) < 0)
+        return -1;
+    if (r->rlim_cur != now.rlim_cur || r->rlim_max != now.rlim_max) {
+        errno = r->rlim_cur > r->rlim_max ? EINVAL : EPERM;
+        return -1;
+    }
+    return 0;
 }

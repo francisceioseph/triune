@@ -1,6 +1,7 @@
 /* <langinfo.h>: what the one locale says (ADR-0096). */
 #ifndef _LANGINFO_H
 #define _LANGINFO_H
+#include <sys/locale_t.h>
 typedef int nl_item;
 #define CODESET 0
 #define RADIXCHAR 1
@@ -58,4 +59,5 @@ typedef int nl_item;
 #define ABMON_11 56
 #define ABMON_12 57
 char *nl_langinfo(nl_item item);
+char *nl_langinfo_l(nl_item item, locale_t l);
 #endif

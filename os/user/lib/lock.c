@@ -18,13 +18,13 @@ void __wake(word *at, word n) {
 }
 
 /* Takes the lock, or returns an error number once deadline has come. */
-static int take(word *lock, const struct timespec *deadline) {
+static int take(word *lock, const struct timespec *deadline, int realtime) {
     if (__replace(lock, 0, 1) == 0)
         return 0;
     /* It says from now on that somebody waits: maybe nobody does, once this one
        has it, and then the kernel is called once for nothing. */
     while (__swap(lock, -1) != 0) {
-        int e = __wait(lock, -1, deadline, 1);
+        int e = __wait(lock, -1, deadline, realtime);
         if (e == ETIMEDOUT || e == EINVAL)
             return e;
     }
@@ -32,7 +32,7 @@ static int take(word *lock, const struct timespec *deadline) {
 }
 
 void __lock(word *lock) {
-    take(lock, NULL);
+    take(lock, NULL, 1);
 }
 
 void __unlock(word *lock) {
@@ -44,6 +44,7 @@ void __unlock(word *lock) {
 
 int pthread_mutexattr_init(pthread_mutexattr_t *a) {
     a->kind = PTHREAD_MUTEX_DEFAULT;
+    a->shared = PTHREAD_PROCESS_PRIVATE;
     return 0;
 }
 
@@ -70,9 +71,45 @@ static int shared(int how) {
     return how == PTHREAD_PROCESS_PRIVATE || how == PTHREAD_PROCESS_SHARED ? 0 : EINVAL;
 }
 
+static int set_shared(int *to, int how) {
+    int e = shared(how);
+    if (e == 0)
+        *to = how;
+    return e;
+}
+
 int pthread_mutexattr_setpshared(pthread_mutexattr_t *a, int how) {
+    return set_shared(&a->shared, how);
+}
+
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *a, int *how) {
+    *how = a->shared;
+    return 0;
+}
+
+/* Threads have one priority, so a mutex can lend none; and one whose owner ended stays
+   locked. */
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *a, int protocol) {
     (void)a;
-    return shared(how);
+    return protocol == PTHREAD_PRIO_NONE ? 0
+           : protocol == PTHREAD_PRIO_INHERIT || protocol == PTHREAD_PRIO_PROTECT ? ENOTSUP : EINVAL;
+}
+
+int pthread_mutexattr_getprotocol(const pthread_mutexattr_t *a, int *protocol) {
+    (void)a;
+    *protocol = PTHREAD_PRIO_NONE;
+    return 0;
+}
+
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *a, int robust) {
+    (void)a;
+    return robust == PTHREAD_MUTEX_STALLED ? 0 : robust == PTHREAD_MUTEX_ROBUST ? ENOTSUP : EINVAL;
+}
+
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *a, int *robust) {
+    (void)a;
+    *robust = PTHREAD_MUTEX_STALLED;
+    return 0;
 }
 
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a) {
@@ -107,13 +144,24 @@ static void got(pthread_mutex_t *m) {
     }
 }
 
-int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *deadline) {
+/* Whether there are deadlines by this clock. */
+static int known(clockid_t clock) {
+    return clock == CLOCK_REALTIME || clock == CLOCK_MONOTONIC;
+}
+
+int pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t clock, const struct timespec *deadline) {
+    if (!known(clock))
+        return EINVAL;
     if (mine(m))
         return again(m, EDEADLK);
-    int e = take(&m->lock, deadline);
+    int e = take(&m->lock, deadline, clock == CLOCK_REALTIME);
     if (e == 0)
         got(m);
     return e;
+}
+
+int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *deadline) {
+    return pthread_mutex_clocklock(m, CLOCK_REALTIME, deadline);
 }
 
 int pthread_mutex_lock(pthread_mutex_t *m) {
@@ -147,6 +195,7 @@ int pthread_mutex_unlock(pthread_mutex_t *m) {
 
 int pthread_condattr_init(pthread_condattr_t *a) {
     a->clock = CLOCK_REALTIME;
+    a->shared = PTHREAD_PROCESS_PRIVATE;
     return 0;
 }
 
@@ -168,8 +217,12 @@ int pthread_condattr_getclock(const pthread_condattr_t *a, clockid_t *clock) {
 }
 
 int pthread_condattr_setpshared(pthread_condattr_t *a, int how) {
-    (void)a;
-    return shared(how);
+    return set_shared(&a->shared, how);
+}
+
+int pthread_condattr_getpshared(const pthread_condattr_t *a, int *how) {
+    *how = a->shared;
+    return 0;
 }
 
 int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) {
@@ -183,8 +236,10 @@ int pthread_cond_destroy(pthread_cond_t *c) {
     return c->waiting != 0 ? EBUSY : 0;
 }
 
-int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
+int pthread_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t clock,
                            const struct timespec *deadline) {
+    if (!known(clock))
+        return EINVAL;
     if (m->kind != PTHREAD_MUTEX_NORMAL && !mine(m))
         return EPERM;
     word turn = c->turn;
@@ -192,11 +247,16 @@ int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
     __add(&c->waiting, 1);
     m->count = 1;
     pthread_mutex_unlock(m);
-    int e = __wait(&c->turn, turn, deadline, c->clock == CLOCK_REALTIME);
+    int e = __wait(&c->turn, turn, deadline, clock == CLOCK_REALTIME);
     __add(&c->waiting, -1);
     pthread_mutex_lock(m);
     m->count = count;
     return e == EINTR ? 0 : e;
+}
+
+int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,
+                           const struct timespec *deadline) {
+    return pthread_cond_clockwait(c, m, c->clock, deadline);
 }
 
 int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
@@ -222,6 +282,25 @@ int pthread_cond_broadcast(pthread_cond_t *c) {
 /* Readers and writers. readers is how many read, or −1 while one writes. A writer
    that waits goes before readers that come later, else it might wait for ever. */
 
+int pthread_rwlockattr_init(pthread_rwlockattr_t *a) {
+    a->shared = PTHREAD_PROCESS_PRIVATE;
+    return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *a) {
+    (void)a;
+    return 0;
+}
+
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *a, int how) {
+    return set_shared(&a->shared, how);
+}
+
+int pthread_rwlockattr_getpshared(const pthread_rwlockattr_t *a, int *how) {
+    *how = a->shared;
+    return 0;
+}
+
 int pthread_rwlock_init(pthread_rwlock_t *l, const pthread_rwlockattr_t *a) {
     (void)a;
     l->lock = 0;
@@ -236,7 +315,8 @@ int pthread_rwlock_destroy(pthread_rwlock_t *l) {
     return l->readers != 0 ? EBUSY : 0;
 }
 
-static int enter(pthread_rwlock_t *l, int write, int now, const struct timespec *deadline) {
+static int enter(pthread_rwlock_t *l, int write, int now, clockid_t clock,
+                 const struct timespec *deadline) {
     int e = 0;
     __lock(&l->lock);
     l->writers = l->writers + write;
@@ -248,7 +328,7 @@ static int enter(pthread_rwlock_t *l, int write, int now, const struct timespec 
         word turn = l->turn;
         l->waiting = l->waiting + 1;
         __unlock(&l->lock);
-        e = __wait(&l->turn, turn, deadline, 1);
+        e = __wait(&l->turn, turn, deadline, clock == CLOCK_REALTIME);
         if (e == EINTR)
             e = 0;
         __lock(&l->lock);
@@ -268,27 +348,37 @@ static int enter(pthread_rwlock_t *l, int write, int now, const struct timespec 
 }
 
 int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
-    return enter(l, 0, 0, NULL);
+    return enter(l, 0, 0, CLOCK_REALTIME, NULL);
 }
 
 int pthread_rwlock_tryrdlock(pthread_rwlock_t *l) {
-    return enter(l, 0, 1, NULL);
+    return enter(l, 0, 1, CLOCK_REALTIME, NULL);
 }
 
 int pthread_rwlock_timedrdlock(pthread_rwlock_t *l, const struct timespec *deadline) {
-    return enter(l, 0, 0, deadline);
+    return enter(l, 0, 0, CLOCK_REALTIME, deadline);
 }
 
 int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
-    return enter(l, 1, 0, NULL);
+    return enter(l, 1, 0, CLOCK_REALTIME, NULL);
 }
 
 int pthread_rwlock_trywrlock(pthread_rwlock_t *l) {
-    return enter(l, 1, 1, NULL);
+    return enter(l, 1, 1, CLOCK_REALTIME, NULL);
 }
 
 int pthread_rwlock_timedwrlock(pthread_rwlock_t *l, const struct timespec *deadline) {
-    return enter(l, 1, 0, deadline);
+    return enter(l, 1, 0, CLOCK_REALTIME, deadline);
+}
+
+int pthread_rwlock_clockrdlock(pthread_rwlock_t *l, clockid_t clock,
+                               const struct timespec *deadline) {
+    return known(clock) ? enter(l, 0, 0, clock, deadline) : EINVAL;
+}
+
+int pthread_rwlock_clockwrlock(pthread_rwlock_t *l, clockid_t clock,
+                               const struct timespec *deadline) {
+    return known(clock) ? enter(l, 1, 0, clock, deadline) : EINVAL;
 }
 
 int pthread_rwlock_unlock(pthread_rwlock_t *l) {
@@ -304,6 +394,25 @@ int pthread_rwlock_unlock(pthread_rwlock_t *l) {
 }
 
 /* Barriers. */
+
+int pthread_barrierattr_init(pthread_barrierattr_t *a) {
+    a->shared = PTHREAD_PROCESS_PRIVATE;
+    return 0;
+}
+
+int pthread_barrierattr_destroy(pthread_barrierattr_t *a) {
+    (void)a;
+    return 0;
+}
+
+int pthread_barrierattr_setpshared(pthread_barrierattr_t *a, int how) {
+    return set_shared(&a->shared, how);
+}
+
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t *a, int *how) {
+    *how = a->shared;
+    return 0;
+}
 
 int pthread_barrier_init(pthread_barrier_t *b, const pthread_barrierattr_t *a, unsigned int n) {
     (void)a;
@@ -396,17 +505,23 @@ int sem_trywait(sem_t *s) {
     }
 }
 
-int sem_timedwait(sem_t *s, const struct timespec *deadline) {
+int sem_clockwait(sem_t *s, clockid_t clock, const struct timespec *deadline) {
+    if (!known(clock))
+        return fail(EINVAL);
     int before = errno;
     while (sem_trywait(s) < 0) {
         __add(&s->waiting, 1);
-        int e = __wait(&s->value, 0, deadline, 1);
+        int e = __wait(&s->value, 0, deadline, clock == CLOCK_REALTIME);
         __add(&s->waiting, -1);
         if (e != 0)
             return fail(e);
     }
     errno = before;
     return 0;
+}
+
+int sem_timedwait(sem_t *s, const struct timespec *deadline) {
+    return sem_clockwait(s, CLOCK_REALTIME, deadline);
 }
 
 int sem_wait(sem_t *s) {

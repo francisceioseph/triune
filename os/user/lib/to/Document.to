@@ -295,7 +295,7 @@ public class TODocument : TOScene, TOWritten {
             try writeAll(self, self.part(folder), file);
             return;
         }
-        if (st.isDevice) {
+        if (st.isDevice || st.isFifo) {
             try self.write(to: file);
             return;
         }

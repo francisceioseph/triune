@@ -9,10 +9,12 @@
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID 3
 #define UTIME_NOW 1073741823
 #define UTIME_OMIT 1073741822
 
-static word epoch;
+static word epoch;                /* the seconds since 1970 when TIME was −shift: */
+static word shift;                /* the ticks of the second that it was in */
 static word frequency;
 static word per_tick;             /* nanoseconds in a tick */
 static word clock_chan;           /* what sleepers on time wait for */
@@ -30,7 +32,7 @@ word clock_frequency(void) {
 }
 
 word now_seconds(void) {
-    return epoch + sbi_time() / frequency;
+    return epoch + (sbi_time() + shift) / frequency;
 }
 
 /* Wakes the processes that slept long enough: the timer calls it. */
@@ -82,13 +84,16 @@ static word fetch_timespec(word addr, word *sec, word *nsec) {
 }
 
 /* clock_gettime(clockid, ts): CLOCK_REALTIME, from the real-time clock,
-   CLOCK_MONOTONIC, since the machine started, or CLOCK_PROCESS_CPUTIME_ID, the
-   time that the process ran. */
+   CLOCK_MONOTONIC, since the machine started, or CLOCK_PROCESS_CPUTIME_ID or
+   CLOCK_THREAD_CPUTIME_ID, the time that the process or the thread ran. */
 word sys_clock_gettime(void) {
     word id = arg(0);
-    if (id != CLOCK_REALTIME && id != CLOCK_MONOTONIC && id != CLOCK_PROCESS_CPUTIME_ID)
+    if (id < CLOCK_REALTIME || id > CLOCK_THREAD_CPUTIME_ID)
         return -EINVAL;
-    word t = id == CLOCK_PROCESS_CPUTIME_ID ? proc_ticks(myproc()) : sbi_time();
+    word t = id == CLOCK_PROCESS_CPUTIME_ID  ? proc_ticks(myproc())
+             : id == CLOCK_THREAD_CPUTIME_ID ? thread_ticks(mythread())
+             : id == CLOCK_REALTIME          ? sbi_time() + shift
+                                             : sbi_time();
     word sec = t / frequency;
     if (id == CLOCK_REALTIME)
         sec = sec + epoch;
@@ -97,6 +102,38 @@ word sys_clock_gettime(void) {
     octets_of(ts + 8, t % frequency * per_tick, 8);
     if (copyout(myproc()->space, arg(1), ts, 16) < 0)
         return -EFAULT;
+    return 0;
+}
+
+/* clock_getres(clockid, ts): a tick of the timer, for each clock. */
+word sys_clock_getres(void) {
+    if (arg(0) < CLOCK_REALTIME || arg(0) > CLOCK_THREAD_CPUTIME_ID)
+        return -EINVAL;
+    tryte ts[16];
+    octets_of(ts, 0, 8);
+    octets_of(ts + 8, per_tick, 8);
+    return arg(1) != 0 && copyout(myproc()->space, arg(1), ts, 16) < 0 ? -EFAULT : 0;
+}
+
+/* clock_settime(clockid, ts): CLOCK_REALTIME, by root, until the machine stops: the
+   real-time clock itself cannot be set. */
+word sys_clock_settime(void) {
+    word sec, nsec;
+    word r = fetch_timespec(arg(1), &sec, &nsec);
+    if (r < 0)
+        return r;
+    if (arg(0) != CLOCK_REALTIME || sec < 0 || nsec < 0 || nsec >= BILLION)
+        return -EINVAL;
+    if (myproc()->euid != 0)
+        return -EPERM;
+    word now = sbi_time();
+    shift = nsec / per_tick - now % frequency;
+    epoch = sec - now / frequency;
+    if (shift < 0) {
+        shift = shift + frequency;
+        epoch = epoch - 1;
+    }
+    clocktick();
     return 0;
 }
 
@@ -114,7 +151,7 @@ word timespec_ticks(word addr, word *ticks, word since) {
         sec = sec > epoch ? sec - epoch : 0;
     if (sec > 3000000)
         sec = 3000000;            /* 34 days: the ticks still fit a word */
-    *ticks = sec * frequency + (nsec + per_tick - 1) / per_tick;
+    *ticks = sec * frequency + (nsec + per_tick - 1) / per_tick - (since ? shift : 0);
     return 0;
 }
 

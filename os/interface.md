@@ -79,14 +79,17 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 |-----:|------|-----------|-------------------------|
 | 17 | `getcwd` | buffer, size | the length of the path with its 0, as it is now, also after a rename; `ERANGE` if it does not fit, `ENOENT` if the directory was removed |
 | 23 | `dup` | fd | the lowest free descriptor |
-| 24 | `dup3` | fd, to, flags | `to`; flags is 0 or 524288 (`O_CLOEXEC`), else `EINVAL`; `EINVAL` if fd is `to` |
-| 25 | `fcntl` | fd, command, value | `F_DUPFD` (0) and `F_DUPFD_CLOEXEC` (1030) give the lowest free descriptor from value on, `EINVAL` for a value outside 0 … 31; `F_GETFD` (1) gives 1 (`FD_CLOEXEC`) if `execve` closes the descriptor, else 0, and `F_SETFD` (2) sets it; `F_GETFL` (3) gives the access, `O_APPEND` and `O_NONBLOCK` of the open file, and `F_SETFL` (4) sets the last two, for every descriptor of it; any other command is `EINVAL` |
+| 24 | `dup3` | fd, to, flags | `to`; flags is 0 or 524288 (`O_CLOEXEC`), or 16 777 216 (`O_CLOFORK`), or both, else `EINVAL`; `EINVAL` if fd is `to`, and `EBADF` for a `to` outside 0 … 80 |
+| 25 | `fcntl` | fd, command, value | `F_DUPFD` (0), `F_DUPFD_CLOEXEC` (1030) and `F_DUPFD_CLOFORK` (1031) give the lowest free descriptor from value on, `EINVAL` for a value outside 0 … 80; `F_GETFD` (1) gives the sum of 1 (`FD_CLOEXEC`) if `execve` closes the descriptor, and 2 (`FD_CLOFORK`) if the child of `fork` does not get it, and `F_SETFD` (2) sets them; 5 to 7 and 36 to 38 are for [locks](#locks); `F_GETFL` (3) gives the access, `O_APPEND` and `O_NONBLOCK` of the open file, and `F_SETFL` (4) sets the last two, for every descriptor of it; any other command is `EINVAL` |
 | 29 | `ioctl` | fd, request, arg | on the screen, `SCREEN_SIZE` and `SCREEN_CURSOR` (§3); on a terminal (§3): `TIOCGPGRP` (0x540F) writes the foreground group, `TIOCSPGRP` (0x5410) sets it, an `int` at arg; `TIOCGWINSZ` (0x5413) writes the window size, `TIOCSWINSZ` (0x5414) sets it, a `struct winsize` at arg; `TCGETS` (0x5401) writes the `struct termios`, `TCSETS` (0x5402) and `TCSETSW` (0x5403) set it, `TCSETSF` (0x5404) also drops unread input; `TCFLSH` (0x540B) with arg 0 or 2 drops unread input; else `ENOTTY` |
+| 33 | `mknodat` | dirfd, path, mode, device | 0; makes a [fifo](#fifos) if the kind in mode is `0010000`, in octal, or an empty file if it is `0100000` or 0; `EPERM` for a device, `EINVAL` for another kind; the mode as in `mkdirat` |
 | 34 | `mkdirat` | dirfd, path, mode | 0; the directory gets mode, without the bits of the `umask` |
 | 35 | `unlinkat` | dirfd, path, flags | 0; flags 512 (`AT_REMOVEDIR`) removes an empty directory; other flags are `EINVAL` |
 | 36 | `symlinkat` | target, newdirfd, new | 0; makes a symbolic link that holds the target, 1 … 1023 octets, which need not exist |
 | 37 | `linkat` | olddirfd, old, newdirfd, new, flags | 0; `EPERM` for a directory; a symbolic link gets the name itself, unless flags is 1024 (`AT_SYMLINK_FOLLOW`); other flags are `EINVAL` |
 | 38 | `renameat` | olddirfd, old, newdirfd, new | 0; replaces a file by a file, or an empty directory by a directory; `EINVAL` for `.`, `..`, or a directory moved below itself |
+| 43 | `statfs` | path, address | 0; writes four `long`s: the blocks of 2187 octets of the disk, how many of them are free, its inodes, and how many of them are free |
+| 44 | `fstatfs` | fd, address | as `statfs` |
 | 46 | `ftruncate` | fd, length | 0; the file MUST be open for writing, else `EINVAL`; what it grows by is a hole, which reads as zeros |
 | 48 | `faccessat` | dirfd, path, mode | 0 if the path exists and the *real* user may read (4), write (2) or run (1) it, a sum of these in mode, or 0; `EACCES`; `EINVAL` for a mode outside 0 … 7 |
 | 49 | `chdir` | path | 0 |
@@ -98,11 +101,13 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 56 | `openat` | dirfd, path, flags, mode | a descriptor; see §3; a file that it makes gets mode, without the bits of the `umask`; `ETXTBSY` for writing to a program that a process runs |
 | 57 | `close` | fd | 0 |
 | 58 | `vhangup` | | 0, for the effective user 0 only: a process of another user that opened the console, `/dev/screen` or `/dev/pointer` gets `EIO` from it from now on (§3) |
-| 59 | `pipe2` | address of two `int`, flags | 0; flags may hold `O_CLOEXEC` and `O_NONBLOCK` (§3); others are `EINVAL` |
+| 59 | `pipe2` | address of two `int`, flags | 0; flags may hold `O_CLOEXEC`, `O_CLOFORK` and `O_NONBLOCK` (§3); others are `EINVAL` |
 | 61 | `getdents64` | fd, buffer, size | octets written: `struct linux_dirent64` records (§5) |
 | 62 | `lseek` | fd, offset, whence | the new offset; `ESPIPE` for a pipe or a device, but 0 on `/dev/null` |
 | 63 | `read` | fd, buffer, count | octets read; 0 at the end; on `/dev/pointer`, trytes (§3) |
-| 73 | `ppoll` | fds, nfds, timeout, sigmask, size | how many of the `struct pollfd`s at fds (§5), at most 64, are ready: `POLLIN` (1) and `POLLRDNORM` (64) when a read would not wait, `POLLOUT` (4) and `POLLWRNORM` (256) when a write of one octet, or of 512 to a pipe, would not. Asked or not, `POLLHUP` (16) says that a pipe has no writer or a master no slave any more, `POLLERR` (8) that a pipe has no reader, and `POLLNVAL` (32) that the descriptor is not open. A negative one is passed over. It waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0. Unless it is 0, the set of signals at sigmask, whose size MUST be 8, is blocked meanwhile instead of the process's own |
+| 67 | `pread64` | fd, buffer, count, offset | as `read`, from that octet of the file, and the place of the descriptor stays; `ESPIPE` for what has no places |
+| 68 | `pwrite64` | fd, buffer, count, offset | as `write`, in the same way |
+| 73 | `ppoll` | fds, nfds, timeout, sigmask, size | how many of the `struct pollfd`s at fds (§5), at most 64, are ready: `POLLIN` (1) and `POLLRDNORM` (64) when a read would not wait, `POLLOUT` (4) and `POLLWRNORM` (256) when a write of one octet, or of 512 to a pipe, would not. Asked or not, `POLLHUP` (16) says that a pipe has no writer or a master no slave any more, `POLLERR` (8) that a pipe has no reader, and `POLLNVAL` (32) that the descriptor is not open; `POLLOUT` never comes with `POLLHUP`. A negative one is passed over. It waits until one is, until the `struct timespec` at timeout passes, when it returns 0, or for ever if timeout is 0. Unless it is 0, the set of signals at sigmask, whose size MUST be 8, is blocked meanwhile instead of the process's own |
 | 64 | `write` | fd, buffer, count | octets written, fewer than the count if something stops it on the way (§3); `EINVAL` for a tryte outside 0 … 255; on `/dev/screen`, trytes (§3) |
 | 78 | `readlinkat` | dirfd, path, buffer, size | the octets of the target written, without a 0, cut at size; `EINVAL` for what is not a symbolic link |
 | 79 | `newfstatat` | dirfd, path, address, flags | 0; writes `struct stat` (§5); flags 256 (`AT_SYMLINK_NOFOLLOW`) gives the link itself; other flags are `EINVAL` |
@@ -113,11 +118,14 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 88 | `utimensat` | dirfd, path, times, flags | 0; sets the time of access to `times[0]` and that of the last change to `times[1]`, each to now if times is 0 or its `tv_nsec` is `UTIME_NOW` (1 073 741 823); the caller MUST own the file, else `EPERM`, or, for now only, be allowed to write to it, else `EACCES`; `UTIME_OMIT` (1 073 741 822) leaves it; a path of 0 means the file of the descriptor; flags 256 (`AT_SYMLINK_NOFOLLOW`) names a link itself |
 | 93 | `exit` | status | does not return; ends the thread, and with the last one the process |
 | 94 | `exit_group` | status | does not return; ends the process |
+| 95 | `waitid` | type, id, info, options | 0; as `wait4`, for any child (type 0), the child id (1), or one of group id (2), 0 the caller's; options say what to wait for: 4 (`WEXITED`), 2 (`WSTOPPED`), 8 (`WCONTINUED`), at least one, and may add 1 (`WNOHANG`) and 16 777 216 (`WNOWAIT`), with which the news stay to be asked for again; writes the `siginfo_t` of `SIGCHLD` (§5) at info, all 0 if there is no news |
 | 96 | `set_tid_address` | address | the thread's number; when the thread ends, the kernel puts 0 in the word at address and wakes one that waits there |
 | 98 | `futex` | address, operation, value, timeout | see [Threads](#threads) |
 | 101 | `nanosleep` | req, rem | 0, after at least `req`; rem is not written; `EINVAL` for a `tv_nsec` outside 0 … 999 999 999 |
 | 103 | `setitimer` | which, new, old | 0; only `ITIMER_REAL` (0) and an interval of 0: `SIGALRM` at the first timer tick after the time; `struct itimerval` of four `long`s |
-| 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, 1 (`CLOCK_MONOTONIC`), the time since the machine started, or 2 (`CLOCK_PROCESS_CPUTIME_ID`), the time that the process ran; `EINVAL` for any other clock |
+| 112 | `clock_settime` | clock, address | 0; sets clock 0 to a `struct timespec`, for the effective user 0 only, until the machine stops; `EINVAL` for another clock |
+| 113 | `clock_gettime` | clock, address | 0; writes `struct timespec` (§5): clock 0 (`CLOCK_REALTIME`), the time since 1970-01-01 00:00:00 UTC, 1 (`CLOCK_MONOTONIC`), the time since the machine started, 2 (`CLOCK_PROCESS_CPUTIME_ID`), the time that the process ran, or 3 (`CLOCK_THREAD_CPUTIME_ID`), the time that the thread ran; `EINVAL` for any other clock |
+| 114 | `clock_getres` | clock, address | 0; writes the time between two values of the clock, a `struct timespec`, unless address is 0 |
 | 123 | `sched_getaffinity` | pid, size, address | 8, after writing 8 octets with a bit set for each hart; a process may run on all of them; `EINVAL` if size is less than 8 |
 | 124 | `sched_yield` | | 0 |
 | 129 | `kill` | pid, signal | 0; pid > 0 is a process, 0 the caller's group, −1 every process but 1, −*g* group *g*; signal 0 only checks that one exists; `EINVAL` outside 0 … 31, `EPERM` if none of them may get it: a process may signal those whose real or saved user is its real or effective one, and user 0 all |
@@ -135,6 +143,8 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 144 | `setgid` | gid | 0; as `setuid`, for the groups; it is the effective user 0 that may set any |
 | 145 | `setreuid` | uid, euid | 0; sets the real and the effective user, each unless it is −1: the real one to the real or the effective one, and the effective one to any of the three, unless the effective user is 0; else `EPERM`. The saved user becomes the effective one if the real one is set, or if the effective one is set to another than the real one |
 | 146 | `setuid` | uid | 0; user 0 sets all three; others the effective one, to the real or the saved one, else `EPERM` |
+| 147, 149 | `setresuid`, `setresgid` | real, effective, saved | 0; sets the three users, or groups, each unless it is −1; unless the effective user is 0, each to one of the three that the process has, else `EPERM` |
+| 148, 150 | `getresuid`, `getresgid` | three addresses | 0; writes the real, the effective and the saved one, an `unsigned int` each |
 | 154 | `setpgid` | pid, pgid | 0; the caller or a child of it, 0 for the caller, joins group pgid of its session, 0 for its own id; `EPERM` if that session has no such group, or if the process leads a session or is in another; `EACCES` for a child that has run a program |
 | 155 | `getpgid` | pid | the group of pid, 0 for the caller |
 | 156 | `getsid` | pid | the session of pid, 0 for the caller |
@@ -150,18 +160,18 @@ A program calls the kernel with `ECALL`, the call's number in `a5` and its argum
 | 176, 177 | `getgid`, `getegid` | | the real group, the effective group |
 | 178 | `gettid` | | the thread's number |
 | 179 | `sysinfo` | address | 0; writes `struct sysinfo` (§5) |
-| 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`) or 2 (`AF_INET`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), or for the network also 2 (`SOCK_DGRAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048) and `SOCK_CLOEXEC` (524 288) added; protocol 0, or for the network 6 with streams and 17 or 1 with datagrams, else `EPROTONOSUPPORT` |
+| 198 | `socket` | domain, type, protocol | a new socket (§3): domain 1 (`AF_UNIX`) or 2 (`AF_INET`), else `EAFNOSUPPORT`; type 1 (`SOCK_STREAM`), or for the network also 2 (`SOCK_DGRAM`), else `ESOCKTNOSUPPORT`, with `SOCK_NONBLOCK` (2048), `SOCK_CLOEXEC` (524 288) and `SOCK_CLOFORK` (16 777 216) added; protocol 0, or for the network 6 with streams and 17 or 1 with datagrams, else `EPROTONOSUPPORT` |
 | 199 | `socketpair` | domain, type, protocol, address of two `int` | 0; two sockets, connected; `EOPNOTSUPP` for the network |
 | 200 | `bind` | fd, address, length | 0; makes the file that names the socket. `EADDRINUSE` if there is one of this name; `EINVAL` if the socket has a name or a connection. For the network see [The network](#the-network) |
-| 201 | `listen` | fd, backlog | 0; a queue of 1 to 16 connections; `EINVAL` without a name, but one of the network gets a free port |
-| 203 | `connect` | fd, address, length | 0; waits while the queue is full, `EAGAIN` with `O_NONBLOCK`. `ECONNREFUSED` if nobody listens or it is not a socket; `EACCES` without the right to write to it; `EISCONN` |
+| 201 | `listen` | fd, backlog | 0; a queue of 1 to 16 connections; `EDESTADDRREQ` without a name, but one of the network gets a free port |
+| 203 | `connect` | fd, address, length | 0; waits while the queue is full, `EAGAIN` with `O_NONBLOCK`. `ECONNREFUSED` if nobody listens or it is not a socket; `EACCES` without the right to write to it; `EISCONN`; `EOPNOTSUPP` on one that listens. For datagrams, an address of domain 0 (`AF_UNSPEC`) takes the other side away |
 | 204, 205 | `getsockname`, `getpeername` | fd, buffer | 0; writes the path of this side or of the other, with a 0 at its end, at most 109 octets; empty without a name. For the network 16; writes a `struct sockaddr_in`. `ENOTCONN` |
-| 208 | `setsockopt` | fd, level, option, value | 0; the value itself, not its address. Options 2 (`SO_REUSEADDR`) and 9 (`SO_KEEPALIVE`) of level 1 change nothing; option 1 of level 6 (`TCP_NODELAY`) lets small segments go at once; else `ENOPROTOOPT` |
-| 209 | `getsockopt` | fd, level, option, buffer | 0; for level 1 (`SOL_SOCKET`), an `int`: option 3 (`SO_TYPE`), 4 (`SO_ERROR`: for the network, the error that waits, which it takes away; else 0) and 30 (`SO_ACCEPTCONN`), and three `int` for 17 (`SO_PEERCRED`), the process, user and group of the other side, for local sockets; for level 6, option 1; else `ENOPROTOOPT` |
+| 208 | `setsockopt` | fd, level, option, value | 0; the value itself, not its address. Of level 1, options 1 (`SO_DEBUG`), 2 (`SO_REUSEADDR`), 5 (`SO_DONTROUTE`), 6 (`SO_BROADCAST`), 9 (`SO_KEEPALIVE`) and 10 (`SO_OOBINLINE`) are kept and change nothing, and 7 (`SO_SNDBUF`) and 8 (`SO_RCVBUF`), at least 1, leave the buffers as they are; option 1 of level 6 (`TCP_NODELAY`) lets small segments go at once; else `ENOPROTOOPT` |
+| 209 | `getsockopt` | fd, level, option, buffer | 0; for level 1 (`SOL_SOCKET`), an `int`: option 3 (`SO_TYPE`), 4 (`SO_ERROR`: for the network, the error that waits, which it takes away; else 0) 30 (`SO_ACCEPTCONN`), 38 (`SO_PROTOCOL`), 39 (`SO_DOMAIN`), those of `setsockopt`, with the room that there is for 7 and 8, and 1 for 18 (`SO_RCVLOWAT`) and 19 (`SO_SNDLOWAT`); three `int` for 17 (`SO_PEERCRED`), the process, user and group of the other side, for local sockets; for level 6, option 1; else `ENOPROTOOPT` |
 | 210 | `shutdown` | fd, how | 0; nothing is read any more (0), or written (1), or both (2) |
 | 211 | `sendmsg` | fd, message, flags | octets sent, as `write`; the message is six words (§5). Flags add 64 (`MSG_DONTWAIT`) and 16 384 (`MSG_NOSIGNAL`, no `SIGPIPE`); others are `EOPNOTSUPP` |
-| 212 | `recvmsg` | fd, message, flags | octets received, as `read`. Flags add 64, 2 (`MSG_PEEK`, which leaves them there) and 1 073 741 824 (`MSG_CMSG_CLOEXEC`) |
-| 242 | `accept4` | fd, flags | a socket connected to the first in the queue, for which it waits; flags may hold `SOCK_NONBLOCK` and `SOCK_CLOEXEC` |
+| 212 | `recvmsg` | fd, message, flags | octets received, as `read`. Flags add 64, 2 (`MSG_PEEK`, which leaves them there), 1 073 741 824 (`MSG_CMSG_CLOEXEC`) and 536 870 912 (`MSG_CMSG_CLOFORK`) |
+| 242 | `accept4` | fd, flags | a socket connected to the first in the queue, for which it waits; flags may hold `SOCK_NONBLOCK`, `SOCK_CLOEXEC` and `SOCK_CLOFORK` |
 | 214 | `brk` | address | the end of the heap, moved to the address if it can be; 0 asks for the end |
 | 215 | `munmap` | address, length | 0; takes away the pages from the address, a multiple of 2187, on; those that are not there are no error |
 | 220 | `clone` | flags, stack | the parent gets the child's id, the child 0. With flags 17 (`SIGCHLD`) and stack 0 it is `fork`. With 16657 (`CLONE_VM`, `CLONE_VFORK` and `SIGCHLD`) the child uses the parent's memory itself and starts with `sp` at stack, if it is not 0; the parent waits until the child ends or `execve` succeeds in it, or for `SIGKILL`. With 4 001 536 it makes a thread (see [Threads](#threads)). Other flags are `EINVAL` |
@@ -265,6 +275,7 @@ Paths are octet strings of at most 1023 octets, and names have at most 255; a lo
 | `O_DIRECTORY` | 65536 | fail with `ENOTDIR` unless it is a directory |
 | `O_NOFOLLOW` | 131072 | fail with `ELOOP` if the last element is a symbolic link |
 | `O_CLOEXEC` | 524288 | `execve` closes the descriptor |
+| `O_CLOFORK` | 16777216 | the child of `fork` does not get the descriptor |
 
 A call that needs a block that the disk cannot read or write fails with `EIO`.
 
@@ -473,6 +484,23 @@ A `read` of `/dev/pointer` waits for an event, then gives as many whole events a
 
 A pipe holds 2100 octets. A write of at most 512 (`PIPE_BUF`) waits until it fits whole, so those of several writers do not mix. A read waits while it is empty and a writer is open, and returns 0 once it is empty and every writer has closed it. A write waits while it is full and, once every reader has closed it, sends `SIGPIPE` to the writer and returns `EPIPE`.
 
+### Fifos
+
+A **fifo** is a pipe with a name: an inode of type 6, which `mknodat` makes. Its octets are never on the disk. `open` for reading waits until somebody opens it for writing, and the other way around. With `O_NONBLOCK` the first returns at once, and the second gives `ENXIO` if nobody has it open for reading. `O_RDWR` never waits. From then on it is as a pipe. What nobody read is gone when the last end closes.
+
+### Locks
+
+`fcntl` locks a range of the octets of a file, as advice: `read` and `write` do not look at it. Value is the address of a `struct flock` (§5). A lock is shared (`F_RDLCK`, 0), which many may have on the same octets, or exclusive (`F_WRLCK`, 1). The descriptor MUST be open for reading for the first and for writing for the second, else `EBADF`. `F_UNLCK` (2) takes locks away, also from a part of what was locked.
+
+| Command | Effect |
+|---------|--------|
+| 5, `F_GETLK` | writes a lock that would be in the way in place of the one given, or `F_UNLCK` as its type |
+| 6, `F_SETLK` | locks, or gives `EAGAIN` if one is in the way |
+| 7, `F_SETLKW` | waits until none is; `EDEADLK` if it would wait for a process that waits for this one, maybe through others |
+| 36 to 38, `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW` | the same with locks of the open file; `l_pid` MUST be 0, and no circle is looked for |
+
+A lock of a process goes when it closes any descriptor of the file, or ends; `fork` does not hand it on, and `execve` keeps it. A lock of an open file goes with its last descriptor. The system has 81 locks, else `ENOLCK`.
+
 ### Sockets
 
 A **socket** (ADR-0098) joins two processes with a stream of octets each way. It is made with `socketpair`, or with `socket` and then `connect` on one side and `bind`, `listen` and `accept4` on the other. Each way is a pipe as above: `read` and `write` do to it what they do to a pipe, and `ENOTCONN` before there is a connection.
@@ -492,7 +520,7 @@ A socket of domain 2, `AF_INET`, reaches programs of this machine and of others 
 - **Ports.** `bind` gives `EADDRNOTAVAIL` for an address of another machine, `EACCES` for a port under 1024 unless the effective user is 0, and `EADDRINUSE` for one that a socket without a peer has. Port 0, and a call that needs a port before `bind`, take a free one of 49152 to 65535. Connections that remain from an earlier program do not keep a port from being bound.
 - **Streams** are TCP. `connect` waits for the answer; with `O_NONBLOCK` it gives `EINPROGRESS`, `ppoll` says `POLLOUT` when it is known, and `SO_ERROR` what it was. It is `ECONNREFUSED`, `ETIMEDOUT`, `EHOSTUNREACH` if no machine has the address, or `ENETUNREACH` if there is no way to it. A connection counts for `accept4` when both sides know of it.
 - **A stream ends** with 0 from `read` once the other side closed or shut down its way, and with `ECONNRESET`, once, if it was broken; then `write` gives `EPIPE` and `SIGPIPE`. `close` returns at once: what was written still goes, for as long as the machine runs. If the program closes with octets that it has not read, the other side gets `ECONNRESET`.
-- **Datagrams** are UDP, of at most 1472 octets, else `EMSGSIZE`. They may get lost, also inside the machine if nobody reads. `connect` fixes the other side: the socket hears no other, and gets `ECONNREFUSED` if no program has the port. A `recvmsg` with too little room loses the rest and says 32 (`MSG_TRUNC`).
+- **Datagrams** are UDP, of at most 1472 octets, else `EMSGSIZE`. They may get lost, also inside the machine if nobody reads. `connect` fixes the other side, until it is called with an address of domain 0: the socket hears no other, and gets `ECONNREFUSED` if no program has the port. A `recvmsg` with too little room loses the rest and says 32 (`MSG_TRUNC`).
 - **Echoes** are datagrams of protocol 1. What is sent MUST be a question of ICMP, type 8 and code 0, of at least 8 octets, else `EINVAL`; the system fills in its sum and its identifier. What is received is the answer, with its header.
 - Both directions of a stream, and what waits to be received as datagrams, have 8748 octets of room. In the system there may be 54 ends, those that remain after `close` included; one more is `ENOBUFS`.
 - A tryte outside 0 … 255 is `EINVAL`, as in a file. Descriptors cannot go through the network: `EINVAL`.
@@ -537,6 +565,8 @@ The first line begins with `none` in place of `station` without a cable; it coun
 | 110 | `ETIMEDOUT` | | 111 | `ECONNREFUSED` |
 | 113 | `EHOSTUNREACH` | | 114 | `EALREADY` |
 | 115 | `EINPROGRESS` | | 16 | `EBUSY` |
+| 35 | `EDEADLK` | | 37 | `ENOLCK` |
+| 1 | `EPERM` | | 75 | `EOVERFLOW` |
 
 ## 5. Structures
 
@@ -548,7 +578,7 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 |-------:|-------|------|-------|
 | 0–7 | `st_dev` | `unsigned long` | 1, or 0 for a pipe |
 | 8–15 | `st_ino` | `unsigned long` | the inode number |
-| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe, `0140000` for a socket; and the mode of §3; a pipe has `0600`, and a socket without a name `0777` |
+| 16–19 | `st_mode` | `unsigned int` | the kind, in octal, `0040000` for a directory, `0100000` for a file, `0120000` for a symbolic link, `0020000` for a device, `0010000` for a pipe or a fifo, `0140000` for a socket; and the mode of §3; a pipe without a name has `0600`, and a socket without a name `0777` |
 | 20–23 | `st_nlink` | `unsigned int` | the links |
 | 24–31 | `st_size` | `long` | the size in octets |
 | 32–39 | `st_mtime` | `long` | the seconds since 1970-01-01 00:00:00 UTC of the last change of the file's data, or of a directory's entries |
@@ -557,7 +587,9 @@ Every field is binary, stored as octets, least significant first ([spec §11.1](
 | 48–55 | `st_atime` | `long` | the last time that it was read (§3) |
 | 56–63 | `st_ctime` | `long` | the last change of anything about the file |
 
-`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 10 symbolic link, 2 device, 0 if the inode cannot be read), then the name and a 0.
+`struct linux_dirent64`, a multiple of 8 octets: `d_ino` (8 octets), `d_off` (8, the offset of the next entry), `d_reclen` (2, the record's length), `d_type` (1: 4 directory, 8 file, 10 symbolic link, 2 device, 1 fifo, 12 socket, 0 if the inode cannot be read), then the name and a 0.
+
+`struct flock`, 24 octets: `l_type` (2 octets), `l_whence` (2: 0 from the start, 1 from the place of the descriptor, 2 from the end), `l_pid` (4, `int`, who has the lock, or −1 if an open file does), `l_start` (8, `long`) and `l_len` (8, `long`: 0 to the end however the file grows, and less than 0 the octets before).
 
 `struct sigaction`, 32 octets: the handler (8, 0 `SIG_DFL`, 1 `SIG_IGN`), the flags (8), the restorer (8) and the mask (8); a set of signals holds signal *s* in bit *s* − 1 of its first 4 octets.
 
@@ -593,8 +625,9 @@ The message of `sendmsg` and `recvmsg` is not octets but six words: the address 
 | processes | 32 |
 | threads, of all processes | 81 |
 | regions of the memory of a process | 81 |
-| open descriptors per process | 32 |
-| open files in the system | 128 |
+| open descriptors per process | 81 |
+| open files in the system | 243 |
+| locks on parts of files | 81 |
 | pseudo-terminals | 8 |
 | sockets | 64 |
 | ends of the network | 54 |

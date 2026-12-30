@@ -209,14 +209,16 @@ fn what_the_table_says() {
                  ::once\n\
                  ::once:\n\
                  ::once:/bin/nothing\n\
-                 ::respawn:/bin/sleep 2\n\
+                 ::respawn:/bin/sleep 4\n\
                  ::respawn:/bin/echo soon over\n\
                  console::last:/bin/sh\n";
     let service = "ps -o tty= -p $$; (sleep 1; echo orphan) & echo service\n";
+    // `ps` looks when the orphan is gone, and more than a second before or after a
+    // program of the table starts again.
     let (status, output) = talk(
         &[("inittab", table), ("service", service)],
         &[
-            ("$ ", "sleep 3; ps -A -o pid,ppid,sid,tty,s,comm\n"),
+            ("$ ", "sleep 4; ps -A -o pid,ppid,sid,tty,s,comm\n"),
             ("$ ", "kill -9 $$\n"),
         ],
     );

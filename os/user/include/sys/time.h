@@ -7,4 +7,5 @@ struct timeval {
     long tv_usec;
 };
 int gettimeofday(struct timeval *tv, void *zone);
+int utimes(const char *path, const struct timeval times[2]);
 #endif

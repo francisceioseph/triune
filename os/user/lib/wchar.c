@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <utf8.h>
 #include <wchar.h>
 #include <wctype.h>
@@ -455,6 +456,7 @@ long double wcstold(const wchar_t *s, wchar_t **end) {
 
 static wint_t fgetwc_held(FILE *f) {
     char s[4];
+    fwide(f, 1);
     int c = fgetc(f);
     if (c < 0x80)
         return c;
@@ -529,6 +531,7 @@ wchar_t *fgetws(wchar_t *s, int n, FILE *f) {
 
 static wint_t fputwc_held(wchar_t c, FILE *f) {
     char s[4];
+    fwide(f, 1);
     size_t n = wcrtomb(s, c, NULL);
     if (n == (size_t)-1) {
         __set_error(f);
@@ -565,11 +568,6 @@ int fputws(const wchar_t *s, FILE *f) {
     int r = fputws_held(s, f);
     __release_file(f);
     return r;
-}
-
-int fwide(FILE *f, int mode) {
-    (void)f;
-    return mode;
 }
 
 /* What the format and its arguments write, as octets from malloc, or NULL;
@@ -643,6 +641,73 @@ int swprintf(wchar_t *s, size_t n, const wchar_t *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int r = vswprintf(s, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+size_t wcslcpy(wchar_t *to, const wchar_t *from, size_t size) {
+    size_t n = wcslen(from);
+    if (size > 0) {
+        size_t m = n < size ? n : size - 1;
+        wmemcpy(to, from, m);
+        to[m] = 0;
+    }
+    return n;
+}
+
+size_t wcslcat(wchar_t *to, const wchar_t *from, size_t size) {
+    size_t n = wcsnlen(to, size);
+    return n + wcslcpy(to + n, from, size - n);
+}
+
+size_t wcsftime(wchar_t *s, size_t max, const wchar_t *format, const struct tm *tm) {
+    char f[256], out[512];
+    if (wcstombs(f, format, sizeof f) >= sizeof f)
+        return 0;
+    size_t octets = strftime(out, sizeof out, f, tm);
+    if (octets == 0)
+        return 0;
+    size_t n = mbstowcs(NULL, out, 0);
+    if (n >= max)
+        return 0;
+    mbstowcs(s, out, n + 1);
+    return n;
+}
+
+/* The reading ones: the format in UTF-8, for __scan. */
+int vfwscanf(FILE *f, const wchar_t *fmt, va_list ap) {
+    fwide(f, 1);
+    return __scan_wide(NULL, f, fmt, ap);
+}
+
+int vswscanf(const wchar_t *s, const wchar_t *fmt, va_list ap) {
+    return __scan_wide(s, NULL, fmt, ap);
+}
+
+int vwscanf(const wchar_t *fmt, va_list ap) {
+    return vfwscanf(stdin, fmt, ap);
+}
+
+int fwscanf(FILE *f, const wchar_t *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vfwscanf(f, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int swscanf(const wchar_t *s, const wchar_t *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vswscanf(s, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int wscanf(const wchar_t *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vwscanf(fmt, ap);
     va_end(ap);
     return r;
 }

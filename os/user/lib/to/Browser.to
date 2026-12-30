@@ -349,9 +349,9 @@ public class TOBrowser : TOScene {
             all.add(TOText("Cannot be read"));
             return TOVStack(all).width(30).fillDown();
         }
-        TOString kind = self.isProgram(shownPath) ? "Program" : st.isDirectory ? "Folder" : st.isDevice ? "Device" : st.isSocket ? "Socket"
+        TOString kind = self.isProgram(shownPath) ? "Program" : st.isDirectory ? "Folder" : st.isDevice ? "Device" : st.isSocket ? "Socket" : st.isFifo ? "Pipe"
                         : st.size > 0 && preview.count() == 0 ? "Data" : "Text";
-        all.add(TOText(st.isDirectory || st.isDevice || st.isSocket ? kind : "\(kind), \(st.size) octets"));
+        all.add(TOText(st.isDirectory || st.isDevice || st.isSocket || st.isFifo ? kind : "\(kind), \(st.size) octets"));
         all.add(TOForm([
             TOLabeled("Where", TOText(folder)),
             TOLabeled("Changed", TOText(TODate(seconds: st.modified).formatted("%Y-%m-%d %H:%M"))),
@@ -1023,7 +1023,7 @@ public class TOBrowser : TOScene {
         shownPath = path;
         if (item != nil) {
             status = try? TOFileStatus.of(path);
-            if (status != nil && !status?.isDirectory && !status?.isDevice) {
+            if (status != nil && !status?.isDirectory && !status?.isDevice && !status?.isFifo) {
                 preview = beginning(path);
             }
         }

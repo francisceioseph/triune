@@ -116,6 +116,7 @@ static struct thread *allocthread(struct proc *p, word tid) {
     t->in_kernel = 0;
     t->hart = myhart();
     t->claim = least;
+    t->cpu = 0;
     t->reals = 0;
     reals_forget(t);             /* a hart may have those of who was here */
     t->again = 0;
@@ -250,6 +251,7 @@ static void run(struct thread *t) {
     h->thread = NULL;
     word now = sbi_time();
     p->cpu = p->cpu + now - h->mark;
+    t->cpu = t->cpu + now - h->mark;
     t->claim = t->claim + (now - h->mark) * weight[p->nice + 20];
     h->mark = now;
 }
@@ -572,7 +574,7 @@ word kfork(word borrow, word stack) {
     if (stack != 0)
         nt->tf.sp = stack;
     for (word i = 0; i < NOFILE; i++) {
-        if (p->ofile[i] != NULL)
+        if (p->ofile[i] != NULL && p->cloexec[i] < 2)
             np->ofile[i] = filedup(p->ofile[i]);
         np->cloexec[i] = p->cloexec[i];
     }
@@ -649,10 +651,8 @@ _Noreturn void kexit(word status) {
         sbi_exit(status % 256 != 0 ? 128 + status % 256 : status / 256 % 256);
     }
     for (word fd = 0; fd < NOFILE; fd++) {
-        if (p->ofile[fd] != NULL) {
-            fileclose(p->ofile[fd]);
-            p->ofile[fd] = NULL;
-        }
+        if (p->ofile[fd] != NULL)
+            fdclose(p, fd);
     }
     if (p->cwd != NULL)
         iput(p->cwd);
@@ -724,6 +724,14 @@ static void add_usage(struct usage *to, const struct usage *u) {
     to->calls = to->calls + u->calls;
 }
 
+/* The child has ended and was waited for: what it used counts for p. */
+static void bury(struct proc *p, struct proc *c) {
+    add_usage(&p->cused, &c->used);
+    add_usage(&p->cused, &c->cused);
+    p->ccpu = p->ccpu + c->cpu + c->ccpu;
+    freeproc(c);
+}
+
 /* wait4: waits for a child that pid means to end, writes its status to
    status_addr if not 0, and returns its pid. With WNOHANG in options, returns
    0 if none has ended yet; with WUNTRACED and WCONTINUED it also tells, once,
@@ -746,10 +754,7 @@ word kwait(word pid, word status_addr, word options) {
                 word cpid = c->pid;
                 if (put_status(p, status_addr, c->xstate) < 0)
                     return -EFAULT;
-                add_usage(&p->cused, &c->used);
-                add_usage(&p->cused, &c->cused);
-                p->ccpu = p->ccpu + c->cpu + c->ccpu;
-                freeproc(c);
+                bury(p, c);
                 return cpid;
             }
             if ((c->stopped > 0 && (how & WUNTRACED)) || (c->stopped < 0 && (how & WCONTINUED))) {
@@ -765,6 +770,61 @@ word kwait(word pid, word status_addr, word options) {
             return -ECHILD;
         if (how & WNOHANG)
             return 0;
+        if (interrupted())
+            return -ERESTART;
+        sleep(p);
+    }
+}
+
+#define P_ALL 0
+#define P_PID 1
+#define P_PGID 2
+#define WEXITED 4
+#define WNOWAIT 16777216
+
+/* waitid: as wait4, for all that options names, with a siginfo_t as SIGCHLD has it at
+   info. With WNOWAIT the news stay. */
+word kwaitid(word type, word id, word info, word options) {
+    struct proc *p = myproc();
+    int how = (int)options;
+    if (options < 0 || (how & ~(WNOHANG | WUNTRACED | WEXITED | WCONTINUED | WNOWAIT)) != 0
+        || (how & (WUNTRACED | WEXITED | WCONTINUED)) == 0 || type < P_ALL || type > P_PGID
+        || (type == P_PID && id <= 0) || (type == P_PGID && id < 0))
+        return -EINVAL;
+    word pid = type == P_ALL ? -1 : type == P_PID ? id : id == 0 ? -p->pgid : -id;
+    for (;;) {
+        word have = 0;
+        for (word i = 0; i < NPROC; i++) {
+            struct proc *c = &procs[i];
+            if (c->parent != p || c->state == UNUSED || !meant(p, c, pid))
+                continue;
+            have = 1;
+            word code = 0, status = 0;
+            if (c->state == ZOMBIE && (how & WEXITED)) {
+                code = c->xstate % 256 != 0 ? 2 : 1;
+                status = code == 2 ? c->xstate % 256 : c->xstate / 256 % 256;
+            } else if (c->stopped > 0 && (how & WUNTRACED)) {
+                code = 5;
+                status = c->stopped;
+            } else if (c->stopped < 0 && (how & WCONTINUED)) {
+                code = 6;
+                status = 18;     /* SIGCONT */
+            }
+            if (code == 0)
+                continue;
+            word r = put_child(info, c, code, status);
+            if (r < 0 || (how & WNOWAIT))
+                return r;
+            if (c->state == ZOMBIE)
+                bury(p, c);
+            else
+                c->stopped = 0;
+            return 0;
+        }
+        if (!have)
+            return -ECHILD;
+        if (how & WNOHANG)
+            return put_child(info, NULL, 0, 0);
         if (interrupted())
             return -ERESTART;
         sleep(p);
@@ -790,6 +850,11 @@ word proc_ticks(struct proc *p) {
             n = n + sbi_time() - h->mark;
     }
     return n;
+}
+
+/* The ticks that t has run, which does now. */
+word thread_ticks(struct thread *t) {
+    return t->cpu + sbi_time() - t->hart->mark;
 }
 
 /* Adds v and a blank to the line at s, whose length is n; returns the new

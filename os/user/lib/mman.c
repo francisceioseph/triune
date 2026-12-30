@@ -34,3 +34,10 @@ int mprotect(void *addr, size_t n, int prot) {
 int msync(void *addr, size_t n, int flags) {
     return ret(__syscall(227, (word)addr, (word)n, flags, 0, 0));
 }
+
+int posix_madvise(void *addr, size_t n, int advice) {
+    (void)n;
+    return (size_t)addr % 2187 != 0 || advice < POSIX_MADV_NORMAL || advice > POSIX_MADV_DONTNEED
+               ? EINVAL
+               : 0;
+}

@@ -38,7 +38,9 @@ struct inet {
     word peer, peerport;          /* peerport 0: none */
     word uid;
     word error;                   /* for the next call: −errno, or 0 */
-    word deaf;                    /* shutdown: it reads no more */
+    word deaf;                    /* shutdown: it reads no more, */
+    word mute;                    /* and a datagram socket sends no more */
+    word bound;                   /* bind chose the address */
     word again;                   /* a signal interrupted connect, which will go on */
     struct ring in, out;
     /* TCP */
@@ -102,6 +104,7 @@ struct inet *inet_socket(word type, word protocol, struct socket *s, word *err);
 word inet_bind(struct inet *c, word host, word port);
 word inet_listen(struct inet *c, word most);
 word inet_connect(struct inet *c, word host, word port, word nonblock);
+word inet_disconnect(struct inet *c);
 word inet_send(struct inet *c, word src, word n, word host, word port, word nonblock, word quiet);
 word inet_receive(struct inet *c, word dst, word n, word nonblock, word peek, word *host,
                   word *port, word *cut);

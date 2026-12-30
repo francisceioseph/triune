@@ -1,0 +1,231 @@
+no program: basic/aio/aio_cancel
+no program: basic/aio/aio_error
+no program: basic/aio/aio_fsync
+no program: basic/aio/aio_read
+no program: basic/aio/aio_return
+no program: basic/aio/aio_suspend
+no program: basic/aio/aio_write
+no program: basic/aio/lio_listio
+bad: basic/arpa_inet/inet_pton
+no program: basic/complex/cabs
+no program: basic/complex/cabsf
+no program: basic/complex/cabsl
+no program: basic/complex/cacos
+no program: basic/complex/cacosf
+no program: basic/complex/cacosh
+no program: basic/complex/cacoshf
+no program: basic/complex/cacoshl
+no program: basic/complex/cacosl
+no program: basic/complex/carg
+no program: basic/complex/cargf
+no program: basic/complex/cargl
+no program: basic/complex/casin
+no program: basic/complex/casinf
+no program: basic/complex/casinh
+no program: basic/complex/casinhf
+no program: basic/complex/casinhl
+no program: basic/complex/casinl
+no program: basic/complex/catan
+no program: basic/complex/catanf
+no program: basic/complex/catanh
+no program: basic/complex/catanhf
+no program: basic/complex/catanhl
+no program: basic/complex/catanl
+no program: basic/complex/ccos
+no program: basic/complex/ccosf
+no program: basic/complex/ccosh
+no program: basic/complex/ccoshf
+no program: basic/complex/ccoshl
+no program: basic/complex/ccosl
+no program: basic/complex/cexp
+no program: basic/complex/cexpf
+no program: basic/complex/cexpl
+no program: basic/complex/cimag
+no program: basic/complex/cimagf
+no program: basic/complex/cimagl
+no program: basic/complex/clog
+no program: basic/complex/clogf
+no program: basic/complex/clogl
+no program: basic/complex/conj
+no program: basic/complex/conjf
+no program: basic/complex/conjl
+no program: basic/complex/cpow
+no program: basic/complex/cpowf
+no program: basic/complex/cpowl
+no program: basic/complex/cproj
+no program: basic/complex/cprojf
+no program: basic/complex/cprojl
+no program: basic/complex/creal
+no program: basic/complex/crealf
+no program: basic/complex/creall
+no program: basic/complex/csin
+no program: basic/complex/csinf
+no program: basic/complex/csinh
+no program: basic/complex/csinhf
+no program: basic/complex/csinhl
+no program: basic/complex/csinl
+no program: basic/complex/csqrt
+no program: basic/complex/csqrtf
+no program: basic/complex/csqrtl
+no program: basic/complex/ctan
+no program: basic/complex/ctanf
+no program: basic/complex/ctanh
+no program: basic/complex/ctanhf
+no program: basic/complex/ctanhl
+no program: basic/complex/ctanl
+no program: basic/devctl/posix_devctl
+no program: basic/dlfcn/dladdr
+no program: basic/dlfcn/dlclose
+no program: basic/dlfcn/dlerror
+no program: basic/dlfcn/dlopen
+no program: basic/dlfcn/dlsym
+no program: basic/fmtmsg/fmtmsg
+no program: basic/math/j0
+no program: basic/math/j1
+no program: basic/math/jn
+no program: basic/math/y0
+no program: basic/math/y1
+no program: basic/math/yn
+no program: basic/monetary/strfmon
+no program: basic/monetary/strfmon_l
+no program: basic/mqueue/mq_close
+no program: basic/mqueue/mq_getattr
+no program: basic/mqueue/mq_notify
+no program: basic/mqueue/mq_open
+no program: basic/mqueue/mq_receive
+no program: basic/mqueue/mq_send
+no program: basic/mqueue/mq_setattr
+no program: basic/mqueue/mq_timedreceive
+no program: basic/mqueue/mq_timedsend
+no program: basic/mqueue/mq_unlink
+no program: basic/ndbm/dbm_clearerr
+no program: basic/ndbm/dbm_close
+no program: basic/ndbm/dbm_delete
+no program: basic/ndbm/dbm_error
+no program: basic/ndbm/dbm_fetch
+no program: basic/ndbm/dbm_firstkey
+no program: basic/ndbm/dbm_nextkey
+no program: basic/ndbm/dbm_open
+no program: basic/ndbm/dbm_store
+no program: basic/netdb/getaddrinfo
+no program: basic/nl_types/catclose
+no program: basic/nl_types/catgets
+no program: basic/nl_types/catopen
+no program: basic/pthread/pthread_cancel
+no program: basic/pthread/pthread_cleanup_pop
+no program: basic/pthread/pthread_cleanup_push
+bad: basic/pthread/pthread_getcpuclockid
+no program: basic/pthread/pthread_mutex_consistent
+no program: basic/pthread/pthread_mutex_getprioceiling
+no program: basic/pthread/pthread_mutex_setprioceiling
+no program: basic/pthread/pthread_mutexattr_getprioceiling
+no program: basic/pthread/pthread_mutexattr_setprioceiling
+bad: basic/pthread/pthread_mutexattr_setrobust
+no program: basic/pthread/pthread_setcancelstate
+no program: basic/pthread/pthread_setcanceltype
+no program: basic/pthread/pthread_testcancel
+no program: basic/signal/sigqueue
+no program: basic/signal/sigtimedwait
+no program: basic/signal/sigwaitinfo
+no program: basic/stdatomic/atomic_flag_clear
+no program: basic/stdatomic/atomic_flag_clear_explicit
+no program: basic/stdatomic/atomic_flag_test_and_set
+no program: basic/stdatomic/atomic_flag_test_and_set_explicit
+no program: basic/stdatomic/atomic_signal_fence
+no program: basic/stdatomic/atomic_thread_fence
+no program: basic/stdlib/setkey
+no program: basic/sys_ipc/ftok
+no program: basic/sys_mman/mlock
+no program: basic/sys_mman/mlockall
+no program: basic/sys_mman/munlock
+no program: basic/sys_mman/munlockall
+no program: basic/sys_mman/posix_mem_offset
+no program: basic/sys_mman/posix_typed_mem_get_info
+no program: basic/sys_mman/posix_typed_mem_open
+no program: basic/sys_msg/msgctl
+no program: basic/sys_msg/msgget
+no program: basic/sys_msg/msgrcv
+no program: basic/sys_msg/msgsnd
+no program: basic/sys_sem/semctl
+no program: basic/sys_sem/semget
+no program: basic/sys_sem/semop
+no program: basic/sys_shm/shmat
+no program: basic/sys_shm/shmctl
+no program: basic/sys_shm/shmdt
+no program: basic/sys_shm/shmget
+bad: basic/sys_socket/sockatmark
+no program: basic/termios/tcflow
+bad: basic/termios/tcgetwinsize
+no program: basic/time/getdate
+no program: basic/time/timer_create
+no program: basic/time/timer_delete
+no program: basic/time/timer_getoverrun
+no program: basic/time/timer_gettime
+no program: basic/time/timer_settime
+no program: basic/uchar/c16rtomb
+bad: basic/unistd/crypt
+no program: basic/unistd/encrypt
+no program: basic/unistd/fexecve
+no program: basic/unistd/getentropy
+no program: basic/utmpx/endutxent
+no program: basic/utmpx/getutxent
+no program: basic/utmpx/getutxid
+no program: basic/utmpx/getutxline
+no program: basic/utmpx/pututxline
+no program: basic/utmpx/setutxent
+no program: basic/wordexp/wordexp
+no program: basic/wordexp/wordfree
+bad: fnmatch/utf8-invalid-continuation
+bad: fnmatch/utf8-invalid-missing
+bad: fnmatch/utf8-invalid-over-10ffff
+bad: fnmatch/utf8-invalid-overlong
+bad: fnmatch/utf8-invalid-recover
+bad: fnmatch/utf8-invalid-surrogate
+bad: limits/GETENTROPY_MAX
+no program: limits/ULLONG_MAX
+bad: pty/pty-hup-poll
+bad: regex/alternation-asterisk-subexpr-ere
+bad: regex/utf8-invalid-continuation
+bad: regex/utf8-invalid-missing
+bad: regex/utf8-invalid-over-10ffff
+bad: regex/utf8-invalid-overlong
+bad: regex/utf8-invalid-recover
+bad: regex/utf8-invalid-surrogate
+bad: udp/bind-conflict-any-loopback-so-reuseaddr-both
+bad: udp/bind-conflict-loopback-any-so-reuseaddr-both
+bad: udp/bind-lan-subnet-broadcast
+bad: udp/bind-lan-subnet-first
+bad: udp/bind-lan-subnet-wrong
+bad: udp/connect-broadcast-getpeername
+bad: udp/connect-broadcast-getpeername-so-broadcast
+bad: udp/connect-broadcast-getsockname
+bad: udp/connect-broadcast-getsockname-so-broadcast
+bad: udp/connect-send-error-shutdown-rw-send
+bad: udp/connect-send-error-shutdown-w-send
+bad: udp/connect-shutdown-rw-reconnect-send
+bad: udp/connect-shutdown-rw-send
+bad: udp/connect-shutdown-rw-unconnect-send
+bad: udp/connect-shutdown-w-send
+bad: udp/connect-shutdown-w-unconnect-send
+bad: udp/connect-wan-get-so-bindtodevice
+bad: udp/connect-wan-getsockname
+bad: udp/connect-wan-send-reconnect-loopback-send
+bad: udp/connect-wan-unconnect-rebind-any-getsockname
+bad: udp/connect-wan-unconnect-rebind-same-getsockname
+bad: udp/cross-netif-lan-send-loopback-recv
+bad: udp/cross-netif-loopback-send-lan-recv
+bad: udp/sendto-loopback-0-so-error
+bad: udp/trio-send-wrong-y-connect-poll
+bad: udp/trio-send-wrong-y-connect-recv
+bad: udp/trio-send-wrong-y-connect-send-right-x-recv
+bad: unix/bind-poll
+bad: unix/client-server-close-getpeername
+bad: unix/client-shutdown-rw-client-getpeername
+bad: unix/client-shutdown-rw-setsockopt-so-keepalive
+bad: unix/client-shutdown-rw-setsockopt-so-rcvbuf
+bad: unix/client-shutdown-rw-setsockopt-so-sndbuf
+bad: unix/poll
+bad: unix/server-client-close-getpeername
+bad: unix/socketpair-mutual-shutdown-r-client-poll
+bad: unix/socketpair-send-recv-waitall-signal
+bad: unix/socketpair-server-close-client-send

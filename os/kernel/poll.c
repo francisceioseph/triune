@@ -77,7 +77,7 @@ static word ready(word fd, word asked) {
         in = trace_readable(f->trace);
     if (in && f->readable)
         got = got + bits_of(asked, POLLIN, POLLRDNORM);
-    if (out && f->writable)
+    if (out && f->writable && got / POLLHUP % 2 == 0)
         got = got + bits_of(asked, POLLOUT, POLLWRNORM);
     return got;
 }
@@ -119,7 +119,10 @@ word sys_ppoll(void) {
                 count++;
         }
         if (count > 0 || (deadline >= 0 && sbi_time() >= deadline)) {
-            signal_resume();
+            /* A signal that only sigmask lets through acts before the call returns, and
+               signal_deliver puts the mask back. */
+            if (!interrupted())
+                signal_resume();
             if (copyout(p->space, fds, rec, 8 * n) < 0)
                 return -EFAULT;
             return count;

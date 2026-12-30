@@ -108,3 +108,27 @@ pid_t forkpty(int *master, char *name, const struct termios *t, const struct win
     }
     return pid;
 }
+
+/* The names as ptsname and ttyname give them, in a buffer of the caller's. */
+static int copy_name(const char *from, char *to, size_t size) {
+    return from == NULL ? errno : strlcpy(to, from, size) >= size ? ERANGE : 0;
+}
+
+int ptsname_r(int master, char *name, size_t size) {
+    int before = errno;
+    int e = copy_name(ptsname(master), name, size);
+    errno = before;
+    return e;
+}
+
+int ttyname_r(int fd, char *name, size_t size) {
+    int before = errno;
+    int e = copy_name(ttyname(fd), name, size);
+    errno = before;
+    return e;
+}
+
+char *ctermid(char *name) {
+    static char ours[L_ctermid];
+    return strcpy(name == NULL ? ours : name, "/dev/tty");
+}

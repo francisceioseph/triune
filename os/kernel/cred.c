@@ -142,6 +142,55 @@ word sys_getegid(void) {
     return myproc()->egid;
 }
 
+static word put_three(word a, word b, word c) {
+    word v[3] = {a, b, c};
+    tryte o[4];
+    for (word i = 0; i < 3; i++) {
+        set_octets(o, v[i], 4);
+        if (copyout(myproc()->space, arg(i), o, 4) < 0)
+            return -EFAULT;
+    }
+    return 0;
+}
+
+/* setresuid(real, effective, saved) and setresgid: −1 leaves one. Who is not root may
+   only choose among those that it has. */
+static word set_three(word *real, word *effective, word *saved) {
+    word *has[3] = {real, effective, saved};
+    word new[3];
+    for (word i = 0; i < 3; i++) {
+        new[i] = id_of(arg(i));
+        if (new[i] < -1)
+            return -EINVAL;
+        if (new[i] == -1)
+            new[i] = *has[i];
+        else if (myproc()->euid != 0 && new[i] != *real && new[i] != *effective && new[i] != *saved)
+            return -EPERM;
+    }
+    for (word i = 0; i < 3; i++)
+        *has[i] = new[i];
+    return 0;
+}
+
+word sys_setresuid(void) {
+    struct proc *p = myproc();
+    return set_three(&p->uid, &p->euid, &p->suid);
+}
+
+word sys_setresgid(void) {
+    struct proc *p = myproc();
+    return set_three(&p->gid, &p->egid, &p->sgid);
+}
+
+/* getresuid(real, effective, saved) and getresgid: writes each there. */
+word sys_getresuid(void) {
+    return put_three(myproc()->uid, myproc()->euid, myproc()->suid);
+}
+
+word sys_getresgid(void) {
+    return put_three(myproc()->gid, myproc()->egid, myproc()->sgid);
+}
+
 /* umask(mask): returns the last one. */
 word sys_umask(void) {
     struct proc *p = myproc();

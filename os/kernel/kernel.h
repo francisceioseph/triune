@@ -17,8 +17,8 @@ typedef __tryte tryte;
 #define NTHREAD 81                /* threads, of all processes */
 #define NHELD 3                   /* files that one call uses */
 #define NHART 9                   /* harts (spec §9.6) */
-#define NOFILE 32                 /* open files per process */
-#define NFILE 128                 /* open files in the system */
+#define NOFILE 81                 /* open files per process */
+#define NFILE 243                 /* open files in the system */
 /* Inodes in memory: one for each open file, one for the working directory
    of each process, one for each object, and some for the call that runs.
    Calls about files sleep only for the disk, and no other goes on meanwhile
@@ -108,6 +108,9 @@ typedef __tryte tryte;
 #define ENAMETOOLONG 36
 #define ELOOP 40
 #define ENOSYS 38
+#define EDEADLK 35
+#define ENOLCK 37
+#define EOVERFLOW 75
 #define ENOTEMPTY 39
 #define ENOTSOCK 88
 #define EDESTADDRREQ 89
@@ -339,6 +342,7 @@ struct thread {
     struct context ctx;
     struct hart *hart;            /* where it runs, or ran last */
     word claim;                   /* the time that it had, more for a nice one */
+    word cpu;                     /* the ticks that it ran */
     word reals;                   /* it uses the registers of real numbers, */
     word real[REALS];             /* which are here when they are not in the machine */
     word first;                   /* a0 of the call that runs, to start it again */
@@ -382,7 +386,6 @@ struct proc {
     word hart;                    /* where a thread of it ran last */
     word nice;                    /* −20 … 19: how little it wants the processor */
     struct file *ofile[NOFILE];
-    char cloexec[NOFILE];         /* close it when a program runs */
     struct inode *cwd;
     char name[16];
     word pgid, sid;               /* the process group and the session */
@@ -390,6 +393,8 @@ struct proc {
     word halted;                  /* a signal stopped it */
     word stopped;                 /* news for wait4: the signal that stopped it, −1 if it
                                      goes on again, or 0 */
+    char cloexec[NOFILE];         /* 1 to close a descriptor when a program runs, 2 in the
+                                     child of fork, or 3 for both */
     struct sent sent;
     word sighandler[NSIG], sigflags[NSIG], sigrestorer[NSIG], sigmask[NSIG];
     word alarm;                   /* when SIGALRM is due, in ticks, or 0 */
@@ -420,8 +425,10 @@ word kfork(word borrow, word stack);
 void give_back(struct proc *p);
 _Noreturn void kexit(word status);
 word kwait(word pid, word status_addr, word options);
+word kwaitid(word type, word id, word info, word options);
 word proc_count(void);
 word proc_ticks(struct proc *p);
+word thread_ticks(struct thread *t);
 word proc_table(word dst, word n, word *off);
 word kkill(word pid, word sig);
 extern word thread_top;
@@ -451,6 +458,7 @@ word reals_enter(struct thread *t);
 word interrupted(void);
 void signal_send(struct proc *p, word s);
 void signal_child(struct proc *p, word code, word status);
+word put_child(word addr, struct proc *c, word code, word status);
 word orphaned(word pgid, word sid);
 word group_in(word pgid, word sid);
 word signal_refused(word s);
@@ -606,6 +614,7 @@ word timespec_ticks(word addr, word *ticks, word since);
 #define T_DEV 3
 #define T_LINK 4                  /* a symbolic link: its data is the target */
 #define T_SOCKET 5                /* the name of a socket */
+#define T_FIFO 6                  /* the name of a pipe */
 #define DIRSIZ 255                /* octets of a name */
 #define NDIRECT 12
 #define ROOTINO 1                 /* the root directory's inode */
@@ -620,6 +629,8 @@ struct inode {
     word atime, mtime, ctime;     /* seconds since 1970 */
     word addrs[NDIRECT + 2];
     struct object *mapped;        /* the pages of it that are mapped, or NULL */
+    struct pipe *fifo;            /* of a T_FIFO that is open, or NULL */
+    struct inode *next;           /* in its list of fs.c */
 };
 void fsinit(void);
 struct inode *iget(word inum);
@@ -636,6 +647,7 @@ word diradd(struct inode *dp, const char *name, word inum);
 word dirset(struct inode *dp, word off, word inum);
 word dirremove(struct inode *dp, word off);
 void iread(struct inode *ip);
+word fs_room(word *of);
 word readtarget(struct inode *ip, char *target);
 word readi(struct inode *ip, word user, word dst, word off, word n);
 word writei(struct inode *ip, word user, word src, word off, word n);
@@ -688,6 +700,10 @@ struct file {
 };
 struct file *argfd(word n, word *pfd);
 word fdalloc(struct file *f);
+void fdclose(struct proc *p, word fd);
+char closing(int flags);
+word lock_call(struct file *f, word addr, word get, word wait, word of_file);
+void lock_drop(void *owner, struct inode *ip);
 word fdfree(void);
 void set_octets(tryte *dst, word v, word n);
 word octets_value(const tryte *src, word n);
@@ -700,11 +716,16 @@ struct file *filedup(struct file *f);
 void fileclose(struct file *f);
 word file_writing(struct inode *ip);
 word fileread(struct file *f, word dst, word n);
+word fileread_at(struct file *f, word dst, word n, word off);
+word filewrite_at(struct file *f, word src, word n, word off);
 word filewrite(struct file *f, word src, word n);
 
 /* pipe.c */
 word pipealloc(struct file **f0, struct file **f1);
 void pipeclose(struct pipe *pi, word writable);
+void pipe_open(struct pipe *pi, word readable, word writable);
+word pipe_meet(struct pipe *pi, word readable, word writable, word nonblock);
+word pipe_leave(struct pipe *pi, word readable, word writable);
 word piperead(struct pipe *pi, word dst, word n, word nonblock);
 word pipewrite(struct pipe *pi, word src, word n, word nonblock, word quiet);
 struct rights;

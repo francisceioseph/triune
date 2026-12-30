@@ -134,3 +134,8 @@ int unsetenv(const char *name) {
     }
     return 0;
 }
+
+/* As getenv, but not in a program that runs as another than who started it. */
+char *secure_getenv(const char *name) {
+    return getuid() != geteuid() || getgid() != getegid() ? NULL : getenv(name);
+}

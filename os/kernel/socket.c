@@ -17,6 +17,7 @@
 #define NAMEIN 16                 /* octets of a struct sockaddr_in */
 #define SOCK_NONBLOCK 2048
 #define SOCK_CLOEXEC 524288
+#define SOCK_CLOFORK 16777216
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2
@@ -26,6 +27,7 @@
 #define MSG_DONTWAIT 64
 #define MSG_NOSIGNAL 16384
 #define MSG_CMSG_CLOEXEC 1073741824
+#define MSG_CMSG_CLOFORK 536870912
 #define SOL_SOCKET 1
 #define SOL_TCP 6
 #define TCP_NODELAY 1
@@ -33,6 +35,18 @@
 #define SO_TYPE 3
 #define SO_ERROR 4
 #define SO_KEEPALIVE 9
+#define SO_OOBINLINE 10
+#define SO_DEBUG 1
+#define SO_DONTROUTE 5
+#define SO_BROADCAST 6
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_RCVLOWAT 18
+#define SO_SNDLOWAT 19
+#define SO_PROTOCOL 38
+#define SO_DOMAIN 39
+#define BUFFER 2100               /* octets on their way, at most, in a local stream */
+#define INET_BUFFER 8748          /* and in one of the network */
 #define SO_PEERCRED 17
 #define SO_ACCEPTCONN 30
 #define NRIGHTS 32                /* messages with descriptors, on their way */
@@ -46,6 +60,7 @@ struct socket {
     struct socket *queue, *next;
     struct pipe *in, *out;        /* NULL until it is connected */
     struct inode *ip;             /* the name it is bound to */
+    int options;                  /* those that change nothing, one in each bit */
     word pid, uid, gid;           /* of the other side; of itself while it listens */
     char name[SOCKPATH + 1];      /* the address, "" for none */
     char peer[SOCKPATH + 1];
@@ -184,7 +199,7 @@ static word socket_fd(struct socket *s, word flags) {
     if (fd < 0)
         fileclose(f);
     else
-        myproc()->cloexec[fd] = (char)(((int)flags & SOCK_CLOEXEC) != 0);
+        myproc()->cloexec[fd] = closing((int)flags);
     return fd;
 }
 
@@ -193,14 +208,14 @@ static word socket_fd(struct socket *s, word flags) {
 static word is_known(void) {
     if (arg(0) != AF_UNIX)
         return -EAFNOSUPPORT;
-    int type = (int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    int type = (int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC | SOCK_CLOFORK);
     if (type != SOCK_STREAM)
         return -ESOCKTNOSUPPORT;
     return arg(2) == 0 ? 0 : -EPROTONOSUPPORT;
 }
 
 static word inet_new_socket(void) {
-    word type = (word)((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC));
+    word type = (word)((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC | SOCK_CLOFORK));
     if (type != SOCK_STREAM && type != SOCK_DGRAM)
         return -ESOCKTNOSUPPORT;
     struct socket *s = socket_new();
@@ -359,8 +374,10 @@ word sys_listen(void) {
     word most = arg(1) < 1 ? 1 : arg(1) > MAXQUEUE ? MAXQUEUE : arg(1);
     if (s->inet != NULL)
         return inet_listen(s->inet, most);
-    if (s->ip == NULL || s->in != NULL)
+    if (s->in != NULL)
         return -EINVAL;
+    if (s->ip == NULL)
+        return -EDESTADDRREQ;
     s->most = most;
     s->listening = 1;
     credentials(s, myproc());
@@ -384,6 +401,10 @@ word sys_connect(void) {
         return err;
     if (s->inet != NULL) {
         word host, port;
+        tryte family[2];
+        if (arg(2) >= 2 && copyin(myproc()->space, family, arg(1), 2) == 0 && family[0] == AF_UNSPEC
+            && family[1] == 0)
+            return inet_disconnect(s->inet);
         err = get_inet(arg(1), arg(2), &host, &port);
         return err < 0 ? err : inet_connect(s->inet, host, port, f->nonblock);
     }
@@ -394,7 +415,7 @@ word sys_connect(void) {
     if (s->in != NULL)
         return -EISCONN;
     if (s->listening)
-        return -EINVAL;
+        return -EOPNOTSUPP;
     struct inode *ip = namei(NULL, name, 1, &err);
     if (ip == NULL)
         return err;
@@ -486,7 +507,7 @@ word sys_accept4(void) {
     struct socket *s = argsocket(&f, &err);
     if (s == NULL)
         return err;
-    if (((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) != 0)
+    if (((int)arg(1) & ~(SOCK_NONBLOCK | SOCK_CLOEXEC | SOCK_CLOFORK)) != 0)
         return -EINVAL;
     if (s->inet != NULL)
         return inet_accept(s->inet, f->nonblock, arg(1));
@@ -547,6 +568,14 @@ word sys_getpeername(void) {
     return name_of(1);
 }
 
+/* The options that a program may set and that change nothing here: their bit, or 0. */
+static int bit_of(word option) {
+    return option == SO_DEBUG || option == SO_REUSEADDR || option == SO_DONTROUTE
+                   || option == SO_BROADCAST || option == SO_KEEPALIVE || option == SO_OOBINLINE
+               ? 1 << (int)option
+               : 0;
+}
+
 /* getsockopt(fd, level, option, buffer): one int, or three for SO_PEERCRED: the
    process, the user and the group of the other side. */
 word sys_getsockopt(void) {
@@ -577,7 +606,17 @@ word sys_getsockopt(void) {
         set_octets(out + 4, s->uid, 4);
         set_octets(out + 8, s->gid, 4);
         n = 12;
-    } else
+    } else if (bit_of(arg(2)) != 0)
+        set_octets(out, (word)((s->options & bit_of(arg(2))) != 0), 4);
+    else if (arg(2) == SO_SNDBUF || arg(2) == SO_RCVBUF)
+        set_octets(out, c != NULL ? (word)INET_BUFFER : (word)BUFFER, 4);
+    else if (arg(2) == SO_RCVLOWAT || arg(2) == SO_SNDLOWAT)
+        set_octets(out, 1, 4);
+    else if (arg(2) == SO_DOMAIN)
+        set_octets(out, c != NULL ? (word)AF_INET : (word)AF_UNIX, 4);
+    else if (arg(2) == SO_PROTOCOL)
+        set_octets(out, c != NULL ? c->protocol : 0, 4);
+    else
         return -ENOPROTOOPT;
     return copyout(myproc()->space, arg(3), out, n) < 0 ? -EFAULT : 0;
 }
@@ -591,8 +630,13 @@ word sys_setsockopt(void) {
     if (s == NULL)
         return err;
     struct inet *c = s->inet;
-    if (arg(1) == SOL_SOCKET && (arg(2) == SO_REUSEADDR || arg(2) == SO_KEEPALIVE))
+    /* A program asks for buffers of a size, and gets those that there are. */
+    if (arg(1) == SOL_SOCKET && (arg(2) == SO_SNDBUF || arg(2) == SO_RCVBUF))
+        return arg(3) <= 0 ? -EINVAL : 0;
+    if (arg(1) == SOL_SOCKET && bit_of(arg(2)) != 0) {
+        s->options = arg(3) != 0 ? s->options | bit_of(arg(2)) : s->options & ~bit_of(arg(2));
         return 0;
+    }
     if (c == NULL || c->protocol != P_TCP || arg(1) != SOL_TCP || arg(2) != TCP_NODELAY)
         return -ENOPROTOOPT;
     c->prompt = (word)(arg(3) != 0);
@@ -796,7 +840,7 @@ word sys_recvmsg(void) {
     if (s == NULL)
         return err;
     int flags = (int)arg(2);
-    if (flags & ~(MSG_DONTWAIT | MSG_PEEK | MSG_CMSG_CLOEXEC))
+    if (flags & ~(MSG_DONTWAIT | MSG_PEEK | MSG_CMSG_CLOEXEC | MSG_CMSG_CLOFORK))
         return -EOPNOTSUPP;
     struct proc *p = myproc();
     struct message m;
@@ -829,7 +873,7 @@ word sys_recvmsg(void) {
             if (fd < 0)
                 break;
             filedup(r->files[i]);
-            p->cloexec[fd] = (char)((flags & MSG_CMSG_CLOEXEC) != 0);
+            p->cloexec[fd] = (char)((flags & MSG_CMSG_CLOEXEC ? 1 : 0) + (flags & MSG_CMSG_CLOFORK ? 2 : 0));
             set_octets(fds + 4 * i, fd, 4);
             m.count = i + 1;
         }

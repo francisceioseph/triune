@@ -21,6 +21,8 @@ struct __thread {
     void *arg;
     void *result;
     struct __cleanup *cleanup;
+    int flags;                    /* of <fenv.h> */
+    void *locale;                 /* of uselocale, or NULL */
     struct __thread *next;        /* of the detached ones that have ended */
     char *map;                    /* its memory: a page to run into, the stack, this */
     word size;

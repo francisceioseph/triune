@@ -177,26 +177,53 @@ fn real_literal(s: &str) -> Option<core::result::Result<(f64, Ty), String>> {
     )
 }
 
-/// The value of a hexadecimal floating constant without its `0x`, if it has
-/// at most `bits` bits, or 64 of which the excess is 0.
+/// The value of a hexadecimal floating constant without its `0x`, rounded to the
+/// nearest number of `bits` bits, and of two to the even one (C11 §6.4.4.2).
 fn hex_value(s: &str, bits: u32) -> Option<f64> {
     let (digits, exponent) = s.split_once('p')?;
-    let mut e: i32 = exponent.parse().ok()?;
+    let mut e: i64 = exponent.parse().ok()?;
     let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
-    let m = u64::from_str_radix(&format!("{whole}{part}"), 16).ok()?;
-    e = e.checked_sub(4 * i32::try_from(part.len()).ok()?)?;
+    if whole.len() + part.len() == 0 {
+        return None;
+    }
+    // The first 60 bits that count, and whether anything after them is not 0.
+    let (mut m, mut rest) = (0u64, false);
+    e -= 4 * i64::try_from(part.len()).ok()?;
+    for c in whole.chars().chain(part.chars()) {
+        let digit = c.to_digit(16)?;
+        if m >> 56 == 0 {
+            m = m << 4 | u64::from(digit);
+        } else {
+            rest |= digit != 0;
+            e += 4;
+        }
+    }
     if m == 0 {
         return Some(0.0);
     }
-    let zeros = m.trailing_zeros();
-    let m = m >> zeros;
-    e += i32::try_from(zeros).ok()?;
-    if 64 - m.leading_zeros() > bits {
-        return None;
+    // The smallest numbers have fewer bits.
+    let least: i64 = if bits == 24 { -149 } else { -1074 };
+    let length = 64 - i64::from(m.leading_zeros());
+    let drop = (length - i64::from(bits)).max(least - e).max(0);
+    if drop > 63 {
+        return Some(0.0);
     }
+    let half = if drop == 0 { 0 } else { 1u64 << (drop - 1) };
+    let below = m & ((1u64 << drop) - 1);
+    m >>= drop;
+    if below > half || (drop > 0 && below == half && (rest || m & 1 == 1)) {
+        m += 1;
+    }
+    e += drop;
     // Exact, and in two steps so that no power leaves the range alone.
+    let e = i32::try_from(e.clamp(-1100, 1100)).ok()?;
     #[allow(clippy::cast_precision_loss)]
-    Some(m as f64 * 2f64.powi(e / 2) * 2f64.powi(e - e / 2))
+    let v = m as f64 * 2f64.powi(e / 2) * 2f64.powi(e - e / 2);
+    Some(if bits == 24 && v > f64::from(f32::MAX) {
+        f64::INFINITY
+    } else {
+        v
+    })
 }
 
 /// What an ordinary identifier names in a scope.

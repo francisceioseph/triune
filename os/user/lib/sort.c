@@ -1,18 +1,20 @@
 /* sort.c: sorting, searching, and the numbers of <stdlib.h>. */
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 /* Moves the element k of n down the heap at base until none under it is
    greater. */
-static void sink(char *base, size_t k, size_t n, size_t size, int (*order)(const void *, const void *)) {
+static void sink(char *base, size_t k, size_t n, size_t size, int (*order)(const void *, const void *, void *), void *arg) {
     for (;;) {
         size_t child = 2 * k + 1;
         if (child >= n)
             return;
-        if (child + 1 < n && order(base + child * size, base + (child + 1) * size) < 0)
+        if (child + 1 < n && order(base + child * size, base + (child + 1) * size, arg) < 0)
             child++;
         char *a = base + k * size, *b = base + child * size;
-        if (order(a, b) >= 0)
+        if (order(a, b, arg) >= 0)
             return;
         for (size_t i = 0; i < size; i++) {
             char c = a[i];
@@ -24,10 +26,11 @@ static void sink(char *base, size_t k, size_t n, size_t size, int (*order)(const
 }
 
 /* By a heap: no order of the elements makes it slow, and it needs no memory. */
-void qsort(void *base, size_t n, size_t size, int (*order)(const void *a, const void *b)) {
+void qsort_r(void *base, size_t n, size_t size,
+             int (*order)(const void *a, const void *b, void *arg), void *arg) {
     char *p = base;
     for (size_t k = n / 2; k > 0; k--)
-        sink(p, k - 1, n, size, order);
+        sink(p, k - 1, n, size, order, arg);
     for (size_t m = n; m > 1; m--) {
         char *last = p + (m - 1) * size;
         for (size_t i = 0; i < size; i++) {
@@ -35,8 +38,14 @@ void qsort(void *base, size_t n, size_t size, int (*order)(const void *a, const 
             p[i] = last[i];
             last[i] = c;
         }
-        sink(p, 0, m - 1, size, order);
+        sink(p, 0, m - 1, size, order, arg);
     }
+}
+
+/* The order of qsort takes no third argument, and one more does it no harm (spec
+   §11.4): it is in a register that the function does not read. */
+void qsort(void *base, size_t n, size_t size, int (*order)(const void *a, const void *b)) {
+    qsort_r(base, n, size, (int (*)(const void *, const void *, void *))order, NULL);
 }
 
 void *bsearch(const void *key, const void *base, size_t n, size_t size,
@@ -104,4 +113,38 @@ int rand(void) {
 
 void srand(unsigned int n) {
     seed = (long)(n % 2147483646) + 1;
+}
+
+lldiv_t lldiv(long long a, long long b) {
+    lldiv_t d;
+    d.quot = a / b;
+    d.rem = a % b;
+    return d;
+}
+
+intmax_t imaxabs(intmax_t n) {
+    return n < 0 ? -n : n;
+}
+
+imaxdiv_t imaxdiv(intmax_t a, intmax_t b) {
+    imaxdiv_t d;
+    d.quot = a / b;
+    d.rem = a % b;
+    return d;
+}
+
+intmax_t strtoimax(const char *s, char **end, int base) {
+    return strtol(s, end, base);
+}
+
+uintmax_t strtoumax(const char *s, char **end, int base) {
+    return strtoul(s, end, base);
+}
+
+intmax_t wcstoimax(const wchar_t *s, wchar_t **end, int base) {
+    return wcstol(s, end, base);
+}
+
+uintmax_t wcstoumax(const wchar_t *s, wchar_t **end, int base) {
+    return wcstoul(s, end, base);
 }

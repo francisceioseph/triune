@@ -1,0 +1,17 @@
+p|
+q|
+script
+prw-r--r--
+prw-------
+a fifo
+not a file
+none
+./p
+./q
+through it
+got one
+got two
+there is one
+no mode
+script
+status 0

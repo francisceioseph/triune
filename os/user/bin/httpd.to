@@ -156,8 +156,8 @@ class Exchange {
                 }
                 return;
             }
-            // Reading a device or a socket could wait for ever.
-            if (st.isDevice || st.isSocket) {
+            // Reading a device, a socket or a fifo could wait for ever.
+            if (st.isDevice || st.isSocket || st.isFifo) {
                 try self.fail(403);
                 return;
             }

@@ -30,19 +30,22 @@ cimport "sys/trace.h";
 // and for the result: n a number, d a descriptor, o octal, x an address, s a path, b
 // what was read or written, g a signal.
 private func known(_ number: int) -> const char * {
-    const char *calls[97] = {
-        c"17 getcwd xnn", c"23 dup dd", c"24 dup3 ddod", c"25 fcntl dnnn", c"29 ioctl dxxn", c"34 mkdirat dson",
-        c"35 unlinkat dson", c"36 symlinkat sdsn", c"37 linkat dsdson", c"38 renameat dsdsn", c"46 ftruncate dnn",
+    const char *calls[110] = {
+        c"17 getcwd xnn", c"23 dup dd", c"24 dup3 ddod", c"25 fcntl dnnn", c"29 ioctl dxxn", c"33 mknodat dsonn", c"34 mkdirat dson",
+        c"35 unlinkat dson", c"36 symlinkat sdsn", c"37 linkat dsdson", c"38 renameat dsdsn", c"43 statfs sxn", c"44 fstatfs dxn",
+        c"46 ftruncate dnn",
         c"48 faccessat dson", c"49 chdir sn", c"50 fchdir dn", c"52 fchmod don", c"53 fchmodat dson",
         c"54 fchownat dsnnon", c"55 fchown dnnn", c"56 openat dsood", c"57 close dn", c"58 vhangup n", c"59 pipe2 xon",
-        c"61 getdents64 dxnn", c"62 lseek dnnn", c"63 read dbnn", c"64 write dbnn", c"73 ppoll xnxxn",
+        c"61 getdents64 dxnn", c"62 lseek dnnn", c"63 read dbnn", c"64 write dbnn", c"67 pread64 dbnnn", c"68 pwrite64 dbnnn",
+        c"73 ppoll xnxxn",
         c"78 readlinkat dsxnn", c"79 newfstatat dsxon", c"80 fstat dxn", c"81 sync n", c"82 fsync dn",
-        c"83 fdatasync dn", c"88 utimensat dsxon", c"93 exit nn", c"94 exit_group nn", c"96 set_tid_address xn",
-        c"98 futex xnnxn", c"101 nanosleep xxn", c"103 setitimer nxxn", c"113 clock_gettime nxn",
+        c"83 fdatasync dn", c"88 utimensat dsxon", c"93 exit nn", c"94 exit_group nn", c"95 waitid nnxon", c"96 set_tid_address xn",
+        c"98 futex xnnxn", c"101 nanosleep xxn", c"103 setitimer nxxn", c"112 clock_settime nxn", c"113 clock_gettime nxn", c"114 clock_getres nxn",
         c"123 sched_getaffinity nnxn", c"124 sched_yield n", c"129 kill ngn", c"131 tgkill nngn",
         c"132 sigaltstack xxn", c"133 rt_sigsuspend xnn", c"134 rt_sigaction gxxnn", c"135 rt_sigprocmask nxxnn",
         c"136 rt_sigpending xnn", c"137 rt_sigtimedwait xxxnn", c"139 rt_sigreturn n", c"140 setpriority nnnn",
         c"141 getpriority nnn", c"143 setregid nnn", c"144 setgid nn", c"145 setreuid nnn", c"146 setuid nn",
+        c"147 setresuid nnnn", c"148 getresuid xxxn", c"149 setresgid nnnn", c"150 getresgid xxxn",
         c"154 setpgid nnn", c"155 getpgid nn", c"156 getsid nn", c"157 setsid n", c"158 getgroups nxn", c"159 setgroups nxn",
         c"160 uname xn",
         c"165 getrusage nxn", c"166 umask oo", c"172 getpid n", c"173 getppid n", c"174 getuid n",
@@ -53,7 +56,7 @@ private func known(_ number: int) -> const char * {
         c"220 clone oxxxxn", c"221 execve sxxn", c"222 mmap xnoodx", c"226 mprotect xnon", c"227 msync xnon",
         c"242 accept4 dxxod", c"260 wait4 nxoxn", c"439 faccessat2 dsoon"
     };
-    for (int i = 0; i < 94; i++) {
+    for (int i = 0; i < 107; i++) {
         if (atoi(calls[i]) == number) {
             return strchr(calls[i], ' ') + 1;
         }

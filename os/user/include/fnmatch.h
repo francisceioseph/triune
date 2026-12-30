@@ -9,4 +9,6 @@
    only without FNM_PATHNAME, and a '.' that begins the string, or with
    FNM_PATHNAME a part of the path, only without FNM_PERIOD. */
 int fnmatch(const char *pattern, const char *string, int flags);
+#define FNM_CASEFOLD 16           /* letters match whatever their case */
+#define FNM_IGNORECASE FNM_CASEFOLD
 #endif

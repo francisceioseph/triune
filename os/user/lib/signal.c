@@ -1,6 +1,8 @@
 /* signal.c: signals and process groups (ADR-0045), and sessions (ADR-0088). */
 #include <errno.h>
+#include <setjmp.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -241,4 +243,27 @@ pid_t tcgetsid(int fd) {
     if (ret(__syscall(29, fd, TIOCGSID, (word)&sid, 0, 0)) < 0)
         return -1;
     return (pid_t)sid;
+}
+
+/* Of sigsetjmp, before setjmp, and siglongjmp. */
+void __keep_signals(sigjmp_buf env, int save) {
+    env->saved = save;
+    if (save)
+        sigprocmask(SIG_BLOCK, NULL, &env->signals);
+}
+
+_Noreturn void siglongjmp(sigjmp_buf env, int value) {
+    if (env->saved)
+        sigprocmask(SIG_SETMASK, &env->signals, NULL);
+    longjmp(env, value);
+}
+
+void psignal(int sig, const char *s) {
+    if (s != NULL && *s != 0)
+        fprintf(stderr, "%s: ", s);
+    fprintf(stderr, "%s\n", strsignal(sig));
+}
+
+void psiginfo(const siginfo_t *info, const char *s) {
+    psignal(info->si_signo, s);
 }

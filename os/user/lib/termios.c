@@ -42,14 +42,46 @@ void cfmakeraw(struct termios *t) {
     t->c_cc[VTIME] = 0;
 }
 
+#define SPEED 017                 /* the bits of c_cflag */
+
 speed_t cfgetispeed(const struct termios *t) {
-    (void)t;
-    return B38400;
+    return t->c_cflag & SPEED;
 }
 
 speed_t cfgetospeed(const struct termios *t) {
-    (void)t;
-    return B38400;
+    return t->c_cflag & SPEED;
+}
+
+int cfsetospeed(struct termios *t, speed_t speed) {
+    if (speed > B38400) {
+        errno = EINVAL;
+        return -1;
+    }
+    t->c_cflag = (t->c_cflag & ~(tcflag_t)SPEED) | speed;
+    return 0;
+}
+
+/* B0 is the speed of the other way. */
+int cfsetispeed(struct termios *t, speed_t speed) {
+    return speed == B0 ? 0 : cfsetospeed(t, speed);
+}
+
+int tcdrain(int fd) {
+    struct termios t;
+    return tcgetattr(fd, &t);
+}
+
+int tcsendbreak(int fd, int time) {
+    (void)time;
+    return tcdrain(fd);
+}
+
+int tcgetwinsize(int fd, struct winsize *size) {
+    return ioctl(fd, TIOCGWINSZ, size);
+}
+
+int tcsetwinsize(int fd, const struct winsize *size) {
+    return ioctl(fd, TIOCSWINSZ, (void *)size);
 }
 
 int isatty(int fd) {

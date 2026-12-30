@@ -2,6 +2,7 @@
 #ifndef _LOCALE_H
 #define _LOCALE_H
 #include <stddef.h>
+#include <sys/locale_t.h>
 #define LC_CTYPE 0
 #define LC_NUMERIC 1
 #define LC_TIME 2
@@ -24,4 +25,17 @@ struct lconv {
    the answer is NULL. */
 char *setlocale(int category, const char *name);
 struct lconv *localeconv(void);
+#define LC_CTYPE_MASK 1
+#define LC_NUMERIC_MASK 2
+#define LC_TIME_MASK 4
+#define LC_COLLATE_MASK 8
+#define LC_MONETARY_MASK 16
+#define LC_MESSAGES_MASK 32
+#define LC_ALL_MASK 63
+#define LC_GLOBAL_LOCALE ((locale_t)-1)
+locale_t newlocale(int mask, const char *name, locale_t base);
+locale_t duplocale(locale_t l);
+void freelocale(locale_t l);
+locale_t uselocale(locale_t l);
+const char *getlocalename_l(int category, locale_t l);
 #endif

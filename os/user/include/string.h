@@ -2,6 +2,7 @@
 #ifndef _STRING_H
 #define _STRING_H
 #include <stddef.h>
+#include <sys/locale_t.h>
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
@@ -36,4 +37,8 @@ int memcmp(const void *a, const void *b, size_t n);
 void *memchr(const void *p, int c, size_t n);
 void *memccpy(void *dst, const void *src, int c, size_t n);
 void *memmem(const void *p, size_t n, const void *part, size_t m);
+/* There is one locale (<locale.h>). */
+int strcoll_l(const char *a, const char *b, locale_t l);
+size_t strxfrm_l(char *dst, const char *src, size_t n, locale_t l);
+char *strerror_l(int err, locale_t l);
 #endif

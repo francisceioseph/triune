@@ -1,0 +1,55 @@
+// mkfifo: makes fifos, pipes with a name, through which programs that do not know
+// each other send octets. -m gives them a mode, in octal.
+module Mkfifo;
+
+import System;
+
+// The mode that text says, or -1.
+func modeOf(_ text: TOString) -> int {
+    int mode = 0;
+    for (int i = 0; i < text.length(); i++) {
+        int d = text.octet(at: i) - '0';
+        if (d < 0 || d > 7 || mode > 0777) {
+            return -1;
+        }
+        mode = mode * 8 + d;
+    }
+    return text.length() == 0 ? -1 : mode;
+}
+
+func main(argc: int, argv: char **) -> int {
+    TOOptions options = TOOptions(argc: argc, argv: argv, letters: "m:");
+    int mode = 0666;
+    bool chosen = false;
+    for (int c = options.next(); c != 0; c = options.next()) {
+        if (c != 'm') {
+            return usage("mkfifo [-m MODE] FIFO...");
+        }
+        mode = modeOf(options.value());
+        chosen = true;
+        if (mode < 0) {
+            try? TOFile.standardError().write("mkfifo: not an octal mode: ".appending(options.value()).appending("\n"));
+            return 2;
+        }
+    }
+    TOArray<TOString> args = options.rest();
+    if (args.count() == 0) {
+        return usage("mkfifo [-m MODE] FIFO...");
+    }
+    int status = 0;
+    for (int i = 0; i < args.count(); i++) {
+        TOString path = args.at(i);
+        do {
+            if (mkfifo(path.cString(), (mode_t)mode) < 0) {
+                throw TOSystemError(code: errno, name: path);
+            }
+            if (chosen) {
+                try TOFile.setMode(mode, of: path);
+            }
+        } catch let e {
+            e.report(program: "mkfifo");
+            status = 1;
+        }
+    }
+    return status;
+}

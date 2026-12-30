@@ -493,8 +493,10 @@ static unsigned long mantissa(double x, int *e) {
 }
 
 double fma(double x, double y, double z) {
-    if (magnitude(x) >= INFINITE || magnitude(y) >= INFINITE || x == 0 || y == 0)
-        return x * y + z;
+    if (magnitude(x) >= INFINITE || magnitude(y) >= INFINITE || x == 0 || y == 0) {
+        double p = x * y, r = p + z;
+        return !isnan(x) && !isnan(y) && (isnan(p) || (isnan(r) && !isnan(z))) ? outside() : r;
+    }
     if (magnitude(z) >= INFINITE)
         return z; /* even if x * y alone were too large */
     int ex, ey, ez, neg = negative(x) != negative(y);
@@ -894,6 +896,8 @@ double pow(double x, double y) {
         return NAN;
     double a = fabs(x);
     int kind = parity(y), neg = negative(x) && kind == 1;
+    if (a == 0 && y == -HUGE_VAL)
+        return too_large(0);
     if (magnitude(y) == INFINITE)
         return a == 1 ? 1 : (a > 1) == (y > 0) ? HUGE_VAL : 0;
     if (a == 0) {
@@ -1453,11 +1457,15 @@ float modff(float x, float *w) {
 }
 
 float fmaf(float x, float y, float z) {
+    if ((fabs(x) == HUGE_VAL && y == 0) || (x == 0 && fabs(y) == HUGE_VAL))
+        return (float)outside();
     /* The product is exact. If the sum is not, its last bit is made odd: a
        double has enough bits that the float is then rounded once. */
     double l, s = sum((double)x * y, z, &l);
     if (magnitude(s) < INFINITE && l != 0 && !(bits(s) & 1))
         s = real(negative(l) == negative(s) ? bits(s) + 1 : bits(s) - 1);
+    if (isnan(s) && !isnan(x) && !isnan(y) && !isnan(z))
+        return (float)outside();  /* infinity less infinity */
     return narrow(s);
 }
 

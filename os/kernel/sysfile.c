@@ -17,6 +17,7 @@
 #define O_DIRECTORY 65536
 #define O_NOFOLLOW 131072
 #define O_CLOEXEC 524288          /* 02000000 */
+#define O_CLOFORK 16777216        /* 0100000000 */
 #define AT_SYMLINK_FOLLOW 1024
 #define F_DUPFD 0
 #define F_GETFD 1
@@ -24,7 +25,15 @@
 #define F_GETFL 3
 #define F_SETFL 4
 #define F_DUPFD_CLOEXEC 1030
+#define F_DUPFD_CLOFORK 1031
 #define FD_CLOEXEC 1
+#define FD_CLOFORK 2
+#define F_GETLK 5
+#define F_SETLK 6
+#define F_SETLKW 7
+#define F_OFD_GETLK 36
+#define F_OFD_SETLK 37
+#define F_OFD_SETLKW 38
 #define AT_EACCESS 512
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -33,7 +42,8 @@
 #define S_IFREG 32768             /* 0100000 */
 #define S_IFCHR 8192              /* 0020000 */
 #define S_IFLNK 40960             /* 0120000 */
-#define S_IFIFO 4480              /* 0010600 */
+#define S_IFIFO 4096              /* 0010000 */
+#define S_IFMT 61440              /* 0170000 */
 #define S_IFSOCK 49152            /* 0140000 */
 
 static char path[MAXPATH];
@@ -87,13 +97,27 @@ word fdfree(void) {
     return -EMFILE;
 }
 
+/* Closes descriptor fd of p. The process has no lock on the file any more, even if it
+   has it open in another way: so POSIX wants it. */
+void fdclose(struct proc *p, word fd) {
+    struct file *f = p->ofile[fd];
+    p->ofile[fd] = NULL;
+    if (f->type == FD_INODE)
+        lock_drop(p, f->ip);
+    fileclose(f);
+}
+
+/* What p->cloexec holds for the flags of an open. */
+char closing(int flags) {
+    return (char)(((flags & O_CLOEXEC) != 0 ? FD_CLOEXEC : 0)
+                  + ((flags & O_CLOFORK) != 0 ? FD_CLOFORK : 0));
+}
+
 /* execve: closes the descriptors with O_CLOEXEC. */
 void close_on_exec(struct proc *p) {
     for (word fd = 0; fd < NOFILE; fd++) {
-        if (p->ofile[fd] != NULL && p->cloexec[fd]) {
-            fileclose(p->ofile[fd]);
-            p->ofile[fd] = NULL;
-        }
+        if (p->ofile[fd] != NULL && ((int)p->cloexec[fd] & FD_CLOEXEC))
+            fdclose(p, fd);
     }
 }
 
@@ -145,13 +169,35 @@ word sys_write(void) {
     return filewrite(f, arg(1), arg(2));
 }
 
+/* pread(fd, buffer, n, offset) and pwrite: at that octet of a file, and the place of
+   the descriptor stays. */
+static word at_offset(word writing) {
+    struct file *f = argfd(0, NULL);
+    if (f == NULL || !(writing ? f->writable : f->readable))
+        return -EBADF;
+    if (f->type == FD_DEVICE && f->ip->major == NULL_MAJOR)
+        return writing ? arg(2) : 0;
+    if (f->type != FD_INODE)
+        return -ESPIPE;
+    if (arg(2) < 0 || arg(3) < 0)
+        return -EINVAL;
+    return writing ? filewrite_at(f, arg(1), arg(2), arg(3)) : fileread_at(f, arg(1), arg(2), arg(3));
+}
+
+word sys_pread(void) {
+    return at_offset(0);
+}
+
+word sys_pwrite(void) {
+    return at_offset(1);
+}
+
 word sys_close(void) {
     word fd;
     struct file *f = argfd(0, &fd);
     if (f == NULL)
         return -EBADF;
-    myproc()->ofile[fd] = NULL;
-    fileclose(f);
+    fdclose(myproc(), fd);
     return 0;
 }
 
@@ -170,13 +216,16 @@ word sys_dup3(void) {
     word to = arg(1);
     if (f == NULL)
         return -EBADF;
-    if (to < 0 || to >= NOFILE || to == arg(0) || (arg(2) != 0 && arg(2) != O_CLOEXEC))
+    if (to < 0 || to >= NOFILE)
+        return -EBADF;
+    if (to == arg(0) || ((int)arg(2) & ~(O_CLOEXEC | O_CLOFORK)) != 0)
         return -EINVAL;
     struct proc *p = myproc();
+    filedup(f);
     if (p->ofile[to] != NULL)
-        fileclose(p->ofile[to]);
-    p->ofile[to] = filedup(f);
-    p->cloexec[to] = (char)(arg(2) != 0);
+        fdclose(p, to);
+    p->ofile[to] = f;
+    p->cloexec[to] = closing((int)arg(2));
     return to;
 }
 
@@ -188,22 +237,27 @@ word sys_fcntl(void) {
         return -EBADF;
     struct proc *p = myproc();
     word value = arg(2);
-    if (arg(1) == F_DUPFD || arg(1) == F_DUPFD_CLOEXEC) {
+    if (arg(1) == F_DUPFD || arg(1) == F_DUPFD_CLOEXEC || arg(1) == F_DUPFD_CLOFORK) {
         if (value < 0 || value >= NOFILE)
             return -EINVAL;
         word to = fdalloc_from(f, value);
         if (to >= 0) {
             filedup(f);
-            p->cloexec[to] = (char)(arg(1) == F_DUPFD_CLOEXEC);
+            p->cloexec[to] = (char)(arg(1) == F_DUPFD_CLOEXEC   ? FD_CLOEXEC
+                                    : arg(1) == F_DUPFD_CLOFORK ? FD_CLOFORK : 0);
         }
         return to;
     }
     if (arg(1) == F_GETFD)
         return (word)p->cloexec[fd];
     if (arg(1) == F_SETFD) {
-        p->cloexec[fd] = (char)((int)value & FD_CLOEXEC);
+        p->cloexec[fd] = (char)((int)value & (FD_CLOEXEC | FD_CLOFORK));
         return 0;
     }
+    if (arg(1) >= F_GETLK && arg(1) <= F_SETLKW)
+        return lock_call(f, value, (word)(arg(1) == F_GETLK), (word)(arg(1) == F_SETLKW), 0);
+    if (arg(1) >= F_OFD_GETLK && arg(1) <= F_OFD_SETLKW)
+        return lock_call(f, value, (word)(arg(1) == F_OFD_GETLK), (word)(arg(1) == F_OFD_SETLKW), 1);
     if (arg(1) == F_GETFL) {
         word mode = !f->writable ? 0 : f->readable ? (word)O_RDWR : (word)O_WRONLY;
         return mode + f->append * O_APPEND + f->nonblock * O_NONBLOCK;
@@ -394,6 +448,12 @@ static word open_path(int flags, word perm) {
         iput(ip);
         return there;
     }
+    if (ip->type == T_FIFO && ip->fifo == NULL && (ip->fifo = pipenew()) == NULL) {
+        myproc()->ofile[fd] = NULL;
+        fileclose(f);
+        iput(ip);
+        return -ENOMEM;
+    }
     f->type = FD_INODE;
     if (ip->type == T_DEV) {
         f->type = FD_DEVICE;
@@ -402,13 +462,18 @@ static word open_path(int flags, word perm) {
     f->ip = ip;
     f->readable = (word)(mode != O_WRONLY);
     f->writable = (word)(mode == O_WRONLY || mode == O_RDWR);
+    if (ip->type == T_FIFO) {     /* sys_openat waits for the other end */
+        f->type = FD_PIPE;
+        f->pipe = ip->fifo;
+        pipe_open(f->pipe, f->readable, f->writable);
+    }
     if ((flags & O_TRUNC) && ip->type == T_FILE && f->writable) {
         written(ip);
         itrunc(ip);
     }
     f->append = (word)((flags & O_APPEND) != 0);
     f->nonblock = (word)((flags & O_NONBLOCK) != 0);
-    myproc()->cloexec[fd] = (char)((flags & O_CLOEXEC) != 0);
+    myproc()->cloexec[fd] = closing(flags);
     return fd;
 }
 
@@ -418,13 +483,38 @@ word sys_openat(void) {
         return r;
     int flags = (int)arg(2);
     if ((flags & (O_CREAT | O_TRUNC)) == 0)
-        return open_path(flags, 0);
-    r = begin_op();
-    if (r == 0) {
+        r = open_path(flags, 0);
+    else if ((r = begin_op()) == 0) {
         r = open_path(flags, arg(3));
         end_op();
     }
-    return r;
+    if (r < 0 || myproc()->ofile[r]->type != FD_PIPE)
+        return r;
+    /* A fifo waits for its other end, and not in the middle of a step of the journal. */
+    struct file *f = filedup(myproc()->ofile[r]);
+    word err = pipe_meet(f->pipe, f->readable, f->writable, f->nonblock);
+    if (err < 0 && myproc()->ofile[r] == f)
+        fdclose(myproc(), r);
+    fileclose(f);
+    return err < 0 ? err : r;
+}
+
+/* mknodat(dirfd, path, mode, device): a fifo, or an empty file. The devices are made
+   with the disk. */
+word sys_mknodat(void) {
+    word r = argpath(0, 1);
+    if (r < 0)
+        return r;
+    word kind = (word)((int)arg(2) & S_IFMT);
+    if (kind != 0 && kind != S_IFREG && kind != S_IFIFO)
+        return kind == S_IFCHR ? -EPERM : -EINVAL;
+    word err = 0;
+    struct inode *ip = create(path, kind == S_IFIFO ? T_FIFO : T_FILE, (word)((int)arg(2) & 4095), 1,
+                              0, NULL, &err);
+    if (ip == NULL)
+        return err;
+    iput(ip);
+    return 0;
 }
 
 word sys_sync(void) {
@@ -938,7 +1028,8 @@ void set_octets(tryte *dst, word v, word n) {
 }
 
 word sys_pipe2(void) {
-    if (arg(1) != 0 && arg(1) != O_CLOEXEC && arg(1) != O_NONBLOCK && arg(1) != O_CLOEXEC + O_NONBLOCK)
+    int flags = (int)arg(1);
+    if ((flags & ~(O_CLOEXEC | O_CLOFORK | O_NONBLOCK)) != 0)
         return -EINVAL;
     struct file *f0;
     struct file *f1;
@@ -962,9 +1053,9 @@ word sys_pipe2(void) {
             return -EMFILE;
         return -EFAULT;
     }
-    myproc()->cloexec[fd0] = (char)(arg(1) >= O_CLOEXEC);
-    myproc()->cloexec[fd1] = (char)(arg(1) >= O_CLOEXEC);
-    f0->nonblock = (word)(arg(1) % O_CLOEXEC != 0);
+    myproc()->cloexec[fd0] = closing(flags);
+    myproc()->cloexec[fd1] = closing(flags);
+    f0->nonblock = (word)((flags & O_NONBLOCK) != 0);
     f1->nonblock = f0->nonblock;
     return 0;
 }
@@ -979,7 +1070,8 @@ static word copy_stat(struct inode *ip, word nameless, word dst) {
         set_octets(st + 20, 1, 4);
     } else {
         word kind = ip->type == T_DIR ? S_IFDIR : ip->type == T_DEV ? S_IFCHR
-                  : ip->type == T_LINK ? S_IFLNK : ip->type == T_SOCKET ? S_IFSOCK : S_IFREG;
+                  : ip->type == T_LINK ? S_IFLNK : ip->type == T_SOCKET ? S_IFSOCK
+                  : ip->type == T_FIFO ? S_IFIFO : S_IFREG;
         set_octets(st, 1, 8);
         set_octets(st + 8, ip->inum, 8);
         set_octets(st + 16, kind + ip->mode, 4);
@@ -1000,7 +1092,7 @@ word sys_fstat(void) {
         return -EBADF;
     if (f->type == FD_SOCKET)
         return copy_stat(NULL, S_IFSOCK + 511, arg(1));               /* 0777 */
-    return copy_stat(f->type == FD_PIPE ? NULL : f->ip, S_IFIFO, arg(1));
+    return copy_stat(f->ip, S_IFIFO + 384, arg(1));                   /* 0600 */
 }
 
 /* newfstatat(dirfd, path, st, flags): of the symbolic link itself with
@@ -1059,6 +1151,8 @@ word sys_getdents64(void) {
             dtype = 10;
         else if (dtype != 0 && ip->type == T_SOCKET)
             dtype = 12;
+        else if (dtype != 0 && ip->type == T_FIFO)
+            dtype = 1;
         iput(ip);
         memset_t(rec, 0, reclen);
         set_octets(rec, inum, 8);
@@ -1120,4 +1214,30 @@ word sys_ioctl(void) {
     if (f->ip->major == SCREEN_MAJOR)
         return screenioctl(arg(1), arg(2));
     return -ENOTTY;
+}
+
+/* statfs(path, st) and fstatfs(fd, st): how full the one file system is, 32 octets. */
+static word put_room(word addr) {
+    word of[4];
+    tryte out[32];
+    word err = fs_room(of);
+    for (word i = 0; i < 4; i++)
+        set_octets(out + 8 * i, of[i], 8);
+    return err < 0 ? err : copyout(myproc()->space, addr, out, 32) < 0 ? -EFAULT : 0;
+}
+
+word sys_statfs(void) {
+    word r = argpath(-1, 0);
+    if (r < 0)
+        return r;
+    word err;
+    struct inode *ip = namei(base, path, 1, &err);
+    if (ip == NULL)
+        return err;
+    iput(ip);
+    return put_room(arg(1));
+}
+
+word sys_fstatfs(void) {
+    return argfd(0, NULL) == NULL ? -EBADF : put_room(arg(1));
 }

@@ -482,6 +482,23 @@ static word put_info(struct sent *sent, word addr, word s) {
     return copyout(myproc()->space, addr, o, SIGINFO);
 }
 
+/* waitid: what happened to child c, as SIGCHLD tells it, at user address addr; or a
+   record of zeros if c is NULL. */
+word put_child(word addr, struct proc *c, word code, word status) {
+    tryte o[SIGINFO];
+    memset_t(o, 0, SIGINFO);
+    if (addr == 0)
+        return 0;
+    if (c != NULL) {
+        put_value(o, SIGCHLD, 4);
+        put_value(o + 8, code, 4);
+        put_value(o + 16, c->pid, 4);
+        put_value(o + 20, c->uid, 4);
+        put_value(o + 24, status, 4);
+    }
+    return copyout(myproc()->space, addr, o, SIGINFO) < 0 ? -EFAULT : 0;
+}
+
 /* Acts on the signals that t, the current thread, may take before it returns to U:
    ends the process, stops it, or starts the handler of one signal. */
 void signal_deliver(struct thread *t) {
@@ -783,7 +800,7 @@ void signal_tick(void) {
 word group_in(word pgid, word sid) {
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (lives(p) && p->pgid == pgid && p->sid == sid)
+        if (p->state != UNUSED && p->pgid == pgid && p->sid == sid)
             return 1;
     }
     return 0;
@@ -800,8 +817,8 @@ word sys_setpgid(void) {
         return -EINVAL;
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (!lives(p) || p->pid != pid)
-            continue;
+        if (p->state == UNUSED || p->pid != pid)
+            continue;             /* a child that ended counts until it is waited for */
         if (p != me && p->parent != me)
             return -ESRCH;
         if (p != me && p->ran)
@@ -811,18 +828,19 @@ word sys_setpgid(void) {
         if (pgid != pid && !group_in(pgid, p->sid))
             return -EPERM;
         p->pgid = pgid;
+        wakeup(p->parent);        /* it may wait for a group that is empty now */
         return 0;
     }
     return -ESRCH;
 }
 
-/* The live process pid, 0 for the caller, or NULL. */
+/* The process pid, which may have ended, 0 for the caller, or NULL. */
 static struct proc *who(word pid) {
     if (pid == 0)
         return myproc();
     for (word i = 0; i < NPROC; i++) {
         struct proc *p = proc_at(i);
-        if (lives(p) && p->pid == pid)
+        if (p->state != UNUSED && p->pid == pid)
             return p;
     }
     return NULL;
@@ -851,6 +869,7 @@ word sys_setsid(void) {
     }
     p->sid = p->pid;
     p->pgid = p->pid;
+    wakeup(p->parent);            /* it may wait for the group that p was in */
     return p->pid;
 }
 

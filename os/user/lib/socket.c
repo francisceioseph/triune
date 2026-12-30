@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -91,12 +93,31 @@ int accept4(int fd, struct sockaddr *address, socklen_t *n, int flags) {
     return got;
 }
 
+/* Nothing is urgent here, so that no socket is ever at the mark. */
+int sockatmark(int fd) {
+    struct stat st;
+    if (fstat(fd, &st) < 0)
+        return -1;
+    return S_ISSOCK(st.st_mode) ? 0 : fail(ENOTTY);
+}
+
 int accept(int fd, struct sockaddr *address, socklen_t *n) {
     return accept4(fd, address, n, 0);
 }
 
 int getsockopt(int fd, int level, int option, void *value, socklen_t *n) {
     int got[3] = { 0, 0, 0 };
+    /* It does not linger, and waits without an end. */
+    int none = level == SOL_SOCKET && (option == SO_LINGER || option == SO_RCVTIMEO || option == SO_SNDTIMEO);
+    if (none) {
+        int kind;
+        socklen_t size = sizeof kind, all = option == SO_LINGER ? sizeof(struct linger) : sizeof(struct timeval);
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &size) < 0)
+            return -1;
+        *n = *n < all ? *n : all;
+        memset(value, 0, *n);
+        return 0;
+    }
     if (ret(__syscall(209, fd, level, option, (word)got, 0)) < 0)
         return -1;
     socklen_t size = option == SO_PEERCRED ? sizeof(struct ucred) : sizeof(int);
@@ -108,6 +129,18 @@ int getsockopt(int fd, int level, int option, void *value, socklen_t *n) {
 
 int setsockopt(int fd, int level, int option, const void *value, socklen_t n) {
     int v;
+    if (level == SOL_SOCKET && option == SO_LINGER) {
+        /* close never waits: what was written goes without the program. */
+        struct linger l;
+        int domain;
+        socklen_t size = sizeof domain;
+        if (n < sizeof l)
+            return fail(EINVAL);
+        memcpy(&l, value, sizeof l);
+        if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &size) < 0)
+            return -1;
+        return l.l_onoff == 0 || domain == AF_UNIX ? 0 : fail(ENOPROTOOPT);
+    }
     if (n < sizeof v)
         return fail(EINVAL);
     memcpy(&v, value, sizeof v);

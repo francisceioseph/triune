@@ -219,6 +219,23 @@ char *strerror(int err) {
     case EHOSTUNREACH: return "No route to host";
     case EALREADY: return "Operation already in progress";
     case EINPROGRESS: return "Operation now in progress";
+    case EXDEV: return "Invalid cross-device link";
+    case EROFS: return "Read-only file system";
+    case EMLINK: return "Too many links";
+    case ENOLCK: return "No locks available";
+    case ENOMSG: return "No message of desired type";
+    case EIDRM: return "Identifier removed";
+    case ENOLINK: return "Link has been severed";
+    case EPROTO: return "Protocol error";
+    case EMULTIHOP: return "Multihop attempted";
+    case EBADMSG: return "Bad message";
+    case EPFNOSUPPORT: return "Protocol family not supported";
+    case ENETRESET: return "Network dropped connection on reset";
+    case ESTALE: return "Stale file handle";
+    case EDQUOT: return "Disk quota exceeded";
+    case ECANCELED: return "Operation canceled";
+    case EOWNERDEAD: return "Owner died";
+    case ENOTRECOVERABLE: return "State not recoverable";
     default: return "Unknown error";
     }
 }

@@ -64,6 +64,7 @@ static const int calls[] = {
     145, 146, 154, 155, 156, 157, 160, 165, 166, 172, 173, 174, 175, 176, 177, 179, 214, 215,
     220, 221, 222, 226, 227, 260, 439,
     58, 81, 83, 96, 98, 98, 158, 159, 208, 208,
+    33, 33, 43, 44, 67, 68, 95, 112, 114, 147, 148, 149, 150, 25, 25,
     198, 198, 199, 199, 200, 200, 201, 203, 204, 205, 209, 210, 211, 211, 212, 212, 242,
 };
 #define NCALLS ((word)(sizeof calls / sizeof calls[0]))
@@ -270,11 +271,46 @@ static void call(word depth) {
         break;
     case 25:
         a = descriptor();
-        b = pick(9) == 0 ? 1030 : pick(6);
-        c = b == 4 ? pick(2) * 1024 + pick(2) * 2048 : small();
+        b = pick(9) == 0 ? 1030 + pick(2) : pick(6) == 0 ? 36 + pick(3) : pick(8);
+        c = b == 4 ? pick(2) * 1024 + pick(2) * 2048 : b >= 5 && b < 40 ? address() : small();
         break;
     case 50:
         a = descriptor();
+        break;
+    case 33:
+        a = directory();
+        b = path_to_lose();
+        c = pick(4) == 0 ? odd_number() : 4096 * pick(3) * pick(3) + pick(512);
+        break;
+    case 43:
+        a = path();
+        b = address();
+        break;
+    case 44:
+        a = descriptor();
+        b = address();
+        break;
+    case 67:
+    case 68:
+        a = descriptor();
+        b = address();
+        c = count();
+        d = small();
+        break;
+    case 95:
+        a = pick(4);
+        c = address();
+        d = 1 + 4 * pick(4);
+        break;
+    case 112:
+    case 114:
+        b = address();
+        break;
+    case 148:
+    case 150:
+        a = address();
+        b = address();
+        c = address();
         break;
     case 34:
     case 35:

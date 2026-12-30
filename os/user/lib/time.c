@@ -1,10 +1,17 @@
 /* time.c: clocks and calendar time (ADR-0044). Triune OS keeps no time
    zones: every calendar time is UTC. */
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stddef.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
 #include <time.h>
@@ -346,4 +353,266 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
         return 0;
     s[n] = 0;
     return n;
+}
+
+/* Every hart's clock ticks as often, whichever clock is asked. */
+int clock_getres(clockid_t id, struct timespec *ts) {
+    return ret(__syscall(114, (word)id, (word)ts, 0, 0, 0));
+}
+
+int clock_settime(clockid_t id, const struct timespec *ts) {
+    return ret(__syscall(112, (word)id, (word)ts, 0, 0, 0));
+}
+
+/* The clock of another process cannot be asked. */
+int clock_getcpuclockid(pid_t pid, clockid_t *id) {
+    if (pid != 0 && pid != getpid())
+        return kill(pid, 0) < 0 && errno == ESRCH ? ESRCH : EPERM;
+    *id = CLOCK_PROCESS_CPUTIME_ID;
+    return 0;
+}
+
+int clock_nanosleep(clockid_t id, int flags, const struct timespec *req, struct timespec *rem) {
+    if (id != CLOCK_REALTIME && id != CLOCK_MONOTONIC)
+        return id == CLOCK_PROCESS_CPUTIME_ID ? ENOTSUP : EINVAL;
+    int before = errno, e = 0;
+    struct timespec left = *req;
+    if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000 || (!(flags & TIMER_ABSTIME) && req->tv_sec < 0))
+        return EINVAL;
+    for (;;) {
+        if (flags & TIMER_ABSTIME) {
+            clock_gettime(id, &left);
+            left.tv_sec = req->tv_sec - left.tv_sec;
+            left.tv_nsec = req->tv_nsec - left.tv_nsec;
+            if (left.tv_nsec < 0) {
+                left.tv_nsec += 1000000000;
+                left.tv_sec--;
+            }
+            if (left.tv_sec < 0 || (left.tv_sec == 0 && left.tv_nsec == 0))
+                break;
+        }
+        e = nanosleep(&left, flags & TIMER_ABSTIME ? NULL : rem) < 0 ? errno : 0;
+        if (e != 0 || !(flags & TIMER_ABSTIME))
+            break;
+    }
+    errno = before;
+    return e;
+}
+
+int timespec_get(struct timespec *ts, int base) {
+    return base == TIME_UTC && clock_gettime(CLOCK_REALTIME, ts) == 0 ? base : 0;
+}
+
+int timespec_getres(struct timespec *ts, int base) {
+    return base == TIME_UTC && (ts == NULL || clock_getres(CLOCK_REALTIME, ts) == 0) ? base : 0;
+}
+
+char *tzname[2] = {"UTC", "UTC"};
+long timezone;
+int daylight;
+
+void tzset(void) {
+}
+
+int utimes(const char *path, const struct timeval times[2]) {
+    struct timespec ts[2];
+    for (int i = 0; times != NULL && i < 2; i++) {
+        ts[i].tv_sec = times[i].tv_sec;
+        ts[i].tv_nsec = times[i].tv_usec * 1000;
+    }
+    return utimensat(AT_FDCWD, path, times == NULL ? NULL : ts, 0);
+}
+
+/* Reads a number of at most width digits from low to high; NULL if there is none. */
+static const char *digits(const char *s, int width, int low, int high, int *to) {
+    int v = 0, n = 0;
+    while (isspace((unsigned char)*s))
+        s++;
+    while (n < width && isdigit((unsigned char)s[n]))
+        v = v * 10 + (s[n++] - '0');
+    if (n == 0 || v < low || v > high)
+        return NULL;
+    *to = v;
+    return s + n;
+}
+
+/* Reads one of n names, whole or its first three letters. */
+static const char *one_of(const char *s, const char *const *names, int n, int *to) {
+    for (int i = 0; i < n; i++) {
+        size_t whole = strlen(names[i]);
+        size_t m = strncasecmp(s, names[i], whole) == 0 ? whole : 3;
+        if (strncasecmp(s, names[i], m) == 0) {
+            *to = i;
+            return s + m;
+        }
+    }
+    return NULL;
+}
+
+/* What strptime saw of a date in pieces. */
+struct pieces {
+    int century, in_century, afternoon;     /* or -1 */
+    int year, month, day, yday, wday, week, monday;
+};
+
+static const char *parse(const char *s, const char *f, struct tm *tm, struct pieces *p) {
+    int v;
+    for (; *f != 0 && s != NULL; f++) {
+        if (isspace((unsigned char)*f)) {
+            while (isspace((unsigned char)*s))
+                s++;
+            continue;
+        }
+        if (*f != '%') {
+            if (*s++ != *f)
+                return NULL;
+            continue;
+        }
+        f++;
+        if ((*f == 'E' || *f == 'O') && f[1] != 0)
+            f++;
+        switch (*f) {
+        case '%':
+            if (*s++ != '%')
+                return NULL;
+            break;
+        case 'a':
+        case 'A': s = one_of(s, days, 7, &tm->tm_wday); p->wday = 1; break;
+        case 'b':
+        case 'B':
+        case 'h': s = one_of(s, months, 12, &tm->tm_mon); p->month = 1; break;
+        case 'c': s = parse(s, "%a %b %e %H:%M:%S %Y", tm, p); break;
+        case 'C': s = digits(s, 2, 0, 99, &p->century); break;
+        case 'd':
+        case 'e': s = digits(s, 2, 1, 31, &tm->tm_mday); p->day = 1; break;
+        case 'D':
+        case 'x': s = parse(s, "%m/%d/%y", tm, p); break;
+        case 'F': s = parse(s, "%Y-%m-%d", tm, p); break;
+        case 'H': s = digits(s, 2, 0, 23, &tm->tm_hour); break;
+        case 'I':
+            s = digits(s, 2, 1, 12, &v);
+            if (s != NULL)
+                tm->tm_hour = v % 12;
+            break;
+        case 'j':
+            s = digits(s, 3, 1, 366, &v);
+            if (s != NULL)
+                tm->tm_yday = v - 1;
+            p->yday = 1;
+            break;
+        case 'm':
+            s = digits(s, 2, 1, 12, &v);
+            if (s != NULL)
+                tm->tm_mon = v - 1;
+            p->month = 1;
+            break;
+        case 'M': s = digits(s, 2, 0, 59, &tm->tm_min); break;
+        case 'n':
+        case 't':
+            while (isspace((unsigned char)*s))
+                s++;
+            break;
+        case 'p':
+            p->afternoon = strncasecmp(s, "PM", 2) == 0;
+            if (!p->afternoon && strncasecmp(s, "AM", 2) != 0)
+                return NULL;
+            s += 2;
+            break;
+        case 'r': s = parse(s, "%I:%M:%S %p", tm, p); break;
+        case 'R': s = parse(s, "%H:%M", tm, p); break;
+        case 'S': s = digits(s, 2, 0, 60, &tm->tm_sec); break;
+        case 's': {
+            char *end;
+            time_t t = strtol(s, &end, 10);
+            if (end == s)
+                return NULL;
+            gmtime_r(&t, tm);
+            s = end;
+            break;
+        }
+        case 'T':
+        case 'X': s = parse(s, "%H:%M:%S", tm, p); break;
+        case 'u':
+            s = digits(s, 1, 1, 7, &v);
+            if (s != NULL)
+                tm->tm_wday = v % 7;
+            p->wday = 1;
+            break;
+        case 'w': s = digits(s, 1, 0, 6, &tm->tm_wday); p->wday = 1; break;
+        case 'U':
+        case 'W': s = digits(s, 2, 0, 53, &p->week); p->monday = *f == 'W'; break;
+        case 'y': s = digits(s, 2, 0, 99, &p->in_century); break;
+        case 'Y': {
+            int minus = *s == '-';
+            s = digits(s + (minus || *s == '+'), 4, 0, 9999, &v);
+            if (s != NULL)
+                tm->tm_year = (minus ? -v : v) - 1900;
+            p->year = 1;
+            break;
+        }
+        case 'z':
+            if (*s == 'Z') {
+                s++;
+                break;
+            }
+            if (*s != '+' && *s != '-')
+                return NULL;
+            s = digits(s + 1, 4, 0, 1400, &v);
+            break;
+        case 'Z':
+            if (strncmp(s, "UTC", 3) != 0 && strncmp(s, "GMT", 3) != 0)
+                return NULL;
+            s += 3;
+            break;
+        default: return NULL;
+        }
+    }
+    return s;
+}
+
+/* The fields of tm that s says nothing of stay, but for those that follow from the
+   others: the day of the year and of the week from a date, and a date from the day of
+   the year or from a week and its day. */
+char *strptime(const char *s, const char *format, struct tm *tm) {
+    struct pieces p = {-1, -1, -1, 0, 0, 0, 0, 0, -1, 0};
+    s = parse(s, format, tm, &p);
+    if (s == NULL)
+        return NULL;
+    if (p.afternoon >= 0)
+        tm->tm_hour = tm->tm_hour % 12 + 12 * p.afternoon;
+    if (p.in_century >= 0)
+        tm->tm_year = p.century >= 0 ? p.century * 100 + p.in_century - 1900
+                                     : p.in_century + (p.in_century < 69 ? 100 : 0);
+    else if (p.century >= 0)
+        tm->tm_year = p.century * 100 - 1900;
+    p.year |= p.in_century >= 0 || p.century >= 0;
+    word first = days_from_civil((word)tm->tm_year + 1900, 1, 1);
+    if (p.year && p.week >= 0 && p.wday && !p.yday && !(p.month && p.day)) {
+        word start = (first + 4 - p.monday) % 7;      /* how far 1 January is in its week */
+        if (start < 0)
+            start = start + 7;
+        int day = p.monday ? (tm->tm_wday + 6) % 7 : tm->tm_wday;
+        tm->tm_yday = (int)((start == 0 ? p.week - 1 : p.week) * 7 + day - start);
+        p.yday = 1;
+    }
+    struct tm full;
+    time_t t;
+    if (p.year && p.month && p.day)
+        t = (time_t)(days_from_civil((word)tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday) * 86400);
+    else if (p.year && p.yday)
+        t = (time_t)((first + tm->tm_yday) * 86400);
+    else
+        return (char *)s;
+    gmtime_r(&t, &full);
+    tm->tm_year = full.tm_year;
+    tm->tm_mon = full.tm_mon;
+    tm->tm_mday = full.tm_mday;
+    tm->tm_yday = full.tm_yday;
+    tm->tm_wday = full.tm_wday;
+    return (char *)s;
+}
+
+int usleep(unsigned int us) {
+    struct timespec ts = {us / 1000000, us % 1000000 * 1000};
+    return nanosleep(&ts, NULL);
 }

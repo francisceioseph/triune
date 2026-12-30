@@ -210,7 +210,7 @@ The milestones are done, but for a run of a public POSIX test suite. The [roadma
 | M20 | Paint as a window of the Workspace, with pictures kept in PPM |
 | M21 | software we did not write: shell scripts, zForth and the editor kilo |
 | M22–M24 | firm ground: faults that end one program and not the machine, memory given when it is used, shared libraries, a file system with a journal, owners and modes |
-| M25–M26 | POSIX by measure: job control, pseudo-terminals, the shell that scripts expect, `awk`, `sed` and `make`; the rest of C11, binary floating point and UTF-8 |
+| M25–M26 | POSIX by measure: job control, pseudo-terminals, the shell that scripts expect, `awk`, `sed` and `make`; the rest of C11, binary floating point and UTF-8; Lua from its own source, and [the share of a public suite for POSIX.1-2024](os/posix.md#tests) that passes |
 | M27–M28 | a window server, a process for each program, a pasteboard; bundles, services, documents, Preferences and Interface Builder |
 | M29–M30 | several harts, threads, tasks and actors; a network card, TCP/IP, DNS and HTTP |
 | M31 | seeing inside: a debugger that goes back in time, traces, TISA Explorer, Logic Lab, and the assembler, the linker and a C compiler on the machine itself |

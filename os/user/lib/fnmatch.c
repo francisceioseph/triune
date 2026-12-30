@@ -6,14 +6,22 @@
 #include <utf8.h>
 #include <wctype.h>
 
-/* Whether c is in the class whose name is the n octets at name. */
-static int in_class(const char *name, int n, int c) {
+/* Whether c is in the class whose name is the n octets at name, where a backslash may
+   stand before each. */
+static int in_class(const char *name, int n, int c, int flags) {
     char text[8];
-    if (n >= (int)sizeof text)
-        return 0;
-    memcpy(text, name, (size_t)n);
-    text[n] = 0;
-    return iswctype(c, wctype(text)) != 0;
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (name[i] == '\\' && !(flags & FNM_NOESCAPE) && i + 1 < n)
+            i++;
+        if (k == (int)sizeof text - 1)
+            return 0;
+        text[k++] = name[i];
+    }
+    text[k] = 0;
+    wctype_t class = wctype(text);
+    return iswctype(c, class) != 0
+        || ((flags & FNM_CASEFOLD) && (iswctype(towlower(c), class) || iswctype(towupper(c), class)));
 }
 
 /* The character at s, of a string with a 0 at its end; returns its length. */
@@ -29,7 +37,8 @@ static int member(const char *p, int flags, const char **end) {
     if (*p == '\\' && !(flags & FNM_NOESCAPE) && p[1] != 0)
         p++;
     else if (*p == '[' && (p[1] == '.' || p[1] == '=') && p[2] != 0) {
-        const char *after = p + 2 + next(p + 2, &c);
+        const char *of = p + 2 + (p[2] == '\\' && !(flags & FNM_NOESCAPE) && p[3] != 0);
+        const char *after = of + next(of, &c);
         if (after[0] == p[1] && after[1] == ']') {
             *end = after + 2;
             return c;
@@ -37,6 +46,10 @@ static int member(const char *p, int flags, const char **end) {
     }
     *end = p + next(p, &c);
     return c;
+}
+
+static int between(int c, int low, int high) {
+    return c >= low && c <= high;
 }
 
 /* Whether c is in the class after the '[' at p: 1 or 0, with *end after its
@@ -47,12 +60,12 @@ static int in_brackets(const char *p, int c, int flags, const char **end) {
     p += negate;
     int found = 0;
     for (const char *first = p; *p != ']' || p == first;) {
-        if (*p == 0 || (*p == '/' && (flags & FNM_PATHNAME)))
+        if (*p == 0)
             return -1;
         if (*p == '[' && p[1] == ':') {
             const char *close = strstr(p + 2, ":]");
             if (close != NULL) {
-                found |= in_class(p + 2, (int)(close - p) - 2, c) != 0;
+                found |= in_class(p + 2, (int)(close - p) - 2, c, flags);
                 p = close + 2;
                 continue;
             }
@@ -61,7 +74,8 @@ static int in_brackets(const char *p, int c, int flags, const char **end) {
         int high = low;
         if (*p == '-' && p[1] != ']' && p[1] != 0)
             high = member(p + 1, flags, &p);
-        found |= c >= low && c <= high;
+        found |= between(c, low, high)
+            || ((flags & FNM_CASEFOLD) && (between(towlower(c), low, high) || between(towupper(c), low, high)));
     }
     *end = p + 1;
     return found != negate;
@@ -99,7 +113,8 @@ int fnmatch(const char *p, const char *s, int flags) {
                     p++;
                 int want;
                 after = p + next(p, &want);
-                same = c != 0 && want == c;
+                same = c != 0
+                    && (want == c || ((flags & FNM_CASEFOLD) && towlower(want) == towlower(c)));
             }
         }
         if (same) {

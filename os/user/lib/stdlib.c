@@ -25,7 +25,7 @@
 struct block {
     unsigned long size;           /* octets, the header included */
     struct block *next;
-    unsigned long pad;
+    unsigned long start;          /* of the block that this one is inside, or 0 */
 };
 
 #define HEADER 24
@@ -113,6 +113,7 @@ static void *take(size_t n) {
     if (size <= SMALL && bins[size / 24] != NULL) {
         struct block *b = bins[size / 24];
         bins[size / 24] = b->next;
+        b->start = 0;
         return (char *)b + HEADER;
     }
     if (size > SMALL) {
@@ -127,13 +128,17 @@ static void *take(size_t n) {
                     put(rest);
                     b->size = (unsigned long)size;
                 }
+                b->start = 0;
                 return (char *)b + HEADER;
             }
             link = &b->next;
         }
     }
     struct block *b = cut(size);
-    return b == NULL ? NULL : (char *)b + HEADER;
+    if (b == NULL)
+        return NULL;
+    b->start = 0;
+    return (char *)b + HEADER;
 }
 
 word __heap_lock;
@@ -150,8 +155,11 @@ void *malloc(size_t n) {
 void free(void *p) {
     if (p == NULL)
         return;
+    struct block *b = (struct block *)((char *)p - HEADER);
+    if (b->start != 0)
+        b = (struct block *)(word)b->start;
     HOLD(__heap_lock);
-    put((struct block *)((char *)p - HEADER));
+    put(b);
     RELEASE(__heap_lock);
 }
 
@@ -180,6 +188,51 @@ void *realloc(void *p, size_t n) {
     memcpy(q, p, old);
     free(p);
     return q;
+}
+
+void *reallocarray(void *p, size_t n, size_t size) {
+    if (size != 0 && (word)n > (word)SIZE_MAX / (word)size) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return realloc(p, n * size);
+}
+
+/* A block at a multiple of alignment, and of 24 as every block: inside a larger one,
+   which free finds by the start in its header. */
+void *aligned_alloc(size_t alignment, size_t n) {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (alignment <= 8)
+        return malloc(n);
+    word step = 3 * (word)alignment;
+    if ((word)n > (word)SIZE_MAX - step - 2 * HEADER) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    char *p = malloc(n + (size_t)step + HEADER);
+    if (p == NULL)
+        return NULL;
+    word at = ((word)p + HEADER + step - 1) / step * step;
+    struct block *whole = (struct block *)(p - HEADER);
+    struct block *b = (struct block *)(at - HEADER);
+    b->size = (unsigned long)((word)whole + (word)whole->size - (at - HEADER));
+    b->start = (unsigned long)(word)whole;
+    return (void *)at;
+}
+
+int posix_memalign(void **p, size_t alignment, size_t n) {
+    int before = errno;
+    if (alignment % sizeof(void *) != 0)
+        return EINVAL;
+    void *q = aligned_alloc(alignment, n);
+    int e = q == NULL ? errno : 0;
+    errno = before;
+    if (e == 0)
+        *p = q;
+    return e;
 }
 
 /* What exit calls, the last one first; C11 §7.22.4.2 asks for 32. */
@@ -245,4 +298,72 @@ long atol(const char *s) {
 
 int atoi(const char *s) {
     return (int)atol(s);
+}
+
+/* What quick_exit calls, which leaves streams as they are. */
+static void (*at_quick[32])(void);
+static int at_quick_count;
+
+int at_quick_exit(void (*f)(void)) {
+    HOLD(at_exit_lock);
+    int i = at_quick_count;
+    if (i < 32) {
+        at_quick[i] = f;
+        at_quick_count++;
+    }
+    RELEASE(at_exit_lock);
+    return i < 32 ? 0 : -1;
+}
+
+_Noreturn void quick_exit(int status) {
+    while (at_quick_count > 0) {
+        at_quick_count--;
+        at_quick[at_quick_count]();
+    }
+    _exit(status);
+}
+
+_Noreturn void _Exit(int status) {
+    _exit(status);
+}
+
+/* Numbers in base 64, the least digit first. */
+static const char base64[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+long a64l(const char *s) {
+    unsigned v = 0;
+    for (int i = 0; i < 6 && s[i] != 0; i++) {
+        const char *at = strchr(base64, s[i]);
+        if (at == NULL)
+            break;
+        v |= (unsigned)(at - base64) << (6 * i);
+    }
+    return (int)v;
+}
+
+char *l64a(long n) {
+    static char text[7];
+    unsigned v = (unsigned)n;
+    int i = 0;
+    for (; v != 0; v >>= 6)
+        text[i++] = base64[v & 63];
+    text[i] = 0;
+    return text;
+}
+
+/* The next of the options at *s, which commas part: its place in names, or -1. */
+int getsubopt(char **s, char *const *names, char **value) {
+    char *option = *s;
+    char *end = option + strcspn(option, ",");
+    *s = *end == 0 ? end : end + 1;
+    *end = 0;
+    char *is = strchr(option, '=');
+    size_t n = is == NULL ? strlen(option) : (size_t)(is - option);
+    *value = is == NULL ? NULL : is + 1;
+    for (int i = 0; names[i] != NULL; i++) {
+        if (strlen(names[i]) == n && memcmp(names[i], option, n) == 0)
+            return i;
+    }
+    *value = option;
+    return -1;
 }

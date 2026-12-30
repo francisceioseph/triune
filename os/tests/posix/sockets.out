@@ -17,7 +17,7 @@ still the other way: 1
 which comes: 1
 not this way: Broken pipe
 half: 5
-over: 21
+over: 17
 the end: 0
 long: 20000, 1, then 0
 its name: 1, mode 755
@@ -69,7 +69,7 @@ a family: Address family not supported by protocol
 a type: Socket type not supported
 a protocol: Protocol not supported
 on a file: Socket operation on non-socket
-no name: Invalid argument
+no name: Destination address required
 no connection: Transport endpoint is not connected
 nor to write: Transport endpoint is not connected
 nor to shut: Transport endpoint is not connected

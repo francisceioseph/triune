@@ -59,7 +59,12 @@ void fileclose(struct file *f) {
     f->ref--;
     if (f->ref > 0)
         return;
-    if (f->type == FD_PIPE)
+    lock_drop(f, NULL);
+    if (f->type == FD_PIPE && f->ip != NULL) {
+        if (pipe_leave(f->pipe, f->readable, f->writable))
+            f->ip->fifo = NULL;
+        iput(f->ip);
+    } else if (f->type == FD_PIPE)
         pipeclose(f->pipe, f->writable);
     else if (f->type == FD_SOCKET)
         socket_close(f->socket);
@@ -82,6 +87,16 @@ word file_writing(struct inode *ip) {
             return 1;
     }
     return 0;
+}
+
+/* Reads at most n octets of a file, from octet off on, to user address dst. */
+word fileread_at(struct file *f, word dst, word n, word off) {
+    if (f->ip->type == T_DIR)
+        return -EISDIR;
+    word r = readi(f->ip, 1, dst, off, n);
+    if (r > 0)
+        iread(f->ip);
+    return r;
 }
 
 /* Reads at most n octets to user address dst. */
@@ -111,16 +126,38 @@ word fileread(struct file *f, word dst, word n) {
         return -EINVAL;
     }
     if (f->type == FD_INODE) {
-        if (f->ip->type == T_DIR)
-            return -EISDIR;
-        word r = readi(f->ip, 1, dst, f->off, n);
-        if (r > 0) {
+        word r = fileread_at(f, dst, n, f->off);
+        if (r > 0)
             f->off = f->off + r;
-            iread(f->ip);
-        }
         return r;
     }
     return -EBADF;
+}
+
+/* Writes n octets from user address src to a file, from octet off on, in steps that the
+   journal has room for (ADR-0084). */
+word filewrite_at(struct file *f, word src, word n, word off) {
+    word done = 0;
+    word r;
+    do {
+        word m = OPDATA * PAGE - off % PAGE;
+        if (m > n - done)
+            m = n - done;
+        r = begin_op();
+        if (r == 0) {
+            /* What anyone but root writes does not run as its owner. */
+            written(f->ip);
+            r = writei(f->ip, 1, src + done, off, m);
+            end_op();
+        }
+        if (r > 0) {
+            off = off + r;
+            done = done + r;
+        }
+        if (r < m)
+            break;
+    } while (done < n);
+    return done > 0 ? done : r;
 }
 
 /* Writes n octets from user address src. */
@@ -148,28 +185,10 @@ word filewrite(struct file *f, word src, word n) {
     if (f->type == FD_INODE) {
         if (f->append)
             f->off = f->ip->size;
-        word done = 0;
-        word r;
-        /* In steps that the journal has room for (ADR-0084). */
-        do {
-            word m = OPDATA * PAGE - f->off % PAGE;
-            if (m > n - done)
-                m = n - done;
-            r = begin_op();
-            if (r == 0) {
-                /* What anyone but root writes does not run as its owner. */
-                written(f->ip);
-                r = writei(f->ip, 1, src + done, f->off, m);
-                end_op();
-            }
-            if (r > 0) {
-                f->off = f->off + r;
-                done = done + r;
-            }
-            if (r < m)
-                break;
-        } while (done < n);
-        return done > 0 ? done : r;
+        word r = filewrite_at(f, src, n, f->off);
+        if (r > 0)
+            f->off = f->off + r;
+        return r;
     }
     return -EBADF;
 }

@@ -357,7 +357,7 @@ class Finder {
             TOArray<TOString>? names = try? TODirectory.names(at: path);
             return names && names?.count() == 2;
         }
-        return !st.isLink && !st.isDevice && !st.isSocket && st.size == 0;
+        return !st.isLink && !st.isDevice && !st.isSocket && !st.isFifo && st.size == 0;
     }
 
     // Whether n is true of the file, whose actions it does on the way.
@@ -389,7 +389,7 @@ class Finder {
         case 'P': return fnmatch(n.text.cString(), path.cString(), 0) == 0;
         case 't': {
             int type = n.text.octet(at: 0);
-            return st.isDirectory ? type == 'd' : st.isLink ? type == 'l' : st.isDevice ? type == 'c' : st.isSocket ? type == 's' : type == 'f';
+            return st.isDirectory ? type == 'd' : st.isLink ? type == 'l' : st.isDevice ? type == 'c' : st.isSocket ? type == 's' : st.isFifo ? type == 'p' : type == 'f';
         }
         case 'p': {
             int mode = (int)n.number;

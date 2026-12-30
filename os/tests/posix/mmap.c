@@ -213,8 +213,8 @@ static void spawning(void) {
     long n = 0;
     while (sbrk(100 * PAGE) != (void *)-1)
         n += 100;
-    sbrk(-100 * PAGE);
-    n -= 100;
+    sbrk(-200 * PAGE);
+    n -= 200;
     printf("fork: %s\n", why(fork() < 0));
     fflush(stdout);
     r = posix_spawnp(&pid, "echo", NULL, NULL, argv, environ);

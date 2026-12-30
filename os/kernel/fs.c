@@ -30,6 +30,9 @@ static word *dinode(word inum, struct buf **bp);
 
 static word sb_size, sb_ninodes, sb_inodestart, sb_bmapstart;
 static struct inode itable[NINODE];
+/* Those in use, in a list for each remainder of the number; and the others. */
+#define NLIST 27
+static struct inode *used[NLIST], *unused;
 
 /* Frees the inodes that no entry names: files that were removed while a
    program had them open, when the machine stopped. */
@@ -67,8 +70,11 @@ void fsinit(void) {
     if (sb_size > disk_blocks() || sb_size > NMAP * PAGE)
         panic("the file system does not fit its disk or the journal");
     loginit(logstart, sb_size);
-    for (word i = 0; i < NINODE; i++)
+    for (word i = 0; i < NINODE; i++) {
         itable[i].ref = 0;
+        itable[i].next = unused;
+        unused = &itable[i];
+    }
     reclaim();
 }
 
@@ -138,23 +144,25 @@ static word *dinode(word inum, struct buf **bp) {
 }
 
 struct inode *iget(word inum) {
-    struct inode *empty = NULL;
-    for (word i = 0; i < NINODE; i++) {
-        struct inode *ip = &itable[i];
-        if (ip->ref > 0 && ip->inum == inum) {
+    struct inode **list = &used[inum % NLIST];
+    for (struct inode *ip = *list; ip != NULL; ip = ip->next) {
+        if (ip->inum == inum) {
             ip->ref++;
             return ip;
         }
-        if (empty == NULL && ip->ref == 0)
-            empty = ip;
     }
+    struct inode *empty = unused;
     /* A bug of the kernel: see NINODE. */
     if (empty == NULL)
         panic("iget: no inodes");
+    unused = empty->next;
+    empty->next = *list;
+    *list = empty;
     empty->inum = inum;
     empty->ref = 1;
     empty->valid = 0;
     empty->mapped = NULL;
+    empty->fifo = NULL;
     return empty;
 }
 
@@ -230,6 +238,14 @@ void iput(struct inode *ip) {
         ip->valid = 0;
     }
     ip->ref--;
+    if (ip->ref == 0) {
+        struct inode **at = &used[ip->inum % NLIST];
+        while (*at != ip)
+            at = &(*at)->next;
+        *at = ip->next;
+        ip->next = unused;
+        unused = ip;
+    }
 }
 
 /* A new inode of the given type; or NULL, with −ENOSPC in *err if none is
@@ -945,4 +961,31 @@ struct inode *namei(struct inode *from, const char *path, word follow, word *err
 
 struct inode *nameiparent(struct inode *from, const char *path, word follow, char *name, word *err) {
     return namex(from, path, 1, follow, name, err);
+}
+
+/* The blocks and the inodes of the disk, and how many of each are free. Returns 0, or
+   −EIO. */
+word fs_room(word *of) {
+    of[0] = sb_size;
+    of[1] = 0;
+    of[2] = sb_ninodes;
+    of[3] = 0;
+    for (word base = 0; base < sb_size; base = base + PAGE) {
+        struct buf *b = bread(sb_bmapstart + base / PAGE);
+        if (b == NULL)
+            return -EIO;
+        const tryte *map = (const tryte *)b->data;
+        for (word i = 0; i < PAGE && base + i < sb_size; i++)
+            of[1] = of[1] + (word)(map[i] == 0);
+        brelse(b);
+    }
+    for (word i = 1; i < sb_ninodes; i++) {
+        struct buf *b;
+        const word *d = dinode(i, &b);
+        if (d == NULL)
+            return -EIO;
+        of[3] = of[3] + (word)(d[0] == 0);
+        brelse(b);
+    }
+    return 0;
 }

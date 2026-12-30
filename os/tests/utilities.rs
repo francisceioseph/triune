@@ -20,11 +20,11 @@ const LIMIT: u64 = 2_000_000_000;
 const RAM: usize = 14_348_907;
 
 /// The programs that the scripts use.
-const PROGRAMS: [&str; 44] = [
+const PROGRAMS: [&str; 45] = [
     "init", "sh", "echo", "cat", "chmod", "test", "true", "false", "sort", "grep", "ls", "printf",
     "wc", "mkdir", "rm", "sed", "ln", "touch", "mv", "cp", "cut", "tr", "basename", "dirname",
     "cmp", "find", "xargs", "uniq", "head", "tail", "diff", "tar", "make", "ps", "tty", "sleep",
-    "man", "more", "awk", "yes", "nice", "renice", "trace", "kill",
+    "man", "more", "awk", "yes", "nice", "renice", "trace", "kill", "mkfifo",
 ];
 
 /// The octets of each of `PROGRAMS`, built once for all the tests.
@@ -204,5 +204,5 @@ macro_rules! scripts {
 }
 
 scripts! {
-    awk cut diff files find grep make sed sort tar
+    awk cut diff fifo files find grep make sed sort tar
 }

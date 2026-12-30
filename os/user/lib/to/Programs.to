@@ -77,7 +77,7 @@ public func isFile(_ d: TODrag) -> bool {
     guard let there = s else {
         return false;
     }
-    return !there.isDirectory && !there.isDevice && !there.isSocket;
+    return !there.isDirectory && !there.isDevice && !there.isSocket && !there.isFifo;
 }
 
 // A program that connectProgram() connected. Its menu shows while it is in front,

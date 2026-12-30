@@ -6,8 +6,11 @@
 #define PIPE_BUF 512               /* a write of so many is whole */
 
 struct pipe {
-    word nread, nwrite, readopen, writeopen;
+    word nread, nwrite;
+    word readopen, writeopen;     /* how many can read it, and write */
     word ends;                    /* how many were not closed */
+    word named;                   /* the pipe of a fifo, which begins without ends, */
+    word readers, writers;        /* and how many of each there ever were */
     struct rights *rights;        /* descriptors on their way (socket.c) */
     tryte data[PIPESIZE];
 };
@@ -22,6 +25,8 @@ struct pipe *pipenew(void) {
     pi->readopen = 1;
     pi->writeopen = 1;
     pi->ends = 2;
+    pi->named = 0;
+    pi->readers = pi->writers = 0;
     pi->rights = NULL;
     return pi;
 }
@@ -71,9 +76,58 @@ void pipeclose(struct pipe *pi, word writable) {
     }
 }
 
+/* A new end, or both, of the pipe of a fifo. The first makes it one. */
+void pipe_open(struct pipe *pi, word readable, word writable) {
+    if (!pi->named) {
+        pi->named = 1;
+        pi->readopen = pi->writeopen = pi->ends = 0;
+    }
+    pi->ends++;
+    pi->readopen = pi->readopen + readable;
+    pi->readers = pi->readers + readable;
+    pi->writeopen = pi->writeopen + writable;
+    pi->writers = pi->writers + writable;
+    wakeup(&pi->nread);
+    wakeup(&pi->nwrite);
+    pollwake();
+}
+
+/* Waits for somebody at the other end of a fifo, who may have gone again already.
+   With nonblock who reads goes on alone, and who writes gets an error. */
+word pipe_meet(struct pipe *pi, word readable, word writable, word nonblock) {
+    if (readable && writable)
+        return 0;
+    word readers = pi->readers, writers = pi->writers;
+    while (readable ? pi->writeopen == 0 && pi->writers == writers
+                    : pi->readopen == 0 && pi->readers == readers) {
+        if (nonblock)
+            return readable ? 0 : -ENXIO;
+        if (interrupted())
+            return -ERESTART;
+        sleep(readable ? &pi->nread : &pi->nwrite);
+    }
+    return 0;
+}
+
+/* An end of a fifo is closed. Returns whether it was the last: what nobody read is
+   gone then, with the pipe. */
+word pipe_leave(struct pipe *pi, word readable, word writable) {
+    pi->readopen = pi->readopen - readable;
+    pi->writeopen = pi->writeopen - writable;
+    pi->ends--;
+    wakeup(&pi->nread);
+    wakeup(&pi->nwrite);
+    pollwake();
+    if (pi->ends > 0)
+        return 0;
+    kfree((word)pi);
+    kuncommit(1);
+    return 1;
+}
+
 /* Whether a read would not wait: something to read, or an end that is shut. */
 word pipe_readable(struct pipe *pi) {
-    return pi->nread != pi->nwrite || !pi->writeopen || !pi->readopen;
+    return pi->nread != pi->nwrite || pipe_over(pi);
 }
 
 /* Whether a write of PIPE_BUF octets would not wait. */
@@ -81,9 +135,10 @@ word pipe_writable(struct pipe *pi) {
     return (word)(!pi->readopen || !pi->writeopen || pi->nwrite - pi->nread <= PIPESIZE - PIPE_BUF);
 }
 
-/* Whether the other side has closed. */
+/* Whether the other side has closed; to poll, who reads a fifo to which nobody ever
+   wrote is before that, not after it. */
 word pipe_over(struct pipe *pi) {
-    return (word)(!pi->readopen || !pi->writeopen);
+    return (word)(!pi->readopen || (!pi->writeopen && !(pi->named && pi->writers == 0)));
 }
 
 /* For sockets: the descriptors on their way, and the numbers of the octets that

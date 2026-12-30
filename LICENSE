@@ -25,6 +25,10 @@ Programs written for other systems
   See the LICENSE file in each directory. The files PORT.md, and
   os/ports/README.md, are documentation of TRIUNE.
 
+Tests written for other systems
+  os/tests/os-test/: ISC. Copyright the authors of os-test.
+  See the LICENSE file in that directory, and os/tests/os_test/README.md.
+
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in TRIUNE is licensed as above, without any
 additional terms or conditions.

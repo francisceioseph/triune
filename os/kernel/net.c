@@ -850,8 +850,10 @@ word inet_bind(struct inet *c, word host, word port) {
         err = choose_port(c);
     else
         c->port = port;
-    if (err == 0)
+    if (err == 0) {
         c->host = host;
+        c->bound = 1;
+    }
     return err;
 }
 
@@ -871,6 +873,19 @@ static word take_error(struct inet *c) {
     word e = c->error;
     c->error = 0;
     return e;
+}
+
+/* connect with no address: a datagram socket has no other side any more, and hears all
+   again. */
+word inet_disconnect(struct inet *c) {
+    if (c->protocol == P_TCP)
+        return -EAFNOSUPPORT;
+    c->peer = 0;
+    c->peerport = 0;
+    c->error = 0;
+    if (!c->bound)
+        c->host = 0;
+    return 0;
 }
 
 word inet_connect(struct inet *c, word host, word port, word nonblock) {
@@ -991,6 +1006,11 @@ static word may_write(struct inet *c) {
 /* Sends n octets from src to host and port, or to the other side if port is 0.
    Returns how many went, all of them unless a signal came or nonblock. */
 word inet_send(struct inet *c, word src, word n, word host, word port, word nonblock, word quiet) {
+    if (c->protocol != P_TCP && c->mute) {
+        if (!quiet)
+            signal_pipe();
+        return -EPIPE;
+    }
     if (c->protocol != P_TCP)
         return datagram_send(c, src, n, host, port);
     word done = 0;
@@ -1094,6 +1114,8 @@ word inet_shutdown(struct inet *c, word reads, word writes) {
     }
     if (writes && c->protocol == P_TCP)
         tcp_finish(c);
+    else if (writes)
+        c->mute = 1;
     inet_wake(c);
     net_run();
     return 0;

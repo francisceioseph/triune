@@ -15,8 +15,9 @@ use typing::{AtMarkers, SharedOutput};
 /// No program here needs more instructions than this.
 const LIMIT: u64 = 400_000_000;
 
-/// RAM for the tests: 3¹⁴ trytes, 2187 pages.
-const RAM: usize = 4_782_969;
+/// RAM for the tests: 3¹⁵ trytes, as `tos run` has. The coroutines of Lua need more than
+/// a third of it.
+const RAM: usize = 14_348_907;
 
 /// A disk with `programs` in `/bin`, and `files`, `(path, text)`.
 fn disk(programs: &[&str], files: &[(&str, &str)]) -> Disk {

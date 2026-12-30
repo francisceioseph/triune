@@ -7,6 +7,7 @@
    wide characters as UTF-8. */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include <unistd.h>
 #include <utf8.h>
 #include <wchar.h>
+#include "memstream.h"
 #include "real.h"
 #include "thread.h"
 #include "wide.h"
@@ -31,6 +33,9 @@ struct FILE {
     word lock;                    /* of the thread that uses it, as often as depth */
     struct __thread *owner;
     int depth;
+    int one_way;                  /* of one in memory: 1 only to read, -1 to write */
+    int wide;                     /* what fwide answers */
+    struct memory *memory;        /* of a stream without a file, or NULL */
     struct FILE *next;            /* of the open ones, but for the standard three */
     char rbuf[BACK + BUFSIZ];     /* what is read comes after the first BACK */
     char wbuf[BUFSIZ];
@@ -150,6 +155,20 @@ FILE *fopen(const char *path, const char *mode) {
     return f;
 }
 
+/* A new stream, among those that fflush(NULL) flushes. */
+static FILE *stream(int fd, struct memory *memory) {
+    FILE *f = calloc(1, sizeof(FILE));
+    if (f == NULL)
+        return NULL;
+    f->fd = fd;
+    f->memory = memory;
+    HOLD(files_lock);
+    f->next = files;
+    files = f;
+    RELEASE(files_lock);
+    return f;
+}
+
 FILE *fdopen(int fd, const char *mode) {
     int flags = mode_flags(mode);
     int now = flags < 0 ? -1 : fcntl(fd, F_GETFL);
@@ -163,31 +182,32 @@ FILE *fdopen(int fd, const char *mode) {
         fcntl(fd, F_SETFL, now | O_APPEND);
     if (flags & O_CLOEXEC)
         fcntl(fd, F_SETFD, FD_CLOEXEC);
-    FILE *f = malloc(sizeof(FILE));
-    if (f == NULL)
-        return NULL;
-    f->fd = fd;
-    f->unbuffered = 0;
-    f->line = 0;
-    f->rpos = 0;
-    f->rlen = 0;
-    f->wlen = 0;
-    f->eof = 0;
-    f->err = 0;
-    f->lock = 0;
-    f->owner = NULL;
-    f->depth = 0;
-    HOLD(files_lock);
-    f->next = files;
-    files = f;
-    RELEASE(files_lock);
+    return stream(fd, NULL);
+}
+
+static ssize_t read_some(FILE *f, char *to, size_t n) {
+    return f->memory != NULL ? f->memory->read(f->memory, to, n) : read(f->fd, to, n);
+}
+
+static off_t seek(FILE *f, off_t at, int whence) {
+    return f->memory != NULL ? f->memory->seek(f->memory, at, whence) : lseek(f->fd, at, whence);
+}
+
+FILE *__memory_stream(struct memory *m, int one_way, int wide) {
+    FILE *f = stream(-1, m);
+    if (f != NULL) {
+        f->one_way = one_way;
+        f->wide = wide;
+    }
     return f;
 }
 
 static int write_out(FILE *f) {
     int done = 0;
     while (done < f->wlen) {
-        ssize_t n = write(f->fd, f->wbuf + done, (size_t)(f->wlen - done));
+        const char *from = f->wbuf + done;
+        size_t left = (size_t)(f->wlen - done);
+        ssize_t n = f->memory != NULL ? f->memory->write(f->memory, from, left) : write(f->fd, from, left);
         if (n <= 0) {
             f->err = 1;
             f->wlen = 0;
@@ -202,7 +222,7 @@ static int write_out(FILE *f) {
 /* Forgets what was read ahead, and puts the place in the file back to where the
    stream is; what cannot do that, as a terminal, keeps it. */
 static void give_back(FILE *f) {
-    if (f->rpos != f->rlen && lseek(f->fd, (off_t)(f->rpos - f->rlen), SEEK_CUR) >= 0)
+    if (f->rpos != f->rlen && seek(f, (off_t)(f->rpos - f->rlen), SEEK_CUR) >= 0)
         f->rpos = f->rlen = 0;
 }
 
@@ -210,7 +230,8 @@ static int flush_held(FILE *f) {
     int e = errno;
     give_back(f);
     errno = e;
-    return write_out(f);
+    int r = write_out(f);
+    return f->memory != NULL && f->memory->tell(f->memory) == EOF ? EOF : r;
 }
 
 int fflush(FILE *f) {
@@ -254,8 +275,11 @@ int fclose(FILE *f) {
     if (!is_standard(f))
         forget(f);
     int r = fflush(f);
-    if (close(f->fd) < 0)
+    if (f->memory != NULL) {
+        f->memory->close(f->memory);
+    } else if (close(f->fd) < 0) {
         r = EOF;
+    }
     if (!is_standard(f))
         free(f);
     return r;
@@ -291,6 +315,7 @@ FILE *freopen(const char *path, const char *mode, FILE *f) {
     f->fd = fd;
     f->rpos = f->rlen = f->wlen = 0;
     f->eof = f->err = 0;
+    f->wide = 0;
     return f;
 }
 
@@ -319,7 +344,7 @@ int fseeko(FILE *f, off_t offset, int whence) {
     if (r == 0) {
         if (whence == SEEK_CUR)
             offset -= f->rlen - f->rpos;
-        if (lseek(f->fd, offset, whence) < 0) {
+        if (seek(f, offset, whence) < 0) {
             r = -1;
         } else {
             f->rpos = f->rlen = 0;
@@ -337,7 +362,7 @@ int fseek(FILE *f, long offset, int whence) {
 off_t ftello(FILE *f) {
     setup();
     __hold_file(f);
-    off_t at = write_out(f) == 0 ? lseek(f->fd, 0, SEEK_CUR) : -1;
+    off_t at = write_out(f) == 0 ? seek(f, 0, SEEK_CUR) : -1;
     if (at >= 0)
         at -= f->rlen - f->rpos;
     __release_file(f);
@@ -374,7 +399,14 @@ int getc_unlocked(FILE *f) {
             return EOF;
         if (f->wlen > 0 && write_out(f) == EOF)
             return EOF;
-        ssize_t n = read(f->fd, f->rbuf + BACK, BUFSIZ);
+        if (f->wide == 0)
+            f->wide = -1;
+        if (f->one_way < 0) {
+            errno = EBADF;
+            f->err = 1;
+            return EOF;
+        }
+        ssize_t n = read_some(f, f->rbuf + BACK, BUFSIZ);
         if (n <= 0) {
             if (n < 0)
                 f->err = 1;
@@ -456,7 +488,7 @@ char *fgets(char *s, int n, FILE *f) {
 
 /* Reads a line of any length into *line, a block of *cap octets from malloc,
    or NULL, which grows as needed. Returns its length, or −1 at the end. */
-static ssize_t getline_held(char **line, size_t *cap, FILE *f) {
+static ssize_t getdelim_held(char **line, size_t *cap, int end, FILE *f) {
     size_t n = 0;
     if (*line == NULL)
         *cap = 0;
@@ -476,7 +508,7 @@ static ssize_t getline_held(char **line, size_t *cap, FILE *f) {
             (*line)[n] = (char)c;
             n++;
         }
-        if (c == '\n' || (c == EOF && n > 0)) {
+        if (c == end || (c == EOF && n > 0)) {
             (*line)[n] = 0;
             return (ssize_t)n;
         }
@@ -486,16 +518,32 @@ static ssize_t getline_held(char **line, size_t *cap, FILE *f) {
 }
 
 ssize_t getline(char **line, size_t *cap, FILE *f) {
+    return getdelim(line, cap, '\n', f);
+}
+
+ssize_t getdelim(char **line, size_t *cap, int delimiter, FILE *f) {
+    if (line == NULL || cap == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     __hold_file(f);
-    ssize_t r = getline_held(line, cap, f);
+    ssize_t r = getdelim_held(line, cap, delimiter, f);
     __release_file(f);
     return r;
 }
 
 int putc_unlocked(int c, FILE *f) {
     setup();
-    if (f->wlen == 0)
+    if (f->wlen == 0) {
         give_back(f);
+        if (f->wide == 0)
+            f->wide = -1;
+        if (f->one_way > 0) {
+            errno = EBADF;
+            f->err = 1;
+            return EOF;
+        }
+    }
     f->wbuf[f->wlen] = (char)c;
     f->wlen++;
     if (f->unbuffered || f->wlen == BUFSIZ || (f->line && c == '\n'))
@@ -639,7 +687,8 @@ struct sink {
     size_t cap;
     size_t len;
     int wide;                     /* widths are of characters: this is wprintf */
-    int bad;                      /* a wide character was none */
+    int bad;                      /* what errno becomes: EILSEQ, a wide character was
+                                     none, or EOVERFLOW */
 };
 
 static void emit(struct sink *k, char c) {
@@ -652,6 +701,16 @@ static void emit(struct sink *k, char c) {
 }
 
 static void repeat(struct sink *k, char c, int n) {
+    if (n <= 0)
+        return;
+    if ((size_t)n > INT_MAX - k->len) {
+        k->bad = EOVERFLOW;
+        return;
+    }
+    if (k->f == NULL && k->len + 1 >= k->cap) {
+        k->len += (size_t)n;      /* there is only the length to count */
+        return;
+    }
     for (; n > 0; n--)
         emit(k, c);
 }
@@ -686,7 +745,7 @@ static void emit_wide(struct sink *k, const struct spec *f, const wchar_t *s) {
     while ((chars != f->precision || !k->wide) && s[chars] != 0) {
         length = wcrtomb(one, s[chars], NULL);
         if (length == (size_t)-1) {
-            k->bad = 1;
+            k->bad = EILSEQ;
             return;
         }
         if (!k->wide && f->precision >= 0 && octets + (int)length > f->precision)
@@ -870,27 +929,85 @@ static void emit_real(struct sink *k, struct spec *f, char c, double v) {
     end_number(k, f, prefix, len);
 }
 
-/* A number of the format, or the next argument for '*'. */
-static int amount(const char **fmt, va_list *ap) {
+/* An argument, and what it can be. */
+union argument {
+    int i;
+    long l;
+    double d;
+    const void *p;
+};
+enum kind { NO_ARGUMENT, INT_ARGUMENT, LONG_ARGUMENT, REAL_ARGUMENT, POINTER_ARGUMENT };
+
+/* The arguments of a format. One with numbers, as %2$s, is read twice: first to find
+   what each is, since they stand in the call in the order of the numbers. */
+struct arguments {
+    va_list ap;
+    int numbered, looking;
+    enum kind kinds[NL_ARGMAX];
+    union argument all[NL_ARGMAX];
+};
+
+static union argument take(va_list *ap, enum kind kind) {
+    union argument a;
+    a.l = 0;
+    if (kind == LONG_ARGUMENT)
+        a.l = va_arg(*ap, long);
+    else if (kind == REAL_ARGUMENT)
+        a.d = va_arg(*ap, double);
+    else if (kind == POINTER_ARGUMENT)
+        a.p = va_arg(*ap, const void *);
+    else
+        a.i = va_arg(*ap, int);
+    return a;
+}
+
+/* The argument with this number, or the next. */
+static union argument argument(struct arguments *a, int number, enum kind kind) {
+    if (!a->numbered)
+        return take(&a->ap, kind);
+    if (number < 1 || number > NL_ARGMAX)
+        number = 1;               /* it means nothing: numbers are for all or for none */
+    if (a->looking)
+        a->kinds[number - 1] = kind;
+    return a->all[number - 1];
+}
+
+/* The digits at *fmt. */
+static int digits_of(const char **fmt) {
     int v = 0;
-    if (**fmt == '*') {
-        ++*fmt;
-        return va_arg(*ap, int);
-    }
     for (; **fmt >= '0' && **fmt <= '9'; ++*fmt)
-        v = v * 10 + (**fmt - '0');
+        if (v <= (INT_MAX - 9) / 10)
+            v = v * 10 + (**fmt - '0');
     return v;
 }
 
-static int format(struct sink *k, const char *fmt, va_list args) {
-    va_list ap;
-    va_copy(ap, args);
+/* The number before a '$' at *fmt, or 0. */
+static int number_of(const char **fmt) {
+    const char *s = *fmt;
+    int v = digits_of(&s);
+    if (v == 0 || *s != '$')
+        return 0;
+    *fmt = s + 1;
+    return v;
+}
+
+/* A number of the format, or an argument for '*'. */
+static int amount(const char **fmt, struct arguments *a) {
+    if (**fmt != '*')
+        return digits_of(fmt);
+    ++*fmt;
+    int number = number_of(fmt);
+    return argument(a, number, INT_ARGUMENT).i;
+}
+
+static void write_format(struct sink *k, const char *fmt, struct arguments *a) {
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
             emit(k, *fmt);
             continue;
         }
         fmt++;
+        int number = number_of(&fmt);
         struct spec f;
         f.left = f.zero = f.plus = f.space = f.alternate = 0;
         f.precision = -1;
@@ -908,14 +1025,14 @@ static int format(struct sink *k, const char *fmt, va_list args) {
             else
                 break;
         }
-        f.width = amount(&fmt, &ap);
+        f.width = amount(&fmt, a);
         if (f.width < 0) {
             f.left = 1;
             f.width = -f.width;
         }
         if (*fmt == '.') {
             fmt++;
-            f.precision = amount(&fmt, &ap);
+            f.precision = amount(&fmt, a);
             if (f.precision < 0)
                 f.precision = -1;
         }
@@ -937,47 +1054,48 @@ static int format(struct sink *k, const char *fmt, va_list args) {
             fmt--;                /* a '%' at the end writes nothing */
             break;
         case 'd': case 'i': {
-            long v = length > 0 ? va_arg(ap, long) : (long)va_arg(ap, int);
+            long v = length > 0 ? argument(a, number, LONG_ARGUMENT).l
+                                : (long)argument(a, number, INT_ARGUMENT).i;
             if (length < 0)
                 v = length == -1 ? (long)(short)v : (long)(signed char)v;
             emit_integer(k, &f, c, v < 0 ? 0 - (unsigned long)v : (unsigned long)v, v < 0);
             break;
         }
         case 'u': case 'x': case 'X': case 'o': {
-            unsigned long v = length > 0 ? va_arg(ap, unsigned long)
-                                         : (unsigned long)va_arg(ap, unsigned int);
+            unsigned long v = length > 0 ? (unsigned long)argument(a, number, LONG_ARGUMENT).l
+                                         : (unsigned long)(unsigned int)argument(a, number, INT_ARGUMENT).i;
             if (length < 0)
                 v &= length == -1 ? 0xffff : 0xff;
             emit_integer(k, &f, c, v, 0);
             break;
         }
         case 'p':
-            emit_integer(k, &f, c, (unsigned long)va_arg(ap, void *), 0);
+            emit_integer(k, &f, c, (unsigned long)argument(a, number, POINTER_ARGUMENT).p, 0);
             break;
         case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
-            emit_real(k, &f, c, va_arg(ap, double));
+            emit_real(k, &f, c, argument(a, number, REAL_ARGUMENT).d);
             break;
         case 'c': {
             if (length > 0) {
                 char one[4];
-                size_t n = wcrtomb(one, va_arg(ap, wint_t), NULL);
+                size_t n = wcrtomb(one, (wchar_t)argument(a, number, INT_ARGUMENT).i, NULL);
                 if (n == (size_t)-1)
-                    k->bad = 1;
+                    k->bad = EILSEQ;
                 else
                     emit_text(k, &f, one, (int)n);
                 break;
             }
-            char ch = (char)va_arg(ap, int);
+            char ch = (char)argument(a, number, INT_ARGUMENT).i;
             emit_text(k, &f, &ch, 1);
             break;
         }
         case 's': {
             if (length > 0) {
-                const wchar_t *w = va_arg(ap, const wchar_t *);
+                const wchar_t *w = argument(a, number, POINTER_ARGUMENT).p;
                 emit_wide(k, &f, w == NULL ? L"(null)" : w);
                 break;
             }
-            const char *s = va_arg(ap, const char *);
+            const char *s = argument(a, number, POINTER_ARGUMENT).p;
             if (s == NULL)
                 s = "(null)";
             int len = 0;
@@ -993,9 +1111,32 @@ static int format(struct sink *k, const char *fmt, va_list args) {
             emit(k, c);
         }
     }
-    va_end(ap);
+}
+
+static int format(struct sink *k, const char *fmt, va_list args) {
+    struct arguments a;
+    va_copy(a.ap, args);
+    /* The first conversion says whether the arguments have numbers. */
+    const char *s = fmt;
+    while (*s != 0 && (*s != '%' || s[1] == '%'))
+        s += *s == '%' ? 2 : 1;
+    a.numbered = *s != 0 && (s++, number_of(&s) != 0);
+    a.looking = a.numbered;
+    if (a.numbered) {
+        struct sink nowhere = {.wide = k->wide};
+        for (int i = 0; i < NL_ARGMAX; i++) {
+            a.kinds[i] = NO_ARGUMENT;
+            a.all[i].l = 0;
+        }
+        write_format(&nowhere, fmt, &a);
+        for (int i = 0; i < NL_ARGMAX && a.kinds[i] != NO_ARGUMENT; i++)
+            a.all[i] = take(&a.ap, a.kinds[i]);
+        a.looking = 0;
+    }
+    write_format(k, fmt, &a);
+    va_end(a.ap);
     if (k->bad) {
-        errno = EILSEQ;
+        errno = k->bad;
         return -1;
     }
     return (int)k->len;
@@ -1050,10 +1191,61 @@ int snprintf(char *s, size_t n, const char *fmt, ...) {
     return r;
 }
 
+int vsprintf(char *s, const char *fmt, va_list ap) {
+    return vsnprintf(s, INT_MAX, fmt, ap);
+}
+
+int vprintf(const char *fmt, va_list ap) {
+    return vfprintf(stdout, fmt, ap);
+}
+
+int vasprintf(char **s, const char *fmt, va_list ap) {
+    va_list again;
+    va_copy(again, ap);
+    int n = vsnprintf(NULL, 0, fmt, again);
+    va_end(again);
+    *s = n < 0 ? NULL : malloc((size_t)n + 1);
+    if (*s == NULL)
+        return -1;
+    return vsnprintf(*s, (size_t)n + 1, fmt, ap);
+}
+
+int asprintf(char **s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vasprintf(s, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int vdprintf(int fd, const char *fmt, va_list ap) {
+    char *s;
+    int n = vasprintf(&s, fmt, ap);
+    int done = 0;
+    while (done < n) {
+        ssize_t k = write(fd, s + done, (size_t)(n - done));
+        if (k <= 0) {
+            n = -1;
+            break;
+        }
+        done += (int)k;
+    }
+    free(s);
+    return n;
+}
+
+int dprintf(int fd, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vdprintf(fd, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
 int sprintf(char *s, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int r = vsnprintf(s, 4096, fmt, ap);
+    int r = vsprintf(s, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -1067,4 +1259,13 @@ void perror(const char *s) {
     fputs(strerror(errno), stderr);
     fputc('\n', stderr);
     __release_file(stderr);
+}
+
+/* What fwide answers: positive for characters, negative for octets. A stream does
+   both here, whatever it says. */
+int fwide(FILE *f, int mode) {
+    setup();
+    if (f->wide == 0)
+        f->wide = mode > 0 ? 1 : mode < 0 ? -1 : 0;
+    return f->wide;
 }

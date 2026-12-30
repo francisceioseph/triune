@@ -443,7 +443,7 @@ static int repeats(struct reader *r, int *least, int *most) {
     *most = c == '?' ? 1 : -1;
     if (c != '{')
         return 1;
-    *least = number(r);
+    *least = *r->p == ',' ? 0 : number(r);
     *most = *least;
     if (*r->p == ',') {
         r->p++;
@@ -471,11 +471,11 @@ static int repeats(struct reader *r, int *least, int *most) {
 
 static struct node *branch(struct reader *r) {
     struct node *all = NULL;
-    int first = 1;
+    int first = 1, begun = 0;     /* begun: only a ^ came */
     while (!at_end(r) && r->error == 0) {
         struct node *t = NULL;
         /* A * that begins an expression is a character in a basic one. */
-        if (!extended(r) && first && *r->p == '*') {
+        if (!extended(r) && (first || begun) && *r->p == '*') {
             r->p++;
             t = literal(r, '*');
         } else
@@ -483,7 +483,8 @@ static struct node *branch(struct reader *r) {
         if (r->error != 0)
             return NULL;
         int anchor = t->kind == BEGIN;
-        first = first && anchor && !extended(r);
+        begun = anchor;
+        first = 0;
         int least, most;
         while (!(anchor && !extended(r)) && repeats(r, &least, &most))
             t = node(r, REPEAT, least, most, t, NULL);

@@ -13,4 +13,6 @@ typedef unsigned int uid_t;
 typedef unsigned int gid_t;
 typedef unsigned int id_t;
 typedef long time_t;
+typedef long blksize_t;
+typedef long blkcnt_t;
 #endif

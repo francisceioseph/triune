@@ -35,4 +35,24 @@ int getrusage(int who, struct rusage *r);
 #define PRIO_MAX 20
 int getpriority(int which, id_t who);
 int setpriority(int which, id_t who, int value);
+/* The limits of os/interface.md §6, which nobody can change: setrlimit takes only what
+   is there already. */
+typedef unsigned long rlim_t;
+struct rlimit {
+    rlim_t rlim_cur;
+    rlim_t rlim_max;
+};
+#define RLIM_INFINITY (~0UL)
+#define RLIM_SAVED_CUR RLIM_INFINITY
+#define RLIM_SAVED_MAX RLIM_INFINITY
+#define RLIMIT_CPU 0
+#define RLIMIT_FSIZE 1
+#define RLIMIT_DATA 2
+#define RLIMIT_STACK 3
+#define RLIMIT_CORE 4
+#define RLIMIT_NPROC 6
+#define RLIMIT_NOFILE 7
+#define RLIMIT_AS 9
+int getrlimit(int what, struct rlimit *r);
+int setrlimit(int what, const struct rlimit *r);
 #endif

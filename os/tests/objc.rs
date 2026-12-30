@@ -890,7 +890,8 @@ fn programs_carry_only_what_they_reach() {
     // Before collection, `true` was 25 752 octets and the empty TObjC
     // program 70 366. Some 600 of these are the lock that `exit` takes (ADR-0114), and 400 the walk
     // through the open streams, which `exit` flushes as C11 §7.22.4.4 asks.
-    assert!(c < 4_000, "true is {c} octets");
+    // Streams in memory (ADR-0126), which it flushes too, are 700 more in `true`.
+    assert!(c < 5_000, "true is {c} octets");
     assert!(to < 4_000, "an empty TObjC program is {to} octets");
 }
 

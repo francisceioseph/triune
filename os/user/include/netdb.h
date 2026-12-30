@@ -2,6 +2,7 @@
 #ifndef _NETDB_H
 #define _NETDB_H
 #include <netinet/in.h>
+#include <stdint.h>
 struct addrinfo {
     int ai_flags;
     int ai_family;
@@ -46,4 +47,40 @@ int getnameinfo(const struct sockaddr *address, socklen_t length, char *host, so
                 char *service, socklen_t services, int flags);
 struct servent *getservbyname(const char *name, const char *protocol);
 struct servent *getservbyport(int port, const char *protocol);
+
+/* The tables, an entry at a time: a call writes over what the last one gave. */
+struct hostent {
+    char *h_name;
+    char **h_aliases;
+    int h_addrtype;
+    int h_length;
+    char **h_addr_list;
+};
+struct protoent {
+    char *p_name;
+    char **p_aliases;
+    int p_proto;
+};
+struct netent {
+    char *n_name;
+    char **n_aliases;
+    int n_addrtype;
+    uint32_t n_net;
+};
+struct servent *getservent(void);
+void setservent(int stay);
+void endservent(void);
+struct hostent *gethostent(void);
+void sethostent(int stay);
+void endhostent(void);
+struct protoent *getprotoent(void);
+struct protoent *getprotobyname(const char *name);
+struct protoent *getprotobynumber(int number);
+void setprotoent(int stay);
+void endprotoent(void);
+struct netent *getnetent(void);             /* no network has a name here */
+struct netent *getnetbyname(const char *name);
+struct netent *getnetbyaddr(uint32_t net, int type);
+void setnetent(int stay);
+void endnetent(void);
 #endif

@@ -6,8 +6,10 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <endian.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 /* There is one locale, whose order is that of the octets. */
 int strcoll(const char *a, const char *b) {
@@ -206,4 +208,27 @@ char *dirname(char *path) {
         name--;
     *name = 0;
     return path;
+}
+
+void swab(const void *from, void *to, ssize_t n) {
+    const char *f = from;
+    char *t = to;
+    for (; n > 1; n -= 2, f += 2, t += 2) {
+        char c = f[0];
+        t[0] = f[1];
+        t[1] = c;
+    }
+}
+
+/* Numbers with their octets turned round, for <endian.h>. */
+uint16_t __turn16(uint16_t v) {
+    return (uint16_t)(v >> 8 | v << 8);
+}
+
+uint32_t __turn32(uint32_t v) {
+    return (uint32_t)__turn16((uint16_t)v) << 16 | __turn16((uint16_t)(v >> 16));
+}
+
+uint64_t __turn64(uint64_t v) {
+    return (uint64_t)__turn32((uint32_t)v) << 32 | __turn32((uint32_t)(v >> 32));
 }

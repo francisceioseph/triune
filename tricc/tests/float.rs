@@ -259,6 +259,10 @@ int main(void) {
     int n = 7; n *= 1.5; say(n == 10);
     double d = 1; d++; ++d; d--; say(d == 2 && d-- == 2 && d == 1);
     float g = 1; g += 0x1p-30; say(g == 1);
+    /* Digits that do not fit are rounded, and a tie goes to the even one. */
+    say(0x1.00000000000008p0 == 1 && 0x1.000000000000081p0 == 1 + DBL_EPSILON);
+    say(0x1.00000000000018p0 == 1 + 2 * DBL_EPSILON && 0x123456789abcdef01p-4 == 0x123456789abcdfp8);
+    say(0x1.000001p0f == 1 && 0x1.fffffep127f == FLT_MAX && 0x0.8p-1074 == 0 && 0x0.81p-1074 > 0);
     say((int)-2.9 == -2 && (unsigned char)200.7 == 200 && (long)1e18 == 1000000000000000000l);
     say((tenth ? 1 : 0) && !(tenth - tenth) && (0.0 || tenth) && !(0.0 && tenth));
     int turns = 0; for (double x = 1; x; x /= 2) turns++; say(turns == 1075);
@@ -268,7 +272,7 @@ int main(void) {
     return 0;
 }
 "#);
-    assert_eq!(String::from_utf8(out).unwrap(), "1".repeat(18));
+    assert_eq!(String::from_utf8(out).unwrap(), "1".repeat(21));
 }
 
 #[test]

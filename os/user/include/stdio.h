@@ -80,4 +80,21 @@ int vsnprintf(char *s, size_t n, const char *fmt, va_list ap);
 int sscanf(const char *s, const char *fmt, ...);
 int vsscanf(const char *s, const char *fmt, va_list ap);
 void perror(const char *s);
+ssize_t getdelim(char **line, size_t *cap, int delimiter, FILE *f);
+int dprintf(int fd, const char *fmt, ...);
+int asprintf(char **s, const char *fmt, ...);
+int vprintf(const char *fmt, va_list ap);
+int vsprintf(char *s, const char *fmt, va_list ap);
+int vdprintf(int fd, const char *fmt, va_list ap);
+int vasprintf(char **s, const char *fmt, va_list ap);
+int scanf(const char *fmt, ...);
+int fscanf(FILE *f, const char *fmt, ...);
+int vscanf(const char *fmt, va_list ap);
+int vfscanf(FILE *f, const char *fmt, va_list ap);
+/* Streams in memory: size octets at buf, and a text that grows, which *text and *n
+   have when it is flushed or closed. */
+FILE *fmemopen(void *buf, size_t size, const char *mode);
+FILE *open_memstream(char **text, size_t *n);
+#define L_ctermid 9
+char *ctermid(char *name);
 #endif

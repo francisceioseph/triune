@@ -110,4 +110,30 @@ int tcsetpgrp(int fd, pid_t pgid);
 extern char *optarg;
 extern int optind, opterr, optopt;
 int getopt(int argc, char *const argv[], const char *options);
+/* As fork, but for a signal handler: it calls nothing of pthread_atfork. */
+pid_t _Fork(void);
+ssize_t pread(int fd, void *buf, size_t n, off_t at);
+ssize_t pwrite(int fd, const void *buf, size_t n, off_t at);
+#define POSIX_CLOSE_RESTART 1
+int posix_close(int fd, int flags);
+void swab(const void *from, void *to, ssize_t n);
+int gethostname(char *name, size_t n);
+long gethostid(void);
+char *getlogin(void);
+int getlogin_r(char *name, size_t n);
+int ttyname_r(int fd, char *name, size_t n);
+int getresuid(uid_t *real, uid_t *effective, uid_t *saved);
+int getresgid(gid_t *real, gid_t *effective, gid_t *saved);
+#define _CS_PATH 0
+size_t confstr(int name, char *buf, size_t n);
+/* The part of a file after the descriptor's place, n octets or all for 0, for one
+   process at a time. */
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
+int lockf(int fd, int what, off_t n);
+int usleep(unsigned int microseconds);
+int setresuid(uid_t real, uid_t effective, uid_t saved);
+int setresgid(gid_t real, gid_t effective, gid_t saved);
 #endif

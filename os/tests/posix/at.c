@@ -35,14 +35,14 @@ static void descriptors(void) {
     lseek(fd, 0, SEEK_SET);
     write(fd, "def", 3);
     show("its length after two writes", lseek(fd, 0, SEEK_CUR));
-    show("F_DUPFD from 32", fcntl(fd, F_DUPFD, 32));
-    show("the last", fcntl(fd, F_DUPFD, 31));
-    show("one more", fcntl(fd, F_DUPFD, 31));
+    show("F_DUPFD from 81", fcntl(fd, F_DUPFD, 81));
+    show("the last", fcntl(fd, F_DUPFD, 80));
+    show("one more", fcntl(fd, F_DUPFD, 80));
     show("another command", fcntl(fd, 99, 0));
     show("a closed one", fcntl(20, F_GETFL));
     close(9);
     close(10);
-    close(31);
+    close(80);
     close(fd);
 }
 

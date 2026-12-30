@@ -406,3 +406,141 @@ int getnameinfo(const struct sockaddr *address, socklen_t length, char *host, so
     }
     return 0;
 }
+
+/* The tables of names, one entry after another. Machines are the lines of /etc/hosts,
+   services those of /etc/services, protocols the three that there are, and no network
+   has a name. */
+static FILE *table[2];
+
+static char *next_line(int which, const char *path, char *line) {
+    if (table[which] == NULL)
+        table[which] = fopen(path, "re");
+    return table[which] == NULL ? NULL : fgets(line, LINE, table[which]);
+}
+
+static void set_table(int which) {
+    if (table[which] != NULL)
+        fclose(table[which]);
+    table[which] = NULL;
+}
+
+struct servent *getservent(void) {
+    static char line[LINE];
+    static char *none[1];
+    static struct servent out;
+    while (next_line(0, "/etc/services", line) != NULL) {
+        char *s = line;
+        char *w = word_of(&s);
+        char *number = w == NULL ? NULL : word_of(&s);
+        char *slash = number == NULL ? NULL : strchr(number, '/');
+        if (slash == NULL)
+            continue;
+        *slash = 0;
+        out.s_name = w;
+        out.s_aliases = none;
+        out.s_port = htons((unsigned short)atoi(number));
+        out.s_proto = slash + 1;
+        return &out;
+    }
+    return NULL;
+}
+
+void setservent(int stay) {
+    (void)stay;
+    set_table(0);
+}
+
+void endservent(void) {
+    set_table(0);
+}
+
+struct hostent *gethostent(void) {
+    static char line[LINE];
+    static struct in_addr address;
+    static char *addresses[2] = {(char *)&address, NULL};
+    static char *aliases[8];
+    static struct hostent out;
+    while (next_line(1, "/etc/hosts", line) != NULL) {
+        char *s = line;
+        char *w = word_of(&s);
+        if (w == NULL || inet_pton(AF_INET, w, &address) != 1 || (w = word_of(&s)) == NULL)
+            continue;
+        int n = 0;
+        out.h_name = w;
+        while (n < 7 && (w = word_of(&s)) != NULL)
+            aliases[n++] = w;
+        aliases[n] = NULL;
+        out.h_aliases = aliases;
+        out.h_addrtype = AF_INET;
+        out.h_length = sizeof address;
+        out.h_addr_list = addresses;
+        return &out;
+    }
+    return NULL;
+}
+
+void sethostent(int stay) {
+    (void)stay;
+    set_table(1);
+}
+
+void endhostent(void) {
+    set_table(1);
+}
+
+static char *no_alias[1];
+static struct protoent protocols[3] = {
+    {"icmp", no_alias, IPPROTO_ICMP}, {"tcp", no_alias, IPPROTO_TCP}, {"udp", no_alias, IPPROTO_UDP}
+};
+static int next_protocol;
+
+struct protoent *getprotoent(void) {
+    return next_protocol < 3 ? &protocols[next_protocol++] : NULL;
+}
+
+struct protoent *getprotobyname(const char *name) {
+    for (int i = 0; i < 3; i++) {
+        if (strcmp(protocols[i].p_name, name) == 0)
+            return &protocols[i];
+    }
+    return NULL;
+}
+
+struct protoent *getprotobynumber(int number) {
+    for (int i = 0; i < 3; i++) {
+        if (protocols[i].p_proto == number)
+            return &protocols[i];
+    }
+    return NULL;
+}
+
+void setprotoent(int stay) {
+    (void)stay;
+    next_protocol = 0;
+}
+
+void endprotoent(void) {
+    next_protocol = 0;
+}
+
+struct netent *getnetent(void) {
+    return NULL;
+}
+
+struct netent *getnetbyname(const char *name) {
+    (void)name;
+    return NULL;
+}
+
+struct netent *getnetbyaddr(uint32_t net, int type) {
+    (void)net;
+    (void)type;
+    return NULL;
+}
+
+void setnetent(int stay) {
+    (void)stay;
+}
+
+void endnetent(void) {
+}

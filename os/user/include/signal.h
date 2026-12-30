@@ -112,4 +112,6 @@ int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);
 int sigdelset(sigset_t *set, int sig);
 int sigismember(const sigset_t *set, int sig);
+void psignal(int sig, const char *s);
+void psiginfo(const siginfo_t *info, const char *s);
 #endif

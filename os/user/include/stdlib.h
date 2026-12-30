@@ -53,4 +53,34 @@ int posix_openpt(int flags);
 int grantpt(int master);
 int unlockpt(int master);
 char *ptsname(int master);
+_Noreturn void _Exit(int status);
+_Noreturn void quick_exit(int status);
+int at_quick_exit(void (*f)(void));
+typedef struct { long long quot, rem; } lldiv_t;
+lldiv_t lldiv(long long a, long long b);
+void *reallocarray(void *p, size_t n, size_t size);
+void *aligned_alloc(size_t alignment, size_t n);
+int posix_memalign(void **p, size_t alignment, size_t n);
+void qsort_r(void *base, size_t n, size_t size,
+             int (*order)(const void *a, const void *b, void *arg), void *arg);
+char *secure_getenv(const char *name);
+int mkostemp(char *template, int flags);
+int ptsname_r(int master, char *name, size_t size);
+int getsubopt(char **s, char *const *names, char **value);
+long a64l(const char *s);
+char *l64a(long n);
+/* The generators of System V and of BSD. */
+double drand48(void);
+double erand48(unsigned short state[3]);
+long lrand48(void);
+long nrand48(unsigned short state[3]);
+long mrand48(void);
+long jrand48(unsigned short state[3]);
+void srand48(long seed);
+unsigned short *seed48(unsigned short state[3]);
+void lcong48(unsigned short p[7]);
+long random(void);
+void srandom(unsigned int seed);
+char *initstate(unsigned int seed, char *state, size_t n);
+char *setstate(char *state);
 #endif

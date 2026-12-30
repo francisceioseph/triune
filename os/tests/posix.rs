@@ -158,6 +158,7 @@ const LATENCY: u32 = 700;
 
 thread_local! {
     static HARTS: Cell<usize> = const { Cell::new(0) };
+    static MEMORY: Cell<usize> = const { Cell::new(RAM) };
 }
 
 /// The harts of the machine: what the test asks for with `HARTS`, or else
@@ -181,7 +182,9 @@ fn run_keeping(
     let disk = Kept(Rc::new(RefCell::new(Cursor::new(disk))));
     let firmware = tos::firmware().unwrap();
     let kernel = tos::kernel().unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let config = Config { ram_size: RAM };
+    let config = Config {
+        ram_size: MEMORY.get(),
+    };
     let mut system =
         System::boot(config, &firmware, Some(&kernel), input.clone(), Vec::new()).expect("boots");
     let mut device = Disk::new(Box::new(disk.clone())).expect("a disk");
@@ -886,7 +889,8 @@ fn a_million_calls_that_mean_little() {
 }
 
 /// The system disk leaves room for the user's files: a picture of Paint takes
-/// 248 blocks. Lua took some 150 of the 3100 that were free before it.
+/// 248 blocks. Lua took some 150 of the 3100 that were free before it, and
+/// what the C library got for os-test 40 (ADR-0126).
 #[test]
 fn the_system_disk_has_room() {
     use tos::mkfs::BLOCK;
@@ -895,7 +899,7 @@ fn the_system_disk_has_room() {
         .chunks_exact(2 * BLOCK)
         .filter(|b| b.iter().all(|&o| o == 0))
         .count();
-    assert!(empty >= 2900, "{empty} free blocks");
+    assert!(empty >= 2800, "{empty} free blocks");
 }
 
 /// The programs and the shared libraries stay small (ADR-0083). When each program
@@ -908,7 +912,8 @@ fn the_system_disk_has_room() {
 /// The programs of the network and the pages of HTML took it past 3 300 000
 /// (ADR-0118), and TISA Explorer, Logic Lab and the table of the instructions past
 /// 3 500 000 (ADR-0122). The assembler and the linker took it past 3 700 000 (ADR-0123),
-/// and the C compiler past 4 200 000 (ADR-0124). Lua, which is not ours, is 440 000 more.
+/// and the C compiler past 4 200 000 (ADR-0124). Lua, which is not ours, is 440 000 more,
+/// and the C library of POSIX.1-2024 took it past 4 900 000 (ADR-0126).
 #[test]
 fn the_libraries_make_the_programs_small() {
     let of = |e: &tisa::exec::Executable| e.to_octets().len();
@@ -920,7 +925,7 @@ fn the_libraries_make_the_programs_small() {
         assert_eq!(exec.uses.is_empty(), alone, "{name}");
         total += of(&exec);
     }
-    assert!(total < 4_900_000, "{total} octets");
+    assert!(total < 5_000_000, "{total} octets");
 }
 
 /// While a process waits for the disk, others run (ADR-0087): one that only
@@ -1286,6 +1291,24 @@ fn sockets() {
     assert_eq!(output, include_str!("posix/sockets.out"));
 }
 
+/// Calls of POSIX.1-2024 (ADR-0126): locks, fifos, places, waitid, clocks. The disk is
+/// good after them, the fifo in it included.
+#[test]
+fn the_edition_of_2024() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/posix/edition.c");
+    let program = tos::c_program(&[path]).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let image = disk_of(&program).image().unwrap();
+    let (stop, output, disk) = run_keeping(image, 1_798_632_000, b"", |system, _| {
+        system.run(Some(LIMIT))
+    });
+    assert_eq!(stop, Stop::Exit(0), "{output}");
+    assert_eq!(output.lines().count(), 31, "{output}");
+    for line in output.lines() {
+        assert!(line.ends_with(": 1"), "{output}");
+    }
+    assert_eq!(tos::mkfs::check(&disk), [""; 0]);
+}
+
 /// The window server (ADR-0099) with programs that send what makes no sense, that
 /// do not read, that are too many or that die: only they go.
 #[test]
@@ -1340,8 +1363,8 @@ fn descriptors_and_directories() {
         "F_GETFL: 2",
         "of the same file, set through another: 1026",
         "its length after two writes: 6",
-        "F_DUPFD from 32: -1 Invalid argument",
-        "the last: 31",
+        "F_DUPFD from 81: -1 Invalid argument",
+        "the last: 80",
         "one more: -1 Too many open files",
         "another command: -1 Invalid argument",
         "a closed one: -1 Bad file descriptor",
@@ -1405,8 +1428,8 @@ fn descriptors_and_directories() {
         "blocked again: 1",
         "and without one: 0",
         "blocked again: 1",
-        "sysconf: 32 2187 -1",
-        "descriptors: 32",
+        "sysconf: 81 2187 -1",
+        "descriptors: 81",
         "pathconf: 512",
         "of nothing: -1 No such file or directory",
         "another name: -1 Invalid argument",
@@ -3275,6 +3298,8 @@ fn monitor_ends_a_process() {
 /// demo of milestone M29. The same input gives the same pictures, at the same step.
 #[test]
 fn a_picture_a_copy_and_a_desktop_on_three_harts() {
+    // As much as `tos run` gives: a desktop, a copy and four stacks do not fit in RAM.
+    MEMORY.set(14_348_907);
     let demo = |harts: usize| {
         HARTS.set(harts);
         let disk = tos::system_disk().unwrap_or_else(|e| panic!("{}", e.join("\n")));
