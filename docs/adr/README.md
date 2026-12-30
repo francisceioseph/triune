@@ -135,4 +135,4 @@ Rules:
 | [0123](0123-assembler-and-linker-on-triune-os.md) | An assembler and a linker on Triune OS | Accepted |
 | [0124](0124-a-small-c-on-triune-os.md) | A compiler of a small C on Triune OS | Accepted |
 | [0125](0125-users-who-share-a-machine.md) | Users who share a machine | Accepted |
-| [0126](0126-posix-by-the-edition-of-2024.md) | Measure POSIX by the edition of 2024, with os-test | Proposed |
+| [0126](0126-posix-by-the-edition-of-2024.md) | Measure POSIX by the edition of 2024, with os-test | Accepted |

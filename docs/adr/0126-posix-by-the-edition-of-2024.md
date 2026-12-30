@@ -1,6 +1,6 @@
 # ADR-0126: Measure POSIX by the edition of 2024, with os-test
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-30
 - **Affects:** `os/kernel/`, the C library, `tos::mkfs`, `os/tests/`, [os/interface.md](../../os/interface.md), [os/posix.md](../../os/posix.md)
 
