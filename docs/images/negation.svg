@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 250" role="img" aria-label="8 is plus, zero, minus: 9 minus 1. Minus 8 is minus, zero, plus: every trit flipped.">
+  <rect width="640" height="250" rx="12" fill="#1c1c1c"/>
+  <g font-family="system-ui, 'Noto Sans', 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g fill="#a8a8a8" font-size="16">
+      <text x="210" y="38">9</text><text x="290" y="38">3</text><text x="370" y="38">1</text>
+    </g>
+    <g fill="#ffffff" font-size="34" font-weight="600">
+      <text x="95" y="96">8</text><text x="95" y="196">−8</text>
+    </g>
+    <g fill="#a8a8a8" font-size="20">
+      <text x="515" y="92">9 + 0 − 1</text><text x="515" y="192">−9 + 0 + 1</text>
+    </g>
+    <g stroke-width="2">
+      <rect x="180" y="54" width="60" height="60" rx="8" fill="#9cc3ff" stroke="#9cc3ff"/>
+      <rect x="260" y="54" width="60" height="60" rx="8" fill="#1c1c1c" stroke="#8a8a8a"/>
+      <rect x="340" y="54" width="60" height="60" rx="8" fill="#ff9d4d" stroke="#ff9d4d"/>
+      <rect x="180" y="154" width="60" height="60" rx="8" fill="#ff9d4d" stroke="#ff9d4d"/>
+      <rect x="260" y="154" width="60" height="60" rx="8" fill="#1c1c1c" stroke="#8a8a8a"/>
+      <rect x="340" y="154" width="60" height="60" rx="8" fill="#9cc3ff" stroke="#9cc3ff"/>
+    </g>
+    <g font-size="32" font-weight="700" fill="#141414">
+      <text x="210" y="95">+</text><text x="290" y="95" fill="#ffffff">0</text><text x="370" y="95">−</text>
+      <text x="210" y="195">−</text><text x="290" y="195" fill="#ffffff">0</text><text x="370" y="195">+</text>
+    </g>
+    <g stroke="#a8a8a8" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M210 122v22m-5-5l5 5l5-5"/><path d="M290 122v22m-5-5l5 5l5-5"/><path d="M370 122v22m-5-5l5 5l5-5"/>
+    </g>
+  </g>
+</svg>

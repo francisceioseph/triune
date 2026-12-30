@@ -1,43 +1,39 @@
 # TRIUNE
 
-**A balanced-ternary computer architecture, virtual machine and operating system: specified in the open, built from first principles.**
+**A whole computer that counts with −1, 0 and +1: the instruction set, the emulator, the compilers, and a Unix-like system with a desktop.**
 
-> **Status:** TISA 0.1-draft. The specification, the emulator, the toolchain and a Unix-like system that boots to a shell all work: the milestones of the [roadmap](docs/architecture/roadmap.md) are done, but for a run of a public POSIX test suite and a port of Lua. Nothing is stable yet; expect breaking changes until version 1.0.
+<p align="center"><img src="docs/images/desktop.png" width="820" alt="The desktop of Triune OS: a calculator that shows 8766 in trits, over a window that draws the Mandelbrot set"></p>
 
----
+[Try it](#try-it) · [Specification](spec/README.md) · [Triune OS](os/README.md) · [Tutorials](docs/README.md) · [Why things are so](docs/adr/README.md) · [Roadmap](docs/architecture/roadmap.md)
 
-## What is TRIUNE?
+Almost every computer ever sold counts in base 2. In 1958, a team in Moscow built one that did not: [*Setun*](docs/foundations/03-history.md) used **balanced ternary**, where a digit is −1, 0 or +1. About fifty were made, and then the idea was left behind.
 
-Almost every computer ever sold counts in base 2. TRIUNE counts in **balanced ternary**: every digit (a *trit*) takes one of three values: **−1, 0, +1**.
+TRIUNE asks what such a machine would be like today, and answers by building it. No screen on this page is a mockup. Each comes from a ternary processor, in an emulator, that runs a ternary kernel, and its windows are drawn with 9-trit pixels by programs compiled for it.
 
-Balanced ternary is not a curiosity. It has properties binary lacks:
+> **Status:** TISA 0.1-draft. It runs, and nothing is stable yet: expect breaking changes until version 1.0. It is a project to learn from, not one to put in production.
 
-- **No sign bit.** Negative numbers are native. Negating a number means flipping each trit, with no two's complement and no asymmetric range.
-- **Rounding is truncation.** Dropping low-order trits rounds to the *nearest* value, not toward zero or toward −∞.
-- **Comparisons have three outcomes.** A single comparison yields *less / equal / greater*, which maps directly to a three-way branch.
-- **Three-valued logic.** True / unknown / false (Kleene logic) is built into the hardware.
+## Why three?
 
-The Soviet *Setun* (1958) proved a balanced-ternary machine could be practical. TRIUNE asks what one would look like today, with virtual memory, a C compiler and a POSIX-style operating system.
+<p align="center"><img src="docs/images/negation.svg" width="560" alt="8 is plus, zero, minus. Flip every trit and it is minus 8"></p>
 
-The project has five parts, layered on top of one another:
+- **No sign bit.** 8 = `0t10T` and −8 = `0tT01`, where `T` is −1. To negate a number, flip each of its *trits*. There is no two's complement, and no number without its opposite.
+- **To round is to cut.** Drop the low trits, and what is left is the *nearest* value.
+- **A comparison has three answers.** Less, equal and greater are one trit, and one instruction branches three ways on it.
+- **Unknown is a value.** True, unknown and false are one trit too, with the logic of Kleene in the instructions.
 
-| Layer | Name | What it is |
-|-------|------|------------|
-| Architecture | **TISA**, the TRIUNE Instruction Set Architecture | The normative specification: data types, registers, instructions, memory, privilege model and platform. |
-| Emulator | **TVM**, the TRIUNE Virtual Machine | A software implementation of TISA and its full platform: console, timer, disk, real-time clock. |
-| Toolchain | **TAS / TLD / tricc** | The assembler, the linker, and the compiler of Tri-C, C for a ternary machine. |
-| Language | **TObjC**, Triune Objective-C | An object-oriented language with ARC, errors and ternary control flow, compiled to Tri-C. |
-| System | **Triune OS** | A Unix-like, POSIX-oriented operating system for TVM: kernel and C library in Tri-C, shell and utilities in TObjC. |
+Donald Knuth called balanced ternary "perhaps the prettiest number system of all". [Start here](docs/foundations/01-balanced-ternary.md) to see why; no knowledge of ternary is needed.
 
-## Quick start
+## Try it
 
-You need a stable [Rust](https://www.rust-lang.org/tools/install) toolchain; the crates use only Rust's standard library. From the repository's root:
+You need a stable [Rust](https://www.rust-lang.org/tools/install) toolchain and nothing else: the crates use only Rust's standard library.
 
 ```bash
-cargo run --release -p tos -- run
+git clone https://github.com/francisceioseph/triune.git
+cd triune
+cargo run --release -p tos -- run --display
 ```
 
-`tos run` builds the firmware, the kernel and a disk image into `os/build/`, then boots Triune OS on TVM with the console in your terminal. A short session:
+This builds the firmware, the kernel and a disk, and opens the desktop in a window. The window needs Linux with X11 or XWayland. Without `--display`, the system runs in your terminal, and that needs no window:
 
 ```
 /home/me $ ls /bin | wc -l
@@ -45,8 +41,6 @@ cargo run --release -p tos -- run
 /home/me $ for f in /bin/ca*; do echo found $f; done
 found /bin/calc
 found /bin/cat
-/home/me $ date
-Mon Dec 28 20:04:32 UTC 2026
 /home/me $ spin
 ^C
 /home/me $ echo $?
@@ -54,7 +48,10 @@ Mon Dec 28 20:04:32 UTC 2026
 /home/me $ exit
 ```
 
-`spin` loops until Ctrl-C interrupts it; the shell goes on. The shell edits its line: the cursor keys, a history with Up and Down, and Tab to complete names. Full-screen programs fill the terminal:
+`exit`, or Ctrl-D on an empty line, stops the machine; on the desktop, *Log Out* does. The disk keeps your files between runs, and `--fresh` makes a new one without them. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
+
+<details>
+<summary><b>Things to try in the terminal</b></summary>
 
 | Command | What it is |
 |---------|------------|
@@ -66,9 +63,63 @@ Mon Dec 28 20:04:32 UTC 2026
 | `snake` | a game: the cursor keys turn the snake |
 | `files` | browses folders: Enter opens, letters find a name, and Alt gives commands: Alt-E edits, Alt-R renames, Delete moves to the Bin, Alt-B opens it, Alt-Z undoes, Alt-X, Alt-C and Alt-V move and copy, Alt-N makes a folder, Alt-1 and Alt-2 show columns or a table, Alt-F searches, Alt-I shows what a file is, Alt-Q quits; the mouse clicks too |
 
-`tos run --display` also shows the machine's screen in a window, on Linux with X11 or XWayland: the keys typed in the window reach the console, and its mouse reaches the pointer. There `workspace`, where the session starts, is a desktop. A Dock opens the browser of folders, the editor, the calculator, the Trit Inspector, the gallery of controls, Paint, which draws pictures with the mouse and keeps them in PPM files that the host opens too, and Terminal, the shell in a window; its first tile goes between day and night, and a menu shows what the window in front can do. Log Out stops the machine and closes the window; `--shell` starts in the shell instead, and Log Out then goes back to it. A disk from an earlier version lacks what came after it, such as `/dev/null` and `printf`: use `--fresh` once, which makes a new disk without your files.
+</details>
 
-`exit`, or Ctrl-D on an empty line, stops the machine. The disk keeps what you write between runs; `tos run --fresh` builds a new one. [os/README.md](os/README.md) tells more, and [os/sh.md](os/sh.md) describes the shell.
+## Look inside
+
+| Change a trit, and see another instruction | Join gates of three values |
+|---|---|
+| <img src="docs/images/tisa-explorer.png" width="410" alt="TISA Explorer: a program that sums 1 to 10, its registers, and the 27 trits of one instruction"> | <img src="docs/images/logic-lab.png" width="410" alt="Logic Lab by night: a ternary adder, with its wires in the colors of their trits"> |
+| **TISA Explorer** runs a program step by step, and shows the 27 trits of each instruction. | **Logic Lab** opens with an adder of three trits. Here 1 + 1 + 0 gives a sum of −1 and a carry of +1. |
+
+| Zoom by a trit at a time | Read the manual where it is used |
+|---|---|
+| <img src="docs/images/fractal.gif" width="410" alt="Fractal: eight clicks into the Mandelbrot set, each three times nearer"> | <img src="docs/images/librarian.png" width="410" alt="Librarian, with this document open"> |
+| **Fractal** draws with ternary real numbers, on three processors at once. Each click is three times nearer: one trit more. | **Librarian** has the whole specification and every decision on the machine's own disk. Here it shows this page. |
+
+There are ten more programs, such as Paint, a file viewer, a monitor of processes, and an Interface Builder that makes new ones without a compiler.
+
+## What is in the box
+
+| Layer | Name | What it is |
+|-------|------|------------|
+| Architecture | **TISA** | A normative [specification](spec/README.md): data types, registers, instructions, memory, privileges, devices. |
+| Emulator | **TVM** | [TISA in software](tvm/README.md), with several processors, a disk, a screen and a network card. |
+| Toolchain | **TAS, TLD, tricc** | An [assembler](tas/README.md), a [linker](tld/README.md), and a [compiler](tricc/README.md) of Tri-C, C for a ternary machine. |
+| Language | **TObjC** | [Triune Objective-C](tobjc/README.md): objects, closures, errors, `async`, and control flow with three ways. |
+| System | **Triune OS** | [A Unix-like system](os/README.md): processes, threads, shared libraries, a file system with a journal, TCP/IP, users, a shell and a window server. |
+| Debugger | **tdb** | [A debugger](tdb/README.md) that takes the whole machine back in time. |
+
+Three pieces that we like:
+
+**A language where a comparison has three branches.** In TObjC, `<=>` gives a trit, and `branch` takes one of three ways, which the machine does in one instruction:
+
+```
+branch (a <=> b) {
+    case -1: less();
+    case 0:  same();
+    case 1:  more();
+}
+```
+
+**A debugger that answers "who did this?"** A run repeats exactly, so `tdb` can go back to the moment when a value changed. In [this tutorial](docs/tutorial/04-find-a-bug-backwards.md) it finds a bug in the kernel, 39 million events before it shows:
+
+```
+(tdb) who harts[0].thread->proc->pgid
+harts[0].thread->proc->pgid: 2 becomes 0
+event 1076868, hart 0, kernel, for login (process 2)
+kexec+756 at exec.c:271
+   271      p->name[16] = 0;  /* it ends */
+```
+
+**Real numbers in base 3.** The machine has [instructions for them](spec/13-ternary-reals.md); the binary ones of IEEE 754 are done in software. This is what is left when `sums` adds 0.1 ten thousand times. The ternary types are wider, since 27 trits hold as much as 43 bits, and that explains most of the difference:
+
+| Type | Sum | Error |
+|------|-----|-------|
+| `float`, 32 bits | 999.9029 | −0.097 |
+| `__tfloat`, 27 trits | 1000.0001254 | 0.000125 |
+| `double`, 64 bits | 1000.0000000001588 | 1.6 × 10⁻¹⁰ |
+| `__tdouble`, 54 trits | 1000.000000000000000444 | 4.4 × 10⁻¹⁶ |
 
 ## TISA at a glance
 
@@ -84,7 +135,23 @@ Mon Dec 28 20:04:32 UTC 2026
 
 *(T is the conventional symbol for the trit value −1.)*
 
-## Repository layout
+## Where to start
+
+New to ternary computing? Read in this order:
+
+1. [Balanced ternary arithmetic](docs/foundations/01-balanced-ternary.md): counting, converting, adding and multiplying with three digits.
+2. [Ternary logic](docs/foundations/02-ternary-logic.md): Kleene logic and tritwise operators.
+3. [A short history of ternary computers](docs/foundations/03-history.md): Fowler, Setun, TERNAC.
+4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
+5. The [specification](spec/README.md) itself.
+6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
+7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt with `tos run`.
+8. The [tutorials](docs/README.md): a program with a window, work for three harts, two machines on a network, a debugger that goes back in time, a program made on the machine, and two people who share one.
+
+Every design choice has a record of why it was made, with what else was considered: there are [more than a hundred](docs/adr/README.md).
+
+<details>
+<summary><b>Repository layout</b></summary>
 
 ```
 triune/
@@ -114,24 +181,16 @@ triune/
 └── LICENSE-*            CC BY 4.0 (documents); MIT and Apache-2.0 (code)
 ```
 
+</details>
+
 **Normative vs. informative:** text under `spec/` defines TISA; an implementation that contradicts it is wrong. Everything under `docs/` explains, motivates and teaches, but does not define. See [spec/README.md](spec/README.md) for the conventions.
-
-## Where to start
-
-New to ternary computing? Read in this order:
-
-1. [Balanced ternary arithmetic](docs/foundations/01-balanced-ternary.md): counting, converting, adding and multiplying with three digits.
-2. [Ternary logic](docs/foundations/02-ternary-logic.md): Kleene logic and tritwise operators.
-3. [A short history of ternary computers](docs/foundations/03-history.md): Fowler, Setun, TERNAC.
-4. [System overview](docs/architecture/overview.md): how TISA, TVM, the toolchain and Triune OS fit together.
-5. The [specification](spec/README.md) itself.
-6. [TAS](tas/README.md) and [TVM](tvm/README.md): assemble and run programs, such as `tas/examples/fib.s`.
-7. [Triune OS](os/README.md): boot a Unix-like system to a shell prompt with `tos run`.
-8. The [tutorials](docs/README.md): a program with a window, work for three harts, two machines on a network, a debugger that goes back in time, a program made on the machine, and two people who share one.
 
 ## Roadmap
 
-See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
+The milestones are done, but for a run of a public POSIX test suite and a port of Lua. The [roadmap](docs/architecture/roadmap.md) has the details.
+
+<details>
+<summary><b>The milestones, one by one</b></summary>
 
 | Milestones | Done |
 |------------|------|
@@ -157,6 +216,8 @@ See [docs/architecture/roadmap.md](docs/architecture/roadmap.md). In short:
 | M31 | seeing inside: a debugger that goes back in time, traces, TISA Explorer, Logic Lab, and the assembler, the linker and a C compiler on the machine itself |
 | M32 | real numbers in balanced ternary, with instructions and types of their own |
 | M33 | users who share a machine: a password for `root`, groups, and a login screen |
+
+</details>
 
 ## Contributing
 
